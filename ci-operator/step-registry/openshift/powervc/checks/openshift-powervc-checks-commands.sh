@@ -5,6 +5,7 @@ set -o nounset
 set -o errexit
 set -o pipefail
 
+# @TEST
 # PowerVC helper release to download for this step.
 readonly POWERVC_TOOL_VERSION="v2.4.10"
 
