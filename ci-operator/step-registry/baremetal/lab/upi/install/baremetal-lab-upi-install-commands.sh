@@ -278,10 +278,22 @@ fi
 CLUSTER_NAME=$(<"${SHARED_DIR}/cluster_name")
 DATA_STORAGE=/var/mnt/data-storage
 
+# UPI owns the platform configuration: "none" by default, or "external" when requested.
+# For external, leave cloudControllerManager unset so the installer records it as None.
+# platformName is informational and must not be "oci", which would request an external CCM.
+if [ "${AGENT_PLATFORM_TYPE:-none}" == "external" ]; then
+  PLATFORM_CONFIG="  external:
+    platformName: ${AGENT_PLATFORM_NAME:-lab}"
+else
+  PLATFORM_CONFIG="  none: {}"
+fi
+
 yq --inplace eval-all 'select(fileIndex == 0) * select(fileIndex == 1)' "$SHARED_DIR/install-config.yaml" - <<< "
 baseDomain: ${BASE_DOMAIN}
 metadata:
   name: ${CLUSTER_NAME}
+platform:
+${PLATFORM_CONFIG}
 controlPlane:
    architecture: ${architecture}
    hyperthreading: Enabled
