@@ -5,18 +5,7 @@ workflow:
     pre:
     - chain: platform-external-cluster-aws-pre-disconnected
     test:
-    - as: platform-external-e2e-noop
-      from: cli
-      commands: |-
-        # NO-OP: replaced by openshift-e2e once TEST_PROVIDER is set for platform-external.
-        # Ref: https://redhat.atlassian.net/browse/SPLAT-3060
-        echo "platform-external disconnected e2e is a no-op; see SPLAT-3060"
-      resources:
-        requests:
-          cpu: 100m
-          memory: 100Mi
-      timeout: 5m0s
-      grace_period: 5m0s
+    - ref: openshift-e2e-test
     post:
     - chain: gather
     - chain: platform-external-cluster-aws-post-disconnected
@@ -27,6 +16,7 @@ workflow:
       PROVIDER_NAME: aws
       PLATFORM_EXTERNAL_CCM_ENABLED: "no"
       DISCONNECTED_INSTALL: "yes"
+      TEST_ARGS: '--disable-monitor=service-type-load-balancer-availability'
       ZONES_COUNT: "2"
       MIRROR_IN_BASTION: "yes"
       QE_IMAGES: "false"
@@ -36,4 +26,5 @@ workflow:
     VPC with private subnets (no NAT gateway) and VPC endpoints for AWS
     services, a bastion host running a mirror registry and egress proxy,
     mirrors the release payload, and installs the cluster using
-    CloudFormation UPI templates against the disconnected VPC.
+    CloudFormation UPI templates against the disconnected VPC. Tests run
+    the standard OpenShift conformance suite.
