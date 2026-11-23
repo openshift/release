@@ -96,7 +96,7 @@ JOB_KEYS = {
     "database",
     "variant",
 }
-ALLOWED_ARCHES = {"amd64", "arm64", "s390x"}
+ALLOWED_ARCHES = {"amd64", "arm64", "s390x", "ppc64le"}
 TRIGGER_FIELDS = (
     "always_run",
     "optional",
