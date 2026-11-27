@@ -1,4 +1,6 @@
 #!/bin/bash
+# Artifact contents and model/tool output may contain credentials.
+set +x
 set -euo pipefail
 
 echo "=== oc-mirror E2E Failure Analyzer ==="
@@ -147,7 +149,22 @@ emit_session_metrics() {
 # stream its raw tool output to stdout (Prow's build-log.txt is public);
 # only a redacted report/transcript is ever left in ARTIFACT_DIR.
 redact_secrets() {
+  # Match literal, percent-encoded and JSON-escaped URL separators without
+  # decoding whole log lines. Stop at literal authority boundaries, but keep
+  # encoded delimiters in the match: %2F may be a real password character.
+  # Ambiguous encoded paths/queries may be over-redacted rather than leak it.
+  # Auth tokens end at ASCII whitespace, including encoded forms. Keep + in
+  # token bodies: a partially form-encoded log may leave base64 + unescaped.
+  # Normalize a leading + separator run so token-leading + cannot survive
+  # outside the marker or be reprocessed on a second redaction pass.
+  local encoded_auth_octet='%([13-9A-Fa-f][0-9A-Fa-f]|2[1-9A-Fa-f]|0[0-8EeFf])'
+  local auth_space='([[:blank:]]|%20|%0[9A-Da-d]|\\+t)'
+  local auth_char="([A-Za-z0-9._~+/-]|${encoded_auth_octet})"
+  local auth_initial_char="([A-Za-z0-9._~/-]|${encoded_auth_octet})"
   sed -E \
+    -e 's;((https?|socks[45]h?)(:|%3A)(\\*/|%2F){2})[^/?#[:space:]"<>]+(@|%40);\1[REDACTED-USERINFO]\5;gi' \
+    -e "s#((Basic|Bearer)\\+)(${auth_space}|\\+)*${auth_initial_char}${auth_char}*=*#\\1[REDACTED-HTTP-AUTH]#gi" \
+    -e "s#((Basic|Bearer)${auth_space}+)${auth_char}+=*#\\1[REDACTED-HTTP-AUTH]#gi" \
     -e 's/AKIA[0-9A-Z]{16}/[REDACTED-AWS-ACCESS-KEY]/g' \
     -e 's/(aws_secret_access_key[" :=]+)[A-Za-z0-9/+=]{40}/\1[REDACTED-AWS-SECRET]/g' \
     -e 's/"private_key": ?"-----BEGIN[^"]*END[^"]*"/"private_key": "[REDACTED-GCP-PRIVATE-KEY]"/g' \
@@ -168,6 +185,11 @@ SYSTEM_PROMPT="IMPORTANT CI CONTEXT:
 - Write the final analysis report to: ${ARTIFACT_DIR}/failure-analysis.md
 - Use --fast mode (do NOT use AskUserQuestion).
 - Do NOT prompt for JIRA export — just write the markdown analysis.
+- Never reproduce credentials, Authorization/Proxy-Authorization values, or
+  credential-bearing URLs in reports, excerpts, or tool commands. URL-encoded
+  and base64-encoded authorization values are still secrets.
+- Suppress sensitive values when inspecting artifacts. Cite artifact paths
+  and line numbers and describe the error instead of forwarding raw excerpts.
 
 OC-MIRROR CONTEXT:
 - This step analyzes e2e jobs that install a disconnected/mirrored OpenShift
