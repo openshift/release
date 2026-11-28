@@ -726,8 +726,9 @@ take_sample() {
   emit_file "${WORK_DIR}/record.json" sample
   log "sample ${SEQ}: api readyz=$(jq -r '.readyz' <<<"${SAMPLE_API}") tls_classical=$(jq -r '.tls_classical' <<<"${SAMPLE_API}") $(jq -r '
       (group_by([.role, .idx, .metric, .port])) as $g
-      | ([$g[] | select(.[0].metric == "DipAvailability") | map(.avg | numbers)
-          | select(length > 0 and all(. == 0))] | length) as $down
+      | ([$g[] | select(.[0].metric == "DipAvailability")
+          | map(select((.backend | startswith("unmapped-") or . == "bootstrap") | not) | .avg)
+          | select(length > 0 and all(. != null and . == 0))] | length) as $down
       | "lb_series=\($g | length) all_backends_down_series=\($down)"' "${WORK_DIR}/sample-lb.json" 2>/dev/null)"
 }
 
@@ -821,14 +822,20 @@ summary_filter='
     # A backend is expected only between its first and last minute with data,
     # so one that joins or leaves part-way (the bootstrap VM) does not make
     # every other minute incomplete.
-    # A backend whose last value is within three minutes of the series end is
-    # treated as lagging (still expected), not as having left.
+    # Only addresses outside the NIC map (unmapped-N, typically the deleted
+    # bootstrap VM) and the bootstrap VM can leave: they are expected up to
+    # their last value unless it is within three minutes of the series end.
+    # Every other backend stays expected through the series end, so a master
+    # that goes silent makes those minutes incomplete, never up or down.
     | ($pts | map(.minute) | max) as $series_last
     | ($pts | map(select(.avg != null)) | group_by(.backend)
-       | map({key: .[0].backend,
-              value: {first: (map(.minute) | min),
-                      last: (map(.minute) | max
-                             | if (($series_last | fromdateiso8601) - fromdateiso8601) <= 180 then $series_last else . end)}})
+       | map(.[0].backend as $b
+             | {key: $b,
+                value: {first: (map(.minute) | min),
+                        last: (map(.minute) | max
+                               | if (($b | startswith("unmapped-") or . == "bootstrap") | not)
+                                    or (($series_last | fromdateiso8601) - fromdateiso8601) <= 180
+                                 then $series_last else . end)}})
        | from_entries) as $span
     | ($pts | group_by(.minute) | map({minute: .[0].minute, vals: (map({key: .backend, value: .avg}) | from_entries)})) as $by
     | ([$by[] | . as $row

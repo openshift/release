@@ -38,6 +38,9 @@ VARIANT_CONFIG = CONFIG_DIR / "openshift-secrets-store-csi-driver-operator-main_
 WORKFLOW = (ROOT / "ci-operator/step-registry/openshift/e2e/azure/csi/secrets-store/"
             "openshift-e2e-azure-csi-secrets-store-workflow.yaml")
 TARGET_REVISION = "e1bdf0d5a6a617638c0c47b4440ac1543c4b034f"
+# The failed retry assembled its payload from 5.1 CI inputs; the variant keeps
+# that stream even after main moves on to the next release.
+FAILED_RUN_STREAM = "5.1"
 # ci-operator runs step and observer commands as `/bin/bash -c PREFIX+commands`
 # (ci-tools pkg/steps/multi_stage: CommandPrefix), so tests do the same.
 CI_OPERATOR_COMMAND_PREFIX = "#!/bin/bash\nset -eu\n"
@@ -732,6 +735,106 @@ class RevisionGuardTests(Harness):
         self.assertEqual((result.returncode, report["result"]), (1, "invalid_expected_revision"))
 
 
+def pin_stream(value, stream):
+    """Return value with every ocp release stream reference replaced by stream."""
+    if isinstance(value, list):
+        return [pin_stream(v, stream) for v in value]
+    if isinstance(value, dict):
+        pinned = {k: pin_stream(v, stream) for k, v in value.items()}
+        if pinned.get("namespace") == "ocp" and re.fullmatch(r"[0-9]+\.[0-9]+", str(pinned.get("name", ""))):
+            pinned["name"] = stream
+        return pinned
+    return value
+
+
+class SummaryFilterTests(unittest.TestCase):
+    """Exact summary statistics for partial data: missing is neither up nor down."""
+
+    MINUTES = [f"2026-11-27T12:0{m}:00Z" for m in range(10)]
+
+    def summarize(self, series):
+        records = [{"kind": "backfill", "t": self.MINUTES[-1], "window_start": self.MINUTES[0],
+                    "window_end": self.MINUTES[-1], "vm_cpu": [],
+                    "lb": [{"role": role, "idx": 0, "metric": metric, "port": port, "backend": backend,
+                            "points": [{"minute": self.MINUTES[m], "avg": v} for m, v in values]}
+                           for (role, metric, port, backend), values in series.items()]}]
+        meta = {"schema": "test", "started": self.MINUTES[0], "ended": self.MINUTES[-1], "reason": "test", "t0": None,
+                "target_resolved": True, "identity": True, "az_ready": True, "discovered": True, "tools": {},
+                "config": {}}
+        with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8") as handle:
+            json.dump(records, handle)
+            handle.flush()
+            result = subprocess.run(
+                ["bash", "-c", f'source "{OBSERVER}"; jq -n --slurpfile records "{handle.name}" --argjson errors "[]" '
+                               f'--argjson meta "$META" "(\\$records[0]) as \\$records | ${{summary_filter}}"'],
+                env={**os.environ, "META": json.dumps(meta)}, capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        summary = json.loads(result.stdout)
+        return {(s["role"], s["metric"], s["port"]): s for s in summary["lb_health"]}
+
+    @staticmethod
+    def values(*avgs):
+        return [(m, v) for m, v in enumerate(avgs) if v != "absent"]
+
+    def test_missing_minutes_are_incomplete_not_up_or_down(self):
+        dip = ("internal", "DipAvailability", 6443)
+        stats = self.summarize({dip + ("master-0",): self.values(100, 100, 0, 0, 0),
+                                dip + ("master-1",): self.values(100, None, 0, None, 0),
+                                dip + ("master-2",): self.values(100, 100, 0, 0, 0),
+                                dip + ("unmapped-1",): self.values(None, None, None, None, None)})[dip]
+        self.assertEqual((stats["active_backends"], stats["inactive_backends"]), (3, 1))
+        self.assertEqual((stats["minutes_all_up"], stats["minutes_all_down"], stats["minutes_mixed"],
+                          stats["minutes_incomplete"], stats["minutes_any_down"]), (1, 2, 0, 2, 3))
+        self.assertEqual((stats["first_all_down"], stats["last_all_up"]), (self.MINUTES[2], self.MINUTES[0]))
+        master1 = next(b for b in stats["backends"] if b["backend"] == "master-1")
+        self.assertEqual((master1["minutes_up"], master1["minutes_down"], master1["minutes_partial"],
+                          master1["minutes_no_data"]), (1, 2, 0, 2))
+        unmapped = next(b for b in stats["backends"] if b["backend"] == "unmapped-1")
+        self.assertEqual((unmapped["minutes_up"], unmapped["minutes_down"], unmapped["minutes_no_data"]), (0, 0, 5))
+
+    def test_lagging_backend_stays_expected(self):
+        # master-1 stops reporting two minutes before the series ends: lagging,
+        # so those minutes are incomplete rather than all-down.
+        dip = ("internal", "DipAvailability", 22623)
+        stats = self.summarize({dip + ("master-0",): self.values(100, 100, 0, 0, 0),
+                                dip + ("master-1",): self.values(100, 100, 0, None, None),
+                                dip + ("master-2",): self.values(100, 100, 0, 0, 0)})[dip]
+        self.assertEqual((stats["minutes_all_up"], stats["minutes_all_down"], stats["minutes_incomplete"]), (2, 1, 2))
+        self.assertEqual((stats["first_all_down"], stats["last_all_up"]), (self.MINUTES[2], self.MINUTES[1]))
+
+    def test_silent_master_is_never_up_or_down(self):
+        # A master that stops reporting mid-run stays expected: the minutes it
+        # misses are incomplete whatever the other masters report.
+        for others, field in ((0, "minutes_all_down"), (100, "minutes_all_up")):
+            with self.subTest(others=others):
+                dip = ("internal", "DipAvailability", 6443)
+                rest = self.values(*([100] * 3 + [others] * 7))
+                stats = self.summarize({dip + ("master-0",): rest, dip + ("master-2",): rest,
+                                        dip + ("master-1",): self.values(100, 100, 100, *([None] * 7))})[dip]
+                self.assertEqual(stats["minutes_incomplete"], 7)
+                self.assertEqual(stats[field], 0 if others == 0 else 3)
+                self.assertEqual(stats["first_all_down"], None)
+
+    def test_departed_backend_is_not_expected(self):
+        # A bootstrap address that disappears early does not hold back the
+        # control-plane outage that starts minutes later.
+        dip = ("public", "DipAvailability", 6443)
+        masters = self.values(100, 100, 100, 100, 100, 0, 0, 0, 0, 0)
+        stats = self.summarize({dip + ("unmapped-1",): self.values(100, 100),
+                                **{dip + (f"master-{n}",): masters for n in range(3)}})[dip]
+        self.assertEqual((stats["active_backends"], stats["minutes_incomplete"]), (4, 0))
+        self.assertEqual((stats["minutes_all_up"], stats["minutes_all_down"]), (5, 5))
+        self.assertEqual((stats["first_all_down"], stats["last_all_up"]), (self.MINUTES[5], self.MINUTES[4]))
+
+    def test_partial_values_are_mixed_and_missing_is_no_data(self):
+        vip = ("public", "VipAvailability", 6443)
+        stats = self.summarize({vip + ("frontend",): self.values(100, 50, None)})[vip]
+        frontend = stats["backends"][0]
+        self.assertEqual((frontend["minutes_up"], frontend["minutes_partial"], frontend["minutes_no_data"]), (1, 1, 1))
+        self.assertEqual((stats["minutes_all_up"], stats["minutes_mixed"], stats["minutes_all_down"],
+                          stats["minutes_incomplete"]), (1, 1, 0, 1))
+
+
 class VariantConfigTests(unittest.TestCase):
     """The diagnostic variant only adds instrumentation around the unchanged test."""
 
@@ -744,8 +847,11 @@ class VariantConfigTests(unittest.TestCase):
         cls.test = cls.variant["tests"][0]
 
     def test_build_inputs_match_main(self):
-        for key in ("base_images", "build_root", "operator", "releases", "resources", "binary_build_commands",
-                    "test_binary_build_commands"):
+        # Same build graph as main, with the ocp stream pinned to the failed run.
+        for key in ("base_images", "releases"):
+            self.assertEqual(self.variant[key], pin_stream(self.main[key], FAILED_RUN_STREAM), key)
+            self.assertEqual(pin_stream(self.variant[key], FAILED_RUN_STREAM), self.variant[key], key)
+        for key in ("build_root", "operator", "resources", "binary_build_commands", "test_binary_build_commands"):
             self.assertEqual(self.variant[key], self.main[key], key)
         self.assertEqual(self.variant["images"]["items"], self.main["images"]["items"])
         self.assertNotIn("promotion", self.variant)
