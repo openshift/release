@@ -1,0 +1,20 @@
+observer:
+  name: tls-groups-gcp-diag-observer
+  from_image:
+    namespace: ocp
+    name: "5.0"
+    tag: upi-installer
+  commands: tls-groups-gcp-diag-observer-commands.sh
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  timeout: 8h0m0s
+  grace_period: 15m
+  env:
+  - name: DIAG_INTERVAL
+    default: "30"
+    documentation: |-
+      Seconds between kube-apiserver samples while the API answers.
+  documentation: |-
+    Best-effort observer for the GCP TLS groups job. While the API answers it records kube-apiserver ClusterOperator conditions (including the Degraded reason and message), kubeapiserver node revisions, static-pod state, warning events, and error lines from the kube-apiserver operator and static pods. After the API stops answering it collects master serial consoles with gcloud from installer metadata, without calling oc. Published files drop IP addresses, hostnames, email addresses, and credential material. The observer always exits 0.
