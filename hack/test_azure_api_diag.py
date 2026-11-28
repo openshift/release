@@ -24,6 +24,8 @@ from pathlib import Path
 
 import yaml
 
+from azure_api_diag_fakes import FAKE_AZ, FAKE_CURL, FAKE_OC_HEALTHY, FAKE_OPENSSL, FAKE_SLEEP
+
 
 ROOT = Path(__file__).resolve().parents[1]
 DIAG = ROOT / "ci-operator/step-registry/openshift/e2e/azure/csi/secrets-store/api-diag"
@@ -54,6 +56,8 @@ API_HOST = "api.ci-op-fixture-abcde.fixture.example.com"
 PUBLIC_IP = "203.0.113.10"
 MASTER_IPS = ["10.0.0.5", "10.0.0.6", "10.0.0.7"]
 WORKER_IP = "10.0.128.4"
+WORKER2_IP = "10.0.128.5"
+UNMAPPED_IPS = ["10.0.0.250", "10.0.0.251"]
 SERIAL_TEXT_SENTINEL = "inert-sentinel-serial-console-text"
 URL_MARKER_SENTINEL = "inert-sentinel-url-marker"
 KUBECONFIG_USER_SENTINEL = "inert-sentinel-kubeconfig-user"
@@ -62,166 +66,9 @@ KUBEADMIN_FILE_SENTINEL = "inert-sentinel-kubeadmin-file"
 FIXTURE_SENTINELS = [CLIENT_ID, SP_FIELD_SENTINEL, TENANT_ID, SUBSCRIPTION_ID, INFRA_ID, CLUSTER_NAME,
                      API_HOST, PUBLIC_IP, WORKER_IP, SERIAL_TEXT_SENTINEL, URL_MARKER_SENTINEL,
                      KUBECONFIG_USER_SENTINEL, KUBEADMIN_FILE_SENTINEL, "inert-sentinel", "fixture.example.com",
-                     "example.invalid", "/subscriptions/"] + MASTER_IPS
+                     "example.invalid", "/subscriptions/", WORKER2_IP] + MASTER_IPS + UNMAPPED_IPS
 GENERIC_LEAK = re.compile(r"([0-9]{1,3}\.){3}[0-9]{1,3}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
                           r"|https?://|eyJ[A-Za-z0-9_-]{10,}")
-
-FAKE_AZ = r'''#!/usr/bin/env python3
-import json
-import os
-import sys
-
-argv = sys.argv[1:]
-state = os.environ["FAKE_STATE"]
-with open(os.path.join(state, "az-calls"), "a", encoding="utf-8") as calls:
-    calls.write(json.dumps(argv) + "\n")
-fx = json.loads(os.environ["FAKE_FIXTURE"])
-sub, infra = fx["subscription"], fx["infra"]
-rg = f"/subscriptions/{sub}/resourceGroups/{infra}-rg/providers"
-
-
-def opt(name):
-    return argv[argv.index(name) + 1] if name in argv else ""
-
-
-def samples_done():
-    try:
-        with open(os.path.join(state, "curl-count"), encoding="utf-8") as handle:
-            return int(handle.read().strip() or 0)
-    except FileNotFoundError:
-        return 0
-
-
-def leak_error(code):
-    sys.stderr.write(f"ERROR: (AuthorizationFailed) client '{fx['client']}' field "
-                     f"{fx['sp_field']} cannot read {rg}/x on {fx['host']} {fx['public_ip']}\n")
-    sys.exit(code)
-
-
-if argv[:1] == ["login"]:
-    if os.environ.get("FAKE_AZ_LOGIN_FAIL"):
-        sys.stderr.write(f"AADSTS7000215: invalid_client {fx['client']} field {fx['sp_field']}\n")
-        sys.exit(1)
-    print(json.dumps([{"id": sub, "tenantId": fx["tenant"], "user": {"name": fx["client"]}}]))
-    sys.exit(0)
-if argv[:1] == ["logout"]:
-    sys.exit(0)
-if argv[:3] == ["network", "lb", "list"]:
-    def lb(name, public, rules):
-        frontend = {"name": name + "-fe", "privateIPAddress": None if public else "10.0.0.100"}
-        if public:
-            frontend["publicIPAddress"] = {"id": rg + "/Microsoft.Network/publicIPAddresses/" + name + "-pip",
-                                           "ipAddress": fx["public_ip"]}
-        return {"id": rg + "/Microsoft.Network/loadBalancers/" + name, "name": name,
-                "frontendIPConfigurations": [frontend],
-                "probes": [{"name": "api-probe", "protocol": "Https", "port": 6443, "requestPath": "/readyz",
-                            "intervalInSeconds": 5, "numberOfProbes": 2, "probeThreshold": 2},
-                           {"name": "mcs-probe", "protocol": "Https", "port": 22623,
-                            "requestPath": "/healthz?ref=" + fx["sp_field"], "intervalInSeconds": 5,
-                            "numberOfProbes": 2}],
-                "loadBalancingRules": [{"frontendPort": port, "backendPort": port,
-                                        "probe": {"id": rg + "/lb/probes/" + probe}} for port, probe in rules]}
-    print(json.dumps([lb(infra, True, [(6443, "api-probe"), (80, "api-probe")]),
-                      lb(infra + "-internal", False, [(6443, "api-probe"), (22623, "mcs-probe")]),
-                      {"id": rg + "/Microsoft.Network/loadBalancers/" + infra + "-outbound", "name": infra + "-outbound",
-                       "frontendIPConfigurations": [], "probes": [], "loadBalancingRules": []}]))
-    sys.exit(0)
-if argv[:3] == ["network", "nic", "list"]:
-    nics = [{"name": f"{infra}-master-{i}-nic",
-             "virtualMachine": {"id": rg + f"/Microsoft.Compute/virtualMachines/{infra}-master-{i}"},
-             "ipConfigurations": [{"privateIPAddress": ip}]} for i, ip in enumerate(fx["master_ips"])]
-    nics.append({"name": "worker-nic",
-                 "virtualMachine": {"id": rg + f"/Microsoft.Compute/virtualMachines/{infra}-worker-eastus1-abcde"},
-                 "ipConfigurations": [{"privateIPAddress": fx["worker_ip"]}]})
-    print(json.dumps(nics))
-    sys.exit(0)
-if argv[:2] == ["vm", "list"]:
-    storage = "https://storage.example.invalid/" if os.environ.get("FAKE_AZ_USER_MANAGED") else None
-    boot = {"diagnosticsProfile": {"bootDiagnostics": {"enabled": True, "storageUri": storage}}}
-    print(json.dumps([{"name": f"{infra}-master-{i}", **boot} for i in range(3)] +
-                     [{"name": f"{infra}-worker-eastus1-abcde", **boot}]))
-    sys.exit(0)
-if argv[:2] == ["vm", "get-instance-view"]:
-    if os.environ.get("FAKE_AZ_ODD_STATE"):
-        print(json.dumps(["ProvisioningState/" + fx["sp_field"], "PowerState/" + fx["host"]]))
-        sys.exit(0)
-    print(json.dumps(["ProvisioningState/succeeded", "PowerState/running"]))
-    sys.exit(0)
-if argv[:3] == ["vm", "boot-diagnostics", "get-boot-log"]:
-    if os.environ.get("FAKE_AZ_FAIL_BOOTLOG"):
-        leak_error(1)
-    text = "\n".join(["[    0.000000] Linux version 5.14.0-570.el9.x86_64 (mockbuild@" + fx["host"] + ")",
-                      f"{infra}-master-0 login: address {fx['master_ips'][0]} note {fx['serial_text']}",
-                      "https://serial.example.invalid/console?ref=" + fx["url_marker"],
-                      "systemd[1]: Failed to start fixture.service", "reboot: Restarting system"])
-    print(json.dumps(text) if os.environ.get("FAKE_AZ_BOOTLOG_JSON") else text)
-    sys.exit(0)
-if argv[:3] == ["monitor", "metrics", "list"]:
-    metric = opt("--metrics")
-    if os.environ.get("FAKE_AZ_FAIL_METRICS") and metric == "DipAvailability":
-        leak_error(1)
-    if os.environ.get("FAKE_AZ_SLOW") and metric == "DipAvailability":
-        import time
-        time.sleep(float(os.environ["FAKE_AZ_SLOW"]))
-    done = samples_done()
-    outage_after = int(os.environ.get("FAKE_OUTAGE_AFTER", "1000000"))
-    minutes = range(0, max(done, 1) + (3 if os.environ.get("FAKE_FINAL_EXTRA") else 0))
-
-    def points(ip=None):
-        mixed_down = os.environ.get("FAKE_MIXED") and ip == fx["master_ips"][1]
-        return [{"timeStamp": f"2026-11-26T05:{40 + m:02d}:00Z",
-                 "average": 0.0 if (m >= outage_after or (mixed_down and m >= 1)) else 100.0}
-                for m in minutes]
-    series = []
-    if metric == "DipAvailability":
-        for ip in fx["master_ips"]:
-            for port in (6443, 22623):
-                series.append({"metadatavalues": [{"name": {"value": "BackendIPAddress"}, "value": ip},
-                                                  {"name": {"value": "BackendPort"}, "value": str(port)}],
-                               "data": points(ip)})
-        series.append({"metadatavalues": [{"name": {"value": "BackendIPAddress"}, "value": fx["worker_ip"]},
-                                          {"name": {"value": "BackendPort"}, "value": "80"}], "data": points()})
-    elif metric == "VipAvailability":
-        for port in (6443, 22623, 80):
-            series.append({"metadatavalues": [{"name": {"value": "FrontendIPAddress"}, "value": fx["public_ip"]},
-                                              {"name": {"value": "FrontendPort"}, "value": str(port)}],
-                           "data": points()})
-    else:
-        series.append({"metadatavalues": [], "data": [{"timeStamp": "2026-11-26T05:40:00Z", "average": 12.4}]})
-    print(json.dumps({"value": [{"id": rg + "/metric", "name": {"value": metric}, "timeseries": series}]}))
-    sys.exit(0)
-sys.stderr.write("unexpected az call\n")
-sys.exit(2)
-'''
-
-FAKE_CURL = r'''#!/bin/bash
-count=$(( $(cat "${FAKE_STATE}/curl-count" 2>/dev/null || echo 0) + 1 ))
-echo "${count}" > "${FAKE_STATE}/curl-count"
-if (( count > ${FAKE_OUTAGE_AFTER:-1000000} )); then
-  printf '000'
-  exit 28
-fi
-printf '200'
-'''
-
-FAKE_OPENSSL = r'''#!/bin/bash
-count=$(cat "${FAKE_STATE}/curl-count" 2>/dev/null || echo 0)
-if [[ "$*" == *MLKEM* && -n "${FAKE_OPENSSL_NO_PQC:-}" ]]; then
-  echo "Error with command: \"-groups SecP384r1MLKEM1024\"" >&2
-  exit 1
-fi
-if (( count > ${FAKE_OUTAGE_AFTER:-1000000} )); then
-  echo "40C7:error:8000006E:system library:BIO_connect:Connection timed out:connect:errno=110 ${FAKE_PUBLIC_IP}" >&2
-  exit 1
-fi
-echo "subject=CN = ${FAKE_HOST}"
-echo "New, TLSv1.3, Cipher is TLS_AES_256_GCM_SHA384"
-'''
-
-FAKE_SLEEP = '''#!/bin/bash
-echo "$*" >> "${FAKE_STATE}/sleep-calls"
-exec /bin/sleep "${FAKE_SLEEP_SECONDS:-0}"
-'''
 
 
 class Harness(unittest.TestCase):
@@ -239,7 +86,8 @@ class Harness(unittest.TestCase):
             path.mkdir()
         fixture = {"subscription": SUBSCRIPTION_ID, "infra": INFRA_ID, "client": CLIENT_ID,
                    "sp_field": SP_FIELD_SENTINEL, "tenant": TENANT_ID, "host": API_HOST, "public_ip": PUBLIC_IP,
-                   "master_ips": MASTER_IPS, "worker_ip": WORKER_IP, "url_marker": URL_MARKER_SENTINEL,
+                   "master_ips": MASTER_IPS, "worker_ip": WORKER_IP, "worker2_ip": WORKER2_IP,
+                   "unmapped_ips": UNMAPPED_IPS, "url_marker": URL_MARKER_SENTINEL,
                    "serial_text": SERIAL_TEXT_SENTINEL}
         self.env = {
             "PATH": f"{self.directory / 'bin'}:{os.environ['PATH']}",
@@ -316,6 +164,9 @@ class Harness(unittest.TestCase):
         path = self.artifacts / "azure-api-diag/samples.jsonl"
         return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
+    def backfill_record(self):
+        return [r for r in self.samples() if r["kind"] == "backfill"][-1]
+
     def assert_workdir_removed(self):
         self.assertEqual([p.name for p in self.tmp.iterdir() if p.name.startswith("azure-api-diag")], [])
 
@@ -342,14 +193,17 @@ class ObserverTests(Harness):
         api = [s for s in summary["lb_health"] if s["metric"] == "DipAvailability" and s["port"] == 6443]
         self.assertEqual({(s["role"], s["idx"]) for s in api}, {("public", 0), ("internal", 0)})
         for series in api:
-            self.assertEqual(series["backends"], ["master-0", "master-1", "master-2"])
+            self.assertEqual([b["backend"] for b in series["backends"]], ["master-0", "master-1", "master-2"])
+            self.assertEqual(series["source"], "backfill")
             self.assertEqual(series["minutes_all_up"], 2)
             self.assertGreater(series["minutes_all_down"], 0)
-            self.assertEqual(series["first_all_down"], "2026-11-26T05:42:00Z")
+            minutes = sorted({p["minute"] for b in self.backfill_record()["lb"] for p in b["points"]})
+            self.assertEqual(series["first_all_down"], minutes[2])
+            self.assertEqual(series["last_all_up"], minutes[1])
         self.assertFalse([s for s in summary["lb_health"] if s["port"] == 80], "non-API ports must be excluded")
         samples = [r for r in self.samples() if r["kind"] == "sample"]
         down = [lb for lb in samples[-1]["lb"] if lb["metric"] == "DipAvailability"]
-        self.assertTrue(down and all(set(lb["backends"].values()) == {0} for lb in down))
+        self.assertTrue(down and all(lb["avg"] == 0 for lb in down))
         self.assertEqual(samples[-1]["vms"]["master-1"], {"power": "running", "provisioning": "succeeded"})
         serial = summary["serial_console_last"]["vms"]["master-0"]
         self.assertEqual((serial["boot_banner"], serial["systemd_unit_failed"], serial["reboot"]), (1, 1, 1))
@@ -499,7 +353,8 @@ class ObserverTests(Harness):
         for stats in series:
             self.assertEqual((stats["minutes_all_up"], stats["minutes_all_down"]), (1, 0))
             self.assertEqual((stats["minutes_mixed"], stats["minutes_any_down"]), (3, 3))
-            self.assertEqual(stats["first_any_down"], "2026-11-26T05:41:00Z")
+            minutes = sorted({p["minute"] for b in self.backfill_record()["lb"] for p in b["points"]})
+            self.assertEqual(stats["first_any_down"], minutes[1])
 
     def test_live_shared_mount_is_followed(self):
         # In CI the observer's SHARED_DIR is a snapshot taken at pod start;
@@ -582,6 +437,194 @@ class ObserverTests(Harness):
         self.assertEqual(pattern(OBSERVER), pattern(PRE_ROLLOUT))
 
 
+class ObserverMetricTests(Harness):
+    """Load balancer metric collection: bounds, per-backend series, timestamps and fallback."""
+
+    def test_oversize_backfill_is_bounded_and_published(self):
+        # The rehearsal backfill failed with "Argument list too long"; records
+        # are now built from files and every series is capped.
+        self.write_identity()
+        self.write_cluster()
+        result = self.run_script(OBSERVER, {"AZURE_API_DIAG_MAX_SAMPLES": "2", "FAKE_BACKFILL_POINTS": "2500",
+                                            "FAKE_OUTAGE_AFTER": "2200", "AZURE_API_DIAG_BACKFILL_LOOKBACK": "90000"},
+                                 timeout=300)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("Argument list too long", result.stderr)
+        backfill = self.backfill_record()
+        api = [s for s in backfill["lb"] if s["metric"] == "DipAvailability" and s["port"] == 6443]
+        self.assertTrue(api)
+        # The window is capped at 1500 whole minutes; the fake has 2500 minutes
+        # of history, so every series is (nearly) full but never larger.
+        self.assertTrue(all(1490 <= len(s["points"]) <= 1500 for s in api), [len(s["points"]) for s in api])
+        summary = self.summary()
+        self.assertNotIn("emit", summary["errors"])
+        self.assertEqual(summary["backfill"]["series"], len(backfill["lb"]))
+        series = next(s for s in summary["lb_health"] if s["role"] == "internal" and s["port"] == 6443
+                      and s["metric"] == "DipAvailability")
+        points = sorted(api[0]["points"], key=lambda p: p["minute"])
+        first_down = next(i for i, p in enumerate(points) if p["avg"] == 0)
+        self.assertGreater(first_down, 1000)
+        self.assertEqual((series["first_all_down"], series["last_all_up"]),
+                         (points[first_down]["minute"], points[first_down - 1]["minute"]))
+        self.assert_no_leak(result.stdout, result.stderr)
+
+    def test_per_backend_series_stay_distinct(self):
+        self.write_identity()
+        self.write_cluster()
+        result = self.run_script(OBSERVER, {"AZURE_API_DIAG_MAX_SAMPLES": "2", "FAKE_EXTRA_BACKENDS": "1"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        series = next(s for s in self.summary()["lb_health"]
+                      if s["role"] == "public" and s["metric"] == "DipAvailability" and s["port"] == 6443)
+        self.assertEqual([b["backend"] for b in series["backends"]],
+                         ["master-0", "master-1", "master-2", "unmapped-1", "unmapped-2", "worker-1", "worker-2"])
+        sample = [r for r in self.samples() if r["kind"] == "sample"][-1]
+        labels = [e["backend"] for e in sample["lb"] if e["role"] == "public" and e["metric"] == "DipAvailability"
+                  and e["port"] == 6443]
+        self.assertEqual(len(labels), len(set(labels)))
+        self.assertFalse({"worker", "unmapped", "unmapped-other"} & set(labels))
+        self.assert_no_leak(result.stdout, result.stderr)
+
+    def test_delayed_duplicate_and_invalid_metrics(self):
+        self.write_identity()
+        self.write_cluster()
+        result = self.run_script(OBSERVER, {"AZURE_API_DIAG_MAX_SAMPLES": "3", "FAKE_DELAYED": "1",
+                                            "FAKE_DUPLICATES": "1", "FAKE_BAD_TIMESTAMPS": "1"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        sample = [r for r in self.samples() if r["kind"] == "sample"][-1]
+        latest = {e["backend"]: e["minute"] for e in sample["lb"]
+                  if e["role"] == "internal" and e["metric"] == "DipAvailability" and e["port"] == 6443}
+        self.assertLess(latest["master-1"], latest["master-0"], "a delayed backend keeps its own latest minute")
+        for series in self.backfill_record()["lb"]:
+            minutes = [p["minute"] for p in series["points"]]
+            self.assertEqual(len(minutes), len(set(minutes)), "duplicate minutes are merged")
+            self.assertTrue(all(m.endswith(":00Z") for m in minutes))
+            self.assertNotIn(55, [p["avg"] for p in series["points"]], "the last non-null duplicate wins")
+        summary = self.summary()
+        self.assertGreaterEqual(summary["errors"]["metric_DipAvailability"]["invalid_timestamp"], 1)
+        self.assertNotIn("2026-11-26T09:00:00Z", json.dumps(summary["lb_health"]), "non-UTC timestamps are dropped")
+        self.assert_no_leak(result.stdout, result.stderr)
+
+    def test_backfill_failure_keeps_sampled_series(self):
+        for failing, expect in (("all", {"DipAvailability": "samples", "VipAvailability": "samples"}),
+                                ("vip", {"DipAvailability": "backfill", "VipAvailability": "samples"})):
+            with self.subTest(failing=failing):
+                shutil.rmtree(self.artifacts)
+                self.artifacts.mkdir()
+                for path in self.state.iterdir():
+                    path.unlink()
+                self.write_identity()
+                self.write_cluster()
+                result = self.run_script(OBSERVER, {"AZURE_API_DIAG_MAX_SAMPLES": "4", "FAKE_FAIL_BACKFILL": failing,
+                                                    "FAKE_OUTAGE_AFTER": "2"})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                summary = self.summary()
+                self.assertTrue(summary["lb_health"])
+                for series in summary["lb_health"]:
+                    self.assertEqual(series["source"], expect[series["metric"]], series)
+                api = next(s for s in summary["lb_health"] if s["role"] == "internal" and s["port"] == 6443
+                           and s["metric"] == "DipAvailability")
+                self.assertGreater(api["minutes_all_down"], 0)
+                self.assertIn("permission_denied", summary["errors"]["metric_" + ("VipAvailability" if failing == "vip"
+                                                                                  else "DipAvailability")])
+                self.assert_no_leak(result.stdout, result.stderr)
+
+    def test_backend_leaving_part_way_does_not_hide_outage(self):
+        # The deleted bootstrap VM stays in the backfill window as unmapped-1
+        # with data only at the start; it must not block all-down detection.
+        self.write_identity()
+        self.write_cluster()
+        result = self.run_script(OBSERVER, {"AZURE_API_DIAG_MAX_SAMPLES": "6", "FAKE_OUTAGE_AFTER": "3",
+                                            "FAKE_PARTIAL_BACKEND": "1"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        series = next(s for s in self.summary()["lb_health"] if s["role"] == "internal" and s["port"] == 6443
+                      and s["metric"] == "DipAvailability")
+        minutes = sorted({p["minute"] for b in self.backfill_record()["lb"] for p in b["points"]})
+        self.assertEqual(series["active_backends"], 4)
+        self.assertEqual((series["first_all_down"], series["last_all_up"]), (minutes[3], minutes[2]))
+        self.assertEqual((series["minutes_all_down"], series["minutes_incomplete"]), (3, 0))
+        self.assert_no_leak(result.stdout, result.stderr)
+
+    def test_unmapped_backends_are_capped(self):
+        self.write_identity()
+        self.write_cluster()
+        result = self.run_script(OBSERVER, {"AZURE_API_DIAG_MAX_SAMPLES": "2", "FAKE_MANY_UNMAPPED": "10"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        summary = self.summary()
+        labels = {b["backend"] for s in summary["lb_health"] for b in s["backends"]}
+        self.assertEqual({label for label in labels if label.startswith("unmapped-") and label != "unmapped-other"},
+                         {f"unmapped-{n}" for n in range(1, 9)})
+        self.assertIn("unmapped-other", labels)
+        self.assertGreaterEqual(summary["errors"]["metric_DipAvailability"]["unmapped_backend_overflow"], 1)
+        self.assert_no_leak(result.stdout, result.stderr)
+
+    def test_backfill_gaps_are_filled_from_samples(self):
+        self.write_identity()
+        self.write_cluster()
+        result = self.run_script(OBSERVER, {"AZURE_API_DIAG_MAX_SAMPLES": "4", "FAKE_BACKFILL_NULLS": "1"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        series = next(s for s in self.summary()["lb_health"] if s["role"] == "internal" and s["port"] == 6443
+                      and s["metric"] == "DipAvailability")
+        master0 = next(b for b in series["backends"] if b["backend"] == "master-0")
+        self.assertEqual(master0["source"], "merged")
+        self.assertGreater(master0["minutes_up"], 0)
+        self.assertEqual(series["source"], "merged")
+
+    def test_serial_console_gaps_and_resets(self):
+        self.write_identity()
+        self.write_cluster()
+        result = self.run_script(OBSERVER, {"AZURE_API_DIAG_MAX_SAMPLES": "4", "AZURE_API_DIAG_BOOTLOG_EVERY": "1",
+                                            "FAKE_SERIAL_GROW": "1", "FAKE_SERIAL_FAIL_CALLS": "3,4,5",
+                                            "FAKE_SERIAL_RESET_FROM": "12"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        summary = self.summary()
+        snapshots = sorted(r["t"] for r in self.samples() if r["kind"] == "serial_console")
+        timeline = [e for e in summary["serial_console_timeline"] if e["vm"] == "master-0"]
+        self.assertTrue(any(e["category"] == "reboot" and e["from"] == snapshots[0] for e in timeline),
+                        "a failed read is skipped, not used as a baseline")
+        self.assertTrue(any(e["category"] == "console_log_reset" for e in timeline))
+        self.assertGreaterEqual(summary["errors"]["serial_console"]["permission_denied"], 3)
+        self.assert_no_leak(result.stdout, result.stderr)
+
+    def test_serial_console_timeline(self):
+        self.write_identity()
+        self.write_cluster()
+        result = self.run_script(OBSERVER, {"AZURE_API_DIAG_MAX_SAMPLES": "3", "AZURE_API_DIAG_BOOTLOG_EVERY": "1",
+                                            "FAKE_SERIAL_GROW": "1"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        timeline = self.summary()["serial_console_timeline"]
+        categories = {e["category"] for e in timeline if e["vm"] == "master-0"}
+        self.assertEqual(categories, {"kubelet_started", "kubelet_stopped", "crio_started", "reboot"})
+        self.assertTrue(all(e["from"] <= e["to"] and e["delta"] > 0 for e in timeline))
+        self.assert_no_leak(result.stdout, result.stderr)
+
+    def test_malformed_metrics_fail_closed(self):
+        self.write_identity()
+        self.write_cluster()
+        result = self.run_script(OBSERVER, {"AZURE_API_DIAG_MAX_SAMPLES": "2", "FAKE_MALFORMED": "1"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        summary = self.summary()
+        self.assertNotIn("summary_error", summary)
+        self.assertEqual(summary["samples_taken"], 2)
+        dip = [e for r in self.samples() if r["kind"] == "sample" for e in r["lb"] if e["metric"] == "DipAvailability"]
+        self.assertTrue(all(e["avg"] is None for e in dip))
+        self.assert_no_leak(result.stdout, result.stderr)
+
+    def test_metric_windows_are_whole_minutes(self):
+        self.write_identity()
+        self.write_cluster()
+        started = time.time()
+        result = self.run_script(OBSERVER, {"AZURE_API_DIAG_MAX_SAMPLES": "2"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        windows = [(c[c.index("--start-time") + 1], c[c.index("--end-time") + 1])
+                   for c in self.az_calls() if c[:3] == ["monitor", "metrics", "list"]]
+        self.assertTrue(windows)
+        for start, end in windows:
+            self.assertTrue(start.endswith(":00Z") and end.endswith(":00Z"), (start, end))
+            end_epoch = time.mktime(time.strptime(end, "%Y-%m-%dT%H:%M:%SZ")) - time.timezone
+            self.assertLessEqual(end_epoch, time.time(), "the in-progress minute is excluded")
+            self.assertGreater(end_epoch, started - 180)
+
+
 class LeakAssertionTests(Harness):
     """The confidentiality assertion itself rejects every inert sentinel."""
 
@@ -603,43 +646,6 @@ class LeakAssertionTests(Harness):
         for sample in ("10.9.8.7", "0f0f0f0f-1111-2222-3333-444444444444", "https://a.b/x"):
             with self.subTest(sample=sample), self.assertRaises(AssertionError):
                 self.assert_no_leak(f"value {sample}")
-
-
-FAKE_OC_HEALTHY = r'''#!/usr/bin/env python3
-import json
-import os
-import sys
-
-args = sys.argv[1:]
-host = os.environ["FAKE_HOST"]
-what = " ".join(a for a in args if not a.startswith("-") and a not in ("get", "json"))
-if os.environ.get("FAKE_OC_OUTAGE"):
-    sys.stderr.write(f"Unable to connect to the server: dial tcp {os.environ['FAKE_PUBLIC_IP']}:6443: i/o timeout https://{host}\n")
-    sys.exit(1)
-if what == "clusteroperator kube-apiserver":
-    out = {"status": {"conditions": [{"type": "Available", "status": "True", "message": f"https://{host}:6443"},
-                                     {"type": "Progressing", "status": "False"},
-                                     {"type": "Degraded", "status": "False", "message": "10.0.0.5 ok"}]}}
-elif what == "kubeapiserver cluster":
-    out = {"status": {"latestAvailableRevision": 7, "nodeStatuses": [
-        {"nodeName": "master-0.fixture", "currentRevision": 7}, {"nodeName": "m1", "currentRevision": 7},
-        {"nodeName": "m2", "currentRevision": 6, "targetRevision": 7}]}}
-elif what == "featuregate cluster":
-    out = {"spec": {}}
-elif what == "apiserver cluster":
-    out = {"spec": {"tlsSecurityProfile": {"type": "Custom", "custom": {"minTLSVersion": "VersionTLS13",
-                    "groups": ["SecP384r1MLKEM1024", "Fixture-" + host]}}, "tlsAdherence": "StrictAllComponents"}}
-elif what == "nodes":
-    ready = [{"type": "Ready", "status": "True"}]
-    out = {"items": [{"metadata": {"name": host, "labels": {"node-role.kubernetes.io/master": ""}},
-                      "status": {"conditions": ready}} for _ in range(3)] +
-           [{"metadata": {"name": "w", "labels": {}}, "status": {"conditions": [{"type": "Ready", "status": "False"}]}}]}
-elif what == "clusteroperators":
-    out = {"items": [{"status": {"conditions": [{"type": "Available", "status": "True"}]}}] * 30}
-else:
-    sys.exit(3)
-print(json.dumps(out))
-'''
 
 
 class PreRolloutTests(Harness):
