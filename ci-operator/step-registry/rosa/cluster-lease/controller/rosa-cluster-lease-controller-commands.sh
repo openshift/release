@@ -50,6 +50,19 @@ ocm_ensure_env() {
     ocm_login "${target_env}"
 }
 
+# Seconds elapsed since an RFC3339 error-at stamp, measured against the clock at
+# call time. Health checking earlier in the same reconcile stamps error-at with
+# the clock at that moment, which on a long run is well after NOW_EPOCH was
+# captured. Ageing such a stamp against the reconciliation start time reports a
+# negative age ("in error for -93m, threshold is 60m") and leaves the comparison
+# below meaningless. An unparseable stamp keeps the established fall-through to
+# epoch 0, which ages the cluster out immediately.
+error_age_seconds() {
+    local error_at="$1" error_epoch
+    error_epoch=$(date -d "${error_at}" +%s 2>/dev/null || date -j -f "%Y-%m-%dT%H:%M:%SZ" "${error_at}" +%s 2>/dev/null || echo "0")
+    echo "$(( $(date +%s) - error_epoch ))"
+}
+
 if [[ "${BASH_SOURCE[0]:-$0}" != "$0" ]]; then
     return 0
 fi
@@ -434,6 +447,10 @@ schedule_upgrade() {
 
 ocm_authenticate || exit $?
 
+# Reconciliation start time. Deliberately fixed for stamps written outside this
+# run (acquired-at, operators, registered-at), so every cluster in one pass is
+# judged against the same clock. Stamps this run may write itself, such as
+# error-at, must use error_age_seconds instead.
 NOW_EPOCH=$(date +%s)
 STALE_THRESHOLD=$((STALE_LEASE_HOURS * 3600))
 ERROR_THRESHOLD=$((ERROR_REPLACE_HOURS * 3600))
@@ -1262,8 +1279,7 @@ for i in $(seq 0 $((ERROR_COUNT - 1))); do
         continue
     fi
 
-    ERROR_EPOCH=$(date -d "${ERROR_AT}" +%s 2>/dev/null || date -j -f "%Y-%m-%dT%H:%M:%SZ" "${ERROR_AT}" +%s 2>/dev/null || echo "0")
-    ERROR_AGE=$(( NOW_EPOCH - ERROR_EPOCH ))
+    ERROR_AGE=$(error_age_seconds "${ERROR_AT}")
 
     if [[ ${ERROR_AGE} -lt ${ERROR_THRESHOLD} ]]; then
         log "${CM_NAME}: in error for $((ERROR_AGE / 60))m, threshold is $((ERROR_THRESHOLD / 60))m. Waiting."
