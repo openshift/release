@@ -9,6 +9,7 @@ set -o pipefail
 _suite="lp-interop--OPP--interop-opp-wait-for-api"
 _junit_file="${ARTIFACT_DIR:-/tmp}/junit_${_suite}.xml"
 _junit_emitted=0
+_attempts_made=0
 _junit_write() {
     # $1 = pass|fail, $2 = outcome text (also the failure message)
     if (( _junit_emitted )); then
@@ -45,7 +46,7 @@ _on_exit() {
     if [[ ${rc} -eq 0 ]]; then
         _junit_write pass "cluster API reachable"
     else
-        _junit_write fail "cluster API not reachable after ${API_WAIT_RETRIES:-unknown} attempt(s)"
+        _junit_write fail "cluster API not reachable after ${_attempts_made} attempt(s)"
     fi
     return 0
 }
@@ -56,7 +57,7 @@ trap 'exit 143' TERM
 trap _on_exit EXIT
 
 echo "Waiting for cluster API to become reachable..."
-REQUIRED_CONSECUTIVE_SUCCESSES=5
+REQUIRED_CONSECUTIVE_SUCCESSES=$(( API_WAIT_RETRIES < 5 ? API_WAIT_RETRIES : 5 ))
 CONSECUTIVE_SUCCESSES=0
 # Bound the wait by the clock as well as by the attempt count. Each attempt
 # can spend a 30s request timeout plus a 15s delay, so an attempt-only bound
@@ -67,6 +68,7 @@ CONSECUTIVE_SUCCESSES=0
 : "${API_WAIT_BUDGET_S:=480}"
 _deadline=$(( SECONDS + API_WAIT_BUDGET_S ))
 for (( i = 1; i <= API_WAIT_RETRIES && SECONDS < _deadline; i++ )); do
+    _attempts_made=$(( _attempts_made + 1 ))
     if oc get --raw=/version --request-timeout=30s &>/dev/null; then
         CONSECUTIVE_SUCCESSES=$((CONSECUTIVE_SUCCESSES + 1))
         if [[ "${CONSECUTIVE_SUCCESSES}" -ge "${REQUIRED_CONSECUTIVE_SUCCESSES}" ]]; then
