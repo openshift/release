@@ -618,17 +618,25 @@ codex_project_mcp_remove_servers() {
 }
 
 codex_project_mcp_remove_managed() {
-    local state=$1
+    local state=$1 managed
     [[ -f "${state}" ]] || return 0
-    if ! jq -e '
-      .servers | type == "array"
-        and all(.[]; type == "string" and test("^[A-Za-z0-9._-]+$"))
-    ' "${state}" >/dev/null 2>&1; then
+    if ! managed=$(jq -ers '
+      select(length == 1) | .[0].servers
+      | select(type == "array" and all(.[]; type == "string" and test("^[A-Za-z0-9._-]+\\z")))
+      | join("\n")
+    ' "${state}" 2>/dev/null); then
         echo "ERROR: invalid managed MCP state" >&2
         return 1
     fi
     local -a previous=()
-    mapfile -t previous < <(jq -r '.servers[]' "${state}")
+    if [[ -n "${managed}" ]]; then
+        mapfile -t previous <<< "${managed}"
+    fi
+    # Keep the names for retries, but invalidate the success before removals.
+    if ! codex_project_mcp_persist_state "${state}" "" "${previous[@]}"; then
+        echo "ERROR: failed to invalidate managed MCP state" >&2
+        return 1
+    fi
     codex_project_mcp_remove_servers "remove managed" "${previous[@]}"
 }
 
@@ -747,11 +755,11 @@ codex_project_mcp_persist_state() {
     fi
     state_tmp=$(mktemp "${CODEX_HOME}/.trt-project-mcp-state.XXXXXX") || return 1
     if ! jq -n --arg fingerprint "${fingerprint}" --argjson servers "${servers_json}" \
-        '{fingerprint: $fingerprint, servers: $servers}' > "${state_tmp}"; then
+        '{fingerprint: $fingerprint, servers: $servers}' > "${state_tmp}" \
+        || ! mv -T "${state_tmp}" "${state}"; then
         rm -f "${state_tmp}"
         return 1
     fi
-    mv "${state_tmp}" "${state}"
 }
 
 _configure_codex_project_mcp() {
@@ -781,10 +789,11 @@ _configure_codex_project_mcp() {
             fi
         } | sha256sum | cut -d' ' -f1
     ) || return 1
-    if [[ -f "${state}" ]] && jq -e --arg fingerprint "${fingerprint}" '
-      .fingerprint == $fingerprint
+    if [[ -f "${state}" ]] && jq -es --arg fingerprint "${fingerprint}" '
+      select(length == 1) | .[0]
+      | .fingerprint == $fingerprint
         and (.servers | type == "array")
-        and all(.servers[]; type == "string" and test("^[A-Za-z0-9._-]+$"))
+        and all(.servers[]; type == "string" and test("^[A-Za-z0-9._-]+\\z"))
     ' "${state}" >/dev/null 2>&1; then
         return 0
     fi
@@ -795,6 +804,11 @@ _configure_codex_project_mcp() {
     codex_project_mcp_collect_servers "${config}" servers || return 1
     # Do not register anything while a stale managed server may remain.
     codex_project_mcp_remove_managed "${state}" || return 1
+    # Record the next names before any add can leave a partial registration.
+    if ! codex_project_mcp_persist_state "${state}" "" "${servers[@]}"; then
+        echo "ERROR: failed to record pending MCP servers" >&2
+        return 1
+    fi
     codex_project_mcp_register_servers "${config}" "${servers[@]}" || return 1
     if ! codex_project_mcp_persist_state "${state}" "${fingerprint}" "${servers[@]}"; then
         echo "ERROR: failed to persist managed MCP state" >&2
