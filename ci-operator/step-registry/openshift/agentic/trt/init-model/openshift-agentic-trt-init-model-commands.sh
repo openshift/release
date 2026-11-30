@@ -637,12 +637,16 @@ codex_project_mcp_parse_stdio() {
     local -n command_output=${command_name}
     local -n args_output=${args_name}
     local -n env_output=${env_name}
-    local parsed kind key value complete=false rc=0
+    local parsed kind key value complete=false rc=0 chrome_path=""
     command_output=""
     args_output=()
     env_output=()
+    # Codex does not inherit the Sippy devcontainer's browser path for MCP.
+    if [[ "${UPSTREAM_REPO:-}" == "openshift/sippy" && "${server}" == "playwright" ]]; then
+        chrome_path=${CHROME_PATH:-}
+    fi
     parsed=$(mktemp "${CODEX_HOME}/.trt-project-mcp-server.XXXXXX") || return 1
-    if ! python3 - "${config}" "${server}" > "${parsed}" <<'PY'
+    if ! python3 - "${config}" "${server}" "${chrome_path}" > "${parsed}" <<'PY'
 import json
 import sys
 
@@ -656,7 +660,10 @@ def emit(kind, key, value):
 emit("command", "", server["command"])
 for value in server.get("args", []):
     emit("arg", "", value)
-for key, value in server.get("env", {}).items():
+env = server.get("env", {})
+if sys.argv[3]:
+    env.setdefault("CHROME_PATH", sys.argv[3])
+for key, value in env.items():
     emit("env", key, value)
 emit("done", "", "")
 PY
@@ -755,7 +762,14 @@ _configure_codex_project_mcp() {
     if [[ -f "${config}" ]]; then
         config_hash=$(sha256sum "${config}" | cut -d' ' -f1) || return 1
     fi
-    fingerprint=$(printf '%s\0%s' "${config_hash}" "${ALLOWED_TOOLS:-}" | sha256sum | cut -d' ' -f1) || return 1
+    fingerprint=$(
+        {
+            printf '%s\0%s' "${config_hash}" "${ALLOWED_TOOLS:-}"
+            if [[ "${UPSTREAM_REPO:-}" == "openshift/sippy" && -n "${CHROME_PATH:-}" ]]; then
+                printf '\0%s' "${CHROME_PATH}"
+            fi
+        } | sha256sum | cut -d' ' -f1
+    ) || return 1
     if [[ -f "${state}" ]] && jq -e --arg fingerprint "${fingerprint}" '
       .fingerprint == $fingerprint
         and (.servers | type == "array")
