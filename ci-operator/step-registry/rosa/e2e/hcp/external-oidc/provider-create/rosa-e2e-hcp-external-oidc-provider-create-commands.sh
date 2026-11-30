@@ -107,10 +107,13 @@ echo "Dedicated OIDC config ${EXT_OIDC_CONFIG_ID} with issuer: ${ISSUER_URL}"
 CONSOLE_CLIENT_ID="${EXTERNAL_OIDC_CONSOLE_CLIENT_ID:-rosa-e2e-console}"
 CONSOLE_CLIENT_SECRET="${EXTERNAL_OIDC_CONSOLE_CLIENT_SECRET:-$(openssl rand -hex 16)}"
 
+# OCM rejects the provider when the console client id is not part of the
+# issuer audiences (CLUSTERS-MGMT-400), so always include it alongside the
+# token audience.
 rosa create external-auth-provider -c "${CLUSTER_ID}" \
   --name "${PROVIDER_NAME}" \
   --issuer-url "${ISSUER_URL}" \
-  --issuer-audiences "${ISSUER_AUDIENCES}" \
+  --issuer-audiences "${ISSUER_AUDIENCES},${CONSOLE_CLIENT_ID}" \
   --claim-mapping-username-claim "${USERNAME_CLAIM}" \
   --claim-mapping-groups-claim "${GROUPS_CLAIM}" \
   --console-client-id "${CONSOLE_CLIENT_ID}" \
