@@ -641,8 +641,8 @@ codex_project_mcp_parse_stdio() {
     command_output=""
     args_output=()
     env_output=()
-    # Codex does not inherit the Sippy devcontainer's browser path for MCP.
-    if [[ "${UPSTREAM_REPO:-}" == "openshift/sippy" && "${server}" == "playwright" ]]; then
+    # Codex does not inherit CHROME_PATH for stdio MCP servers.
+    if [[ "${server}" == "playwright" ]]; then
         chrome_path=${CHROME_PATH:-}
     fi
     parsed=$(mktemp "${CODEX_HOME}/.trt-project-mcp-server.XXXXXX") || return 1
@@ -757,15 +757,26 @@ codex_project_mcp_persist_state() {
 _configure_codex_project_mcp() {
     local config="${WORKDIR}/.mcp.json"
     local state="${CODEX_HOME}/.trt-project-mcp-state.json"
-    local config_hash="absent" fingerprint
+    local config_hash="absent" fingerprint playwright_type playwright_uses_fallback=false
     local -a servers=()
     if [[ -f "${config}" ]]; then
         config_hash=$(sha256sum "${config}" | cut -d' ' -f1) || return 1
+        # The browser path only affects an allowlisted Playwright stdio server
+        # that does not set its own CHROME_PATH.
+        if [[ -n "${CHROME_PATH:-}" ]] && codex_project_mcp_is_allowed playwright; then
+            playwright_type=$(codex_project_mcp_server_type "${config}" playwright) || return 1
+            if [[ "${playwright_type}" == "stdio" ]]; then
+                playwright_uses_fallback=$(jq -r '
+                    .mcpServers.playwright | objects
+                    | (.env // {}) | objects | has("CHROME_PATH") | not
+                ' "${config}") || return 1
+            fi
+        fi
     fi
     fingerprint=$(
         {
             printf '%s\0%s' "${config_hash}" "${ALLOWED_TOOLS:-}"
-            if [[ "${UPSTREAM_REPO:-}" == "openshift/sippy" && -n "${CHROME_PATH:-}" ]]; then
+            if [[ "${playwright_uses_fallback}" == true ]]; then
                 printf '\0%s' "${CHROME_PATH}"
             fi
         } | sha256sum | cut -d' ' -f1
