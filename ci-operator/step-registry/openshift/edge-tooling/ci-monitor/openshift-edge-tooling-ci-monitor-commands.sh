@@ -54,6 +54,10 @@ if ! echo "${GCLOUD_SHA}  ${GCLOUD_TGZ}" | sha256sum -c -; then
 fi
 tar -xzf "${GCLOUD_TGZ}" -C /tmp
 rm -f "${GCLOUD_TGZ}"
+# Redirect gcloud config to a writable directory — /home/claude/.config/gcloud/
+# is not writable in CI pods, causing install.sh to fail with PermissionError.
+export CLOUDSDK_CONFIG="/tmp/gcloud-config"
+mkdir -p "${CLOUDSDK_CONFIG}"
 /tmp/google-cloud-sdk/install.sh --quiet --path-update true
 export PATH="/tmp/google-cloud-sdk/bin:${PATH}"
 
@@ -114,6 +118,11 @@ copy_artifacts() {
         latest_html=$(ls -t "${report_dir}"/*.html 2>/dev/null | head -1)
         if [[ -n "${latest_html}" ]]; then
             cp "${latest_html}" "${ARTIFACT_DIR}/edge-ci-monitor-summary.html"
+            # Use the summary belonging to this report, not an older run.
+            local sippy_summary="${latest_html%.html}.sippy-summary.json"
+            if [[ -r "${sippy_summary}" ]]; then
+                cp "${sippy_summary}" "${SHARED_DIR}/sippy-summary.json"
+            fi
         fi
         cp "${report_dir}"/*.json "${ARTIFACT_DIR}/" 2>/dev/null || true
     fi

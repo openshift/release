@@ -152,8 +152,8 @@ if [[ -z "${LEASED_RESOURCE}" ]]; then
   exit 1
 fi
 
-PLATFORM_ARGS_COMPUTE=( )
-PLATFORM_ARGS_WORKER=( )
+PLATFORM_ARGS_COMPUTE=( "sysType" "${POWERVS_SYS_TYPE}" )
+PLATFORM_ARGS_WORKER=( "sysType" "${POWERVS_SYS_TYPE}" )
 POWERVS_ZONE=${LEASED_RESOURCE}
 PERSISTENT_TG=""
 PERSISTENT_VPC=""
@@ -187,9 +187,6 @@ case "${LEASED_RESOURCE}" in
       POWERVS_REGION=eu-de
       POWERVS_ZONE=eu-de-1
       VPCREGION=eu-de
-      # Override sysType for this leased resource
-      PLATFORM_ARGS_COMPUTE+=( "sysType" "s1022" )
-      PLATFORM_ARGS_WORKER+=( "sysType" "s1022" )
    ;;
    "fran-powervs-8-quota-slice-1")
       POWERVS_SERVICE_INSTANCE_ID=$(cat "/var/run/powervs-ipi-cicd-secrets/powervs-creds/POWERVS_SERVICE_INSTANCE_ID_FRAN-1")
@@ -375,12 +372,6 @@ case "${LEASED_RESOURCE}" in
    ;;
 esac
 
-# For OCP 5.0+, override sysType to s1022 for all leased resources
-if printf '%s\n' "${BRANCH}" | awk -F. '{ if ($1 >= 5) { exit 0 } else { exit 1 } }'; then
-  PLATFORM_ARGS_COMPUTE+=( "sysType" "s1022" )
-  PLATFORM_ARGS_WORKER+=( "sysType" "s1022" )
-fi
-
 echo "POWERVS_SERVICE_INSTANCE_ID=${POWERVS_SERVICE_INSTANCE_ID}"
 echo "POWERVS_REGION=${POWERVS_REGION}"
 echo "POWERVS_ZONE=${POWERVS_ZONE}"
@@ -434,7 +425,7 @@ output = yaml.safe_dump(cfg, default_flow_style=False)
 print('  '.join(('\n'+output).splitlines(True))[1:].rstrip())
 ___EOF___
 
-pip3 install pyyaml==6.0 --user
+pip3 install pyyaml==6.0.2 --user
 echo "PLATFORM_ARGS_COMPUTE=${PLATFORM_ARGS_COMPUTE[*]}"
 echo "PLATFORM_ARGS_WORKER=${PLATFORM_ARGS_WORKER[*]}"
 CONFIG_PLATFORM_COMPUTE=$(python3 ${FILE} "${PLATFORM_ARGS_COMPUTE[@]}")
@@ -534,11 +525,10 @@ sshKey: |
   $(<"${CLUSTER_PROFILE_DIR}/ssh-publickey")
 EOF
 
-# Add the chrony config for ppc64le
+# Add the chrony config for powervs nodes.
 # Sets chrony server to clock.corp.redhat.com for both masters and workers.
-if [ "${ARCH}" = "ppc64le" ]; then
-  echo "Saving chrony worker yaml config..."
-  cat >> "${SHARED_DIR}/99-chrony-worker.yaml" << EOF
+echo "Saving chrony worker yaml config..."
+cat >> "${SHARED_DIR}/99-chrony-worker.yaml" << EOF
 apiVersion: machineconfiguration.openshift.io/v1
 kind: MachineConfig
 metadata:
@@ -559,8 +549,8 @@ spec:
         path: /etc/chrony.conf
 EOF
 
-  echo "Saving chrony master yaml config..."
-  cat >> "${SHARED_DIR}/99-chrony-master.yaml" << EOF
+echo "Saving chrony master yaml config..."
+cat >> "${SHARED_DIR}/99-chrony-master.yaml" << EOF
 apiVersion: machineconfiguration.openshift.io/v1
 kind: MachineConfig
 metadata:
@@ -580,7 +570,97 @@ spec:
         overwrite: true
         path: /etc/chrony.conf
 EOF
-fi
+
+# Add the powervm-rmc manifests so that RSCT/RMC runs on every node.
+echo "Saving powervm-rmc namespace yaml config..."
+cat > "${SHARED_DIR}/powervm-rmc-namespace.yaml" << EOF
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: powervm-rmc
+EOF
+
+echo "Saving powervm-rmc serviceaccount yaml config..."
+cat > "${SHARED_DIR}/powervm-rmc-serviceaccount.yaml" << EOF
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: powervm-rmc
+  namespace: powervm-rmc
+EOF
+
+echo "Saving powervm-rmc scc rolebinding yaml config..."
+cat > "${SHARED_DIR}/powervm-rmc-scc-rolebinding.yaml" << EOF
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: powervm-rmc-privileged-scc
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:openshift:scc:privileged
+subjects:
+- kind: ServiceAccount
+  name: powervm-rmc
+  namespace: powervm-rmc
+EOF
+
+echo "Saving powervm-rmc daemonset yaml config..."
+cat > "${SHARED_DIR}/powervm-rmc-daemonset.yaml" << EOF
+kind: DaemonSet
+apiVersion: apps/v1
+metadata:
+  name: powervm-rmc
+  namespace: powervm-rmc
+spec:
+  selector:
+    matchLabels:
+      app: powervm-rmc
+  template:
+    metadata:
+      labels:
+        app: powervm-rmc
+    spec:
+      nodeSelector:
+        kubernetes.io/arch: ppc64le
+      restartPolicy: Always
+      serviceAccountName: powervm-rmc
+      hostNetwork: true
+      containers:
+        - name: powervm-rmc
+          image: quay.io/powercloud/rsct-ppc64le:latest-ubi9
+          ports:
+            - name: rmc-tcp
+              hostPort: 657
+              containerPort: 657
+              protocol: TCP
+            - name: rmc-udp
+              hostPort: 657
+              containerPort: 657
+              protocol: UDP
+          resources:
+            requests:
+              cpu: 100m
+              memory: 500Mi
+            limits:
+              memory: 4Gi
+          volumeMounts:
+            - name: lib-modules
+              mountPath: /lib/modules
+              readOnly: true
+          securityContext:
+            privileged: true
+            runAsUser: 0
+      serviceAccount: powervm-rmc
+      volumes:
+        - name: lib-modules
+          hostPath:
+            path: /lib/modules
+      tolerations:
+        - key: node-role.kubernetes.io/master
+          operator: Exists
+          effect: NoSchedule
+EOF
 
 echo "OPTIONAL_INSTALL_CONFIG_PARMS=\"${OPTIONAL_INSTALL_CONFIG_PARMS}\""
 read -ra PARAMETERS <<< "${OPTIONAL_INSTALL_CONFIG_PARMS}"

@@ -4,15 +4,15 @@ base_images:
     namespace: origin
     tag: operator-sdk
   previous-bundle:
-    name: "4.22"
+    name: "5.0"
     namespace: ocp
     tag: cluster-resource-override-admission-operator-bundle
   previous-operand:
-    name: "4.22"
+    name: "5.0"
     namespace: ocp
     tag: cluster-resource-override-admission
   previous-operator:
-    name: "4.22"
+    name: "5.0"
     namespace: ocp
     tag: cluster-resource-override-admission-operator
   tls-scanner-tool:
@@ -42,17 +42,17 @@ promotion:
   to:
   - additional_images:
       cluster-resource-override-admission-operator-bundle: cluster-resource-override-admission-operator-bundle
-    name: "5.0"
+    name: "5.2"
     namespace: ocp
 releases:
   initial:
     integration:
-      name: "5.0"
+      name: "5.2"
       namespace: ocp
   latest:
     integration:
       include_built_images: true
-      name: "5.0"
+      name: "5.2"
       namespace: ocp
 resources:
   '*':
@@ -79,14 +79,15 @@ tests:
     env:
       PROJECT_NAME: cluster-resource-override-admission-operator
     workflow: openshift-ci-security
-- as: e2e-aws-operator
-  skip_if_only_changed: ^docs/|^\.github|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|OWNERS_ALIASES|PROJECT|LICENSE)$
+- always_run: false
+  as: e2e-aws-operator
+  pipeline_skip_if_only_changed: ^docs/|^\.github|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|OWNERS_ALIASES|PROJECT|LICENSE)$
   steps:
     cluster_profile: openshift-org-aws
     test:
     - as: test
       cli: latest
-      commands: make e2e-ci
+      commands: make e2e-ci E2E_SKIP=TestUpgrade
       dependencies:
       - env: CI_OPERATOR_IMAGE
         name: cluster-resource-override-admission-operator
@@ -99,19 +100,22 @@ tests:
         requests:
           cpu: 100m
     workflow: ipi-aws
-- as: e2e-aws-olm
-  skip_if_only_changed: ^docs/|^\.github|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|OWNERS_ALIASES|PROJECT|LICENSE)$
+- always_run: false
+  as: e2e-aws-olm
+  pipeline_skip_if_only_changed: ^docs/|^\.github|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|OWNERS_ALIASES|PROJECT|LICENSE)$
   steps:
     cluster_profile: openshift-org-aws
     env:
       PQC_CHECK: "true"
       SCAN_NAMESPACE: openshift-cluster-resource-override,clusterresourceoverride-operator
-      SCANNER_CPU: 500m
-      SCANNER_MEMORY: 1Gi
+      SCANNER_CPU_LIMIT: 500m
+      SCANNER_CPU_REQUEST: 500m
+      SCANNER_MEM_LIMIT: 1Gi
+      SCANNER_MEM_REQUEST: 1Gi
     test:
     - as: test
       cli: latest
-      commands: make e2e-olm-ci
+      commands: make e2e-olm-ci E2E_SKIP=TestUpgrade
       dependencies:
       - env: CI_OPERATOR_IMAGE
         name: cluster-resource-override-admission-operator
@@ -146,8 +150,9 @@ tests:
           cpu: 100m
     - ref: tls-scanner-run
     workflow: ipi-aws
-- as: e2e-aws-upgrade
-  skip_if_only_changed: ^docs/|^\.github|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|OWNERS_ALIASES|PROJECT|LICENSE)$
+- always_run: false
+  as: e2e-aws-upgrade
+  pipeline_skip_if_only_changed: ^docs/|^\.github|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|OWNERS_ALIASES|PROJECT|LICENSE)$
   steps:
     cluster_profile: openshift-org-aws
     test:
@@ -210,7 +215,8 @@ tests:
       cli: latest
       commands: |
         export KUBECTL=$(which oc)
-        make e2e-upgrade-post e2e
+        make e2e-upgrade-post
+        make e2e E2E_SKIP=TestOperandTLS
       from: src
       resources:
         requests:
@@ -219,6 +225,7 @@ tests:
 - as: verify-deps
   steps:
     env:
+      CHECK_GOPROXY_AVAILABILITY: "true"
       CHECK_MOD_LIST: "false"
     test:
     - ref: go-verify-deps

@@ -5,6 +5,11 @@ set -u
 set -o pipefail
 set -x
 
+if [[ "${SKIP_QE_APP_REGISTRY:-false}" == "true" ]]; then
+  echo "SKIP_QE_APP_REGISTRY=true, skipping hosted cluster QE CatalogSource creation"
+  exit 0
+fi
+
 function run_command() {
     local CMD="$1"
     echo "Running Command: ${CMD}"
@@ -100,7 +105,10 @@ EOF
 }
 
 if [ -f "${SHARED_DIR}/proxy-conf.sh" ] ; then
+  # Disable xtrace: proxy-conf.sh may export HTTP_PROXY with embedded credentials.
+  set +x
   source "${SHARED_DIR}/proxy-conf.sh"
+  set -x
 fi
 
 if [[ $SKIP_HYPERSHIFT_PULL_SECRET_UPDATE == "true" ]]; then

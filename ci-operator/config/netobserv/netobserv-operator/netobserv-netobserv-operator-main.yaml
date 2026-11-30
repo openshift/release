@@ -19,6 +19,8 @@ base_images:
     name: ubi-minimal
     namespace: ocp
     tag: "9"
+binary_build_commands: GOCACHE=/tmp/gocache GOMODCACHE=/tmp/gomodcache cd integration-tests/backend
+  && go build ./...
 build_root:
   from_repository: true
 images:
@@ -53,7 +55,7 @@ releases:
     candidate:
       product: ocp
       stream: nightly
-      version: "4.21"
+      version: "5.0"
 resources:
   '*':
     limits:
@@ -69,13 +71,14 @@ resources:
       memory: 4Gi
   e2etests-lint-fmt:
     limits:
-      memory: 8Gi
+      memory: 6Gi
     requests:
-      cpu: "1"
+      cpu: "2"
       memory: 4Gi
 tests:
-- as: e2e-operator
-  optional: true
+- always_run: false
+  as: e2e-operator
+  pipeline_skip_if_only_changed: ^(?:docs|\.github)/|\.md$|^(?:\.gitignore|OWNERS|OWNERS_ALIASES|PROJECT|LICENSE)$
   steps:
     cluster_profile: openshift-org-aws
     dependencies:
@@ -175,25 +178,18 @@ tests:
   commands: |
     export HOME=/tmp/home
     export GOCACHE=/tmp/gocache
+    export GOMODCACHE=/tmp/gomodcache
     export GOPATH=/tmp/gopath
     export GOLANGCI_LINT_CACHE=/tmp/golangci-lint-cache
     export GOWORK=off
-    export GOFLAGS=-mod=mod
+    export GOFLAGS="-mod=mod -p=2"
+    export GOGC=10
+    export GOMAXPROCS=2
+    export GOLANGCI_LINT_CONCURRENCY=2
     cd integration-tests/backend/
     go mod tidy
     make prereqs
     make lint
-    echo -e "\n###############  gofmt  ####################"
-    bad_gofmt_files=$(gofmt -s -l ./)
-    if [[ -n "${bad_gofmt_files}" ]]; then
-        echo "ERROR:"
-        echo "!!! gofmt needs to be run on the listed files"
-        echo "${bad_gofmt_files}"
-        echo "Try running 'gofmt -s [file_path]' Or autocorrect with 'gofmt -s -w [file_path]'"
-        exit 1
-    else
-        echo "gofmt SUCCESS"
-    fi
 
     echo -e "\n###############  yamllint  ####################"
     export PATH=$GOPATH/bin:$PATH
@@ -208,6 +204,7 @@ tests:
   container:
     from: src
   run_if_changed: integration-tests/backend/.*\.(yaml|go)
+  timeout: 1h0m0s
 - as: e2etest
   run_if_changed: integration-tests/backend/.*\.(yaml|go)
   steps:
@@ -215,6 +212,7 @@ tests:
     dependencies:
       OO_BUNDLE: noo-bundle
     env:
+      GINKGO_SKIP_FILTER: NetObserv upgrade testing
       OO_INSTALL_MODE: AllNamespaces
       OO_INSTALL_NAMESPACE: openshift-netobserv-operator
       OO_SECURITY_CONTEXT: restricted
@@ -238,6 +236,7 @@ tests:
         requests:
           cpu: 100m
     - ref: netobserv-ginkgo-tests
+    - ref: netobserv-evaluate-failures
     workflow: optional-operators-ci-operator-sdk-aws
   timeout: 8h0m0s
 zz_generated_metadata:

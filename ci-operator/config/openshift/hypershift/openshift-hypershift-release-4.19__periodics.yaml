@@ -91,31 +91,9 @@ tests:
     env:
       AWS_MULTI_ARCH: "true"
     workflow: hypershift-aws-e2e-external
-- as: e2e-aks
-  cron: 17 0,12 * * *
-  steps:
-    cluster_profile: hypershift-aks
-    env:
-      AUTH_THROUGH_CERTS: "true"
-    workflow: hypershift-azure-aks-e2e
-- as: e2e-aks-multi-x-ax
-  cron: 22 14 * * 0
-  steps:
-    cluster_profile: hypershift-aks
-    dependencies:
-      OCP_IMAGE_LATEST: release:multi-latest
-      OCP_IMAGE_N1: release:multi-n1minor
-      OCP_IMAGE_N2: release:multi-n2minor
-      OCP_IMAGE_N3: release:multi-n3minor
-      OCP_IMAGE_N4: release:multi-n4minor
-      OCP_IMAGE_PREVIOUS: release:multi-initial
-    env:
-      AUTH_THROUGH_CERTS: "true"
-      AZURE_MULTI_ARCH: "true"
-    workflow: hypershift-azure-aks-e2e
 - as: e2e-aws-ovn
   capabilities:
-  - build-tmpfs
+  - arm64
   cron: 25 11 * * 6
   steps:
     cluster_profile: hypershift-aws
@@ -123,7 +101,7 @@ tests:
       REQUEST_SERVING_COMPONENT_TEST: "true"
     workflow: hypershift-aws-e2e-metrics
 - as: e2e-aws-ovn-conformance-serial
-  cron: 44 16 * * 6
+  cron: 0 0 1 1 *
   steps:
     cluster_profile: hypershift-aws
     env:
@@ -205,30 +183,10 @@ tests:
       REDHAT_OPERATORS_INDEX_TAG: v4.18
     workflow: hypershift-kubevirt-baremetalds-conformance-calico
 - as: e2e-powervs-ovn
-  cron: 46 5 * * 6
+  cron: 0 4 1 12 *
   steps:
     cluster_profile: hypershift-powervs
     workflow: hypershift-powervs-e2e
-- as: e2e-ibmcloud-ovn-iks
-  cron: 2 20 * * 6
-  steps:
-    env:
-      BOM_VERSION: 4.10.26_openshift
-      MANAGED_CLUSTER_TYPE: iks
-      MANAGEMENT_CLUSTER_KUBECONFIG: /etc/ibmcloud/secrets/iks.kubeconfig
-      TEST_TYPE: main
-      VERIFY_COMPLIANCE_OPERATOR_SCAN: "false"
-    workflow: hypershift-ibmcloud-e2e
-- as: e2e-ibmcloud-ovn-roks
-  cron: 21 2 * * 6
-  steps:
-    env:
-      BOM_VERSION: 4.11.0_openshift
-      MANAGED_CLUSTER_TYPE: openshift
-      MANAGEMENT_CLUSTER_KUBECONFIG: /etc/ibmcloud/secrets/roks.kubeconfig
-      TEST_TYPE: main
-      VERIFY_COMPLIANCE_OPERATOR_SCAN: "true"
-    workflow: hypershift-ibmcloud-e2e
 - as: e2e-kubevirt-metal-conformance-cilium
   capabilities:
   - intranet
@@ -246,11 +204,6 @@ tests:
   steps:
     cluster_profile: openshift-org-aws
     workflow: hypershift-kubevirt-csi-e2e
-- as: e2e-azure-aks-ovn-conformance
-  cron: 45 15 * * 6
-  steps:
-    cluster_profile: hypershift-aks
-    workflow: hypershift-azure-aks-conformance
 - as: e2e-azure-kubevirt-ovn
   cron: 47 6 * * 0
   steps:

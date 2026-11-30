@@ -68,6 +68,22 @@ fi
 AWS_ACCOUNT_ID=$(rosa whoami --output json | jq -r '."AWS Account ID"')
 AWS_ACCOUNT_ID_MASK=$(echo "${AWS_ACCOUNT_ID:0:4}***")
 
+# Billing account (required for HCP clusters)
+BILLING_ACCOUNT=""
+BILLING_ACCOUNT_MASK=""
+if [[ -f "${CLUSTER_PROFILE_DIR}/aws_billing_account" ]]; then
+  BILLING_ACCOUNT=$(head -n 1 "${CLUSTER_PROFILE_DIR}/aws_billing_account")
+fi
+if [[ -z "${BILLING_ACCOUNT}" ]]; then
+  echo "Error: Billing account not found in cluster profile (aws_billing_account). Required for HCP clusters."
+  exit 1
+fi
+if ! [[ "${BILLING_ACCOUNT}" =~ ^[0-9]{12}$ ]]; then
+  echo "Error: Billing account must be exactly 12 digits, got: '${BILLING_ACCOUNT:0:4}***'"
+  exit 1
+fi
+BILLING_ACCOUNT_MASK=$(echo "${BILLING_ACCOUNT:0:4}***")
+
 # Get OpenShift version
 # When offset > 0, skips that many z-stream releases from the latest to avoid
 # picking versions whose kernel module images may not yet be published upstream.
@@ -79,11 +95,28 @@ get_version() {
   local versions
   versions=$(rosa list versions --channel-group "${channel}" --hosted-cp -o json | jq -r '.[].raw_id')
 
+  local candidates
   if [[ -n "$target" ]]; then
-    echo "$versions" | grep -E "^${target}" | tail -n +$((offset + 1)) | head -1
+    candidates=$(echo "$versions" | grep -E "^${target}" || true)
   else
-    echo "$versions" | tail -n +$((offset + 1)) | head -1
+    candidates="$versions"
   fi
+
+  local candidate_count
+  candidate_count=$(echo "$candidates" | sed '/^[[:space:]]*$/d' | wc -l | tr -d ' ')
+  if [[ "${candidate_count}" -eq 0 ]]; then
+    return 0
+  fi
+
+  # New Y-streams may have only one or two published z-streams. Do not fail
+  # the job just because the default offset is larger than the stream; use the
+  # oldest available release in that case.
+  if [[ "${offset}" -ge "${candidate_count}" ]]; then
+    log "Requested version offset ${offset}, but only ${candidate_count} matching release(s) are available; using the oldest available release"
+    offset=$((candidate_count - 1))
+  fi
+
+  echo "$candidates" | tail -n +$((offset + 1)) | head -1
 }
 
 # Find version across channel groups
@@ -170,6 +203,7 @@ rosa_args=(
   create cluster -y
   --sts
   --hosted-cp
+  --billing-account "${BILLING_ACCOUNT}"
   --cluster-name "${CLUSTER_NAME}"
   --region "${CLOUD_PROVIDER_REGION}"
   --version "${SELECTED_VERSION}"
@@ -186,15 +220,19 @@ rosa_args=(
 )
 
 log "Running command:"
-echo "rosa ${rosa_args[*]}" | sed "s/${AWS_ACCOUNT_ID}/${AWS_ACCOUNT_ID_MASK}/g"
+echo "rosa ${rosa_args[*]}" | sed "s/${AWS_ACCOUNT_ID}/${AWS_ACCOUNT_ID_MASK}/g" | sed "s/${BILLING_ACCOUNT}/${BILLING_ACCOUNT_MASK}/g"
 
 # Execute and capture output
 OUTPUT_FILE=$(mktemp)
+trap 'rm -f "${OUTPUT_FILE}"' EXIT
 exit_code=0
-rosa "${rosa_args[@]}" 2>&1 | tee "${OUTPUT_FILE}" || exit_code=$?
+rosa "${rosa_args[@]}" > "${OUTPUT_FILE}" 2>&1 || exit_code=$?
 
 cmd_output=$(cat "${OUTPUT_FILE}")
 rm -f "${OUTPUT_FILE}"
+
+# Print output with sensitive values masked
+echo "$cmd_output" | sed "s/${AWS_ACCOUNT_ID}/${AWS_ACCOUNT_ID_MASK}/g" | sed "s/${BILLING_ACCOUNT}/${BILLING_ACCOUNT_MASK}/g"
 
 echo ""
 log "rosa create cluster exited with code: ${exit_code}"
@@ -245,6 +283,6 @@ echo "Cluster ${CLUSTER_NAME} created with ID: ${CLUSTER_ID}"
 echo -n "${CLUSTER_ID}" > "${SHARED_DIR}/cluster-id"
 
 # Save cluster info to artifacts
-echo "$cmd_output" | sed "s/${AWS_ACCOUNT_ID}/${AWS_ACCOUNT_ID_MASK}/g" > "${ARTIFACT_DIR}/cluster.txt"
+echo "$cmd_output" | sed "s/${AWS_ACCOUNT_ID}/${AWS_ACCOUNT_ID_MASK}/g" | sed "s/${BILLING_ACCOUNT}/${BILLING_ACCOUNT_MASK}/g" > "${ARTIFACT_DIR}/cluster.txt"
 
 log "Cluster provision step completed successfully"

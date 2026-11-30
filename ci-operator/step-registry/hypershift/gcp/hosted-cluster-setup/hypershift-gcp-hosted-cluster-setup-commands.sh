@@ -11,10 +11,37 @@ set -euo pipefail
 echo "Starting GCP hosted cluster infrastructure setup..."
 
 # Install Google Cloud CLI (hypershift-operator image doesn't have gcloud)
+# Download to a temp file first (not piped) so we can verify before extracting.
+# Use --fail so HTTP errors (4xx/5xx) produce a non-zero exit code,
+# --retry/--retry-all-errors for transient network failures, and
+# --show-error for diagnostics on failure.
 echo "Installing Google Cloud CLI..."
 GCLOUD_SDK_URL="https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-linux-x86_64.tar.gz"
 GCLOUD_INSTALL_DIR="${HOME}/google-cloud-sdk"
-curl -sL "${GCLOUD_SDK_URL}" | tar -xzf - -C "${HOME}"
+
+GCLOUD_TMP="$(mktemp /tmp/gcloud-sdk.XXXXXX.tar.gz)"
+trap 'rm -f -- "${GCLOUD_TMP}"' EXIT
+echo "Downloading gcloud CLI from ${GCLOUD_SDK_URL}..."
+curl -fSL --retry 3 --retry-delay 5 --retry-all-errors \
+  -o "${GCLOUD_TMP}" "${GCLOUD_SDK_URL}"
+echo "Download complete ($(stat -c%s "${GCLOUD_TMP}") bytes)"
+
+# Verify the download is non-empty and a valid gzip archive before extracting
+if [[ ! -s "${GCLOUD_TMP}" ]]; then
+  echo "ERROR: Downloaded file is empty"
+  rm -f "${GCLOUD_TMP}"
+  exit 1
+fi
+if ! gzip -t "${GCLOUD_TMP}" 2>/dev/null; then
+  echo "ERROR: Downloaded file is not a valid gzip archive"
+  rm -f "${GCLOUD_TMP}"
+  exit 1
+fi
+
+echo "Extracting gcloud CLI..."
+tar -xzf "${GCLOUD_TMP}" -C "${HOME}"
+echo "Google Cloud CLI installed successfully"
+
 export PATH="${GCLOUD_INSTALL_DIR}/bin:${PATH}"
 
 # Authenticate gcloud and set ADC for the hypershift CLI via WIF credential written
@@ -117,6 +144,11 @@ CLOUDCONTROLLER_SA=$(awk -F'"' '/"cloud-controller"/{print $4}' "${IAM_OUTPUT}")
 STORAGE_SA=$(awk -F'"' '/"gcp-pd-csi"/{print $4}' "${IAM_OUTPUT}")
 IMAGEREGISTRY_SA=$(awk -F'"' '/"image-registry"/{print $4}' "${IAM_OUTPUT}")
 NETWORK_SA=$(awk -F'"' '/"cloud-network"/{print $4}' "${IAM_OUTPUT}")
+# ingress-op is only emitted by hypershift versions that support the
+# Ingress-enabled variant (openshift/hypershift#9958), so it stays optional:
+# the multi-cluster platform config requires SHARED_DIR/ingress-sa only when
+# the image also creates that variant.
+INGRESS_SA=$(awk -F'"' '/"ingress-op"/{print $4}' "${IAM_OUTPUT}")
 
 if [[ -z "${PROJECT_NUMBER}" || -z "${POOL_ID}" || -z "${PROVIDER_ID}" || -z "${CONTROLPLANE_SA}" || -z "${NODEPOOL_SA}" || -z "${CLOUDCONTROLLER_SA}" || -z "${STORAGE_SA}" || -z "${IMAGEREGISTRY_SA}" || -z "${NETWORK_SA}" ]]; then
     echo "ERROR: Failed to parse WIF configuration from IAM output"
@@ -134,6 +166,9 @@ echo "${CLOUDCONTROLLER_SA}" > "${SHARED_DIR}/cloudcontroller-sa"
 echo "${STORAGE_SA}" > "${SHARED_DIR}/storage-sa"
 echo "${IMAGEREGISTRY_SA}" > "${SHARED_DIR}/imageregistry-sa"
 echo "${NETWORK_SA}" > "${SHARED_DIR}/network-sa"
+if [[ -n "${INGRESS_SA}" ]]; then
+    echo "${INGRESS_SA}" > "${SHARED_DIR}/ingress-sa"
+fi
 
 echo "WIF configuration saved to SHARED_DIR"
 
@@ -185,6 +220,9 @@ echo "  Control Plane SA: ${CONTROLPLANE_SA}"
 echo "  NodePool SA: ${NODEPOOL_SA}"
 echo "  Cloud Controller SA: ${CLOUDCONTROLLER_SA}"
 echo "  Network SA: ${NETWORK_SA}"
+if [[ -n "${INGRESS_SA}" ]]; then
+    echo "  Ingress SA: ${INGRESS_SA}"
+fi
 echo ""
 echo "Network Configuration:"
 echo "  VPC: ${HC_VPC_NAME}"

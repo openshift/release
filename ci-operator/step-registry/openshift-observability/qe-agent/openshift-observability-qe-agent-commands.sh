@@ -27,6 +27,27 @@ fi
 echo "Test failures detected — proceeding with qe-agent analysis."
 
 # ---------------------------------------------------------------------------
+# 2a. Move the JUnit inputs out of SHARED_DIR (a 1 MiB Secret synced at pod
+#     exit) so nothing the agent writes next to them can fail the step.
+# ---------------------------------------------------------------------------
+readonly QE_JUNIT_DIR="/tmp/qe-agent-junit"
+export QE_JUNIT_DIR
+mkdir -p "${QE_JUNIT_DIR}"
+
+shopt -s nullglob
+_junit_moved=0
+for _junit in "${SHARED_DIR}"/qe-agent-junit-*; do
+  if mv "${_junit}" "${QE_JUNIT_DIR}/"; then
+    _junit_moved=$((_junit_moved + 1))
+  else
+    echo "WARNING: could not move ${_junit} out of SHARED_DIR."
+  fi
+done
+shopt -u nullglob
+
+echo "JUnit inputs: ${_junit_moved} file(s) relocated to ${QE_JUNIT_DIR} (out of SHARED_DIR)."
+
+# ---------------------------------------------------------------------------
 # 3. Verify Claude CLI is available
 # ---------------------------------------------------------------------------
 if ! command -v claude &>/dev/null; then
@@ -39,7 +60,7 @@ echo "Claude Code CLI: $(claude --version 2>/dev/null || echo 'unknown')"
 # ---------------------------------------------------------------------------
 # 4. Validate and load the qe-agent skill by name.
 #    Skills are hosted in the openshift/release step registry alongside this
-#    step, under ci-operator/step-registry/openshift-observability/qe-agent/skills/.
+#    step, under ci-operator/step-registry/openshift-observability/qe-agent/resources/skills/.
 #    Each team sets AGENT_SKILL to the name of their skill file (without .md).
 # ---------------------------------------------------------------------------
 if [[ -z "${AGENT_SKILL:-}" ]]; then
@@ -55,8 +76,8 @@ if [[ ! "${AGENT_SKILL}" =~ ^[A-Za-z0-9_-]+$ ]]; then
   exit 0
 fi
 
-readonly SKILL_BASE_URL="https://raw.githubusercontent.com/openshift/release/main/ci-operator/step-registry/openshift-observability/qe-agent/skills"
-readonly SKILL_URL="${SKILL_BASE_URL}/${AGENT_SKILL}.md"
+readonly SKILL_BASE_URL="https://raw.githubusercontent.com/openshift/release/main/ci-operator/step-registry/openshift-observability/qe-agent/resources/skills"
+readonly SKILL_URL="${SKILL_BASE_URL}/${AGENT_SKILL}/SKILL.md"
 
 echo "Fetching qe-agent skill '${AGENT_SKILL}' from ${SKILL_URL}..."
 
@@ -66,7 +87,7 @@ SKILL_CONTENT=$(curl -fsS --max-redirs 0 --connect-timeout 10 --max-time 30 --re
 
 if [[ -z "${SKILL_CONTENT}" ]]; then
   echo "ERROR: Failed to fetch skill '${AGENT_SKILL}' — check that the file exists at:"
-  echo "       ci-operator/step-registry/openshift-observability/qe-agent/skills/${AGENT_SKILL}.md"
+  echo "       ci-operator/step-registry/openshift-observability/qe-agent/resources/skills/${AGENT_SKILL}/SKILL.md"
   exit 0
 fi
 
@@ -81,6 +102,80 @@ if [[ ${SKILL_BYTE_COUNT} -gt ${MAX_SKILL_BYTES} ]]; then
 fi
 
 echo "Skill '${AGENT_SKILL}' loaded (${SKILL_BYTE_COUNT} bytes)."
+
+# ---------------------------------------------------------------------------
+# 4a. Shared skill modules and attribution inputs. Skills keep bulky, shared
+#     procedures in modules under resources/shared/ (referenced files do not
+#     count toward skillsaw's per-skill token budget) and read them from a
+#     fixed path in the pod:
+#       cluster-stability  Step 0a of every skill (MachineConfigPool check)
+#       junit-triage       Step 1 of every skill (JUnit parsing, high-failure triage)
+#       cluster-instability Step 4 of every skill (CLUSTER_INSTABILITY criteria)
+#       attribution        Step 4a of every skill (git-level attribution)
+#       test-fix-export    Steps 5a and 5c of every skill (test fix, CHANGES.md)
+#       product-bug-report Step 5b of every skill (bug report + Jira payload)
+#       analysis-summary   Steps 5d and 6 of every skill (incident note, analysis)
+#     This section puts them there and writes the tested refs (from JOB_SPEC)
+#     next to the other artifacts. Best-effort: a failure logs a warning and
+#     never fails the step. A skill whose module is missing follows the short
+#     fallback written in its own pointer step (attribution.json status "failed"
+#     for attribution), so a missing module is visible rather than silent.
+# ---------------------------------------------------------------------------
+readonly MODULE_BASE_URL="${SKILL_BASE_URL%/skills}/shared"
+readonly MODULE_DIR="/tmp/qe-agent-modules"
+# 50 KB limit per module, counted in bytes like the skill limit above.
+readonly MAX_MODULE_BYTES=51200
+ATTRIBUTION_LOADED=false
+
+for _module in attribution cluster-stability junit-triage cluster-instability test-fix-export product-bug-report analysis-summary; do
+  _module_url="${MODULE_BASE_URL}/${_module}.md"
+  _module_content=$(curl -fsS --max-redirs 0 --connect-timeout 10 --max-time 30 --retry 3 "${_module_url}") || true
+  if [[ -z "${_module_content}" ]]; then
+    echo "WARNING: could not fetch module '${_module}' from ${_module_url} — the skill will use its fallback."
+  elif [[ $(printf '%s' "${_module_content}" | wc -c) -gt ${MAX_MODULE_BYTES} ]]; then
+    echo "WARNING: module '${_module}' exceeds ${MAX_MODULE_BYTES} bytes — the skill will use its fallback."
+  elif mkdir -p "${MODULE_DIR}" && printf '%s\n' "${_module_content}" > "${MODULE_DIR}/${_module}.md"; then
+    echo "Module '${_module}' written to ${MODULE_DIR}/${_module}.md."
+    [[ "${_module}" == "attribution" ]] && ATTRIBUTION_LOADED=true
+  else
+    echo "WARNING: could not write ${MODULE_DIR}/${_module}.md — the skill will use its fallback."
+  fi
+done
+
+if ! command -v jq &>/dev/null; then
+  echo "WARNING: jq is unavailable, cannot build qe-agent-refs.json — attribution falls back to clone-time HEAD."
+else
+  # Only the fields the module needs; PR titles and authors are deliberately
+  # left out. clone_url is empty unless the org is on the allowlist, and
+  # openshift-priv (private mirror) maps to the public openshift org.
+  printf '%s' "${JOB_SPEC:-}" | jq -c --arg skill "${AGENT_SKILL}" '
+    (.refs // (.extra_refs // [])[0] // {}) as $r
+    | ($r.org // "") as $org
+    | (if $org == "openshift-priv" then "openshift" else $org end) as $pub
+    | {
+        agent_skill: $skill,
+        job_type: (.type // ""),
+        job: (.job // ""),
+        build_id: (.buildid // ""),
+        repo: {
+          org: $org,
+          repo: ($r.repo // ""),
+          base_ref: ($r.base_ref // ""),
+          base_sha: ($r.base_sha // ""),
+          clone_url: (if ($pub | IN("openshift", "grafana", "open-telemetry", "openshift-eng", "os-observability", "rhobs")) and ($r.repo // "") != ""
+                      then "https://github.com/\($pub)/\($r.repo)" else "" end)
+        },
+        pulls: [(.refs.pulls // [])[] | {number: .number, sha: .sha}],
+        extra_refs: [(.extra_refs // [])[] | {org: (.org // ""), repo: (.repo // ""), base_ref: (.base_ref // ""), base_sha: (.base_sha // "")}]
+      }' > "${ARTIFACT_DIR}/qe-agent-refs.json" 2>/dev/null || true
+
+  if [[ -s "${ARTIFACT_DIR}/qe-agent-refs.json" ]]; then
+    echo "Attribution refs → ${ARTIFACT_DIR}/qe-agent-refs.json (job_type=$(jq -r '.job_type' "${ARTIFACT_DIR}/qe-agent-refs.json" 2>/dev/null || echo unknown))"
+  else
+    echo "WARNING: could not derive refs from JOB_SPEC — the module will fall back to clone-time HEAD."
+    rm -f "${ARTIFACT_DIR}/qe-agent-refs.json"
+  fi
+fi
 
 # ---------------------------------------------------------------------------
 # 5. Run Claude non-interactively with the skill as system prompt.
@@ -106,7 +201,7 @@ timeout "${_CLAUDE_TIMEOUT}m" claude --print \
   --verbose \
   --output-format stream-json \
   --system-prompt "${SKILL_CONTENT}" \
-  "SHARED_DIR=${SHARED_DIR} ARTIFACT_DIR=${ARTIFACT_DIR}. The test step context is in ${SHARED_DIR}/qe-agent-context.json and JUnit XML files are at ${SHARED_DIR}/qe-agent-junit-*.xml. Execute the skill starting with Step 0: read ${SHARED_DIR}/qe-agent-context.json." \
+  "SHARED_DIR=${SHARED_DIR} ARTIFACT_DIR=${ARTIFACT_DIR} QE_JUNIT_DIR=${QE_JUNIT_DIR}. The test step context is in ${SHARED_DIR}/qe-agent-context.json and the JUnit XML files are in ${QE_JUNIT_DIR}/qe-agent-junit-*.xml — pod-local copies the wrapper moved out of SHARED_DIR, so they are NOT in SHARED_DIR. Never write into ${SHARED_DIR} (it is a 1 MiB Kubernetes Secret synced when this pod exits); write scratch files to /tmp and results to ${ARTIFACT_DIR}. Execute the skill starting with Step 0: read ${SHARED_DIR}/qe-agent-context.json." \
   > "${_QE_STREAM}" 2>&1 \
   || true
 
@@ -128,6 +223,84 @@ if [[ -s "${ARTIFACT_DIR}/qe-agent-usage.json" ]]; then
 fi
 
 # ---------------------------------------------------------------------------
+# Session metrics autodl — emit the claude_session_metrics BigQuery row so this
+# step's Vertex spend is reported on the CI cost dashboards. This step runs on
+# the obs-tests-runner image (no agentic-ci / OTEL collector), so cost, tokens
+# and timing come directly from the stream-json "result" record. OTEL-only
+# fields (ttft, per-tool breakdown, skills, subagents) are left at defaults.
+# Schema matches ai-helpers extract_metrics.py's claude_session_metrics table.
+# ---------------------------------------------------------------------------
+if ! command -v jq &>/dev/null; then
+  echo "WARNING: jq is unavailable; cannot emit claude-session-metrics-autodl.json — this step's Vertex spend will be missing from the cost dashboards"
+elif [[ -s "${ARTIFACT_DIR}/qe-agent-usage.json" ]]; then
+  _ANALYZED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+  jq --arg analyzed_at "${_ANALYZED_AT}" \
+     --arg fallback_model "${CLAUDE_MODEL:-claude-opus-4-6}" \
+     '
+     (.usage.input_tokens // 0)                 as $in |
+     (.usage.output_tokens // 0)                as $out |
+     (.usage.cache_read_input_tokens // 0)      as $cr |
+     (.usage.cache_creation_input_tokens // 0)  as $cc |
+     ($in + $cr + $cc)                          as $tot |
+     {
+       table_name: "claude_session_metrics",
+       schema: {
+         session_id: "string", model: "string", claude_code_version: "string",
+         permission_mode: "string", entrypoint: "string", prompt: "string",
+         plugins_loaded: "string", analyzed_at: "string",
+         duration_ms: "int64", duration_api_ms: "int64", ttft_ms: "int64",
+         num_turns: "int64", total_cost_usd: "float64",
+         input_tokens: "int64", output_tokens: "int64",
+         cache_read_input_tokens: "int64", cache_creation_input_tokens: "int64",
+         cache_hit_rate_pct: "float64", total_tool_calls: "int64",
+         tool_call_breakdown: "string", skills_invoked: "string",
+         files_written: "int64", num_thinking_blocks: "int64",
+         num_subagents: "int64", subagent_total_tool_uses: "int64",
+         subagent_total_duration_ms: "int64", is_error: "int64",
+         terminal_reason: "string", stop_reason: "string"
+       },
+       schema_mapping: null,
+       rows: [{
+         session_id: ((.session_id // "") | tostring),
+         model: ((((.modelUsage // {}) | keys | first) // $fallback_model) | tostring),
+         claude_code_version: "",
+         permission_mode: "",
+         entrypoint: "",
+         prompt: "",
+         plugins_loaded: "",
+         analyzed_at: $analyzed_at,
+         duration_ms: ((.duration_ms // 0) | tostring),
+         duration_api_ms: ((.duration_api_ms // 0) | tostring),
+         ttft_ms: "0",
+         num_turns: ((.num_turns // 0) | tostring),
+         total_cost_usd: ((.total_cost_usd // 0) | tostring),
+         input_tokens: ($in | tostring),
+         output_tokens: ($out | tostring),
+         cache_read_input_tokens: ($cr | tostring),
+         cache_creation_input_tokens: ($cc | tostring),
+         cache_hit_rate_pct: ((if $tot > 0 then ($cr / $tot) * 100 else 0 end) | tostring),
+         total_tool_calls: "0",
+         tool_call_breakdown: "{}",
+         skills_invoked: "",
+         files_written: "0",
+         num_thinking_blocks: "0",
+         num_subagents: "0",
+         subagent_total_tool_uses: "0",
+         subagent_total_duration_ms: "0",
+         is_error: (if (.is_error // false) then "1" else "0" end),
+         terminal_reason: "",
+         stop_reason: ""
+       }],
+       chunk_size: 0,
+       expiration_days: 0,
+       partition_column: ""
+     }' "${ARTIFACT_DIR}/qe-agent-usage.json" \
+     > "${ARTIFACT_DIR}/claude-session-metrics-autodl.json" 2>/dev/null \
+     && echo "Session metrics autodl → ${ARTIFACT_DIR}/claude-session-metrics-autodl.json" \
+     || echo "WARNING: failed to emit claude-session-metrics-autodl.json"
+fi
+
+# ---------------------------------------------------------------------------
 # Tool call audit log — every tool invocation Claude made (command strings,
 # file paths, search patterns). Cluster output (pod logs, events, API
 # responses) is NOT captured here. Note: Bash command strings may reference
@@ -146,6 +319,23 @@ if command -v jq &>/dev/null; then
   if [[ -s "${ARTIFACT_DIR}/qe-agent-commands.log" ]]; then
     _CMD_COUNT=$(grep -c '^\[' "${ARTIFACT_DIR}/qe-agent-commands.log" 2>/dev/null || echo 0)
     echo "Audit log: ${_CMD_COUNT} tool calls → ${ARTIFACT_DIR}/qe-agent-commands.log"
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+# Attribution summary — one greppable line so the team can see at a glance
+# whether the module ran and whether the agent reported deviations. The full
+# detail (candidates, improvement notes) stays in attribution.json.
+# ---------------------------------------------------------------------------
+if command -v jq &>/dev/null; then
+  if [[ -s "${ARTIFACT_DIR}/attribution.json" ]]; then
+    jq -r '
+      (if type == "array" then . else [.] end)
+      | "Attribution: entries=\(length) status=\([.[].status // "unknown"] | join(",")) candidates=\([.[] | ((.tracks.product.candidates // []) + (.tracks.test.candidates // [])) | length] | add // 0) deviations=\([.[] | (.improvement.deviations // []) | length] | add // 0)"
+    ' "${ARTIFACT_DIR}/attribution.json" 2>/dev/null \
+      || echo "Attribution: attribution.json present but not parsable — see ${ARTIFACT_DIR}/attribution.json"
+  else
+    echo "Attribution: no attribution.json written (module loaded=${ATTRIBUTION_LOADED}) — the agent did not follow Step 4a or ran out of budget."
   fi
 fi
 
@@ -176,7 +366,7 @@ done < <(find "${ARTIFACT_DIR}" -name '*.md' -type f 2>/dev/null || true)
 if [[ -n "${JIRA_PROJECT:-}" && -f "${ARTIFACT_DIR}/jira-payload.json" ]]; then
   echo "jira-payload.json found — attempting Jira filing for project ${JIRA_PROJECT}..."
 
-  readonly _JIRA_CREDS_DIR="/var/run/claude-code-service-account"
+  readonly _JIRA_CREDS_DIR="/var/run/dt-secrets"
   _jira_token_file="${_JIRA_CREDS_DIR}/jira-pat"
   _jira_email_file="${_JIRA_CREDS_DIR}/jira-email"
 

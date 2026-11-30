@@ -2,17 +2,15 @@ ref:
   as: redhat-developer-rhdh-ocp-operator-disconnected-nightly
   cli: latest
   commands: "redhat-developer-rhdh-ocp-operator-disconnected-nightly-commands.sh"
-  nested_podman: true
   credentials:
     - mount_path: /tmp/secrets
-      name: rhdh
-      namespace: test-credentials
+      bundle: rhdh
     - mount_path: /var/run/vault/mirror-registry
-      name: openshift-custom-mirror-registry
-      namespace: test-credentials
+      group: mirror-registry
+      collection: openshift-qe
   env:
     - name: OC_CLIENT_VERSION
-      default: stable-4.21
+      default: stable-4.22
     - name: MULTISTAGE_PARAM_OVERRIDE_IMAGE_REPO
       default: ""
       documentation: Optional. Overrides IMAGE_REPO via Gangway API.
@@ -34,19 +32,16 @@ ref:
     - name: MULTISTAGE_PARAM_OVERRIDE_TAG_NAME
       default: ""
       documentation: Optional. Overrides TAG_NAME via Gangway API.
-    - name: MULTISTAGE_PARAM_OVERRIDE_CATALOG_INDEX_REGISTRY
+    - name: MULTISTAGE_PARAM_OVERRIDE_CATALOG_INDEX_IMAGE
       default: ""
-      documentation: Optional. Overrides CATALOG_INDEX_REGISTRY via Gangway API (default quay.io).
-    - name: MULTISTAGE_PARAM_OVERRIDE_CATALOG_INDEX_REPO
-      default: ""
-      documentation: Optional. Overrides CATALOG_INDEX_REPO via Gangway API (default rhdh/plugin-catalog-index).
-    - name: MULTISTAGE_PARAM_OVERRIDE_CATALOG_INDEX_TAG
-      default: ""
-      documentation: Optional. Overrides CATALOG_INDEX_TAG via Gangway API (default derived from branch).
+      documentation: Optional. Overrides CATALOG_INDEX_IMAGE via Gangway API (e.g. quay.io/rhdh/plugin-catalog-index:1.10).
     - name: MULTISTAGE_PARAM_OVERRIDE_CHART_VERSION
       default: ""
       documentation: Optional. Overrides CHART_VERSION via Gangway API.
-  from: rhdh-e2e-runner-podman
+  from_image:
+    name: rhdh-e2e-runner
+    namespace: ci
+    tag: main
   resources:
     limits:
       cpu: "10"

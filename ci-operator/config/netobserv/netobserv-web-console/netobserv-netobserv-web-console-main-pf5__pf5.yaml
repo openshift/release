@@ -17,7 +17,6 @@ base_images:
     tag: "9"
 build_root:
   from_repository: true
-  use_build_cache: true
 images:
   items:
   - dockerfile_path: Dockerfile.front
@@ -51,14 +50,10 @@ releases:
       version: "4.21"
 resources:
   '*':
-    limits:
-      memory: 4Gi
     requests:
       cpu: 100m
       memory: 200Mi
   local-front-build-pf5:
-    limits:
-      memory: 8Gi
     requests:
       cpu: 2000m
       memory: 4Gi
@@ -68,8 +63,9 @@ tests:
     ./cypress.sh
   container:
     from: plugin-cypress-tests-pf5
-- as: integration-tests
-  optional: true
+- always_run: false
+  as: integration-tests
+  pipeline_skip_if_only_changed: ^(?:docs|\.github)/|\.md$|^(?:\.gitignore|OWNERS|OWNERS_ALIASES|PROJECT|LICENSE)$
   steps:
     cluster_profile: aws-qe
     dependencies:
@@ -82,6 +78,7 @@ tests:
     test:
     - ref: netobserv-install-operator
     - ref: netobserv-frontend-tests-pf5
+    - ref: netobserv-evaluate-failures
     workflow: cucushift-installer-rehearse-aws-ipi
 zz_generated_metadata:
   branch: main-pf5

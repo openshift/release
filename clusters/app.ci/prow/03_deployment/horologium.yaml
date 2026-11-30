@@ -5,10 +5,11 @@ metadata:
   namespace: ci
   name: horologium
   labels:
+    ci.openshift.io/gitops-managed: 'true'
     app: prow
     component: horologium
 spec:
-  replicas: 1
+  replicas: 0
   revisionHistoryLimit: 2
   selector:
     matchLabels:
@@ -23,12 +24,16 @@ spec:
       serviceAccountName: horologium
       initContainers:
       - name: git-sync-init
+        resources:
+          requests:
+            memory: "256Mi"
         command:
         - /git-sync
         args:
         - --repo=https://github.com/openshift/release.git
         - --ref=main
         - --root=/tmp/git-sync
+        - --sparse-checkout-file=/etc/git-sync-jobs/sparse-checkout
         - --one-time=true
         - --depth=1
         - --link=release
@@ -36,26 +41,36 @@ spec:
         volumeMounts:
         - name: release
           mountPath: /tmp/git-sync
+        - name: jobs-sparse-checkout
+          mountPath: /etc/git-sync-jobs
+          readOnly: true
       containers:
       - name: horologium
         args:
         - --config-path=/etc/config/config.yaml
         - --supplemental-prow-config-dir=/etc/config
-        - --job-config-path=/var/repo/release/ci-operator/jobs
+        # Keep git-sync's published link (release) in the path. Never point the
+        # recursive job loader at the git-sync root containing .git/.worktrees.
+        - --job-config-path=/etc/jobs/git/release/ci-operator/jobs
+        - --job-config-path=/etc/jobs/efs
         - --projected-token-file=/var/sa-token/token
         - --dry-run=false
-        image: us-docker.pkg.dev/k8s-infra-prow/images/horologium:v20260714-0633879af
+        image: us-docker.pkg.dev/k8s-infra-prow/images/horologium:v20261123-4bd5c66c8
         volumeMounts:
         - name: service-account-token
           mountPath: /var/sa-token
         - name: config
           mountPath: /etc/config
           readOnly: true
+        - name: job-configs
+          mountPath: /etc/jobs/efs
+          readOnly: true
         - name: release
-          mountPath: /var/repo
+          mountPath: /etc/jobs/git
+          readOnly: true
         resources:
           requests:
-            memory: "7.5Gi"
+            memory: "21Gi"
             cpu: "150m"
       - name: git-sync
         command:
@@ -65,16 +80,20 @@ spec:
         - --ref=main
         - --period=30s
         - --root=/tmp/git-sync
+        - --sparse-checkout-file=/etc/git-sync-jobs/sparse-checkout
         - --max-failures=3
         - --link=release
         image: quay-proxy.ci.openshift.org/openshift/ci:ci_git-sync_v4.3.0
         volumeMounts:
         - name: release
           mountPath: /tmp/git-sync
+        - name: jobs-sparse-checkout
+          mountPath: /etc/git-sync-jobs
+          readOnly: true
         resources:
           requests:
-            memory: "1Gi"
-            cpu: "0.5"
+            memory: "512Mi"
+            cpu: "100m"
       volumes:
       - name: service-account-token
         projected:
@@ -86,3 +105,9 @@ spec:
           name: config
       - name: release
         emptyDir: {}
+      - name: job-configs
+        persistentVolumeClaim:
+          claimName: job-configs-nfs
+      - name: jobs-sparse-checkout
+        configMap:
+          name: prow-jobs-sparse-checkout

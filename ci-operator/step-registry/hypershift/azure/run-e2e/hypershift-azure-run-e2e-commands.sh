@@ -19,6 +19,11 @@ AZURE_OIDC_ISSUER_URL="$(<"${AZURE_OIDC_ISSUER_URL_LOCATION}" jq -r .oidcIssuerU
 AZURE_KMS_INFO_LOCATION="/etc/hypershift-ci-jobs-azurecreds/aks-kms-info.json"
 AKS_KMS_KEY="$(jq -r '."aks-kms-key"' "${AZURE_KMS_INFO_LOCATION}")"
 AKS_KMS_CREDENTIALS_SECRET="$(jq -r '."aks-kms-credentials-secret"' "${AZURE_KMS_INFO_LOCATION}")"
+HIDE_AZURE_KMS_KEY="false"
+if [[ -s "${SHARED_DIR}/azure_managed_hsm_key_id" ]]; then
+  AKS_KMS_KEY="$(<"${SHARED_DIR}/azure_managed_hsm_key_id")"
+  HIDE_AZURE_KMS_KEY="true"
+fi
 
 az --version
 az login --service-principal -u "${AZURE_AUTH_CLIENT_ID}" -p "${AZURE_AUTH_CLIENT_SECRET}" --tenant "${AZURE_AUTH_TENANT_ID}" --output none
@@ -91,9 +96,43 @@ if [[ -n "${OCP_IMAGE_N4:-}" && "${OCP_IMAGE_N4}" != "${OCP_IMAGE_LATEST}" ]]; t
   N4_NP_VERSION_TEST_ARGS="--e2e.n4-minor-release-image=${OCP_IMAGE_N4}"
 fi
 
-MI_ARGS=""
+KARPENTER_ARGS=()
+if [[ "${HYPERSHIFT_AZURE_KARPENTER_IDENTITY:-false}" == "true" ]]; then
+  if [[ "${AKS}" != "true" || "${AUTH_THROUGH_CERTS}" != "true" ]]; then
+    echo "Karpenter identity provisioning requires AKS=true and AUTH_THROUGH_CERTS=true" >&2
+    exit 1
+  fi
+  AZURE_AUTH_SUBSCRIPTION_ID="$(jq -er .subscriptionId "${AZURE_AUTH_LOCATION}")"
+  az account set --subscription "${AZURE_AUTH_SUBSCRIPTION_ID}"
+  RESOURCE_GROUP="$(<"${SHARED_DIR}/resourcegroup_aks")"
+  UNIQUE_SUFFIX="$(printf '%s' "${PROW_JOB_ID}" | sha256sum | cut -c1-16)"
+  IDENTITY_NAME="hshift-karpenter-${UNIQUE_SUFFIX}"
+
+  # Existing AKS resource-group teardown removes the identity and its federated credential.
+  IDENTITY="$(az identity create \
+    --name "${IDENTITY_NAME}" \
+    --resource-group "${RESOURCE_GROUP}" \
+    --location "${HYPERSHIFT_AZURE_LOCATION}" \
+    --tags "prow-job-id=${PROW_JOB_ID}" \
+    --output json)"
+  CLIENT_ID="$(jq -er .clientId <<<"${IDENTITY}")"
+
+  # Trust the hosted cluster's issuer, not the AKS management cluster's issuer.
+  az identity federated-credential create \
+    --name karpenter \
+    --identity-name "${IDENTITY_NAME}" \
+    --resource-group "${RESOURCE_GROUP}" \
+    --issuer "${AZURE_OIDC_ISSUER_URL}" \
+    --subject system:serviceaccount:kube-system:karpenter \
+    --audiences openshift \
+    --output none
+
+  KARPENTER_ARGS=("--e2e.azure-karpenter-client-id=${CLIENT_ID}")
+fi
+
+MI_ARGS=()
 if [[ "${AUTH_THROUGH_CERTS}" == "true" ]]; then
-  MI_ARGS="--e2e.azure-managed-identities-file=${AZURE_MANAGED_IDENTITIES_LOCATION}"
+  MI_ARGS=("--e2e.azure-managed-identities-file=${AZURE_MANAGED_IDENTITIES_LOCATION}")
 fi
 
 DP_ARGS=""
@@ -145,6 +184,10 @@ if [[ "${OAUTH_EXTERNAL_OIDC_PROVIDER}" != "" ]]; then
   esac
 fi
 
+if [[ "${HIDE_AZURE_KMS_KEY}" == "true" ]]; then
+  set +x
+fi
+
 hack/ci-test-e2e.sh -test.v \
   -test.run=${CI_TESTS_RUN:-} \
   -test.parallel=20 \
@@ -161,14 +204,20 @@ hack/ci-test-e2e.sh -test.v \
     ${N2_NP_VERSION_TEST_ARGS:-} \
     ${N3_NP_VERSION_TEST_ARGS:-} \
     ${N4_NP_VERSION_TEST_ARGS:-} \
-    ${MI_ARGS:-} \
+    "${MI_ARGS[@]}" \
+    "${KARPENTER_ARGS[@]}" \
     ${DP_ARGS:-} \
     ${AZURE_MULTI_ARCH_PARAMS:-} \
-  --e2e.azure-encryption-key-id=${AKS_KMS_KEY} \
+  --e2e.azure-encryption-key-id="${AKS_KMS_KEY}" \
   --e2e.azure-kms-credentials-secret-name=${AKS_KMS_CREDENTIALS_SECRET} \
   ${MARKETPLACE_IMAGE_PARAMS} \
   --e2e.latest-release-image="${OCP_IMAGE_LATEST}" \
   ${OAUTH_EXTERNAL_OIDC_PARAM:-} \
   --e2e.previous-release-image="${OCP_IMAGE_PREVIOUS}" \
   ${ADDITIONAL_PULL_SECRET_PARAMS:-} &
-wait $!
+e2e_pid=$!
+
+if [[ "${HIDE_AZURE_KMS_KEY}" == "true" ]]; then
+  set -x
+fi
+wait "${e2e_pid}"

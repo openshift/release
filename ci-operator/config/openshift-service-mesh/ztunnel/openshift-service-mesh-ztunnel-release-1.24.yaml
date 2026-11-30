@@ -8,7 +8,6 @@ build_root:
     name: maistra-builder
     namespace: ci
     tag: "3.0"
-  use_build_cache: true
 releases:
   latest:
     release:
@@ -32,14 +31,16 @@ tests:
     --branch=release-1.24 \
     --token-path=/creds-github/token \
     '--title=Automator: merge upstream changes to $AUTOMATOR_ORG/$AUTOMATOR_REPO@$AUTOMATOR_BRANCH' \
+    "--labels=auto-merge" \
     --modifier=merge_upstream_ztunnel_1.24 \
     --cmd=./ossm/merge_upstream.sh
   container:
     from: src
   cron: 00 05 * * 1-5
   secrets:
-  - mount_path: /creds-github
-    name: ossm-github-simple-job
+  - collection: openshift-service-mesh
+    group: github-ossm-bot-simple-job
+    mount_path: /creds-github
 zz_generated_metadata:
   branch: release-1.24
   org: openshift-service-mesh

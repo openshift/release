@@ -2,7 +2,7 @@
 
 Agentic post-step for OpenShift Observability teams that autonomously triages e2e test failures using Claude Code CLI.
 
-When a test step reports failures, the agent reads the JUnit XML reports and a context file from `SHARED_DIR`, then runs Claude with a team-provided skill to diagnose the root cause and — depending on the skill — attempt remediation (re-run failing tests, propose a fix, write a bug report, etc.).
+When a test step reports failures, the agent reads a context file from `SHARED_DIR` and the JUnit XML reports from pod-local copies in `QE_JUNIT_DIR` — the wrapper relocates them out of `SHARED_DIR` before Claude starts, because `SHARED_DIR` is a 1 MiB Kubernetes Secret that must not grow while the agent runs — then runs Claude with a team-provided skill to diagnose the root cause and — depending on the skill — attempt remediation (re-run failing tests, propose a fix, write a bug report, etc.).
 
 The step is a **no-op** (exits immediately with no cost) when:
 - `AGENT_SKILL` is not set
@@ -17,8 +17,22 @@ Claude's full session output (stream-json) is captured to a temporary file and n
 
 1. Tag your test runner image as `obs-tests-runner` and install Claude Code CLI in it
 2. Add the `notify_qe_agent` EXIT trap to your test step script
-3. Add `openshift-observability-qe-agent` to the `post:` phase of your CI config
+3. Add `openshift-observability-qe-agent` to the `post:` phase of your CI config, followed by the workflow's own post steps (see the warning below)
 4. Set `AGENT_SKILL` to your team's skill name
+
+> **Warning**: a test-level `post:` **replaces** the workflow's post phase. List the workflow's own post steps after the qe-agent step, otherwise the `cucushift-installer-rehearse-*` clusters are never deprovisioned (leaked). Look the steps up in the workflow's `*-workflow.yaml`:
+>
+> ```yaml
+> # workflow: cucushift-installer-rehearse-gcp-ipi (aws, azure and aws-ipi-ovn are analogous)
+> post:
+> - ref: openshift-observability-qe-agent
+> - chain: cucushift-installer-rehearse-gcp-ipi-deprovision
+>
+> # workflow: generic-claim (the cluster is claimed from a pool and released by ci-operator;
+> # the workflow's only post step is `chain: gather`, which is optional, see below)
+> post:
+> - ref: openshift-observability-qe-agent
+> ```
 
 See [Setup](#setup) for detailed instructions.
 
@@ -33,6 +47,7 @@ See [Setup](#setup) for detailed instructions.
 - Rerun failing tests to confirm reproducibility and detect flakiness
 - Apply minimal test fixes for test issues and export them for human review
 - Write structured bug reports for product defects
+- Attribute each failure to the suspected introducing product and test commit (git-level attribution, candidates only)
 - Produce analysis summaries with evidence citations
 
 **Operational context**: Runs as a CI post-step inside an already-provisioned OpenShift test cluster. The environment is ephemeral — the cluster is destroyed after each job. The agent operates non-interactively with no human supervision during execution. All output is written to files for post-run human review.
@@ -67,10 +82,11 @@ Even at the current ceiling of $5, a single qe-agent run replaces most of the va
 
 - **Prompt-level constraints only**: File output paths and scope are enforced by skill instructions (system prompt), not technical sandboxing. The agent _could_ write outside `ARTIFACT_DIR` — the skill tells it not to, but this is not technically enforced.
 - **No cross-run pattern awareness**: Sippy integration is not yet implemented. The agent analyzes every failure independently, even if it is a known issue already tracked in Jira.
+- **Attribution is a candidate list, not a verdict**: the agent has no known-good baseline and does not bisect. For presubmits the PR under test is the candidate window; for periodic and postsubmit jobs it ranks commits from the last 90 days that touch the code implicated by the diagnosis. For periodic jobs the tested commit is the clone-time `HEAD`, which can be newer than what CI built. PRs from `openshift-priv` mirrors cannot be resolved in the public clone. See [Git-level attribution](#git-level-attribution).
 - **`kube-system` namespace access**: The agent is prohibited from accessing `kube-system` via a prompt-level constraint in all skills. This is a soft control — not enforced by RBAC. See [Blast Radius and Risk Profile](#blast-radius-and-risk-profile).
 - **Maximum 3 individual test analyses**: When more than 5 tests fail and no common pattern is found, the agent caps analysis at 3 tests.
 - **Hard budget and time limits**: `$5 USD` spend cap and `90-minute` wall-clock timeout may truncate analysis of complex multi-failure scenarios.
-- **Skill fetch from GitHub main branch**: A bad merge to the skill file could affect agent behavior until reverted. Skills are fetched at runtime, not baked into the image.
+- **Skill fetch from GitHub main branch**: A bad merge to the skill file or to any of the shared modules could affect agent behavior until reverted. All are fetched at runtime, not baked into the image.
 - **No interactive debugging**: The agent runs non-interactively. It cannot ask clarifying questions or request human input during execution.
 
 ---
@@ -125,40 +141,53 @@ RUN curl -fsSL https://downloads.claude.ai/keys/claude-code.asc \
 
 ### 3. Add the `notify_qe_agent` EXIT trap to your test step script
 
-`SHARED_DIR` only propagates **flat files** between steps — subdirectories created in one step's pod are not visible in subsequent post step pods. The trap below writes the context file and JUnit XMLs as flat files to `SHARED_DIR` on exit, regardless of whether the test step passed or failed.
+`SHARED_DIR` only propagates **flat files** between steps — subdirectories created in one step's pod are not visible in subsequent post step pods. The trap below writes the context file, and (when there are failures) JUnit XMLs, as flat files to `SHARED_DIR` on exit, regardless of whether the test step passed or failed.
 
-Add this function and trap near the top of your test step `*-commands.sh` script, before any test execution:
+The snippet below is a skeleton: the copy block is left empty on purpose. Add the function and trap near the top of your test step `*-commands.sh` script, before any test execution, and fill in the copy block for your suite's reports — the openshift-observability-logging-e2e-tests step is the reference implementation:
 
 ```bash
-# Write a flat context file and JUnit XMLs to SHARED_DIR for the qe-agent post-step.
-# SHARED_DIR only supports flat files (no subdirectories); subdirs are not propagated between steps.
+# Write a flat context file and JUnit XMLs to SHARED_DIR for the
+# qe-agent post-step. SHARED_DIR only supports flat files (no subdirectories);
+# subdirs are not propagated between steps.
 function notify_qe_agent() {
     local has_failures=false
     grep -rqE '<(failure|error)[ >]' "${ARTIFACT_DIR}" 2>/dev/null && has_failures=true
 
-    local i=0
-    while IFS= read -r xml; do
-        cp "${xml}" "${SHARED_DIR}/qe-agent-junit-${i}.xml" 2>/dev/null || true
-        i=$((i + 1))
-    done < <(find "${ARTIFACT_DIR}" -name "*.xml" 2>/dev/null)
+    # Copy the JUnit XMLs only when there are failures: the qe-agent step
+    # skips itself when has_test_failures is false. SHARED_DIR is a 1 MiB
+    # Kubernetes Secret shared with the files earlier steps wrote, and going
+    # over the limit fails this step after the tests already ran, so reduce
+    # the copies — at minimum strip <system-out>/<system-err> from passing
+    # testcases, the agent only reads failing ones — and drop the copies if
+    # they still do not fit a ~900 KB budget. The full reports stay in
+    # ARTIFACT_DIR, where Prow uploads them for humans.
+    local junit_copied=0
+    local junit_truncated=false
+    if [[ "${has_failures}" == "true" ]]; then
+        # Reduce and copy the XMLs here; the openshift-observability-logging-e2e-tests
+        # step has a reference implementation (xsltproc).
+        :
+    fi
 
     cat > "${SHARED_DIR}/qe-agent-context.json" <<EOF
 {
   "step_script_ref": "<org>/<repo>/path/to/your-commands.sh",
   "has_test_failures": ${has_failures},
+  "junit_truncated": ${junit_truncated},
+  "junit_full_report": "<ARTIFACT_DIR>/junit_your_report.xml",
   "env": {
     "EXAMPLE_VAR": "${EXAMPLE_VAR:-}"
   }
 }
 EOF
-    echo "QE agent context and ${i} JUnit XML(s) written to SHARED_DIR (has_test_failures=${has_failures})"
+    echo "QE agent context and ${junit_copied} JUnit XML(s) written to SHARED_DIR (has_test_failures=${has_failures})"
 }
 trap notify_qe_agent EXIT
 ```
 
-Replace `step_script_ref` with the path to your commands script relative to the repository root, and populate `env` with any variables the skill needs to re-run or reproduce the failure.
+Replace `step_script_ref` with the path to your commands script relative to the repository root, set `junit_full_report` to your JUnit report path under `ARTIFACT_DIR`, and populate `env` with any variables the skill needs to re-run or reproduce the failure.
 
-> **Note on JUnit XML size**: `SHARED_DIR` is backed by a Kubernetes Secret with a 1 MiB limit shared across all files. JUnit XMLs are safe to copy; do **not** copy binary artifacts such as Cypress screenshots.
+> **Note on JUnit XML size**: `SHARED_DIR` is backed by a Kubernetes Secret with a 1 MiB limit shared across all files, and the kubeconfig, proxy settings and other files that earlier steps wrote count against it. A Secret over the limit is rejected only when the step pod exits, so it fails the test step **after** the tests already ran. Copy JUnit XMLs only when there are failures (this step skips itself otherwise), reduce the copies to keep them small — at minimum strip `<system-out>`/`<system-err>` from passing testcases, the agent only reads failing ones (the openshift-observability-logging-e2e-tests step does this with xsltproc) — and drop them if they still do not fit a ~900 KB budget. Record any degradation in `qe-agent-context.json` (`junit_truncated`, `junit_full_report`) so the agent knows what it is missing and where humans find the full report. Do **not** copy binary artifacts such as Cypress screenshots.
 
 ### 4. Add the step and set `AGENT_SKILL` in your CI config
 
@@ -170,14 +199,25 @@ tests:
   steps:
     cluster_profile: gcp-observability
     env:
-      AGENT_SKILL: MY_TEAM
+      AGENT_SKILL: my-team
       # ... other env vars
     post:
     - ref: openshift-observability-qe-agent
+    - chain: cucushift-installer-rehearse-gcp-ipi-deprovision
     test:
     - ref: <your-test-ref>
     workflow: cucushift-installer-rehearse-gcp-ipi
 ```
+
+> **Warning — keep the workflow's post steps**: a `post:` list in the test config **replaces** the `post:` of the workflow (the ci-operator config field has priority over the workflow's, see the [step registry docs](https://docs.ci.openshift.org/docs/architecture/step-registry/)). If `post:` lists only `openshift-observability-qe-agent`, the workflow's own post steps do not run: with the `cucushift-installer-rehearse-*` workflows the cluster is leaked (never deprovisioned), with the `generic-claim` workflows no must-gather/gather-extra artifacts are collected. List the workflow's own post steps explicitly, in the workflow's order. Steps you do not need can be omitted on purpose, such as `send-results-to-reportportal` for teams that do not use ReportPortal or `chain: gather` for layered products that do not need the must-gather artifacts; the deprovision chain must not be omitted. The qe-agent step goes **first** because it needs the live cluster; the deprovision chain must come **after** it, and the workflow's remaining post steps keep the workflow's order. Look up the steps in the workflow's `*-workflow.yaml` under `ci-operator/step-registry`. The `cucushift-installer-rehearse-<cloud>-ipi` workflows (and the `-ovn` variant) use the form above with the matching `<cloud>` in the deprovision chain name; `generic-claim`, `optional-operators-ci-generic-claim` and `optional-operators-ci-operator-sdk-generic-claim` have only `chain: gather` in their post phase. The jobs in this repository omit it, so they use the qe-agent step alone (add `- chain: gather` after it if you want the gather artifacts):
+>
+> ```yaml
+>     post:
+>     - ref: openshift-observability-qe-agent
+>     test:
+>     - ref: <your-test-ref>
+>     workflow: generic-claim
+> ```
 
 > **Important**: The agent is prohibited from accessing the `kube-system` namespace via a prompt-level constraint in all skills. This prevents the agent from reading cloud provider credentials stored in that namespace. This is a soft control, not technically enforced by RBAC. See [Blast Radius and Risk Profile](#blast-radius-and-risk-profile) for details.
 
@@ -185,26 +225,59 @@ tests:
 
 ## Agent Skill
 
-Skills are Markdown files hosted in this step's `skills/` directory within the `openshift/release` repository:
+Skills are Markdown files hosted in this step's `resources/skills/` directory within the `openshift/release` repository, one directory per skill:
 
 ```text
-ci-operator/step-registry/openshift-observability/qe-agent/skills/
-├── OTEL.md          <- OpenTelemetry Operator (junit_otel_* tests, chainsaw)
-├── TEMPO.md         <- Tempo Operator (junit_tempo_* tests, chainsaw)
-├── TRACING_UI.md    <- Distributed Tracing Console Plugin (Cypress)
-├── DISCONNECTED.md  <- Distributed Tracing disconnected suite (chainsaw)
+ci-operator/step-registry/openshift-observability/qe-agent/resources/skills/
+├── otel/SKILL.md        <- OpenTelemetry Operator (junit_otel_* tests, chainsaw)
+├── otel-ui/SKILL.md     <- OpenTelemetry Collector dashboard in the console (junit_console_ui_otel_* tests, Playwright)
+├── tempo/SKILL.md       <- Tempo Operator (junit_tempo_* tests, chainsaw)
+├── tracing-ui/SKILL.md  <- Distributed Tracing Console Plugin (Cypress)
 └── OWNERS
 ```
 
 Each skill is fetched at runtime from `https://raw.githubusercontent.com/openshift/release/main/...` and passed to Claude as its system prompt. The skill defines how Claude should approach the failure: what tests to re-run, what logs to collect, how to classify the root cause, and what output to produce.
 
+### Shared modules
+
+Procedures that every skill needs live once under `resources/shared/`, so an improvement benefits every team's skill instead of being copied five times. The wrapper fetches each module from `main` and writes it to `/tmp/qe-agent-modules/<name>.md` in the pod, and each skill reaches it from a short, mandatory pointer step. The side benefit is the token budget: referenced files do not count toward skillsaw's 6,000-token limit.
+
+| Module | Skill step | What it holds |
+|---|---|---|
+| `cluster-stability.md` | Step 0a | MachineConfigPool readiness check |
+| `junit-triage.md` | Step 1 | JUnit parsing and high-failure triage |
+| `cluster-instability.md` | Step 4 | Reconciliation-loop indicators and the four conditions for `CLUSTER_INSTABILITY` |
+| `attribution.md` | Step 4a | Git-level attribution (below) |
+| `test-fix-export.md` | Steps 5a and 5c | Minimal-fix rules, export to `test-fixes/` and the `CHANGES.md` template |
+| `product-bug-report.md` | Step 5b | Product bug report template, Jira wiki conversion and `jira-payload.json` |
+| `analysis-summary.md` | Steps 5d and 6 | Cluster-instability incident note and the `qe-agent-analysis.md` template |
+
+Each pointer step carries a short inline fallback (for example the minimal `jira-payload.json` schema), so a missing module degrades the output rather than dropping it. What stays in the skills is what differs per operator or framework: the setup replay (Steps 0 and 0b), test discovery and rerun commands (Steps 2 and 3, including each flakiness loop and its routing), the operator diagnostics and Product Bug / Test Issue indicators (Step 4), and the framework-specific fixes. Security rules also stay inline in every skill, including the `kube-system` restriction in the Notes section. Skills and modules refer to each other by step number and title, so keep those titles unchanged (see [resources/README.md](resources/README.md#shared-modules)).
+
+### Git-level attribution
+
+`resources/shared/attribution.md` is mandatory: every skill has a **Step 4a** that tells the agent to read it, so it is part of every run and cannot be switched off per job. It connects the diagnosed failure to the change that most plausibly introduced the condition, on two tracks:
+
+- **Product**: the operator or plugin commit or PR that touched the code implicated by the diagnosis.
+- **Test**: the recent history of the failing test's files.
+
+How it works:
+
+1. The wrapper fetches the module from `main` and writes it to `/tmp/qe-agent-modules/attribution.md`, the fixed path the skills' Step 4a reads (see [Shared modules](#shared-modules)). It also derives the tested refs from `$JOB_SPEC` into `${ARTIFACT_DIR}/qe-agent-refs.json` (job type, base SHA, PR numbers and SHAs, an allowlisted `clone_url`). PR titles and authors are deliberately left out.
+2. The agent runs the module after the skill's Step 4 classification and before the Step 5 outputs, so the result lands in `bug-report.md`, `CHANGES.md`, `jira-payload.json` and `qe-agent-analysis.md`. It is read-only and time-boxed to about 10 minutes. For `CLUSTER_INSTABILITY` and `JOB_CONFIG` it records `status: skipped` with the reason and still writes the improvement notes.
+3. The agent writes `${ARTIFACT_DIR}/attribution.json`: status, per-track window and candidates (SHA, PR, subject, confidence, reason) and an `improvement` object.
+4. The wrapper prints one summary line to the build log, for example `Attribution: entries=1 status=ok candidates=2 deviations=1`.
+
+**Reviewing how it went.** Every run, including skipped and failed ones, writes an **Attribution Improvement Notes** section in `qe-agent-analysis.md` and the same content under `improvement` in `attribution.json`: what worked, what did not, every deviation from the module (step, expected, actual, reason), missing data, a confidence check and suggested module changes. Grep build logs for `Attribution:` and open `attribution.json` where `deviations` is non-zero.
+
+**Failure handling.** The step never fails because of a module. If the wrapper cannot fetch or write one (or it exceeds 50 KB), it logs a warning and that skill step follows its inline fallback. A missing attribution module makes Step 4a write `attribution.json` with `"status": "failed"`, so it is visible rather than silent; a missing `cluster-stability.md` makes Step 0a fall back to a short inline poll of the MachineConfigPools; a missing `product-bug-report.md`, `analysis-summary.md` or `test-fix-export.md` makes Step 5b, 5d, 6, 5a or 5c write a shorter version of the same files (the Jira payload keeps its `summary` and `description` fields); a missing `junit-triage.md` or `cluster-instability.md` makes Step 1 or Step 4 follow a short inline version of the same rule. If `jq` is missing, the refs file is not written and the module falls back to clone-time `HEAD`.
+
 ### Adding a new team skill
 
-1. Create `ci-operator/step-registry/openshift-observability/qe-agent/skills/<TEAM_NAME>.md`
-2. Add your team identifier to the `OWNERS` file in `skills/`
-3. Validate the skill before submitting (see [Skill validation](#skill-validation))
-4. Open a PR to `openshift/release` — the step OWNERS review and approve it
-5. Set `AGENT_SKILL: <TEAM_NAME>` in your CI config
+1. Create `resources/skills/<name>/SKILL.md` and its `OWNERS` file (see [resources/README.md](resources/README.md#adding-a-new-skill) for the skill structure)
+2. Validate the skill before submitting (see [Skill validation](#skill-validation))
+3. Open a PR to `openshift/release` — the step OWNERS review and approve it
+4. Set `AGENT_SKILL: <name>` in your CI config
 
 Skill names must be alphanumeric (hyphens and underscores allowed). The step rejects any value that does not match `^[A-Za-z0-9_-]+$` to prevent path traversal.
 
@@ -216,8 +289,11 @@ Before submitting a new or modified skill, validate it with the following tools:
 
 ```bash
 pip install skillsaw
-skillsaw lint ci-operator/step-registry/openshift-observability/qe-agent/skills/
+cd ci-operator/step-registry/openshift-observability/qe-agent
+skillsaw lint resources/skills/<name>
 ```
+
+Skills must stay under skillsaw's default 6,000-token `context-budget` limit; see [resources/README.md](resources/README.md#skill-validation).
 
 **[Agent Eval Harness](https://github.com/opendatahub-io/agent-eval-harness)** — Evaluation framework for testing AI agent skill effectiveness. Use it to measure how well your skill performs against known test failure scenarios before deploying to CI:
 
@@ -233,8 +309,8 @@ Both tools help catch issues early — Skillsaw identifies security risks and co
 |---|---|
 | Required | Yes |
 | Format | Alphanumeric, hyphens, underscores only |
-| Resolves to | `ci-operator/step-registry/openshift-observability/qe-agent/skills/<name>.md` in `openshift/release` |
-| Example | `TEMPO` |
+| Resolves to | `ci-operator/step-registry/openshift-observability/qe-agent/resources/skills/<name>/SKILL.md` in `openshift/release` |
+| Example | `tempo` |
 
 ---
 
@@ -264,17 +340,17 @@ To mitigate this, all skills include a prompt-level constraint that prohibits th
 - **No outbound HTTP** — `WebFetch` is not in `allowedTools`; Claude cannot call arbitrary external URLs.
 - **No git push** — no git credentials are mounted; file changes are confined to the pod.
 - **No cross-tenant cluster access** — RBAC bounds apply; Claude cannot reach other teams' clusters or namespaces.
-- **No persistence beyond the job** — the test cluster is ephemeral and torn down by the deprovision chain after every job.
+- **No persistence beyond the job** — the test cluster is ephemeral and torn down by the deprovision chain after every job, as long as the config lists that chain in `post:` (see the [warning in Setup](#4-add-the-step-and-set-agent_skill-in-your-ci-config)).
 
 ### Worst-case scenarios
 
-**Unexpected cluster mutation** — Claude misinterprets a skill step and deletes a namespace or patches a resource it should not touch. Not a concern in practice: the step runs in the `post:` phase against a test-only cluster, and the deprovision chain that follows destroys the entire cluster regardless. No production or shared infrastructure is reachable.
+**Unexpected cluster mutation** — Claude misinterprets a skill step and deletes a namespace or patches a resource it should not touch. Not a concern in practice: the step runs in the `post:` phase against a test-only cluster, and, provided the config lists the workflow's deprovision chain after the agent (see the [warning in Setup](#4-add-the-step-and-set-agent_skill-in-your-ci-config)), that chain destroys the entire cluster regardless. No production or shared infrastructure is reachable.
 
 **Runaway session** — Claude enters a reasoning loop, consuming turns and Vertex AI budget without making progress. Hard-bounded on three axes: `--max-budget-usd 5` stops the session the moment spend reaches $5 — preventing runaway cost from exhausting the Vertex AI cost center budget — the Claude timeout (`STEP_TIMEOUT_MINUTES - 10` minutes, default 80m) kills the Claude process to guarantee time for post-processing and Jira filing — and the step timeout (90m) is the outer limit. `best_effort: true` ensures none of these bounds can block the pipeline.
 
 **ARTIFACT_DIR pollution** — Claude writes unexpected files to `ARTIFACT_DIR`, which are then uploaded to GCS. The skill scopes Claude to documented output paths, but this is a prompt-level control, not a technical one.
 
-**SHARED_DIR pollution** — Claude writes unexpected files to `SHARED_DIR`, which is shared with the deprovision post-step. The deprovision step ignores unexpected files in practice, but this is not formally enforced.
+**SHARED_DIR pollution** — Claude writes unexpected files to `SHARED_DIR`, which is shared with the other post steps, such as the deprovision chain when the config lists it (see the [warning in Setup](#4-add-the-step-and-set-agent_skill-in-your-ci-config)). The wrapper reduces this risk for the JUnit inputs: it relocates every `qe-agent-junit-*` file out of `SHARED_DIR` into pod-local `QE_JUNIT_DIR` before Claude starts, so the observed failure mode — an agent running `gunzip` in place on a report copy and pushing the Secret over its 1 MiB limit at pod exit — can no longer happen through those files. The residual risk is not formally enforced; in particular, the installer deprovision step skips destruction when `${SHARED_DIR}/metadata.json` is missing or empty, so an agent that removed or truncated that file would leave the cluster running.
 
 ### Audit artifacts
 
@@ -285,7 +361,7 @@ After every run, two files are written to `ARTIFACT_DIR` for post-incident revie
 | `qe-agent-usage.json` | Token counts (input, output, cache), USD cost, turn count, and wall-clock duration. |
 | `qe-agent-commands.log` | Every tool call Claude made (Bash commands, Read/Write file paths, Grep/Glob patterns) — the invocation strings only, not their output. Bash command strings may reference sensitive paths (e.g. KUBECONFIG, mounted secrets). Treat this log with the same access controls as other CI artifacts. |
 
-The full stream-json session output (which includes cluster logs, API responses, and `--verbose` traces) is captured to a temporary file in the pod and deleted on exit — it never reaches the CI build-log or GCS. Only these two derived files are written to `ARTIFACT_DIR`. Note: while cluster data (pod logs, API responses) is excluded, command strings and file paths in the audit log may reference sensitive locations.
+The full stream-json session output (which includes cluster logs, API responses, and `--verbose` traces) is captured to a temporary file in the pod and deleted on exit — it never reaches the CI build-log or GCS. Only these two derived files are written to `ARTIFACT_DIR` by the wrapper (plus `qe-agent-refs.json`, derived from `$JOB_SPEC`, and the agent's own outputs such as `attribution.json`). Note: while cluster data (pod logs, API responses) is excluded, command strings and file paths in the audit log may reference sensitive locations.
 
 ### Namespace restriction
 
@@ -297,7 +373,7 @@ The agent is prohibited from accessing the `kube-system` namespace via a prompt-
 
 | Variable | Default | Description |
 |---|---|---|
-| `AGENT_SKILL` | — | Name of the skill to load from the `skills/` directory. Step is skipped if unset or the file does not exist. |
+| `AGENT_SKILL` | — | Name of the skill to load from `resources/skills/<name>/SKILL.md`. Step is skipped if unset or the file does not exist. |
 | `CLAUDE_MODEL` | `claude-opus-4-6` | Claude model used for analysis. |
 | `CLAUDE_CODE_USE_VERTEX` | `1` | Enable Google Vertex AI backend for Claude Code. |
 | `CLOUD_ML_REGION` | `global` | Google Cloud region for Vertex AI. |
@@ -319,12 +395,15 @@ The Distributed Tracing QE team (Tempo Operator, OpenTelemetry Operator, Tracing
 ```yaml
 cluster_profile: gcp-observability
 env:
-  AGENT_SKILL: TEMPO
+  AGENT_SKILL: tempo
   JIRA_PROJECT: TRACING
 post:
 - ref: openshift-observability-qe-agent
+- chain: cucushift-installer-rehearse-gcp-ipi-deprovision
 workflow: cucushift-installer-rehearse-gcp-ipi
 ```
+
+The workflow's deprovision chain is listed after the qe-agent step on purpose (the workflow's `send-results-to-reportportal` step is intentionally left out because these jobs do not report to ReportPortal); see the [warning in Setup](#4-add-the-step-and-set-agent_skill-in-your-ci-config).
 
 **Test step trap** (in `distributed-tracing-tests-tempo-upstream-commands.sh`):
 ```bash
@@ -364,11 +443,11 @@ trap notify_qe_agent EXIT
 | Pattern search | `Grep`, `Glob` (Claude Code) | Pod filesystem | Read-only |
 | Cluster API | `oc`/`kubectl` via Bash | cluster-admin RBAC | `kube-system` namespace access prohibited via prompt-level constraint |
 | AI model | Claude (Vertex AI) | API call via service account | `--max-budget-usd 5`; scoped GCP SA |
-| Git (read-only) | `git clone` via Bash | Public GitHub repos | No git credentials mounted; no push capability |
+| Git (read-only) | `git clone`, `fetch`, `log`, `show`, `grep` via Bash | Public GitHub repos (allowlisted URLs for attribution) | No git credentials mounted; no push capability |
 
 ### Authorized actions
 
-- Read test artifacts (JUnit XMLs, context files) from `SHARED_DIR`
+- Read the test step context file from `SHARED_DIR` and the JUnit XMLs from `QE_JUNIT_DIR` (pod-local copies relocated by the wrapper)
 - Rerun specific failing tests using framework CLIs (chainsaw, cypress)
 - Read cluster state (pods, logs, events, CRDs, operator status)
 - Write analysis output to `ARTIFACT_DIR` (uploaded to GCS for human review)
@@ -391,7 +470,7 @@ trap notify_qe_agent EXIT
 |---|---|---|
 | Bash command execution | `--allowedTools` allowlist | Protocol-enforced (Claude Code runtime) |
 | File writes | Skill-scoped to `ARTIFACT_DIR`; post-processing adds AI-generated banner | Prompt-level (skill instructions) |
-| Cluster mutations (create/delete/patch) | Ephemeral test cluster; deprovision chain destroys cluster after run | Infrastructure-level (CI job lifecycle) |
+| Cluster mutations (create/delete/patch) | Ephemeral test cluster; deprovision chain (listed in the test's `post:`) destroys cluster after run | Infrastructure-level (CI job lifecycle) |
 | API spend | `--max-budget-usd 5` hard cap | Protocol-enforced (Claude Code runtime) |
 | Claude timeout | `timeout ${STEP_TIMEOUT_MINUTES - 10}m` | Script-enforced (commands script) |
 | Session duration | `timeout: 1h30m0s` | Infrastructure-enforced (ci-operator) |
@@ -415,7 +494,7 @@ The agent operates autonomously during execution but all output requires human r
 
 When `JIRA_PROJECT` is set and Jira credentials (`jira-pat`, `jira-email`) are present in the `dt-secrets` mount, the wrapper script files a Jira issue **after Claude exits**. Jira credentials are never exposed to the Claude session — they are loaded and used only by the wrapper code in section 6 of the commands script.
 
-The skill instructs the agent to write `${ARTIFACT_DIR}/jira-payload.json` alongside `bug-report.md`. This JSON contains the summary (≤ 255 chars, prefixed with `[qe-agent]`), the bug report description pre-converted to Jira wiki notation (headings, bold, code blocks, lists, blockquotes), and the suggested severity. The wrapper reads this file and POSTs it to Jira REST API v2 — it does not perform any markdown conversion itself. The skills also instruct the agent to redact credentials, tokens, passwords, and SHA-256 digests with `[REDACTED]` before writing the payload.
+The skill's Step 5b (procedure in the shared `product-bug-report.md` module) instructs the agent to write `${ARTIFACT_DIR}/jira-payload.json` alongside `bug-report.md`. This JSON contains the summary (≤ 255 chars, prefixed with `[qe-agent]`), the bug report description pre-converted to Jira wiki notation (headings, bold, code blocks, lists, blockquotes) and starting with the severity, and a `severity` field. When several `PRODUCT_BUG` tests are diagnosed, they are combined into one payload. The wrapper reads only `summary` and `description` and POSTs them to Jira REST API v2 — it does not perform any markdown conversion itself. The module and each skill's fallback also instruct the agent to redact credentials, tokens, passwords, and SHA-256 digests with `[REDACTED]` before writing the payload.
 
 To ensure Jira filing runs even when Claude uses most of the step timeout, the `claude` invocation is wrapped with `timeout` set to `STEP_TIMEOUT_MINUTES - 10` minutes. This reserves 10 minutes for post-processing (cost tracking, audit log, AI banners, and Jira filing). If `STEP_TIMEOUT_MINUTES` is changed, it must match the `timeout:` field on the ref YAML.
 
@@ -456,13 +535,13 @@ Multiple independent mechanisms can immediately terminate the agent:
 3. **Budget kill** — `--max-budget-usd 5` stops Claude when API spend reaches $5. Enforced by Claude Code runtime, independent of the agent's logic.
 4. **Grace period** — `grace_period: 2m0s` allows the EXIT trap to clean up temporary files after timeout.
 5. **`best_effort: true`** — even if the agent crashes or is killed, the CI pipeline continues to the deprovision step. The agent cannot block the pipeline.
-6. **Cluster destruction** — the deprovision chain runs after the agent, destroying the entire test cluster regardless of agent behavior. Any cluster-level changes the agent made are eliminated.
+6. **Cluster destruction** — the deprovision chain runs after the agent (it must be listed after the agent in the test's `post:`, see the [warning in Setup](#4-add-the-step-and-set-agent_skill-in-your-ci-config)) and destroys the test cluster, eliminating any cluster-level changes the agent made. This is not fully independent of the agent: the installer deprovision step skips destruction when `${SHARED_DIR}/metadata.json` is missing or empty, and the agent can write to `SHARED_DIR` (the step has no technical protection for that file, see [Worst-case scenarios](#worst-case-scenarios)).
 
 All mechanisms function independently of the agent's logic and the AI model.
 
 ### Rollback
 
-- **Cluster changes**: No rollback needed — the deprovision chain destroys the cluster.
+- **Cluster changes**: No rollback needed — the deprovision chain destroys the cluster (when listed in `post:`, see the Setup warning).
 - **ARTIFACT_DIR files**: Files uploaded to GCS are read-only artifacts. They do not trigger automated actions. If an analysis is incorrect, the engineer simply ignores it.
 - **Test fixes**: Proposed fixes in `test-fixes/` are files in GCS, not applied to any repository. A human must create a PR to apply them.
 
@@ -553,12 +632,14 @@ The skill system implements dynamic least privilege:
 
 ### Audit artifacts
 
-Every agent run produces two audit files in `ARTIFACT_DIR`:
+Every agent run produces these audit files in `ARTIFACT_DIR`:
 
 | File | Contents | Format |
 |---|---|---|
 | `qe-agent-usage.json` | Token counts (input, output, cache), USD cost, turn count, wall-clock duration | JSON (single line) |
 | `qe-agent-commands.log` | Every tool call: `[Bash]` commands, `[Read]`/`[Write]` file paths, `[Grep]`/`[Glob]` patterns. Bash command strings may reference sensitive paths. | Text with `[Tool]` headers |
+| `qe-agent-refs.json` | Tested refs derived from `$JOB_SPEC` (job type, base SHA, PR numbers and SHAs, allowlisted clone URL). No titles, authors or secrets. | JSON |
+| `attribution.json` | Git-level attribution result and self-reported improvement notes (agent-written). | JSON |
 
 ### Immutability
 
@@ -621,12 +702,17 @@ CI Job Pod (ephemeral)
 │                                                          │
 │  Inputs:                                                 │
 │  ├── SHARED_DIR/qe-agent-context.json                   │
-│  ├── SHARED_DIR/qe-agent-junit-*.xml                    │
-│  └── Skill file (fetched from GitHub main branch)       │
+│  ├── QE_JUNIT_DIR/qe-agent-junit-*.xml                  │
+│    (wrapper moved them out of SHARED_DIR                │
+│     before Claude started)                              │
+│  ├── Skill file (fetched from GitHub main branch)       │
+│  ├── Shared modules (GitHub main -> /tmp)               │
+│  └── JOB_SPEC env -> qe-agent-refs.json (refs only)     │
 │                                                          │
 │  Processing:                                             │
 │  ├── Claude Code CLI (--print, non-interactive)         │
-│  │   ├── System prompt: skill content                   │
+│  │   ├── System prompt: skill content (pointer          │
+│  │   │   steps read the shared modules)                 │
 │  │   ├── Tools: Bash, Read, Write, Grep, Glob           │
 │  │   ├── Cluster: oc/kubectl via KUBECONFIG             │
 │  │   ├── AI API: Vertex AI (GCP SA, $5 budget cap)     │
@@ -641,6 +727,9 @@ CI Job Pod (ephemeral)
 │  ├── qe-agent-analysis.md    (analysis summary)         │
 │  ├── qe-agent-usage.json     (cost/token audit)         │
 │  ├── qe-agent-commands.log   (tool call audit)          │
+│  ├── qe-agent-refs.json      (tested refs, no PII)      │
+│  ├── attribution.json        (suspected commits +       │
+│  │                            improvement notes)        │
 │  ├── bug-report.md           (if PRODUCT_BUG)           │
 │  ├── jira-payload.json       (if PRODUCT_BUG, for Jira) │
 │  ├── jira-issue-key.txt      (if Jira issue created)    │
@@ -668,8 +757,8 @@ CI Job Pod (ephemeral)
 
 **External data flows**:
 - **Vertex AI API** (outbound): Claude Code CLI sends prompts and receives completions via the GCP service account. Stateless — no conversation persistence on the provider side.
-- **GitHub raw content** (outbound): Skill file fetched from `raw.githubusercontent.com`. Read-only, unauthenticated.
-- **GitHub repos** (outbound): Test repositories cloned via `git clone`. Read-only, unauthenticated.
+- **GitHub raw content** (outbound): Skill file and shared modules fetched from `raw.githubusercontent.com` (the modules are written to `/tmp/qe-agent-modules/` for the skills' pointer steps). Read-only, unauthenticated.
+- **GitHub repos** (outbound): Test repositories cloned via `git clone`; for attribution the agent also clones or deepens the product and test repositories (URLs from the module's allowlisted config table and `qe-agent-refs.json`) to read commit history. Read-only, unauthenticated.
 - **Jira REST API** (outbound, opt-in): When `JIRA_PROJECT` is set, the wrapper POSTs `jira-payload.json` to Jira after Claude exits. Uses Basic Auth (email:API-token) via credentials mounted from `dt-secrets`. URL restricted to an allowlist (`redhat.atlassian.net`, `issues.redhat.com`). Credentials are never exposed to the Claude agent environment.
 
 ---
@@ -686,7 +775,7 @@ Do not add unapproved personal information or customer data to skill files, `qe-
 |---|---|---|---|
 | Stream-json session output | Pod temp file (`mktemp`) | Duration of agent run | Deleted via `trap 'rm -f ...' EXIT` — never reaches GCS |
 | Pod filesystem (all data) | Ephemeral pod storage | Duration of CI job | Destroyed when pod terminates |
-| Test cluster (all state) | Ephemeral cluster nodes | Duration of CI job | Destroyed by deprovision chain after agent runs |
+| Test cluster (all state) | Ephemeral cluster nodes | Duration of CI job | Destroyed by the deprovision chain after the agent runs (when listed in `post:`) |
 | ARTIFACT_DIR files | GCS (via CI sidecar) | Subject to GCS lifecycle policies | Managed by Prow/GCS retention policies |
 | Vertex AI API calls | Stateless API | Request/response only | No conversation persistence on provider side |
 | Skill file (fetched) | Pod memory (shell variable) | Duration of agent run | Destroyed with pod |
@@ -706,9 +795,10 @@ No data is cached or stored on local machines. The agent runs exclusively in CI 
 ### Feedback and quality sampling
 
 4. **Per-run feedback**: The "Skill Improvement Recommendations" section in each `qe-agent-analysis.md` captures deviations from skill steps — commands that failed, missing diagnostics, steps that needed adaptation. This feeds directly into skill refinement.
-5. **Failure rate**: Track how often the agent exits without producing `qe-agent-analysis.md` (incomplete analysis) or without producing any output at all.
-6. **Accuracy spot-checks**: Periodically sample `qe-agent-analysis.md` outputs and manually verify the diagnosis against the actual test failure and cluster state.
-7. **Tool invocation audit**: Review `qe-agent-commands.log` entries. Flag if the agent used `Write` when `Read` was sufficient, or executed cluster-mutating commands not prescribed by the skill.
+5. **Attribution feedback**: The "Attribution Improvement Notes" section in `qe-agent-analysis.md` (and `improvement` in `attribution.json`) records what worked, what did not, and every deviation from the shared module. Review runs where the `Attribution:` build-log line reports `deviations` greater than 0, and refine `resources/shared/attribution.md` from them.
+6. **Failure rate**: Track how often the agent exits without producing `qe-agent-analysis.md` (incomplete analysis) or without producing any output at all.
+7. **Accuracy spot-checks**: Periodically sample `qe-agent-analysis.md` outputs and manually verify the diagnosis against the actual test failure and cluster state.
+8. **Tool invocation audit**: Review `qe-agent-commands.log` entries. Flag if the agent used `Write` when `Read` was sufficient, or executed cluster-mutating commands not prescribed by the skill.
 
 ### Data integrity
 
@@ -753,12 +843,15 @@ Each `qe-agent-analysis.md` includes a "Skill Improvement Recommendations" secti
 | Symptom | Cause | Resolution |
 |---|---|---|
 | "Skipping qe-agent" (no context file) | Test step did not set up the `notify_qe_agent` EXIT trap | Add the EXIT trap to your test step script (see [Setup](#setup) step 3) |
-| "Failed to fetch skill" | `AGENT_SKILL` typo or skill file not merged to main | Verify the skill name matches a file in `skills/` on the main branch |
+| "Failed to fetch skill" | `AGENT_SKILL` typo or skill file not merged to main | Verify the skill name matches a directory with a `resources/skills/<name>/SKILL.md` file on the main branch |
 | "AGENT_SKILL contains invalid characters" | Skill name has special characters | Use only alphanumeric, hyphens, and underscores |
 | Agent output incomplete (budget hit) | Complex multi-failure scenario exceeded $5 | Reduce flakiness rerun count in skill, or increase `--max-budget-usd` |
 | Agent output incomplete (timeout) | Analysis took longer than 90 minutes | Simplify the skill steps or increase `timeout` in the ref YAML |
 | "Claude Code CLI not found" | CLI not installed in the test runner image | Add CLI installation to your Dockerfile (see [Setup](#setup) step 2) |
 | MCP timeout in Step 0a | Cluster instability; nodes updating | Rerun the CI job. If persistent, check MachineConfig changes in the test step |
+| `WARNING: could not fetch module '<name>'` in the step log | `resources/shared/<name>.md` is not on `main` yet (for example a pre-merge rehearsal), the fetch failed, or the module is over 50 KB | Nothing fails: that skill step follows its inline fallback and the output is shorter. Merge the module to `main`, or check the raw URL |
+| `Attribution: no attribution.json written (module loaded=...)` | The agent skipped Step 4a or ran out of budget | Check `qe-agent-analysis.md` and the commands log; `module loaded=false` means the module was not fetched |
+| `attribution.json` has `"status": "failed"` | Step 4a's fallback ran because `attribution.md` was missing | See the module warning above |
 | All tests pass but agent still ran | `has_test_failures` incorrectly set to `true` | Check the `notify_qe_agent` grep pattern matches your JUnit XML format |
 
 ---
@@ -779,9 +872,9 @@ This section maps Enterprise AI Risk Management Standard control IDs to their im
 
 | Control ID | Control Name | Implementation |
 |---|---|---|
-| TR-01 | AI-generated tagging | AI-generated banner prepended to all `.md` output files by commands script; also embedded in skill output templates |
+| TR-01 | AI-generated tagging | AI-generated banner prepended to all `.md` output files by commands script; also embedded in the templates in the shared modules and in each skill's Step 5a fallback |
 | TR-02 | User guide | This README document |
-| TR-08 | Explainability of AI reasoning | Evidence Sources section in analysis summary; Diagnosis section cites specific logs, errors, and cluster state |
+| TR-08 | Explainability of AI reasoning | Evidence Sources section in analysis summary; Diagnosis section cites specific logs, errors, and cluster state; Suspected Introducing Change lists each candidate commit with a confidence and reason, and the Attribution Improvement Notes record deviations |
 | HU-01 | In-app disclaimer | "Always review AI-generated output prior to use" in every output file banner |
 | HU-02 | Re-authorization triggers | Budget ceiling ($5), timeout (90m), `--allowedTools` scope enforcement |
 | HU-02 | Dynamic HITL oversight | All output requires human review; agent never pushes code; Jira filing is opt-in via `JIRA_PROJECT` |
@@ -793,8 +886,8 @@ This section maps Enterprise AI Risk Management Standard control IDs to their im
 | TG-03 | Policy enforcement | `--allowedTools` protocol-level enforcement, budget cap, timeout |
 | TG-04 | Access scope and boundaries | `kube-system` namespace restricted via prompt-level constraint, no WebFetch, no git push, input validation |
 | TG-04 | Modular capabilities | Skill-based dynamic least privilege; 5-tool allowlist |
-| TG-08 | Immutable audit logging | `qe-agent-usage.json` + `qe-agent-commands.log` -> GCS (immutable) |
+| TG-08 | Immutable audit logging | `qe-agent-usage.json` + `qe-agent-commands.log` + `qe-agent-refs.json` + `attribution.json` -> GCS (immutable) |
 | TG-09 | HAP controls | Claude built-in safety filters; technical-only output domain |
-| TG-06 | ESS compliance | No PII, short-lived credentials, restricted network, audit logging |
+| TG-06 | ESS compliance | No PII, short-lived credentials, restricted network, audit logging. Attribution outputs SHA, PR number and subject only; commit author names and emails are excluded (prompt-level rule in the module) and PR titles/authors are not passed to the agent |
 | DATA-02 | Dataflow diagram | Dataflow Diagram section |
 | DATA-05 | Purge/deletion | Zero-persistence architecture; temp files deleted via EXIT trap |

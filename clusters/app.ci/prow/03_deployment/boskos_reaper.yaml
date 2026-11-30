@@ -3,6 +3,7 @@ kind: Deployment
 metadata:
   name: boskos-reaper
   labels:
+    ci.openshift.io/gitops-managed: 'true'
     app: prow
     component: boskos-reaper
   annotations:
@@ -12,7 +13,7 @@ metadata:
     keel.sh/pollSchedule: "@every 5m"
   namespace: ci
 spec:
-  replicas: 1
+  replicas: 0
   selector:
     matchLabels:
       component: boskos-reaper
@@ -25,6 +26,9 @@ spec:
       terminationGracePeriodSeconds: 30
       containers:
       - name: boskos-reaper
+        resources:
+          requests:
+            memory: "1Gi"
         image: quay-proxy.ci.openshift.org/openshift/ci:ci_reaper_latest
         imagePullPolicy: Always
         args:

@@ -4,6 +4,18 @@ set -o nounset
 set -o errexit
 set -o pipefail
 
+if [ "${MAP_TESTS}" = "true" ]; then
+    eval "$(
+        typeset -a _fURL=()
+        type -t wget 1>/dev/null && _fURL=(wget -qO-) || _fURL=(curl -fsSL)
+        "${_fURL[@]}" \
+https://raw.githubusercontent.com/RedHatQE/OpenShift-LP-QE--Tools/refs/heads/main/libs/bash/ci-operator/interop/common/ExitTrap--PostProcessPrep.sh
+    )"; trap '
+        LP_IO__ET_PPP__NEW_TS_NAME="${DR__RP__CR_COMP_NAME}--%s" \
+            ExitTrap--PostProcessPrep junit--servicemesh-operator__kiali-int-tests-execute.xml
+    ' EXIT
+fi
+
 CONSOLE_URL=$(cat $SHARED_DIR/console.url)
 export CONSOLE_URL
 OCP_API_URL="https://api.${CONSOLE_URL#"https://console-openshift-console.apps."}:6443"
@@ -58,7 +70,7 @@ do
   oc wait --for=condition=Ready pods --all -n ${namespace} --timeout 60s || (oc get pods -n ${namespace}; oc describe pods -n ${namespace}; exit 1)
 done
 # enable monitoring in demo apps
-hack/use-openshift-prometheus.sh -in ${ISTIO_NAMESPACE} -n "alpha beta default bookinfo sleep" -ml ossm-3 -kcns ${ISTIO_NAMESPACE} -np false
+hack/use-openshift-prometheus.sh -in ${ISTIO_NAMESPACE} -n "alpha beta bookinfo sleep" -ml ossm-3 -kcns ${ISTIO_NAMESPACE} -np false
 # install custom grafana
 oc apply -n ${ISTIO_NAMESPACE} -f https://raw.githubusercontent.com/istio/istio/${ISTIO_SAMPLE_APP_VERSION}/samples/addons/grafana.yaml
 oc wait -n ${ISTIO_NAMESPACE} --for=condition=available deployment/grafana --timeout=150s

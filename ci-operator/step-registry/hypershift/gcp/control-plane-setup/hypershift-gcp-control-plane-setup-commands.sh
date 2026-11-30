@@ -21,7 +21,7 @@ SA_EMAIL="${SA_NAME}@${CP_PROJECT_ID}.iam.gserviceaccount.com"
 
 # Custom role name and permissions (from workload-identity.yaml)
 ROLE_NAME="hypershiftPSCOperator"
-ROLE_PERMISSIONS="compute.forwardingRules.list,compute.forwardingRules.use,compute.serviceAttachments.create,compute.serviceAttachments.delete,compute.serviceAttachments.get,compute.serviceAttachments.list,compute.subnetworks.list,compute.subnetworks.use,compute.regionOperations.get"
+ROLE_PERMISSIONS="compute.forwardingRules.get,compute.forwardingRules.list,compute.forwardingRules.setLabels,compute.forwardingRules.use,compute.serviceAttachments.create,compute.serviceAttachments.delete,compute.serviceAttachments.get,compute.serviceAttachments.list,compute.subnetworks.list,compute.subnetworks.use,compute.regionOperations.get"
 
 # Enable tracing for non-sensitive operations
 set -x
@@ -83,10 +83,12 @@ oc annotate serviceaccount operator -n hypershift \
   "iam.gke.io/gcp-service-account=${SA_EMAIL}" \
   --overwrite
 
-# Restart the operator to pick up the new annotation
+# Restart the operator to pick up the new annotation.
+# Use a 600s timeout because GKE Autopilot may need to scale up nodes
+# to schedule the new pods with projected WIF tokens.
 echo "Restarting operator deployment to pick up Workload Identity"
 oc rollout restart deployment/operator -n hypershift
-oc rollout status deployment/operator -n hypershift --timeout=300s
+oc rollout status deployment/operator -n hypershift --timeout=600s
 
 # ============================================================================
 # Step 6: Configure ExternalDNS Workload Identity
@@ -121,6 +123,6 @@ oc annotate serviceaccount external-dns -n hypershift \
 
 oc rollout restart deployment/external-dns -n hypershift
 echo "Waiting for ExternalDNS rollout..."
-oc rollout status deployment/external-dns -n hypershift --timeout=300s
+oc rollout status deployment/external-dns -n hypershift --timeout=600s
 
 echo "GCP Workload Identity setup complete"

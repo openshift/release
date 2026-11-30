@@ -6,7 +6,7 @@
 |-------|-------|
 | **Alert** | `high-ci-operator-error-rate` |
 | **Cluster** | `app.ci` |
-| **Rule group** | `ci-operator-error` in [`ci-alerts_prometheusrule.yaml`](../../clusters/app.ci/openshift-user-workload-monitoring/mixins/prometheus_out/ci-alerts_prometheusrule.yaml) |
+| **Rule group** | `ci-operator-error` in [`ci-alerts_prometheusrule.yaml`](../../clusters/core-ci/openshift-user-workload-monitoring/mixins/prometheus_out/ci-alerts_prometheusrule.yaml) |
 | **Severity** | `critical` |
 | **Related** | [`high-ci-operator-infra-error-rate.md`](high-ci-operator-infra-error-rate.md) — infra-correlated variant (multi-job gate + lower rate threshold). |
 
@@ -98,7 +98,7 @@ oc --context "$CTX" get events -n "$TEST_NS" --sort-by=.lastTimestamp | tail -40
 ### `building_project_image`
 
 1. Fix **Dockerfile / inputs** or **base image** per log—often repo-owned.
-2. For **registry flakes**, verify **`registry.ci.openshift.org`** / mirror health; compare with other jobs pulling same image.
+2. For **registry flakes**, verify **`quay-proxy.ci.openshift.org`** / **`registry.ci.openshift.org`** / mirror health; compare with other jobs pulling same image.
 3. Re-run **after** fix: prefer **`/retest`** or Prow **rerun** from Deck rather than ad-hoc cluster tweaks.
 
 ### `interrupted`

@@ -1,6 +1,8 @@
 apiVersion: template.openshift.io/v1
 kind: Template
 metadata:
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
   name: gcsweb-private
   namespace: openshift
 parameters:
@@ -52,6 +54,10 @@ objects:
               path: /healthz/ready
               port: 8081
         - name: oauth-proxy
+          resources:
+            requests:
+              memory: "128Mi"
+              cpu: "50m"
           image: quay.io/openshift/origin-oauth-proxy:4.16
           imagePullPolicy: IfNotPresent
           ports:

@@ -8,7 +8,16 @@ if [ -f "${SHARED_DIR}/skip.txt" ]; then
   exit 0
 fi
 
-INVENTORY_PATH="/eco-ci-cd/inventories/ocp-deployment"
+ECO_CI_CD_DIR=/eco-ci-cd
+if [[ -n "${ECO_CI_CD_FORK_REPO:-}" ]]; then
+  ECO_CI_CD_FORK_DIR=$(mktemp -d /tmp/eco-ci-cd-fork.XXXXXXXX)
+  ECO_CI_CD_DIR="${ECO_CI_CD_FORK_DIR}"
+  git clone --depth 1 --branch "${ECO_CI_CD_FORK_BRANCH:-main}" -- \
+    "${ECO_CI_CD_FORK_REPO}" "${ECO_CI_CD_DIR}"
+  # Use the Ansible collections installed in the step image.
+  export ANSIBLE_COLLECTIONS_PATH=/eco-ci-cd/collections
+fi
+INVENTORY_PATH="${ECO_CI_CD_DIR}/inventories/ocp-deployment"
 
 echo "Create group_vars directory"
 mkdir -p "${INVENTORY_PATH}/group_vars"
@@ -31,7 +40,7 @@ PROJECT_DIR="/tmp"
 echo "Set bastion SSH configuration"
 cat /var/group_variables/common/all/ansible_ssh_private_key > "${PROJECT_DIR}/temp_ssh_key"
 chmod 600 "${PROJECT_DIR}/temp_ssh_key"
-trap 'rm -f "${PROJECT_DIR}/temp_ssh_key"' EXIT
+trap 'rm -f "${PROJECT_DIR}/temp_ssh_key"; if [[ -n "${ECO_CI_CD_FORK_DIR:-}" ]]; then rm -rf "${ECO_CI_CD_FORK_DIR}"; fi' EXIT
 
 BASTION_IP=$(grep -oP '(?<=ansible_host: ).*' "${INVENTORY_PATH}/host_vars/bastion" | sed "s/'//g")
 BASTION_USER=$(grep -oP '(?<=ansible_user: ).*' "${INVENTORY_PATH}/group_vars/all" | sed "s/'//g")
@@ -46,7 +55,7 @@ ssh -o ServerAliveInterval=60 \
   oc get secret -n ${SPOKE_CLUSTER_NAME} ${SPOKE_CLUSTER_NAME}-admin-kubeconfig \
   -o jsonpath='{.data.kubeconfig}' | base64 -d > ${SPOKE_KUBECONFIG_PATH}"
 
-cd /eco-ci-cd
+cd "${ECO_CI_CD_DIR}"
 
 printf 'ptp_cycle_configs: %s\n' "${PTP_CONFIGS}" > /tmp/ptp_cycle_configs.yml
 
@@ -77,17 +86,46 @@ ssh -o ServerAliveInterval=30 \
 
 SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null)
 
+# Redact the bastion address from scp/ssh error output before it lands in the
+# public build log — keep the rest of the message (e.g. "Connection refused",
+# "Permission denied") for debugging.
+redact_bastion() {
+  local text="$1"
+  text="${text//${BASTION_USER}@${BASTION_IP}/<bastion>}"
+  text="${text//${BASTION_IP}/<bastion>}"
+  printf '%s\n' "${text}"
+}
+
 echo "Gather artifacts from bastion to ARTIFACT_DIR (for GCS)"
 # SCP all XML files to ARTIFACT_DIR so Prow uploads them to GCS for debugging.
 # This is the only transfer from bastion to CI pod — processing happens on the bastion.
-for i in 0 1 2 3; do
-  local_dir="${ARTIFACT_DIR}/junit_eco_gotests_ptp_${i}"
+# Cycle-to-scenario mapping matches deploy-run-eco-gotests-ptp.yaml's ptp_cycles.
+declare -A PTP_CYCLE_NAMES=( [0]="BC-OC" [1]="OC-2-PORT" [2]="T-TSC" [3]="T-BC" [4]="DUAL-TR-TBC" )
+for i in 0 1 2 3 4; do
+  local_dir="${ARTIFACT_DIR}/junit_eco_gotests_ptp_${i}-${PTP_CYCLE_NAMES[$i]}"
   mkdir -p "${local_dir}"
-  scp -r "${SSH_OPTS[@]}" -i "${PROJECT_DIR}/temp_ssh_key" \
-    "${BASTION_USER}@${BASTION_IP}:/tmp/eco_gotests_ptp_${i}/report/*.xml" \
-    "${local_dir}/" || echo "No XML artifacts in eco_gotests_ptp_${i} — skipping"
+  if ! xml_output=$(scp -r "${SSH_OPTS[@]}" -i "${PROJECT_DIR}/temp_ssh_key" \
+      "${BASTION_USER}@${BASTION_IP}:/tmp/eco_gotests_ptp_${i}/report/*.xml" \
+      "${local_dir}/" 2>&1); then
+    if grep -q "No such file or directory" <<<"${xml_output}"; then
+      echo "No XML artifacts in eco_gotests_ptp_${i} — skipping"
+    else
+      redact_bastion "${xml_output}" >&2
+      exit 1
+    fi
+  fi
+  if ! console_output=$(scp "${SSH_OPTS[@]}" -i "${PROJECT_DIR}/temp_ssh_key" \
+      "${BASTION_USER}@${BASTION_IP}:/tmp/eco_gotests_ptp_${i}/report/console.log" \
+      "${local_dir}/" 2>&1); then
+    if grep -q "No such file or directory" <<<"${console_output}"; then
+      echo "No console.log in eco_gotests_ptp_${i} — skipping"
+    else
+      redact_bastion "${console_output}" >&2
+      exit 1
+    fi
+  fi
   ssh "${SSH_OPTS[@]}" "${BASTION_USER}@${BASTION_IP}" -i "${PROJECT_DIR}/temp_ssh_key" \
-    "cd /tmp/eco_gotests_ptp_${i}/report && find . -mindepth 1 ! -name '*.xml' -type f \
+    "cd /tmp/eco_gotests_ptp_${i}/report && find . -mindepth 1 ! -name '*.xml' ! -name 'console.log' -type f \
      | zip /tmp/k8sreporter_ptp_${i}.zip -@ 2>/dev/null || true"
   scp "${SSH_OPTS[@]}" -i "${PROJECT_DIR}/temp_ssh_key" \
     "${BASTION_USER}@${BASTION_IP}:/tmp/k8sreporter_ptp_${i}.zip" \
@@ -101,3 +139,5 @@ ansible-playbook ./playbooks/ran/deploy-run-eco-gotests-ptp.yaml \
   --tags process \
   --extra-vars "eco_gotest_base_dir=/tmp/eco_gotests_ptp \
     ptp_report_dir=${BASTION_REPORT_DIR}"
+
+printf '%s\n' "${BASTION_REPORT_DIR}/junit" > "${SHARED_DIR}/bastion_junit_report_dir"

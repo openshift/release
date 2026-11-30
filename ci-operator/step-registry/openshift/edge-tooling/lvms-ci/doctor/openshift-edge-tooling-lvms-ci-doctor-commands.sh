@@ -9,8 +9,6 @@ mkdir -p "${WORKDIR}"
 CLAUDE_HOME="/home/claude/.claude"
 mkdir -p "${CLAUDE_HOME}"
 
-CLAUDE_DOCTOR_LOG="${WORKDIR}/claude-doctor.log"
-
 github_app_token() {
     local -r jwt="$1"
     local -r repo="$2"
@@ -62,6 +60,22 @@ load_secrets() {
     else
         echo "WARNING: GitHub App credentials not found at ${GITHUB_APP_ID_PATH} and ${GITHUB_KEY_PATH}. GitHub operations will not be available."
     fi
+
+    if [ -f "${JIRA_API_TOKEN_PATH}" ]; then
+        JIRA_API_TOKEN=$(cat "${JIRA_API_TOKEN_PATH}")
+        export JIRA_API_TOKEN
+        echo "Jira API token loaded."
+    else
+        echo "WARNING: Jira API token not found at ${JIRA_API_TOKEN_PATH}. Jira operations will not be available."
+    fi
+
+    if [ -f "${JIRA_USERNAME_PATH}" ]; then
+        JIRA_USERNAME=$(cat "${JIRA_USERNAME_PATH}")
+        export JIRA_USERNAME
+        echo "Jira username loaded."
+    else
+        echo "WARNING: Jira username not found at ${JIRA_USERNAME_PATH}. Jira operations will not be available."
+    fi
 }
 
 # The procedure to copy reports and session logs to artifacts, executed at exit
@@ -92,24 +106,6 @@ atexit_handler() {
         echo "Analysis complete"
     else
         echo "ERROR: No HTML report was generated"
-        return 1
-    fi
-
-    # Check if the Claude session completed successfully
-    if [ ! -f "${CLAUDE_DOCTOR_LOG}" ]; then
-        echo "WARNING: Log file '${CLAUDE_DOCTOR_LOG}' not found"
-        return 1
-    fi
-
-    local result_line
-    result_line="$(grep '"type":"result"' "${CLAUDE_DOCTOR_LOG}" | tail -1 || true)"
-    if [[ -z "${result_line}" ]]; then
-        echo "ERROR: No Claude result event found in '${CLAUDE_DOCTOR_LOG}'"
-        return 1
-    fi
-    if ! echo "$result_line" | grep -q '"subtype":"success"' ||
-       ! echo "$result_line" | grep -q '"is_error":false'; then
-        echo "ERROR: Claude session did not complete successfully"
         return 1
     fi
 }
@@ -156,14 +152,11 @@ SRC_DIR="${EDGE_TOOLING_DIR}"
 PLUGIN_DIR="${SRC_DIR}/plugins/lvms-ci"
 cd "${SRC_DIR}"
 
-# Run analysis on all releases.
-# Time-box analysis and limit turns to avoid uncontrolled billable minutes.
-echo "Running Claude to analyze LVMS CI jobs..."
-timeout 4800 claude \
+# Run the deterministic doctor pipeline.
+echo "Running CI doctor pipeline..."
+python3 "${PLUGIN_DIR}/scripts/run-doctor.py" \
+    --releases "${RELEASE_VERSIONS}" \
+    --workdir "${WORKDIR}" \
     --model "${CLAUDE_MODEL}" \
-    --max-turns 100 \
-    --output-format stream-json \
-    --plugin-dir "${PLUGIN_DIR}" \
-    -p "/lvms-ci:doctor ${RELEASE_VERSIONS}" \
-    --verbose &> "${CLAUDE_DOCTOR_LOG}"
-echo "Analysis for LVMS CI jobs completed"
+    --pull-requests
+echo "CI doctor pipeline completed"

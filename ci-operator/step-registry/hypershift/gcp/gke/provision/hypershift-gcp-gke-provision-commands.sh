@@ -4,8 +4,34 @@ set -euo pipefail
 
 CI_FOLDER_ID="$(<"${CLUSTER_PROFILE_DIR}/ci-folder-id")"
 BILLING_ACCOUNT_ID="$(<"${CLUSTER_PROFILE_DIR}/billing-account-id")"
-GCP_REGION="${GKE_REGION:-us-central1}"
+GCP_REGION="${GKE_REGION:-northamerica-northeast2}"
 RELEASE_CHANNEL="${GKE_RELEASE_CHANNEL:-stable}"
+PSC_SUBNET_COUNT="${PSC_SUBNET_COUNT:-10}"
+
+retry_with_backoff() {
+    local max_attempts="$1"
+    local delay="$2"
+    shift 2
+
+    local attempt
+    local rc=0
+    for ((attempt = 1; attempt <= max_attempts; attempt++)); do
+        if "$@"; then
+            return 0
+        else
+            rc=$?
+        fi
+
+        if ((attempt == max_attempts)); then
+            echo "Command failed after ${max_attempts} attempts (exit code ${rc})." >&2
+            return "${rc}"
+        fi
+
+        echo "Attempt ${attempt}/${max_attempts} failed (exit code ${rc}), retrying in ${delay}s..." >&2
+        sleep "${delay}"
+        delay=$((delay * 2))
+    done
+}
 
 # Authenticate with GCP via WIF credential written by hypershift-gcp-wif-auth step
 gcloud auth login --cred-file="${SHARED_DIR}/wif-cred.json"
@@ -60,7 +86,7 @@ set -x
 
 # Enable required APIs in Control Plane project
 echo "Enabling APIs in Control Plane project"
-gcloud services enable \
+retry_with_backoff 5 10 gcloud services enable \
     container.googleapis.com \
     compute.googleapis.com \
     cloudresourcemanager.googleapis.com \
@@ -68,7 +94,7 @@ gcloud services enable \
 
 # Enable required APIs in Hosted Cluster project
 echo "Enabling APIs in Hosted Cluster project"
-gcloud services enable \
+retry_with_backoff 5 10 gcloud services enable \
     compute.googleapis.com \
     dns.googleapis.com \
     iam.googleapis.com \
@@ -91,7 +117,7 @@ gcloud config set project "${CP_PROJECT_ID}"
 # ============================================================================
 VPC_NAME="${INFRA_ID}-vpc"
 GKE_SUBNET_NAME="${INFRA_ID}-gke-subnet"
-PSC_SUBNET_NAME="${INFRA_ID}-psc"
+PSC_SUBNET_PREFIX="${INFRA_ID}-psc"
 
 echo "Creating VPC in Control Plane project"
 gcloud compute networks create "${VPC_NAME}" \
@@ -125,16 +151,22 @@ gcloud compute routers nats create "${INFRA_ID}-nat" \
     --quiet
 
 # ============================================================================
-# Step 3: Add PSC Subnet to VPC (for Service Attachments)
+# Step 3: Add PSC Subnets to VPC (one per hosted cluster Service Attachment)
+# GCP forbids sharing a PRIVATE_SERVICE_CONNECT subnet between Service
+# Attachments, so each hosted cluster needs its own subnet. Ranges
+# 10.3.0.0/24..10.3.9.0/24 do not overlap the GKE subnet (10.0.0.0/20), pods
+# (10.4.0.0/14) or services (10.8.0.0/20).
 # ============================================================================
-echo "Creating PSC subnet: ${PSC_SUBNET_NAME}"
-gcloud compute networks subnets create "${PSC_SUBNET_NAME}" \
-    --project="${CP_PROJECT_ID}" \
-    --region="${GCP_REGION}" \
-    --network="${VPC_NAME}" \
-    --range="10.3.0.0/24" \
-    --purpose=PRIVATE_SERVICE_CONNECT \
-    --quiet
+for ((i = 0; i < PSC_SUBNET_COUNT; i++)); do
+    echo "Creating PSC subnet: ${PSC_SUBNET_PREFIX}-${i}"
+    gcloud compute networks subnets create "${PSC_SUBNET_PREFIX}-${i}" \
+        --project="${CP_PROJECT_ID}" \
+        --region="${GCP_REGION}" \
+        --network="${VPC_NAME}" \
+        --range="10.3.${i}.0/24" \
+        --purpose=PRIVATE_SERVICE_CONNECT \
+        --quiet
+done
 
 # ============================================================================
 # Step 4: Create GKE Autopilot Cluster
@@ -152,60 +184,134 @@ gcloud container clusters create-auto "${CLUSTER_NAME}" \
     --quiet
 
 # ============================================================================
-# Step 5: Create static kubeconfig for the Control Plane cluster
+# Step 5: Create a cluster-local kubeconfig for the Control Plane cluster
 # This kubeconfig provides access to the GKE cluster where HyperShift operator
 # runs and Hosted Cluster control planes are deployed.
-# Uses embedded access token to avoid gcloud/auth-plugin in downstream steps.
-# The access token is valid for ~60 minutes, sufficient for CI jobs.
+# Google authentication is used only to bootstrap a dedicated Kubernetes
+# ServiceAccount. Downstream steps use its 12-hour TokenRequest credential and
+# do not require gcloud or an authentication plugin.
 # ============================================================================
-echo "Creating static kubeconfig with embedded access token"
+echo "Creating cluster-local kubeconfig"
 
-# Disable tracing to protect sensitive values (access token)
-set +x
+# Use a subshell function so credential variables cannot leak into the rest of
+# the step. Tracing is disabled only inside the subshell; the parent retains its
+# tracing state.
+create_cluster_local_kubeconfig() (
+  set +x
 
-CLUSTER_CA=$(gcloud container clusters describe "${CLUSTER_NAME}" \
-    --project="${CP_PROJECT_ID}" \
-    --region="${GCP_REGION}" \
-    --format="value(masterAuth.clusterCaCertificate)")
-CLUSTER_ENDPOINT=$(gcloud container clusters describe "${CLUSTER_NAME}" \
-    --project="${CP_PROJECT_ID}" \
-    --region="${GCP_REGION}" \
-    --format="value(endpoint)")
-ACCESS_TOKEN=$(gcloud auth print-access-token)
+  local cluster_ca
+  local cluster_endpoint
+  local gcp_bootstrap_token
+  local bootstrap_kubeconfig
+  local token_request_duration="12h"
+  local ci_admin_token_request
+  local ci_admin_token
+  local ci_admin_token_expiration
+  local authenticated_identity
 
-# Control Plane cluster kubeconfig - filename follows CI convention.
-# Used by hypershift-install, hypershift-gcp-run-e2e, and other steps that need
-# access to the Control Plane cluster.
-cat > "${SHARED_DIR}/kubeconfig" << EOF
+  cluster_ca=$(gcloud container clusters describe "${CLUSTER_NAME}" \
+      --project="${CP_PROJECT_ID}" \
+      --region="${GCP_REGION}" \
+      --format="value(masterAuth.clusterCaCertificate)")
+  cluster_endpoint=$(gcloud container clusters describe "${CLUSTER_NAME}" \
+      --project="${CP_PROJECT_ID}" \
+      --region="${GCP_REGION}" \
+      --format="value(endpoint)")
+  if ! gcp_bootstrap_token=$(gcloud auth print-access-token); then
+    echo "ERROR: Failed to obtain GCP OAuth bootstrap token"
+    exit 1
+  fi
+  bootstrap_kubeconfig=$(mktemp "${TMPDIR:-/tmp}/gke-bootstrap-kubeconfig.XXXXXX")
+  trap 'rm -f -- "${bootstrap_kubeconfig}"' EXIT
+
+  cat > "${bootstrap_kubeconfig}" << EOF
 apiVersion: v1
 kind: Config
 clusters:
 - cluster:
-    certificate-authority-data: ${CLUSTER_CA}
-    server: https://${CLUSTER_ENDPOINT}
+    certificate-authority-data: ${cluster_ca}
+    server: https://${cluster_endpoint}
   name: gke-control-plane-cluster
 contexts:
 - context:
     cluster: gke-control-plane-cluster
-    user: gke-control-plane-cluster
+    user: gcp-bootstrap
   name: gke-control-plane-cluster
 current-context: gke-control-plane-cluster
 users:
-- name: gke-control-plane-cluster
+- name: gcp-bootstrap
   user:
-    token: ${ACCESS_TOKEN}
+    token: ${gcp_bootstrap_token}
 EOF
+  chmod 600 "${bootstrap_kubeconfig}"
 
+  oc --kubeconfig="${bootstrap_kubeconfig}" create namespace hypershift-ci
+  oc --kubeconfig="${bootstrap_kubeconfig}" create serviceaccount ci-admin -n hypershift-ci
+  oc --kubeconfig="${bootstrap_kubeconfig}" create clusterrolebinding ci-admin \
+      --clusterrole=cluster-admin \
+      --serviceaccount=hypershift-ci:ci-admin
+
+  if ! ci_admin_token_request=$(oc --kubeconfig="${bootstrap_kubeconfig}" create token ci-admin \
+      -n hypershift-ci \
+      --duration="${token_request_duration}" \
+      -o json); then
+    echo "ERROR: Failed to create ci-admin Kubernetes ServiceAccount token"
+    exit 1
+  fi
+
+  if ! ci_admin_token=$(jq -er '.status.token | select(type == "string" and length > 0)' <<<"${ci_admin_token_request}") || \
+     ! ci_admin_token_expiration=$(jq -er '.status.expirationTimestamp | select(type == "string" and length > 0)' <<<"${ci_admin_token_request}"); then
+    echo "ERROR: Failed to parse ci-admin Kubernetes TokenRequest response"
+    exit 1
+  fi
+
+  echo "ci-admin token expiration: ${ci_admin_token_expiration}"
+
+  # Control Plane cluster kubeconfig - filename follows CI convention.
+  # Used by subsequent workflow steps that need access to the Control Plane cluster.
+  cat > "${SHARED_DIR}/kubeconfig" << EOF
+apiVersion: v1
+kind: Config
+clusters:
+- cluster:
+    certificate-authority-data: ${cluster_ca}
+    server: https://${cluster_endpoint}
+  name: gke-control-plane-cluster
+contexts:
+- context:
+    cluster: gke-control-plane-cluster
+    user: ci-admin
+  name: gke-control-plane-cluster
+current-context: gke-control-plane-cluster
+users:
+- name: ci-admin
+  user:
+    token: ${ci_admin_token}
+EOF
+  chmod 600 "${SHARED_DIR}/kubeconfig"
+
+  if ! authenticated_identity=$(oc --kubeconfig="${SHARED_DIR}/kubeconfig" auth whoami \
+      -o jsonpath='{.status.userInfo.username}'); then
+    echo "ERROR: Failed to authenticate with the ci-admin Kubernetes ServiceAccount kubeconfig"
+    exit 1
+  fi
+  if [[ "${authenticated_identity}" != "system:serviceaccount:hypershift-ci:ci-admin" ]]; then
+    echo "ERROR: Unexpected identity for the ci-admin Kubernetes ServiceAccount kubeconfig: ${authenticated_identity}"
+    exit 1
+  fi
+  echo "Kubernetes authenticated identity: ${authenticated_identity}"
+  echo "Kubeconfig created successfully"
+
+  rm -f -- "${bootstrap_kubeconfig}"
+  trap - EXIT
+)
+
+create_cluster_local_kubeconfig
 export KUBECONFIG="${SHARED_DIR}/kubeconfig"
-echo "Kubeconfig created successfully"
-
-# Re-enable tracing
-set -x
 
 # Save remaining cluster info for downstream steps
 echo "${INFRA_ID}" > "${SHARED_DIR}/infra-id"
 echo "${VPC_NAME}" > "${SHARED_DIR}/vpc-name"
-echo "${PSC_SUBNET_NAME}" > "${SHARED_DIR}/psc-subnet"
 
 # CI DNS config for hypershift-install (shared step, can't use workflow env vars)
 echo "${HYPERSHIFT_GCP_CI_PROJECT}" > "${SHARED_DIR}/hypershift-ci-project"

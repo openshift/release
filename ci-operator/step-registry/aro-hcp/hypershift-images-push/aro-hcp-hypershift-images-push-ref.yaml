@@ -5,8 +5,8 @@ ref:
   grace_period: 1m0s
   timeout: 20m0s
   credentials:
-    - namespace: test-credentials
-      name: cluster-secrets-aro-hcp-dev
+    - collection: hcm-aro
+      group: aro-hcp-dev
       mount_path: /var/run/aro-hcp-dev
   env:
   - name: VAULT_SECRET_PROFILE
@@ -18,6 +18,12 @@ ref:
     documentation: |-
       Config environment name. Also used to select the infrastructure
       subscription from Vault (infra-{ARO_HCP_DEPLOY_ENV}-subscription-id).
+  - name: PUSH_CPO_IMAGE
+    default: "false"
+    documentation: |-
+      When "true", also pushes the CPO image to the OCP ACR and writes
+      SHARED_DIR/hypershift-cpo-override.env. Set by jobs that test CPO
+      from the PR (e.g. e2e-aro-hcp-presubmit).
   dependencies:
   - name: hypershift-operator
     env: HYPERSHIFT_OPERATOR_IMAGE
@@ -28,13 +34,10 @@ ref:
       cpu: "1"
       memory: 2Gi
   documentation: |-
-    Pushes CI-built hypershift-operator (HO) to the service ACR and
-    control-plane-operator (CPO) to the OCP ACR. The CPO must go to
-    the OCP ACR because HCP namespaces only have pull credentials for
-    that registry (via AcrPullBinding). Writes:
-    - SHARED_DIR/hypershift-image-overrides.yaml with HO config overlay
-      (hypershift.image.repository + hypershift.image.digest), merged by
-      hack/ci/provision-environment.sh during provisioning
-    - SHARED_DIR/hypershift-cpo-override.env with CPO_IMAGE_OVERRIDE
-      env var (full OCP ACR digest ref), sourced by aro-hcp-test-local
-      to pass as an ARM resource tag on cluster creation
+    Pushes the CI-built hypershift-operator (HO) image to the service ACR.
+    Writes SHARED_DIR/hypershift-image-overrides.yaml with HO config overlay
+    (hypershift.image.repository + hypershift.image.digest), merged by
+    hack/ci/provision-environment.sh during provisioning.
+    When PUSH_CPO_IMAGE is "true", also pushes the control-plane-operator
+    (CPO) image (HYPERSHIFT_CPO_IMAGE) to the OCP ACR and writes
+    SHARED_DIR/hypershift-cpo-override.env with the CPO_IMAGE_OVERRIDE ref.

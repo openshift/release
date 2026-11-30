@@ -48,25 +48,58 @@ fi
 
 case "$ES_TYPE" in
   qe)
+    # Disable xtrace: reading QE ElasticSearch credentials and JIRA token
+    set +x
     ES_PASSWORD=$(<"/secret/qe/password")
     ES_USERNAME=$(<"/secret/qe/username")
     ES_SERVER="https://$ES_USERNAME:$ES_PASSWORD@search-ocp-qe-perf-scale-test-elk-hcm7wtsqpxy7xogbu72bor4uve.us-east-1.es.amazonaws.com"
-    if [[ -f "/secret/qe/jira-api-key" ]] && [[ "${JOB_TYPE}" == "periodic" ]] && [[ "${JOB_NAME}" == *"payload"* ]] && [[ -z "${PULL_NUMBER:-}" ]]; then
+    if [[ -f "/secret/qe/jira-api-key" ]]; then
         JIRA_TOKEN=$(<"/secret/qe/jira-api-key")
         JIRA_EMAIL=ocp-perfscale-cpt@redhat.com
         JIRA_URL=https://redhat.atlassian.net/
         export JIRA_TOKEN JIRA_EMAIL JIRA_URL
-        # We use orion's default JIRA project and components
-        ORION_EXTRA_FLAGS+=" --jira-ack --jira-auto-create"
+        # Use existing Jira ACKs for all QE jobs with credentials.
+        ORION_EXTRA_FLAGS+=" --jira-ack"
+
+        # Rehearsals can carry pull refs without PULL_NUMBER. Only create
+        # issues for periodic payload jobs with verified PR-free metadata.
+        if [[ "${JOB_TYPE:-}" == "periodic" ]] &&
+           [[ "${JOB_NAME:-}" == *"payload"* ]] &&
+           [[ -z "${PULL_NUMBER:-}" ]] &&
+           printf '%s' "${JOB_SPEC:-}" | jq -se '
+             def no_pulls:
+               type == "object" and
+               (.pulls | . == null or (type == "array" and length == 0));
+             length == 1 and
+             (.[0] |
+               type == "object" and
+               .type == "periodic" and
+               (.refs == null or (.refs | no_pulls)) and
+               (.extra_refs == null or
+                 (.extra_refs | type == "array" and all(.[]; no_pulls))))
+           ' >/dev/null; then
+            # We use orion's default Jira project and components.
+            ORION_EXTRA_FLAGS+=" --jira-auto-create"
+        else
+            echo "Skipping automatic Jira issue creation: job is ineligible or PR metadata could not be verified."
+        fi
+    else
+        echo "Skipping Jira integration: credentials are unavailable."
     fi
+    set -x
     ;;
   quay-qe)
+    # Disable xtrace: reading quay-qe ElasticSearch credentials
+    set +x
     ES_PASSWORD=$(<"/secret/quay-qe/password")
     ES_USERNAME=$(<"/secret/quay-qe/username")
     ES_HOST=$(<"/secret/quay-qe/hostname")
     ES_SERVER="https://${ES_USERNAME}:${ES_PASSWORD}@${ES_HOST}"
+    set -x
     ;;
   stackrox)
+    # Disable xtrace: reading StackRox ElasticSearch credentials
+    set +x
     ES_SECRETS_PATH='/secret_stackrox'
     ES_PASSWORD=$(<"${ES_SECRETS_PATH}/password")
     ES_USERNAME=$(<"${ES_SECRETS_PATH}/username")
@@ -74,11 +107,15 @@ case "$ES_TYPE" in
         ES_HOST=$(<"${ES_SECRETS_PATH}/host")
     fi
     ES_SERVER="https://$ES_USERNAME:$ES_PASSWORD@$ES_HOST"
+    set -x
     ;;
   *)
+    # Disable xtrace: reading credentials and constructing authenticated URL
+    set +x
     ES_PASSWORD=$(<"/secret/internal/password")
     ES_USERNAME=$(<"/secret/internal/username")
     ES_SERVER="https://$ES_USERNAME:$ES_PASSWORD@opensearch.app.intlab.redhat.com"
+    set -x
     ;;
 esac
 
@@ -86,7 +123,10 @@ export ES_SERVER
 
 if [[ -f "${SHARED_DIR}/proxy-conf.sh" ]]; then
     echo "Loading proxy settings from ${SHARED_DIR}/proxy-conf.sh"
+    # Disable xtrace: proxy-conf.sh may export HTTP_PROXY with embedded credentials.
+    set +x
     source "${SHARED_DIR}/proxy-conf.sh"
+    set -x
 fi
 
 EXTRA_FLAGS="${ORION_EXTRA_FLAGS:-} --lookback ${LOOKBACK}d --hunter-analyze"
@@ -97,11 +137,28 @@ if ! curl -fsSL --fail --retry 8 --retry-all-errors https://github.com/cloud-bul
 fi
 chmod +x ocp-metadata
 CLUSTER_METADATA=$(./ocp-metadata)
+
+# HCP clusters have no visible master nodes, so ocp-metadata omits masterNodesType
+# and masterNodesCount. Inject defaults so Orion Jinja templates don't fail.
+if ! echo "${CLUSTER_METADATA}" | python -c "import sys,json; d=json.load(sys.stdin); d['masterNodesType']" 2>/dev/null; then
+    CLUSTER_METADATA=$(echo "${CLUSTER_METADATA}" | python -c "
+import sys, json
+d = json.load(sys.stdin)
+d.setdefault('masterNodesType', '')
+d.setdefault('masterNodesCount', 0)
+json.dump(d, sys.stdout, separators=(',', ':'))
+")
+fi
+
 EXTRA_FLAGS+=" --input-vars=${CLUSTER_METADATA}"
 
 # Generic workload auto-config: select ORION_CONFIG based on worker count and workload type
 if [[ -n "${ORION_WORKLOAD_TYPE:-}" ]] && [[ -z "${ORION_CONFIG:-}" ]]; then
-    ORION_CONFIG="examples/${ORION_WORKLOAD_TYPE}.yaml"
+    ORION_PREFIX=""
+    if echo "${CLUSTER_METADATA}" | jq -e '.clusterType == "rosa-hcp"' &>/dev/null; then
+        ORION_PREFIX="rosa-hcp-"
+    fi
+    ORION_CONFIG="examples/${ORION_PREFIX}${ORION_WORKLOAD_TYPE}.yaml"
 fi
 
 export VERSION="${VERSION:-$(oc get clusterversion version -o jsonpath='{.status.desired.version}' | awk -F "." '{print $1"."$2}')}"
@@ -207,7 +264,7 @@ process_change_point() {
 
     [[ -z "${CHANGE_POINT_REPOS}" ]] && return
 
-    GCS_BUCKET="gs://test-platform-results"
+    GCS_BUCKET="gs://test-platform-results-public"
     GCS_PATH=""
 
     # Determine the path to prowjob.json based on prow ENV variables

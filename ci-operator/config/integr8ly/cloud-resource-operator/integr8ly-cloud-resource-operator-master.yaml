@@ -25,12 +25,12 @@ promotion:
 releases:
   initial:
     integration:
-      name: "4.19"
+      name: "4.22"
       namespace: ocp
   latest:
     integration:
       include_built_images: true
-      name: "4.19"
+      name: "4.22"
       namespace: ocp
 resources:
   '*':
@@ -57,7 +57,7 @@ tests:
     owner: rhoam
     product: ocp
     timeout: 1h30m0s
-    version: "4.19"
+    version: "4.22"
   steps:
     test:
     - as: test
@@ -78,8 +78,9 @@ tests:
   container:
     from: src
   secret:
+    collection: integr8ly
+    group: cloud-resource-operator-codecov-token
     mount_path: /tmp/secret
-    name: cloud-resource-operator-codecov-token
 - as: publish-coverage
   commands: |
     export CODECOV_TOKEN=$(cat /tmp/secret/CODECOV_TOKEN)
@@ -88,8 +89,9 @@ tests:
     from: src
   postsubmit: true
   secret:
+    collection: integr8ly
+    group: cloud-resource-operator-codecov-token
     mount_path: /tmp/secret
-    name: cloud-resource-operator-codecov-token
 - as: gosec
   commands: make gosec
   container:

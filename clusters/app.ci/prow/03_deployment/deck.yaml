@@ -1,6 +1,8 @@
 apiVersion: template.openshift.io/v1
 kind: Template
 metadata:
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
   name: deck
   namespace: openshift
 parameters:
@@ -21,7 +23,7 @@ objects:
       haproxy.router.openshift.io/timeout: "90s"
   spec:
     port:
-      targetPort: 8080
+      targetPort: main
     tls:
       insecureEdgeTerminationPolicy: Redirect
       termination: edge
@@ -37,7 +39,7 @@ objects:
       haproxy.router.openshift.io/timeout: "90s"
   spec:
     port:
-      targetPort: 8080
+      targetPort: main
     tls:
       insecureEdgeTerminationPolicy: Redirect
       termination: edge
@@ -103,6 +105,9 @@ objects:
         serviceAccountName: deck
         initContainers:
         - name: git-sync-init
+          resources:
+            requests:
+              memory: "256Mi"
           command:
           - /git-sync
           args:
@@ -118,7 +123,13 @@ objects:
             mountPath: /tmp/git-sync
         containers:
         - name: deck
-          image: us-docker.pkg.dev/k8s-infra-prow/images/deck:v20260714-0633879af
+          # Forked Deck: adds --history-bucket*, which upstream Deck rejects on
+          # startup. Built weekly from upstream main plus the patch by
+          # supplemental-ci-images/prow-deck. The upstream image bumper does
+          # not manage this internal registry image.
+          image: registry.ci.openshift.org/ci/deck:history-bucket
+          # Mutable tag, so a re-push plus `oc rollout restart` is enough to ship a fix.
+          imagePullPolicy: Always
           args:
           - --config-path=/etc/config/config.yaml
           - --supplemental-prow-config-dir=/etc/config
@@ -133,7 +144,15 @@ objects:
           - --hook-url=http://hook-apps:8888/plugin-help
           - --oauth-url=/github-login
           - --job-config-path=/var/repo/release/ci-operator/jobs
+          - --job-config-path=/etc/jobs/efs
           - --spyglass=true
+          - --gcs-credentials-file=/etc/test-platform-results-viewer/credentials.json
+          - --history-bucket=test-platform-results
+          # Points at deck-history, which serves this same path behind SSO with
+          # the full set of lenses. The prefix is joined to the run path, so the
+          # Artifacts link resolves to the identical URL on the other host.
+          - --history-bucket-browser-prefix=https://deck-history-ci.apps.ci.l2s4.p1.openshiftapps.com/view/gs/
+          - --history-bucket-banner=The artifacts for this job were archived to a private bucket and are not served here. Use the Artifacts link to proceed to the SSO-protected version of this page.
           - --projected-token-file=/var/sa-token/token
           - --rerun-creates-job=true
           - --plugin-config=/var/repo/release/core-services/prow/02_config/_plugins.yaml
@@ -172,6 +191,9 @@ objects:
             readOnly: true
           - name: service-account-token
             mountPath: /var/sa-token
+          - name: test-platform-results-viewer
+            mountPath: /etc/test-platform-results-viewer
+            readOnly: true
           - name: config
             mountPath: /etc/config
             readOnly: true
@@ -186,12 +208,15 @@ objects:
             readOnly: true
           - name: release
             mountPath: /var/repo
+          - name: job-configs
+            mountPath: /etc/jobs/efs
+            readOnly: true
           - mountPath: /etc/build-farm-credentials
             name: build-farm-credentials
             readOnly: true
           resources:
             requests:
-              memory: "20Gi"
+              memory: "28Gi"
               cpu: "2"
         - name: git-sync
           command:
@@ -209,8 +234,8 @@ objects:
             mountPath: /tmp/git-sync
           resources:
             requests:
-              memory: "1Gi"
-              cpu: "0.5"
+              memory: "512Mi"
+              cpu: "100m"
         volumes:
         - name: github-app-credentials
           secret:
@@ -232,8 +257,14 @@ objects:
         - name: cookie-secret
           secret:
             secretName: cookie
+        - name: test-platform-results-viewer
+          secret:
+            secretName: test-platform-results-viewer
         - name: release
           emptyDir: {}
+        - name: job-configs
+          persistentVolumeClaim:
+            claimName: job-configs-nfs
         - name: build-farm-credentials
           secret:
             secretName: deck
@@ -312,6 +343,9 @@ objects:
         serviceAccountName: deck
         initContainers:
         - name: git-sync-init
+          resources:
+            requests:
+              memory: "256Mi"
           command:
           - /git-sync
           args:
@@ -342,9 +376,13 @@ objects:
             mountPath: /tmp/git-sync
           resources:
             requests:
-              memory: "1Gi"
-              cpu: "0.5"
+              memory: "512Mi"
+              cpu: "100m"
         - name: oauth-proxy
+          resources:
+            requests:
+              memory: "128Mi"
+              cpu: "50m"
           image: quay.io/openshift/origin-oauth-proxy:4.16
           imagePullPolicy: IfNotPresent
           ports:
@@ -372,7 +410,7 @@ objects:
           - mountPath: /etc/proxy/secrets
             name: session-secret
         - name: deck
-          image: us-docker.pkg.dev/k8s-infra-prow/images/deck:v20260714-0633879af
+          image: us-docker.pkg.dev/k8s-infra-prow/images/deck:v20261123-4bd5c66c8
           args:
           - --github-oauth-config-file=/etc/oauth/config.json
           - --github-app-id=$(GITHUB_APP_ID)
@@ -384,6 +422,7 @@ objects:
           - --config-path=/etc/config/config.yaml
           - --supplemental-prow-config-dir=/etc/config
           - --job-config-path=/var/repo/release/ci-operator/jobs
+          - --job-config-path=/etc/jobs/efs
           - --tide-url=http://tide/
           - --hook-url=http://hook-apps:8888/plugin-help
           - --hidden-only=true
@@ -442,6 +481,9 @@ objects:
             readOnly: true
           - name: release
             mountPath: /var/repo
+          - name: job-configs
+            mountPath: /etc/jobs/efs
+            readOnly: true
           - mountPath: /etc/build-farm-credentials
             name: build-farm-credentials
             readOnly: true
@@ -478,6 +520,9 @@ objects:
             secretName: deck-internal-tls
         - name: release
           emptyDir: {}
+        - name: job-configs
+          persistentVolumeClaim:
+            claimName: job-configs-nfs
         - name: build-farm-credentials
           secret:
             secretName: deck

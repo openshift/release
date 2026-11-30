@@ -1,8 +1,12 @@
 base_images:
   base-rhel9:
-    name: "4.22"
+    name: "5.0"
     namespace: ocp
     tag: base-rhel9
+  claude-ai-helpers:
+    name: claude-ai-helpers
+    namespace: ci
+    tag: latest
   cli-operator-sdk:
     name: cli-operator-sdk
     namespace: ocp
@@ -11,6 +15,10 @@ base_images:
     name: "4.19"
     namespace: origin
     tag: operator-sdk
+  tls-scanner-tool:
+    name: tls-scanner
+    namespace: tls-scanner
+    tag: tls-scanner-tool
   upi-installer:
     name: "4.22"
     namespace: ocp
@@ -32,6 +40,9 @@ images:
   - dockerfile_path: images/ci/trustmanager.Dockerfile
     from: base-rhel9
     to: cert-manager-trust-manager
+  - dockerfile_path: images/ci/approverpolicy.Dockerfile
+    from: base-rhel9
+    to: cert-manager-approver-policy
   - dockerfile_path: images/ci/Dockerfile.coverage
     to: cert-manager-operator-coverage
 operator:
@@ -52,13 +63,15 @@ operator:
     with: pipeline:cert-manager-istio-csr
   - pullspec: quay.io/jetstack/trust-manager:.*
     with: pipeline:cert-manager-trust-manager
+  - pullspec: quay.io/jetstack/cert-manager-approver-policy:.*
+    with: pipeline:cert-manager-approver-policy
 releases:
   latest:
     candidate:
       architecture: multi
       product: ocp
       stream: nightly
-      version: "4.22"
+      version: "5.0"
 resources:
   '*':
     requests:
@@ -99,17 +112,24 @@ tests:
       SCAN_IMAGE: cert-manager-trust-manager
     test:
     - ref: fips-check-image-scan
+- as: fips-image-scan-approver-policy
+  steps:
+    dependencies:
+      SCAN_IMAGE: cert-manager-approver-policy
+    test:
+    - ref: fips-check-image-scan
 - as: e2e-operator
   cluster_claim:
     architecture: amd64
     cloud: aws
     owner: openshift-ci
     product: ocp
-    timeout: 2h0m0s
-    version: "4.22"
+    timeout: 3h0m0s
+    version: "5.0"
   skip_if_only_changed: ^(docs/|deploy/|jsonnet/)|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$
   steps:
     test:
+    - ref: merge-stage-registry-credentials
     - as: install
       cli: latest
       commands: |
@@ -131,6 +151,7 @@ tests:
       resources:
         requests:
           cpu: 100m
+      timeout: 3h0m0s
     workflow: generic-claim
 - always_run: false
   as: e2e-operator-coverage
@@ -139,8 +160,8 @@ tests:
     cloud: aws
     owner: openshift-ci
     product: ocp
-    timeout: 2h0m0s
-    version: "4.22"
+    timeout: 3h0m0s
+    version: "5.0"
   steps:
     post:
     - as: collect-coverage
@@ -148,9 +169,9 @@ tests:
       cli: latest
       commands: hack/e2e-coverage.sh collect
       credentials:
-      - mount_path: /var/run/secrets/codecov
-        name: cert-manager-operator-codecov-token
-        namespace: test-credentials
+      - collection: cert-manager-operator-ci-secrets
+        group: codecov-token
+        mount_path: /var/run/secrets/codecov
       from: src
       resources:
         requests:
@@ -189,6 +210,7 @@ tests:
       resources:
         requests:
           cpu: 100m
+      timeout: 3h0m0s
     workflow: generic-claim
 - as: publish-e2e-coverage
   cluster_claim:
@@ -196,8 +218,8 @@ tests:
     cloud: aws
     owner: openshift-ci
     product: ocp
-    timeout: 2h0m0s
-    version: "4.20"
+    timeout: 3h0m0s
+    version: "5.0"
   postsubmit: true
   steps:
     post:
@@ -206,9 +228,9 @@ tests:
       cli: latest
       commands: hack/e2e-coverage.sh collect
       credentials:
-      - mount_path: /var/run/secrets/codecov
-        name: cert-manager-operator-codecov-token
-        namespace: test-credentials
+      - collection: cert-manager-operator-ci-secrets
+        group: codecov-token
+        mount_path: /var/run/secrets/codecov
       from: src
       resources:
         requests:
@@ -247,6 +269,7 @@ tests:
       resources:
         requests:
           cpu: 100m
+      timeout: 3h0m0s
     workflow: generic-claim
 - as: e2e-operator-tech-preview
   optional: true
@@ -264,12 +287,40 @@ tests:
     - as: test
       cli: latest
       commands: |
-        E2E_GINKGO_LABEL_FILTER='(Platform: isSubsetOf {Generic} || TechPreview) && !TechPreview:Inverted' make test-e2e
+        E2E_GINKGO_LABEL_FILTER='(Platform: isSubsetOf {Generic} || TechPreview) && !TechPreview:Inverted && !Feature:TLSProfile' make test-e2e
       from: src
       resources:
         requests:
           cpu: 100m
-    workflow: optional-operators-ci-operator-sdk-hypershift
+      timeout: 3h0m0s
+    workflow: optional-operators-ci-operator-sdk-hypershift-stage-registry
+- always_run: false
+  as: e2e-operator-consoleless
+  optional: true
+  steps:
+    cluster_profile: openshift-org-aws
+    dependencies:
+      OO_BUNDLE: cert-manager-operator-bundle
+    env:
+      ADDITIONAL_ENABLED_CAPABILITIES: marketplace CloudControllerManager CloudCredential
+        OperatorLifecycleManager Ingress MachineAPI ImageRegistry Storage
+      BASELINE_CAPABILITY_SET: None
+      OO_INSTALL_MODE: AllNamespaces
+      OO_INSTALL_NAMESPACE: cert-manager-operator
+      OO_SECURITY_CONTEXT: restricted
+    test:
+    - ref: merge-stage-registry-credentials
+    - ref: optional-operators-operator-sdk
+    - as: test
+      cli: latest
+      commands: |
+        E2E_GINKGO_LABEL_FILTER='Platform: isSubsetOf {AWS,Generic} && CredentialsMode: isSubsetOf {Mint} && !TechPreview' make test-e2e
+      from: src
+      resources:
+        requests:
+          cpu: 100m
+      timeout: 3h0m0s
+    workflow: openshift-e2e-aws-ovn
 - always_run: false
   as: e2e-operator-aws-proxy
   optional: true
@@ -282,6 +333,7 @@ tests:
       OO_INSTALL_NAMESPACE: cert-manager-operator
       OO_SECURITY_CONTEXT: restricted
     test:
+    - ref: merge-stage-registry-credentials
     - ref: optional-operators-operator-sdk
     - as: test
       cli: latest
@@ -291,6 +343,7 @@ tests:
       resources:
         requests:
           cpu: 100m
+      timeout: 3h0m0s
     workflow: openshift-e2e-aws-proxy
 - always_run: false
   as: e2e-operator-aws-upi-proxy
@@ -304,6 +357,7 @@ tests:
       OO_INSTALL_NAMESPACE: cert-manager-operator
       OO_SECURITY_CONTEXT: restricted
     test:
+    - ref: merge-stage-registry-credentials
     - ref: optional-operators-operator-sdk
     - as: test
       cli: latest
@@ -313,6 +367,7 @@ tests:
       resources:
         requests:
           cpu: 100m
+      timeout: 3h0m0s
     workflow: openshift-e2e-aws-upi-proxy
 - always_run: false
   as: e2e-operator-aws-sts
@@ -326,6 +381,7 @@ tests:
       OO_INSTALL_NAMESPACE: cert-manager-operator
       OO_SECURITY_CONTEXT: restricted
     test:
+    - ref: merge-stage-registry-credentials
     - ref: optional-operators-operator-sdk
     - as: test
       cli: latest
@@ -335,6 +391,7 @@ tests:
       resources:
         requests:
           cpu: 100m
+      timeout: 3h0m0s
     workflow: openshift-e2e-aws-manual-oidc-sts
 - always_run: false
   as: e2e-operator-gcp-ovn
@@ -348,6 +405,7 @@ tests:
       OO_INSTALL_NAMESPACE: cert-manager-operator
       OO_SECURITY_CONTEXT: restricted
     test:
+    - ref: merge-stage-registry-credentials
     - ref: optional-operators-operator-sdk
     - as: test
       cli: latest
@@ -357,6 +415,7 @@ tests:
       resources:
         requests:
           cpu: 100m
+      timeout: 3h0m0s
     workflow: openshift-e2e-gcp-ovn
 - always_run: false
   as: e2e-operator-gcp-workload-identity
@@ -370,6 +429,7 @@ tests:
       OO_INSTALL_NAMESPACE: cert-manager-operator
       OO_SECURITY_CONTEXT: restricted
     test:
+    - ref: merge-stage-registry-credentials
     - ref: optional-operators-operator-sdk
     - as: test
       cli: latest
@@ -379,6 +439,7 @@ tests:
       resources:
         requests:
           cpu: 100m
+      timeout: 3h0m0s
     workflow: openshift-e2e-gcp-manual-oidc-workload-identity
 - always_run: false
   as: e2e-operator-azure-ovn
@@ -392,6 +453,7 @@ tests:
       OO_INSTALL_NAMESPACE: cert-manager-operator
       OO_SECURITY_CONTEXT: restricted
     test:
+    - ref: merge-stage-registry-credentials
     - ref: optional-operators-operator-sdk
     - as: test
       cli: latest
@@ -401,6 +463,7 @@ tests:
       resources:
         requests:
           cpu: 100m
+      timeout: 3h0m0s
     workflow: openshift-e2e-azure-ovn
 - always_run: false
   as: e2e-operator-azure-workload-identity
@@ -414,6 +477,7 @@ tests:
       OO_INSTALL_NAMESPACE: cert-manager-operator
       OO_SECURITY_CONTEXT: restricted
     test:
+    - ref: merge-stage-registry-credentials
     - ref: optional-operators-operator-sdk
     - as: test
       cli: latest
@@ -423,7 +487,103 @@ tests:
       resources:
         requests:
           cpu: 100m
+      timeout: 3h0m0s
     workflow: openshift-e2e-azure-manual-oidc-workload-identity
+- always_run: false
+  as: tls-scanner
+  optional: true
+  steps:
+    cluster_profile: openshift-org-aws
+    dependencies:
+      OO_BUNDLE: cert-manager-operator-bundle
+    env:
+      OO_INSTALL_MODE: AllNamespaces
+      OO_INSTALL_NAMESPACE: cert-manager-operator
+      OO_SECURITY_CONTEXT: restricted
+      SCAN_NAMESPACE: cert-manager-operator,cert-manager
+      SCANNER_CPU: "1"
+      SCANNER_MEMORY: 1Gi
+      TLS_13_ENABLE_TLS_ADHERENCE: "true"
+      TLS_13_TLS_ADHERENCE_POLICY: StrictAllComponents
+    pre:
+    - chain: ipi-aws-pre
+    test:
+    - ref: merge-stage-registry-credentials
+    - ref: optional-operators-operator-sdk
+    - ref: tls-13
+    - as: test-tls-profile
+      cli: latest
+      commands: E2E_GINKGO_LABEL_FILTER='Feature:TLSProfile' make test-e2e
+      from: src
+      resources:
+        requests:
+          cpu: 100m
+          memory: 250Mi
+      timeout: 3h0m0s
+    - as: deploy-operand
+      cli: latest
+      commands: make deploy-trust-manager --warn-undefined-variables
+      from: src
+      resources:
+        requests:
+          cpu: 100m
+    - ref: tls-scanner-run
+    workflow: optional-operators-ci-operator-sdk-aws
+- always_run: false
+  as: tls-pqc-readiness
+  optional: true
+  steps:
+    cluster_profile: openshift-org-aws
+    dependencies:
+      OO_BUNDLE: cert-manager-operator-bundle
+    env:
+      OO_INSTALL_MODE: AllNamespaces
+      OO_INSTALL_NAMESPACE: cert-manager-operator
+      OO_SECURITY_CONTEXT: restricted
+      PQC_CHECK: "true"
+      SCAN_NAMESPACE: cert-manager-operator,cert-manager
+      SCANNER_CPU: "1"
+      SCANNER_MEMORY: 1Gi
+    pre:
+    - chain: ipi-aws-pre
+    test:
+    - ref: merge-stage-registry-credentials
+    - ref: optional-operators-operator-sdk
+    - as: deploy-operand
+      cli: latest
+      commands: make deploy-trust-manager --warn-undefined-variables
+      from: src
+      resources:
+        requests:
+          cpu: 100m
+    - ref: tls-13
+    - ref: tls-scanner-run
+    workflow: optional-operators-ci-operator-sdk-aws
+- as: tls-pqc-readiness-periodic
+  cron: 0 6 * * 1
+  steps:
+    cluster_profile: openshift-org-aws
+    dependencies:
+      OO_BUNDLE: cert-manager-operator-bundle
+    env:
+      OO_INSTALL_MODE: AllNamespaces
+      OO_INSTALL_NAMESPACE: cert-manager-operator
+      OO_SECURITY_CONTEXT: restricted
+      PQC_CHECK: "true"
+      SCAN_NAMESPACE: cert-manager-operator,cert-manager
+      SCANNER_CPU: "1"
+      SCANNER_MEMORY: 1Gi
+    test:
+    - as: deploy-operand
+      cli: latest
+      commands: make deploy-trust-manager --warn-undefined-variables
+      from: src
+      resources:
+        requests:
+          cpu: 100m
+    - ref: tls-13
+    - ref: tls-scanner-run
+    workflow: optional-operators-ci-operator-sdk-aws
 zz_generated_metadata:
   branch: master
   org: openshift

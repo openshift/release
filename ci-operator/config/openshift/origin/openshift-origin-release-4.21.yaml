@@ -94,10 +94,13 @@ tests:
   skip_if_only_changed: ^(?:docs|\.github)/|\.md$|^(?:\.gitignore|OWNERS|OWNERS_ALIASES|PROJECT|LICENSE)$
 - as: go-verify-deps
   steps:
+    env:
+      CHECK_GOPROXY_AVAILABILITY: "true"
     test:
     - ref: go-verify-deps
 - always_run: false
   as: e2e-gcp-ovn
+  pipeline_run_if_changed: ^$
   steps:
     cluster_profile: openshift-org-gcp
     observers:
@@ -247,6 +250,7 @@ tests:
     workflow: openshift-e2e-aws-image-registry
 - always_run: false
   as: e2e-gcp-ovn-upgrade
+  pipeline_run_if_changed: ^$
   steps:
     cluster_profile: openshift-org-gcp
     observers:
@@ -264,6 +268,7 @@ tests:
     workflow: openshift-upgrade-gcp-ovn-rt
 - always_run: false
   as: e2e-gcp-csi
+  pipeline_run_if_changed: ^$
   steps:
     cluster_profile: openshift-org-gcp
     observers:
@@ -310,6 +315,7 @@ tests:
     workflow: openshift-e2e-aws-serial
 - always_run: false
   as: e2e-aws-ovn-serial
+  pipeline_run_if_changed: ^$
   shard_count: 2
   steps:
     cluster_profile: openshift-org-aws
@@ -339,8 +345,6 @@ tests:
   optional: true
   steps:
     cluster_profile: equinix-ocp-metal
-    env:
-      CNV_PRERELEASE_LATEST_CHANNEL: "true"
     workflow: baremetalds-e2e-ovn-bgp-virt-dualstack
 - always_run: false
   as: e2e-metal-ipi-ovn-bgp-virt-dualstack-techpreview
@@ -350,7 +354,6 @@ tests:
   steps:
     cluster_profile: equinix-ocp-metal
     env:
-      CNV_PRERELEASE_LATEST_CHANNEL: "true"
       FEATURE_SET: TechPreviewNoUpgrade
     workflow: baremetalds-e2e-ovn-bgp-virt-dualstack
 - always_run: false
@@ -361,6 +364,7 @@ tests:
     workflow: openshift-e2e-aws-ovn-serial-ipsec
 - always_run: false
   as: e2e-aws-csi
+  pipeline_run_if_changed: ^$
   steps:
     cluster_profile: openshift-org-aws
     env:
@@ -392,6 +396,7 @@ tests:
     workflow: openshift-e2e-vsphere
 - always_run: false
   as: e2e-aws-ovn-fips
+  pipeline_run_if_changed: ^$
   steps:
     cluster_profile: openshift-org-aws
     env:
@@ -415,15 +420,6 @@ tests:
   steps:
     cluster_profile: equinix-edge-enablement
     workflow: baremetalds-two-node-arbiter
-- always_run: false
-  as: e2e-metal-ovn-two-node-fencing
-  capabilities:
-  - intranet
-  optional: true
-  pipeline_run_if_changed: (baremetal|metal3|ironic)
-  steps:
-    cluster_profile: equinix-edge-enablement
-    workflow: baremetalds-two-node-fencing
 - always_run: false
   as: e2e-metal-ipi-ovn
   capabilities:
@@ -539,12 +535,16 @@ tests:
     workflow: baremetalds-e2e-ovn-bgp-dualstack-local-gw
 - always_run: false
   as: e2e-metal-ovn-single-node-live-iso
+  capabilities:
+  - intranet
   optional: true
   steps:
     cluster_profile: equinix-edge-enablement
     workflow: baremetalds-sno
 - always_run: false
   as: e2e-metal-ovn-single-node-with-worker-live-iso
+  capabilities:
+  - intranet
   optional: true
   steps:
     cluster_profile: equinix-edge-enablement
@@ -782,6 +782,7 @@ tests:
     workflow: upi-vsphere-platform-external-ccm
 - always_run: false
   as: e2e-aws-ovn-microshift
+  pipeline_run_if_changed: ^$
   steps:
     cluster_profile: openshift-org-aws
     env:
@@ -791,6 +792,7 @@ tests:
     workflow: openshift-microshift-e2e-origin-conformance
 - always_run: false
   as: e2e-aws-ovn-microshift-serial
+  pipeline_run_if_changed: ^$
   steps:
     cluster_profile: openshift-org-aws
     env:

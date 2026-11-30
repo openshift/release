@@ -19,8 +19,7 @@ images:
     to: installer-etcd-artifacts
 promotion:
   to:
-  - disabled: true
-    name: "5.0"
+  - name: "5.0"
     namespace: ocp
 releases:
   initial:
@@ -47,7 +46,8 @@ tests:
   container:
     from: bin
   optional: true
-- as: upstream-e2e
+- always_run: false
+  as: upstream-e2e
   commands: CGO_ENABLED=1 PASSES="e2e" ./scripts/test.sh
   container:
     from: bin
@@ -57,15 +57,19 @@ tests:
   container:
     from: bin
   optional: true
-- as: e2e-aws-ovn
+- always_run: false
+  as: e2e-aws-ovn
   steps:
     cluster_profile: openshift-org-aws
     workflow: openshift-e2e-aws
-- as: e2e-aws-ovn-serial
+- always_run: false
+  as: e2e-aws-ovn-serial
+  shard_count: 2
   steps:
     cluster_profile: openshift-org-aws
     workflow: openshift-e2e-aws-serial
-- as: e2e-aws-ovn-upgrade
+- always_run: false
+  as: e2e-aws-ovn-upgrade
   steps:
     cluster_profile: openshift-org-aws
     workflow: openshift-upgrade-aws
@@ -105,6 +109,31 @@ tests:
       ZONES_COUNT: "3"
     test:
     - chain: openshift-qe-control-plane
+    workflow: openshift-qe-installer-aws
+- as: perfscale-etcd-annotation-churn-6nodes
+  cron: 0 20 * * 6
+  reporter_config:
+    channel: '#ocp-qe-scale-ci-results'
+    job_states_to_report:
+    - success
+    - failure
+    - error
+    report_template: '{{if eq .Status.State "success"}} :white_check_mark: Job *{{.Spec.Job}}*
+      ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs> :white_check_mark:
+      {{else}} :warning:  Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View
+      logs> :warning: {{end}}'
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      ANNOTATION_CHURN_ITERATIONS: "10"
+      BASE_DOMAIN: qe.devcluster.openshift.com
+      COMPUTE_NODE_REPLICAS: "6"
+      KB_FLAGS: --local-indexing
+      PATCH_REPLICAS: "50"
+      PATCH_ROUNDS: "10"
+      ZONES_COUNT: "3"
+    test:
+    - ref: openshift-qe-etcd-density-annotation-churn
     workflow: openshift-qe-installer-aws
 zz_generated_metadata:
   branch: release-5.0

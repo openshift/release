@@ -1,4 +1,5 @@
 #!/bin/bash
+set -euxo pipefail; shopt -s inherit_errexit
 #
 # ACM Spoke Cluster Installation Script
 #
@@ -33,13 +34,19 @@
 #   - ClusterImageSet available for target OCP version
 #   - Sufficient leases acquired for the number of clusters
 #
+# A failed wget or curl must abort the step. The fetch is a command
+# substitution, so errexit does not stop the script: a failure becomes an
+# empty string, eval of that returns 0, and the step then dies at EnsureReqs
+# with "command not found". The || exit 1 keeps the download error as the cause.
+#
 
-set -euxo pipefail; shopt -s inherit_errexit
-eval "$(
+typeset _lib=""
+_lib="$(
     typeset -a _fURL=()
     type -t wget 1>/dev/null && _fURL=(wget -nv -O-) || _fURL=(curl -fsSL)
-    "${_fURL[@]}" https://raw.githubusercontent.com/RedHatQE/OpenShift-LP-QE--Tools/refs/heads/main/libs/bash/common/EnsureReqs.sh
-)"; EnsureReqs jq yq
+    "${_fURL[@]}" https://raw.githubusercontent.com/RedHatQE/OpenShift-LP-QE--Tools/f63f1f606b1d76f6ef2a3e78b4ec1ad7362d4fac/libs/bash/common/EnsureReqs.sh
+)" || exit 1
+eval "${_lib}"; EnsureReqs jq yq
 
 #=====================
 # Parse leased resources into array
@@ -73,6 +80,18 @@ fi
 # Ensure cluster count is a valid positive integer
 if [[ ! "${ACM_SPOKE_CLUSTER_COUNT}" =~ ^[1-9][0-9]*$ ]]; then
     : "ACM_SPOKE_CLUSTER_COUNT must be a positive integer, got: '${ACM_SPOKE_CLUSTER_COUNT}'"
+    exit 1
+fi
+
+# Hive ClusterDeployment.spec.installAttemptsLimit is *int32: a positive integer
+# no greater than 2147483647. Reject oversized values before jq --argjson.
+if [[ ! "${ACM_SPOKE_INSTALL_ATTEMPTS_LIMIT}" =~ ^[1-9][0-9]*$ ]]; then
+    : "ACM_SPOKE_INSTALL_ATTEMPTS_LIMIT must be a positive integer, got: '${ACM_SPOKE_INSTALL_ATTEMPTS_LIMIT}'"
+    exit 1
+fi
+if (( ${#ACM_SPOKE_INSTALL_ATTEMPTS_LIMIT} > 10 )) \
+    || [[ "${ACM_SPOKE_INSTALL_ATTEMPTS_LIMIT}" -gt 2147483647 ]]; then
+    : "ACM_SPOKE_INSTALL_ATTEMPTS_LIMIT exceeds Hive int32 maximum 2147483647, got: '${ACM_SPOKE_INSTALL_ATTEMPTS_LIMIT}'"
     exit 1
 fi
 
@@ -165,43 +184,64 @@ fi
 #=====================
 # Resolve cluster image set (once for all clusters)
 #=====================
-# Find the latest ClusterImageSet matching the target OCP version
-# ClusterImageSets are named like: img4.14.0-x86_64, img4.14.1-x86_64, etc.
+# Default: latest ACM/Hive ClusterImageSet matching ACM_SPOKE_CLUSTER_INITIAL_VERSION
+# (names like img4.14.0-x86_64). When OPENSHIFT_INSTALL_EXPERIMENTAL_DISABLE_IMAGE_POLICY
+# is true, install from the hub payload instead so the spoke is the same unsigned
+# nightly as the hub (catalog image sets are signed GA and fail rpm-ostree rebase
+# onto nightlies). Hive does not pass that installer env into the spoke install.
 if [[ -z "${ACM_SPOKE_CLUSTER_INITIAL_VERSION}" ]]; then
     : "ACM_SPOKE_CLUSTER_INITIAL_VERSION must be set (e.g. 4.20)"
     exit 1
 fi
 : "Resolving cluster image set for version '${ACM_SPOKE_CLUSTER_INITIAL_VERSION}'"
 typeset clusterImagesetName
-# jq select avoids grep's non-zero exit on no match; sort -V preserves version ordering.
-clusterImagesetName="$(
-    oc get clusterimagesets.hive.openshift.io -o json |
-    jq -r --arg prefix "img${ACM_SPOKE_CLUSTER_INITIAL_VERSION}." \
-        '.items[].metadata.name | select(startswith($prefix))' |
-    sort -V |
-    tail -n 1
-)"
-
-if [[ -z "${clusterImagesetName}" ]]; then
-    : "No cluster image set found for version '${ACM_SPOKE_CLUSTER_INITIAL_VERSION}'"
-    exit 1
-fi
-
-# Double-check that the ClusterImageSet resource exists
-if ! oc get clusterimageset "${clusterImagesetName}" 1>/dev/null; then
-    : "ClusterImageSet '${clusterImagesetName}' not found or not accessible"
-    exit 1
+typeset ocpReleaseImage=""
+if [[ "${OPENSHIFT_INSTALL_EXPERIMENTAL_DISABLE_IMAGE_POLICY}" == 'true' ]]; then
+    ocpReleaseImage="$(oc get clusterversion version -o jsonpath='{.status.desired.image}')"
+    [[ -n "${ocpReleaseImage}" ]] || { : "Failed to fetch release image from hub clusterversion"; exit 1; }
+    clusterImagesetName="img-eus-from-hub-${ACM_SPOKE_CLUSTER_INITIAL_VERSION}"
+    {
+        oc create -f - --dry-run=client -o json --save-config |
+        jq -c \
+            --arg name  "${clusterImagesetName}" \
+            --arg image "${ocpReleaseImage}" \
+            '
+            .metadata.name     = $name  |
+            .spec.releaseImage = $image
+            '
+    } 0<<'ocEOF' | oc apply -f -
+apiVersion: hive.openshift.io/v1
+kind: ClusterImageSet
+metadata:
+  name: placeholder
+spec:
+  releaseImage: placeholder
+ocEOF
+    : "Using hub payload ClusterImageSet ${clusterImagesetName}"
+else
+    # jq select avoids grep's non-zero exit on no match; sort -V preserves version ordering.
+    clusterImagesetName="$(
+        oc get clusterimagesets.hive.openshift.io -o json |
+        jq -r --arg prefix "img${ACM_SPOKE_CLUSTER_INITIAL_VERSION}." \
+            '.items[].metadata.name | select(startswith($prefix))' |
+        sort -V |
+        tail -n 1
+    )"
+    if [[ -z "${clusterImagesetName}" ]]; then
+        : "No cluster image set found for version '${ACM_SPOKE_CLUSTER_INITIAL_VERSION}'"
+        exit 1
+    fi
+    if ! oc get clusterimageset "${clusterImagesetName}" 1>/dev/null; then
+        : "ClusterImageSet '${clusterImagesetName}' not found or not accessible"
+        exit 1
+    fi
+    ocpReleaseImage="$(
+        oc get clusterimageset "${clusterImagesetName}" \
+            -o jsonpath='{.spec.releaseImage}' || true
+    )"
 fi
 
 : "Using cluster image set: ${clusterImagesetName}"
-
-# Log the release image URL for debugging purposes
-typeset ocpReleaseImage
-ocpReleaseImage="$(
-    oc get clusterimageset "${clusterImagesetName}" \
-        -o jsonpath='{.spec.releaseImage}' || true
-)"
-
 if [[ -n "${ocpReleaseImage}" ]]; then
     : "Cluster image set release image: ${ocpReleaseImage}"
 fi
@@ -388,11 +428,18 @@ ocEOF
         cluster.open-cluster-management.io/credentials="" \
         -n "${clusterName}" --overwrite
 
-    # Create pull-secret for accessing container registries
-    : "Creating pull-secret"
+    # Create pull-secret for accessing container registries.
+    # ACM_SPOKE_PULL_SECRET_FILE selects which cluster-profile credential file to use:
+    #   config.json  – base OpenShift pull secret (default; works for GA/nightly images
+    #                  hosted on quay.io or registry.ci.openshift.org)
+    #   pull-secret  – CI-augmented pull secret; required when the spoke ClusterImageSet
+    #                  points to a CI build-namespace image
+    #                  (registry.build*.ci.openshift.org) so the bootstrap EC2 machines
+    #                  can authenticate to that registry.
+    : "Creating pull-secret from ${CLUSTER_PROFILE_DIR}/${ACM_SPOKE_PULL_SECRET_FILE}"
     oc -n "${clusterName}" create secret generic pull-secret \
         --type=kubernetes.io/dockerconfigjson \
-        --from-file=.dockerconfigjson="${CLUSTER_PROFILE_DIR}/config.json" \
+        --from-file=.dockerconfigjson="${CLUSTER_PROFILE_DIR}/${ACM_SPOKE_PULL_SECRET_FILE}" \
         --dry-run=client -o yaml --save-config | oc apply -f -
 
     # Create SSH key secrets for node access
@@ -468,7 +515,14 @@ ocEOF
     # Create ClusterDeployment - this is the main Hive resource
     # that triggers the actual cluster installation
     # Note: Uses the cluster-specific region from the lease
-    : "Creating ClusterDeployment '${clusterName}' in region '${clusterRegion}'"
+    # installAttemptsLimit: maximum number of install attempts. A limit of 3
+    # permits three total attempts (one initial attempt and two retries) before
+    # Hive sets ProvisionStopped=True (InstallAttemptsLimitReached). Default 3
+    # matches Hive's own default and allows transient AWS errors
+    # (e.g. LoadBalancerLimitExceeded) to self-heal.
+    # The heredoc value is a placeholder. jq always overwrites
+    # spec.installAttemptsLimit from ACM_SPOKE_INSTALL_ATTEMPTS_LIMIT.
+    : "Creating ClusterDeployment '${clusterName}' in region '${clusterRegion}' (installAttemptsLimit=${ACM_SPOKE_INSTALL_ATTEMPTS_LIMIT})"
     {
         oc create -f - --dry-run=client -o json --save-config |
         jq -c \
@@ -477,6 +531,7 @@ ocEOF
             --arg domain     "${BASE_DOMAIN}" \
             --arg clusterSet "${clusterName}-set" \
             --arg imageSet   "${clusterImagesetName}" \
+            --argjson attempts "${ACM_SPOKE_INSTALL_ATTEMPTS_LIMIT}" \
             '
             .metadata.name                                         = $name      |
             .metadata.namespace                                    = $name      |
@@ -485,6 +540,7 @@ ocEOF
             .spec.baseDomain                                       = $domain    |
             .spec.clusterName                                      = $name      |
             .spec.platform.aws.region                              = $region    |
+            .spec.installAttemptsLimit                             = $attempts  |
             .spec.provisioning.imageSetRef.name                    = $imageSet
             ' |
         yq -p json -o yaml eval .
@@ -511,7 +567,8 @@ spec:
         name: acm-aws-secret
   pullSecretRef:
     name: pull-secret
-  installAttemptsLimit: 1
+  # Placeholder. jq sets this from ACM_SPOKE_INSTALL_ATTEMPTS_LIMIT before apply.
+  installAttemptsLimit: 0
   provisioning:
     installConfigSecretRef:
       name: install-config
@@ -593,6 +650,62 @@ ocEOF
 }
 
 #=====================
+# Function: WaitForManagedClusterAvailable
+#=====================
+# Waits for a ManagedCluster to reach ManagedClusterConditionAvailable=True.
+#
+# This is a separate gate from ClusterDeployment.Provisioned=True (Hive side).
+# After Hive marks a cluster Provisioned, the ACM klusterlet agent on the spoke
+# must boot, connect back to the hub, and update the ManagedCluster status.
+# On bare-metal worker nodes (e.g. c5n.metal) this can take significantly
+# longer than on virtual instances (e.g. m8i.8xlarge) due to slower boot times.
+# Without this wait, subsequent steps that query ACM for available clusters
+# (e.g. acm-fetch-managed-clusters) may find no clusters and fail.
+#
+# Arguments:
+#   $1 - clusterName: Name of the ManagedCluster to wait for
+#   $2 - clusterIdx:  Index number of the cluster (1-based)
+#
+WaitForManagedClusterAvailable() {
+    typeset clusterName="$1"
+    typeset clusterIdx="$2"
+
+    : "Waiting for ManagedCluster '${clusterName}' to reach Available=True in ACM (timeout=30m)"
+
+    if oc wait managedcluster "${clusterName}" \
+            --for='condition=ManagedClusterConditionAvailable' \
+            --timeout="${ACM_MANAGED_CLUSTER_AVAILABLE_TIMEOUT_MINUTES}m"; then
+        : "ManagedCluster ${clusterIdx} (${clusterName}) - Available=True"
+    else
+        : "Timed out waiting for ManagedCluster '${clusterName}' Available=True — current conditions:"
+        # Condition text (type/status/reason) stays in the CI log. oc's stderr
+        # can contain API hostnames and auth details. Capture it outside the
+        # published artifact directory and move only the redacted file in, so a
+        # slow or killed oc does not leave raw stderr where CI publishes it.
+        typeset mcErr
+        mcErr="$(mktemp -t managedcluster-conditions.XXXXXX)"
+        oc get managedcluster "${clusterName}" \
+            -o jsonpath='{range .status.conditions[*]}{.type}={.status} ({.reason}){"\n"}{end}' \
+            2>"${mcErr}" \
+            || true
+        if [[ -s "${mcErr}" ]]; then
+            sed -E \
+                -e 's#https?://[^[:space:]"]+#<redacted-url>#g' \
+                -e 's#[Bb]earer[[:space:]]+[^[:space:]]+#Bearer <redacted>#g' \
+                -e 's#([Tt]oken|[Pp]assword)[=:][[:space:]]*[^[:space:]]+#\1=<redacted>#g' \
+                -e 's#([A-Za-z0-9-]+\.)+[A-Za-z]{2,}(:[0-9]+)?#<redacted-host>#g' \
+                -e 's#[0-9]{1,3}(\.[0-9]{1,3}){3}(:[0-9]+)?#<redacted-ip>#g' \
+                "${mcErr}" > "${mcErr}.redacted"
+            mv "${mcErr}.redacted" "${mcErr}"
+            mv "${mcErr}" "${ARTIFACT_DIR}/managedcluster-${clusterName}-conditions.err"
+        else
+            rm -f "${mcErr}"
+        fi
+        return 1
+    fi
+}
+
+#=====================
 # Function: WaitForClusterProvisioned
 #=====================
 # Waits for a ClusterDeployment to reach Provisioned=True status.
@@ -669,6 +782,63 @@ WaitForClusterProvisioned() {
 }
 
 #=====================
+# Function: DumpCancelledSpokeConditions
+#=====================
+# Best-effort ClusterDeployment conditions for a spoke whose wait was cancelled
+# because another spoke already failed. The cancelled wait never reaches its
+# own timeout or ProvisionStopped branch, so this is the post-mortem it would
+# have written. type/status/reason go to the CI log and to an artifact.
+#
+# Arguments:
+#   $1 - clusterName
+#
+DumpCancelledSpokeConditions() {
+    typeset clusterName="$1"
+    typeset cancelDiag="${ARTIFACT_DIR}/spoke-${clusterName}-cancelled-conditions.txt"
+
+    if oc -n "${clusterName}" get clusterdeployment "${clusterName}" -o json \
+        | jq -r '.status.conditions[]? | "  \(.type)=\(.status) reason=\(.reason // "N/A")"' \
+        > "${cancelDiag}"; then
+        if [[ -s "${cancelDiag}" ]]; then
+            : "ClusterDeployment conditions for cancelled spoke '${clusterName}':"
+            cat "${cancelDiag}" >&2
+        else
+            : "ClusterDeployment '${clusterName}' has no conditions yet"
+        fi
+    else
+        rm -f "${cancelDiag}"
+        : "Could not read ClusterDeployment conditions for cancelled spoke '${clusterName}'"
+    fi
+    true
+}
+
+#=====================
+# Function: ReapedProvisionPid
+#=====================
+# wait -n returns the exit status of the next spoke but not its pid.
+# wait -n -p would record the pid, and that form needs bash 5.1.
+# With monitor mode on, jobs -p still lists the waits that have not been
+# reaped, on bash 5.0 and 5.1. The missing pid is the one wait -n just collected.
+# Sets finishedPid. Returns 1 when no pending pid is missing.
+#
+ReapedProvisionPid() {
+    typeset -A alivePid=()
+    typeset jobPid=""
+    typeset pid=""
+    finishedPid=""
+    while IFS= read -r jobPid; do
+        [[ -n "${jobPid}" ]] && alivePid["${jobPid}"]=1
+    done < <(jobs -p)
+    for pid in "${provisionPendingArr[@]}"; do
+        if [[ -z "${alivePid[${pid}]+x}" ]]; then
+            finishedPid="${pid}"
+            return 0
+        fi
+    done
+    return 1
+}
+
+#=====================
 # Function: ExtractClusterCredentials
 #=====================
 # Extracts the admin kubeconfig and metadata from a provisioned cluster.
@@ -732,6 +902,179 @@ ExtractClusterCredentials() {
     true
 }
 
+# Polls until every MachineConfigPool on the spoke is fully synchronized:
+#   - status.configuration.name == spec.configuration.name
+#   - Updated condition is True
+# Fails closed if the deadline is exceeded.
+# Args: <kubeconfig> <clusterName> [<timeoutSeconds=1200>]
+WaitMcpFullSync() {
+    typeset kubeconfig="${1:?}"; (($#)) && shift
+    typeset clusterName="${1:?}"; (($#)) && shift
+    typeset -i syncTimeout="${1:-1200}"; (($#)) && shift
+
+    # Subshell isolates the SECONDS reset from the caller.
+    ( SECONDS=0
+    typeset -i syncInterval=30 pendingCnt=0
+    while ((SECONDS < syncTimeout)); do
+        pendingCnt=$(
+            oc --kubeconfig="${kubeconfig}" get machineconfigpool -o json |
+            jq '[.items[] | select(
+                .spec.configuration.name != .status.configuration.name or
+                ([.status.conditions[]? |
+                    select(.type == "Updated" and .status == "True")
+                ] | length == 0)
+            )] | length'
+        )
+        ((pendingCnt == 0)) && break
+        sleep "${syncInterval}"
+    done
+    if ((pendingCnt != 0)); then
+        : "FATAL: Spoke ${clusterName}: ${pendingCnt} MCPs not fully synchronized within ${syncTimeout}s"
+        exit 1
+    fi
+    true )
+
+    true
+}
+
+# Ensures the 'openshift' ClusterImagePolicy does not enforce Sigstore signatures
+# for openshift-release-dev images on the spoke (unsigned nightlies, OCPBUGS-114622).
+#
+# At OCP 4.20 install time the CIP does not yet exist (introduced in 4.21).
+# The CVO override MUST be set pre-emptively so that CVO does not create the
+# 'openshift' CIP when the cluster is later upgraded to 4.21.  Without it,
+# MCO bakes Sigstore enforcement into every node's /etc/containers/policy.json
+# during the 4.21 hop, causing unsigned nightly OS images to be rejected when
+# paused workers are finally unpaused and try to pull the 4.22 node OS image.
+#
+# If the CIP already exists (e.g. called post-upgrade), it is deleted after
+# the override so MCO re-renders all pools with the corrected policy.json.
+DisableClusterImagePolicySignatureEnforcement() {
+    typeset kubeconfig="${1:?}"; (($#)) && shift
+    typeset clusterName="${1:?}"; (($#)) && shift
+    typeset cipJson='' currentOverrides='' newOverrides='' patchPayload=''
+
+    # Set the CVO override FIRST — unconditionally, even when the CIP does not
+    # yet exist.  This prevents CVO from creating the 'openshift' CIP on upgrade
+    # to 4.21+.  The hub step (acm-interop-p2p-disable-cluster-image-policy) does
+    # the same pre-emptive override; this function must match that behaviour.
+    : "Spoke ${clusterName}: ensuring ClusterImagePolicy is marked unmanaged in CVO overrides"
+    currentOverrides="$(oc --kubeconfig="${kubeconfig}" get clusterversion version -o json |
+        jq -c '.spec.overrides // []')"
+    if jq -e '.[] | select(
+            .group=="config.openshift.io" and
+            .kind=="ClusterImagePolicy" and
+            .name=="openshift" and
+            .namespace=="" and
+            .unmanaged==true)' \
+            <<<"${currentOverrides}" >/dev/null; then
+        : "ClusterImagePolicy already unmanaged on ${clusterName}"
+    else
+        newOverrides="$(jq -c \
+            '[.[] | select(
+                .group!="config.openshift.io" or
+                .kind!="ClusterImagePolicy" or
+                .name!="openshift" or
+                .namespace!=""
+            )] + [{"group":"config.openshift.io","kind":"ClusterImagePolicy","name":"openshift","namespace":"","unmanaged":true}]' \
+        <<<"${currentOverrides}")"
+        patchPayload="$(jq -cn --argjson overrides "${newOverrides}" \
+            '{"spec":{"overrides":$overrides}}')"
+        oc --kubeconfig="${kubeconfig}" patch clusterversion version --type merge \
+            -p "${patchPayload}" 1>/dev/null
+        if ! jq -e '.spec.overrides[] | select(
+                .group=="config.openshift.io" and
+                .kind=="ClusterImagePolicy" and
+                .name=="openshift" and
+                .namespace=="" and
+                .unmanaged==true)' \
+                <<<"$(oc --kubeconfig="${kubeconfig}" get clusterversion version -o json)" \
+                >/dev/null; then
+            : "Failed to verify CVO override for ClusterImagePolicy on spoke ${clusterName}"
+            return 1
+        fi
+        : "CVO override set: openshift ClusterImagePolicy → unmanaged"
+    fi
+
+    # Delete the CIP only if it already exists and enforces openshift-release-dev.
+    # At 4.20 install time there is nothing to delete; the override above is enough.
+    cipJson="$(oc --kubeconfig="${kubeconfig}" get clusterimagepolicy openshift \
+        --ignore-not-found -o json)"
+    if [[ -z "${cipJson}" ]]; then
+        : "Spoke ${clusterName}: no openshift ClusterImagePolicy present — CVO override is sufficient"
+        return 0
+    fi
+    if ! jq -e '.spec.scopes[]? | select(contains("openshift-release-dev"))' \
+            <<<"${cipJson}" >/dev/null; then
+        : "Spoke ${clusterName}: ClusterImagePolicy does not enforce openshift-release-dev — skipping deletion"
+        return 0
+    fi
+
+    # CIP exists and enforces openshift-release-dev.
+    # Snapshot each MCP spec.configuration.name BEFORE deleting the CIP.
+    # After deletion MCO re-renders every pool; we must wait for ALL pools
+    # to pick up the new rendered config before proceeding, otherwise nodes
+    # still carrying the old policy.json will reject unsigned images.
+    typeset -A preRenderedArr=()
+    typeset mcpName='' mcpRendered=''
+    while IFS='=' read -r mcpName mcpRendered; do
+        [[ -n "${mcpName}" ]] && preRenderedArr["${mcpName}"]="${mcpRendered}"
+    done < <(
+        oc --kubeconfig="${kubeconfig}" get machineconfigpool \
+            -o jsonpath='{range .items[*]}{.metadata.name}={.spec.configuration.name}{"\n"}{end}'
+    )
+    if ((${#preRenderedArr[@]} == 0)); then
+        : "FATAL: Spoke ${clusterName}: failed to snapshot MCP rendered configs"
+        return 1
+    fi
+
+    # CVO no longer manages the CIP — delete it so MCO removes the signature
+    # requirement from each node's /etc/containers/policy.json.
+    oc --kubeconfig="${kubeconfig}" delete clusterimagepolicy openshift \
+        --ignore-not-found 1>/dev/null
+
+    # Wait for MCO to re-render EVERY pool. Isolated in a subshell so
+    # the SECONDS reset does not leak into the caller.
+    typeset -i snapshotCnt=${#preRenderedArr[@]}
+    ( SECONDS=0
+    typeset -i mcpWaitMax=300 mcpWaitInt=15 readCnt=0
+    typeset isAllChanged='false'
+    while ((SECONDS < mcpWaitMax)); do
+        isAllChanged='true'
+        readCnt=0
+        while IFS='=' read -r mcpName mcpRendered; do
+            [[ -n "${mcpName}" ]] || continue
+            ((++readCnt))
+            if [[ "${preRenderedArr[${mcpName}]:-}" == "${mcpRendered}" ]]; then
+                isAllChanged='false'
+                break
+            fi
+        done < <(
+            oc --kubeconfig="${kubeconfig}" get machineconfigpool \
+                -o jsonpath='{range .items[*]}{.metadata.name}={.spec.configuration.name}{"\n"}{end}'
+        )
+        # An empty or incomplete read must not pass as "all changed".
+        if ((readCnt < snapshotCnt)); then
+            isAllChanged='false'
+        fi
+        "${isAllChanged}" && break
+        sleep "${mcpWaitInt}"
+    done
+    if ! "${isAllChanged}"; then
+        : "FATAL: Spoke ${clusterName}: not all MCPs re-rendered within ${mcpWaitMax}s — failing closed"
+        exit 1
+    fi
+    true )
+
+    # All pools have a new spec. Wait for full rollout: every pool's
+    # status.configuration.name must equal spec.configuration.name and
+    # the Updated condition must be True.
+    WaitMcpFullSync "${kubeconfig}" "${clusterName}"
+
+    : "ClusterImagePolicy signature enforcement disabled on spoke ${clusterName}"
+    true
+}
+
 #=====================
 # Main execution: Create all clusters
 #=====================
@@ -758,12 +1101,79 @@ done
 
 : "All cluster resources created. Waiting for provisioning..."
 
-# Phase 2: Wait for all clusters to complete provisioning
-# Each cluster typically takes 30-45 minutes to provision
+# Phase 2: Wait for all clusters concurrently. Each wait keeps its own
+# ACM_SPOKE_INSTALL_TIMEOUT_MINUTES budget, and the budgets overlap.
+# Each cluster typically takes 30-45 minutes to provision.
+# Job control stays on until these waits are collected. Each wait gets its own
+# process group, so the first failure can signal that group, including the poll
+# subshell. jobs -p then shows which spoke wait -n reaped, without wait -n -p.
+typeset -a provisionPendingArr=()
+typeset -A provisionNameByPid=()
+set -m
 for ((i = 0; i < ${#clusterNamesArr[@]}; i++)); do
     idx=$((i + 1))
-    WaitForClusterProvisioned "${clusterNamesArr[i]}" "${idx}"
+    # PS4 tags this wait's xtrace lines with the spoke name. The three waits
+    # share stdout, so the default trace prefix cannot tell them apart.
+    ( PS4="+[${clusterNamesArr[i]}] "; WaitForClusterProvisioned "${clusterNamesArr[i]}" "${idx}" ) &
+    provisionPendingArr+=("$!")
+    provisionNameByPid[$!]="${clusterNamesArr[i]}"
 done
+
+typeset -i provisionFailedCount=0
+typeset -i waitRc=0
+typeset finishedPid=""
+typeset -a stillPendingArr=()
+while (( ${#provisionPendingArr[@]} > 0 )); do
+    finishedPid=""
+    stillPendingArr=()
+    if wait -n; then
+        waitRc=0
+    else
+        waitRc=$?
+    fi
+    ReapedProvisionPid || true
+    if [[ -z "${finishedPid}" ]]; then
+        : "wait -n finished a spoke, but jobs -p could not identify which one"
+        exit 3
+    fi
+    if (( waitRc == 0 )); then
+        for pid in "${provisionPendingArr[@]}"; do
+            if [[ "${pid}" != "${finishedPid}" ]]; then
+                stillPendingArr+=("${pid}")
+            fi
+        done
+        provisionPendingArr=("${stillPendingArr[@]}")
+        continue
+    fi
+    : "Provisioning failed for cluster '${provisionNameByPid[${finishedPid}]}'"
+    (( provisionFailedCount++ )) || true
+    # Monitor mode has already identified the failed pid. Turn it off before
+    # the kill so the shell does not print a job-control "Terminated" line.
+    set +m
+    for pid in "${provisionPendingArr[@]}"; do
+        if [[ "${pid}" == "${finishedPid}" ]]; then
+            continue
+        fi
+        # Record conditions before the kill. The cancelled wait will not reach
+        # its own timeout or ProvisionStopped diagnostics.
+        DumpCancelledSpokeConditions "${provisionNameByPid[${pid}]}"
+        # The wait may already have exited. A missing process is not another failure.
+        kill -- "-${pid}" || true
+    done
+    for pid in "${provisionPendingArr[@]}"; do
+        if [[ "${pid}" == "${finishedPid}" ]]; then
+            continue
+        fi
+        # Reap the cancelled wait. Its status must not add to provisionFailedCount.
+        wait "${pid}" || true
+    done
+    break
+done
+set +m
+if (( provisionFailedCount > 0 )); then
+    : "${provisionFailedCount} cluster(s) failed to provision"
+    exit 3
+fi
 
 : "All clusters provisioned. Extracting credentials..."
 
@@ -772,6 +1182,33 @@ for ((i = 0; i < ${#clusterNamesArr[@]}; i++)); do
     idx=$((i + 1))
     ExtractClusterCredentials "${clusterNamesArr[i]}" "${idx}"
 done
+
+: "All credentials extracted. Waiting for ACM klusterlet agents to become Available..."
+
+# Phase 4: Wait for each ManagedCluster to show Available=True in ACM.
+# ClusterDeployment.Provisioned=True (Phase 2) only confirms the OCP bootstrap
+# completed. The ACM klusterlet agent on the spoke still needs to boot and
+# connect back to the hub. On bare-metal workers this can take significantly
+# longer than on virtual instances, so steps that query ACM availability
+# (e.g. acm-fetch-managed-clusters) must not run until this gate passes.
+for ((i = 0; i < ${#clusterNamesArr[@]}; i++)); do
+    idx=$((i + 1))
+    WaitForManagedClusterAvailable "${clusterNamesArr[i]}" "${idx}"
+done
+
+# Phase 5: Disable ClusterImagePolicy signature enforcement on spokes.
+# DisableClusterImagePolicySignatureEnforcement marks the 'openshift' CIP unmanaged in the
+# CVO and deletes it, so CRI-O falls back to the permissive /etc/containers/policy.json
+# and unsigned nightly images can be pulled.
+# Only needed when installing from unsigned nightly images.
+if [[ "${OPENSHIFT_INSTALL_EXPERIMENTAL_DISABLE_IMAGE_POLICY}" == 'true' ]]; then
+    for ((i = 0; i < ${#clusterNamesArr[@]}; i++)); do
+        idx=$((i + 1))
+        DisableClusterImagePolicySignatureEnforcement \
+            "${SHARED_DIR}/managed-cluster-kubeconfig-${idx}" \
+            "${clusterNamesArr[i]}"
+    done
+fi
 
 # Create symlinks for backward compatibility with single-cluster workflows
 # This allows existing steps that expect 'managed-cluster-kubeconfig' to work

@@ -1,5 +1,6 @@
 #!/bin/bash
 
+set +x
 set -o nounset
 set -o errexit
 set -o pipefail
@@ -8,11 +9,97 @@ log(){
     echo -e "\033[1m$(date "+%d-%m-%YT%H:%M:%S") " "${*}\033[0m" >&2
 }
 
+ocm_login() {
+    local target_env="$1" attempt exit_code
+    local -a credentials
+    if [[ -n "${SSO_CLIENT_ID}" && -n "${SSO_CLIENT_SECRET}" ]]; then
+        credentials=(--client-id "${SSO_CLIENT_ID}" --client-secret "${SSO_CLIENT_SECRET}")
+    elif [[ -n "${OCM_TOKEN}" ]]; then
+        credentials=(--token "${OCM_TOKEN}")
+    else
+        return 1
+    fi
+
+    for attempt in 1 2 3; do
+        if ocm login --url "${target_env}" "${credentials[@]}" > /dev/null 2>&1; then
+            CURRENT_OCM_ENV="${target_env}"
+            return 0
+        else
+            exit_code=$?
+        fi
+        if [[ "${attempt}" -eq 3 ]]; then
+            return "${exit_code}"
+        fi
+        sleep 10
+    done
+}
+
+ocm_authenticate() {
+    SSO_CLIENT_ID=$(cat "${CLUSTER_PROFILE_DIR}/sso-client-id" 2>/dev/null || true)
+    SSO_CLIENT_SECRET=$(cat "${CLUSTER_PROFILE_DIR}/sso-client-secret" 2>/dev/null || true)
+    OCM_TOKEN=$(cat "${CLUSTER_PROFILE_DIR}/ocm-token" 2>/dev/null || true)
+    CURRENT_OCM_ENV=""
+    ocm_login "${OCM_LOGIN_ENV}"
+}
+
+ocm_ensure_env() {
+    local target_env="$1"
+    if [[ "${CURRENT_OCM_ENV}" == "${target_env}" ]]; then
+        return 0
+    fi
+    ocm_login "${target_env}"
+}
+
+# Seconds elapsed since an RFC3339 error-at stamp, measured against the clock at
+# call time. Health checking earlier in the same reconcile stamps error-at with
+# the clock at that moment, which on a long run is well after NOW_EPOCH was
+# captured. Ageing such a stamp against the reconciliation start time reports a
+# negative age ("in error for -93m, threshold is 60m") and leaves the comparison
+# below meaningless. An unparseable stamp keeps the established fall-through to
+# epoch 0, which ages the cluster out immediately.
+error_age_seconds() {
+    local error_at="$1" error_epoch
+    error_epoch=$(date -d "${error_at}" +%s 2>/dev/null || date -j -f "%Y-%m-%dT%H:%M:%SZ" "${error_at}" +%s 2>/dev/null || echo "0")
+    echo "$(( $(date +%s) - error_epoch ))"
+}
+
+if [[ "${BASH_SOURCE[0]:-$0}" != "$0" ]]; then
+    return 0
+fi
+
+PROVISION_STATE=unknown
+PROVISION_ATTEMPT=0
+PROVISION_LOOKUP=not_attempted
+PROVISION_STARTED=${SECONDS}
+
+record_provisioning_outcome() {
+    local outcome="$1"
+    if [[ -n "${ARTIFACT_DIR:-}" ]]; then
+        printf '{"outcome":"%s","state":"%s","attempts":%d,"elapsed_seconds":%d,"lookup":"%s"}\n' \
+            "${outcome}" "${PROVISION_STATE}" "${PROVISION_ATTEMPT}" \
+            "$((SECONDS - PROVISION_STARTED))" "${PROVISION_LOOKUP}" \
+            2>/dev/null >> "${ARTIFACT_DIR}/provisioning-outcomes.jsonl" || true
+    fi
+}
+
+cancel_provisioning() {
+    trap '' TERM INT
+    printf 'Controller cancelled; no further operations will be started.\n' >&2 || true
+    record_provisioning_outcome cancelled
+    exit "$1"
+}
+
+trap 'cancel_provisioning 143' TERM
+trap 'cancel_provisioning 130' INT
+
 LEASE_NAMESPACE="${LEASE_NAMESPACE:-rosa-cluster-lease}"
 LEASE_HOST_KUBECONFIG="/etc/rosa-cluster-lease-manager/kubeconfig"
 OCM_LOGIN_ENV="${OCM_LOGIN_ENV:-staging}"
 STALE_LEASE_HOURS="${STALE_LEASE_HOURS:-1}"
 ERROR_REPLACE_HOURS="${ERROR_REPLACE_HOURS:-1}"
+MAX_CLUSTER_AGE_HOURS="${MAX_CLUSTER_AGE_HOURS:-0}"
+REFRESH_DAY="${REFRESH_DAY:-6}"
+MAX_REFRESH_PER_RUN="${MAX_REFRESH_PER_RUN:-2}"
 DRY_RUN="${DRY_RUN:-false}"
 
 if [[ ! -f "${LEASE_HOST_KUBECONFIG}" ]]; then
@@ -35,10 +122,10 @@ dry_run_guard() {
 ocm_get_cluster() {
     local name="$1" response=""
     if ! response=$(ocm get /api/clusters_mgmt/v1/clusters --parameter search="name = '${name}'" 2>&1); then
-        log "ERROR: OCM lookup failed for ${name}: ${response}"
+        log "ERROR: OCM lookup failed"
         return 1
     fi
-    echo "${response}" | jq '.items[0] // empty | select(.aws.tags["rosa-cluster-lease"] == "true")' 2>/dev/null
+    echo "${response}" | jq '.items[0] // empty' 2>/dev/null
 }
 
 # Query OCM for a cluster by ID. Sets globals:
@@ -48,7 +135,7 @@ ocm_get_cluster() {
 ocm_check_cluster() {
     local cluster_id="$1" ocm_env="${2:-staging}"
     OCM_CHECK_RESULT="" OCM_CHECK_STATUS="" OCM_CHECK_RESPONSE=""
-    ocm_ensure_env "${ocm_env}"
+    ocm_ensure_env "${ocm_env}" || return $?
     local response rc
     if response=$(ocm get /api/clusters_mgmt/v1/clusters/"${cluster_id}" 2>&1); then
         rc=0
@@ -106,43 +193,264 @@ data:
 EOF
 }
 
-# Configure AWS credentials from cluster profile
+# Configure cloud credentials from cluster profile
 AWSCRED="${CLUSTER_PROFILE_DIR}/.awscred"
 if [[ -f "${AWSCRED}" ]]; then
     export AWS_SHARED_CREDENTIALS_FILE="${AWSCRED}"
 fi
+export AWS_REGION="${AWS_REGION:-us-east-1}"
 
-# Log in to OCM
-SSO_CLIENT_ID=$(cat "${CLUSTER_PROFILE_DIR}/sso-client-id" 2>/dev/null || true)
-SSO_CLIENT_SECRET=$(cat "${CLUSTER_PROFILE_DIR}/sso-client-secret" 2>/dev/null || true)
-OCM_TOKEN=$(cat "${CLUSTER_PROFILE_DIR}/ocm-token" 2>/dev/null || true)
+GCP_CREDENTIALS_FILE="${GCP_CREDENTIALS_FILE:-/etc/rosa-e2e-gcp/osd-ccs-gcp.json}"
+OSD_AWS_CREDENTIALS_DIR="${OSD_AWS_CREDENTIALS_DIR:-/etc/rosa-e2e-osd-aws}"
 
-if [[ -n "${SSO_CLIENT_ID}" && -n "${SSO_CLIENT_SECRET}" ]]; then
-    log "Logging into OCM ${OCM_LOGIN_ENV} with SSO credentials"
-    ocm login --url "${OCM_LOGIN_ENV}" --client-id "${SSO_CLIENT_ID}" --client-secret "${SSO_CLIENT_SECRET}"
-elif [[ -n "${OCM_TOKEN}" ]]; then
-    log "Logging into OCM ${OCM_LOGIN_ENV} with offline token"
-    ocm login --url "${OCM_LOGIN_ENV}" --token "${OCM_TOKEN}"
-else
-    log "ERROR: No OCM credentials found in cluster profile"
-    exit 1
-fi
-
-CURRENT_OCM_ENV="${OCM_LOGIN_ENV}"
-
-ocm_ensure_env() {
-    local target_env="$1"
-    if [[ "${CURRENT_OCM_ENV}" == "${target_env}" ]]; then
-        return 0
+# Resolve the latest available version for a given cloud provider and version prefix
+resolve_version() {
+    local type="$1" version_prefix="$2" channel="${3:-stable}"
+    if [[ "${type}" == "osd-gcp" ]]; then
+        ocm get /api/clusters_mgmt/v1/versions \
+            --parameter search="enabled = 'true' AND raw_id like '${version_prefix}%' AND channel_group = '${channel}' AND gcp_marketplace_enabled = 'true'" \
+            --parameter size=100 2>/dev/null \
+            | jq -r '.items[].raw_id // empty' 2>/dev/null \
+            | sort -V | tail -n1
+    elif [[ "${type}" == "osd-aws" ]]; then
+        ocm get /api/clusters_mgmt/v1/versions \
+            --parameter search="enabled = 'true' AND raw_id like '${version_prefix}%' AND channel_group = '${channel}'" \
+            --parameter size=100 2>/dev/null \
+            | jq -r '.items[].raw_id // empty' 2>/dev/null \
+            | sort -V | tail -n1
+    else
+        rosa list versions --channel-group "${channel}" -o json 2>/dev/null \
+            | jq -r '.[] | select(.enabled == true) | select(.raw_id | startswith("'"${version_prefix}"'")) | .raw_id' \
+            | sort -V | tail -n1
     fi
-    if [[ -n "${SSO_CLIENT_ID}" && -n "${SSO_CLIENT_SECRET}" ]]; then
-        ocm login --url "${target_env}" --client-id "${SSO_CLIENT_ID}" --client-secret "${SSO_CLIENT_SECRET}"
-    elif [[ -n "${OCM_TOKEN}" ]]; then
-        ocm login --url "${target_env}" --token "${OCM_TOKEN}"
-    fi
-    CURRENT_OCM_ENV="${target_env}"
 }
 
+# Provision a cluster based on its type
+provision_cluster() {
+    local name="$1" type="$2" region="$3" version="$4" channel="$5"
+    local compute_nodes="$6" machine_type="$7"
+    local cluster_json="$8" desired_cm="$9"
+
+    if [[ "${type}" == "osd-gcp" ]]; then
+        provision_gcp_cluster "${name}" "${region}" "${version}" "${channel}" "${compute_nodes}" "${machine_type}"
+    elif [[ "${type}" == "osd-aws" ]]; then
+        provision_osd_aws_cluster "${name}" "${region}" "${version}" "${channel}" "${compute_nodes}" "${machine_type}"
+    else
+        provision_sts_cluster "${name}" "${region}" "${version}" "${channel}" "${compute_nodes}" "${machine_type}" "${cluster_json}" "${desired_cm}"
+    fi
+}
+
+provision_gcp_cluster() {
+    local name="$1" region="$2" version="$3" channel="$4"
+    local compute_nodes="$5" machine_type="$6"
+
+    if [[ ! -f "${GCP_CREDENTIALS_FILE}" ]]; then
+        log "WARNING: GCP credentials not found at ${GCP_CREDENTIALS_FILE}. Skipping ${name}."
+        return 1
+    fi
+
+    ocm create cluster "${name}" \
+        --ccs \
+        --provider gcp \
+        --service-account-file "${GCP_CREDENTIALS_FILE}" \
+        --region "${region}" \
+        --version "${version}" \
+        --channel-group "${channel}" \
+        --compute-machine-type "${machine_type}" \
+        --compute-nodes "${compute_nodes}" \
+        || { log "ERROR: Failed to create GCP cluster ${name}"; return 1; }
+}
+
+provision_osd_aws_cluster() {
+    local name="$1" region="$2" version="$3" channel="$4"
+    local compute_nodes="$5" machine_type="$6"
+
+    local cred_file="${OSD_AWS_CREDENTIALS_DIR}/credentials"
+    if [[ ! -f "${cred_file}" ]]; then
+        log "WARNING: OSD AWS CCS credentials not found at ${cred_file}. Skipping ${name}."
+        return 1
+    fi
+
+    local aws_access_key_id aws_secret_access_key
+    aws_access_key_id=$(grep -m1 'aws_access_key_id' "${cred_file}" | cut -d= -f2 | tr -d ' ')
+    aws_secret_access_key=$(grep -m1 'aws_secret_access_key' "${cred_file}" | cut -d= -f2 | tr -d ' ')
+
+    if [[ -z "${aws_access_key_id}" || -z "${aws_secret_access_key}" ]]; then
+        log "WARNING: Could not parse AWS credentials from ${cred_file}. Skipping ${name}."
+        return 1
+    fi
+
+    local aws_account_id
+    aws_account_id=$(AWS_SHARED_CREDENTIALS_FILE="${cred_file}" aws sts get-caller-identity --query Account --output text 2>/dev/null || true)
+    if [[ -z "${aws_account_id}" ]]; then
+        log "WARNING: Cannot determine AWS account ID for osdCcsAdmin. Skipping ${name}."
+        return 1
+    fi
+
+    ocm create cluster "${name}" \
+        --ccs \
+        --provider aws \
+        --aws-account-id "${aws_account_id}" \
+        --aws-access-key-id "${aws_access_key_id}" \
+        --aws-secret-access-key "${aws_secret_access_key}" \
+        --region "${region}" \
+        --version "${version}" \
+        --channel-group "${channel}" \
+        --compute-machine-type "${machine_type}" \
+        --compute-nodes "${compute_nodes}" \
+        || { log "ERROR: Failed to create OSD AWS cluster ${name}"; return 1; }
+}
+
+provision_sts_cluster() {
+    local name="$1" region="$2" version="$3" channel="$4"
+    local compute_nodes="$5" machine_type="$6"
+    local cluster_json="$7" desired_cm="$8"
+
+    local oidc_config_id role_prefix aws_account_id
+
+    oidc_config_id=$(echo "${cluster_json}" | jq -r '.["oidc-config-id"] // empty')
+    if [[ -z "${oidc_config_id}" ]]; then
+        oidc_config_id=$(echo "${desired_cm}" | jq -r '.data["oidc-config-id"] // empty')
+    fi
+    if [[ -z "${oidc_config_id}" ]]; then
+        log "WARNING: No oidc-config-id for ${name}. Skipping."
+        return 1
+    fi
+
+    role_prefix=$(echo "${cluster_json}" | jq -r '.["account-role-prefix"] // empty')
+    if [[ -z "${role_prefix}" ]]; then
+        role_prefix=$(echo "${desired_cm}" | jq -r '.data["account-role-prefix"] // "rosa-lease"')
+    fi
+
+    aws_account_id=$(aws sts get-caller-identity --query Account --output text 2>/dev/null || true)
+    if [[ -z "${aws_account_id}" ]]; then
+        log "WARNING: Cannot determine AWS account ID. Skipping ${name}."
+        return 1
+    fi
+
+    if ! rosa delete operator-roles --prefix "${name}" -y --mode auto; then
+        log "ERROR: Failed to delete stale operator roles for ${name}. Skipping cluster creation."
+        return 1
+    fi
+
+    rosa create cluster -y \
+        --cluster-name "${name}" \
+        --sts \
+        --mode auto \
+        --region "${region}" \
+        --version "${version}" \
+        --channel-group "${channel}" \
+        --compute-nodes "${compute_nodes}" \
+        --compute-machine-type "${machine_type}" \
+        --role-arn "arn:aws:iam::${aws_account_id}:role/${role_prefix}-Installer-Role" \
+        --support-role-arn "arn:aws:iam::${aws_account_id}:role/${role_prefix}-Support-Role" \
+        --worker-iam-role "arn:aws:iam::${aws_account_id}:role/${role_prefix}-Worker-Role" \
+        --controlplane-iam-role "arn:aws:iam::${aws_account_id}:role/${role_prefix}-ControlPlane-Role" \
+        --oidc-config-id "${oidc_config_id}" \
+        --operator-roles-prefix "${name}" \
+        --tags "rosa-cluster-lease:true,lease-managed:true" \
+        || { log "ERROR: Failed to create cluster ${name}"; return 1; }
+}
+
+# Delete a cluster based on its type
+delete_cluster() {
+    local cluster_id="$1" type="$2"
+    if [[ "${type}" == "osd-gcp" || "${type}" == "osd-aws" ]]; then
+        ocm delete "/api/clusters_mgmt/v1/clusters/${cluster_id}"
+    else
+        local cluster_desc roles_prefix oidc_config_id describe_attempt
+        for describe_attempt in $(seq 1 5); do
+            if [[ "${describe_attempt}" -lt 5 ]]; then
+                cluster_desc=$(rosa describe cluster -c "${cluster_id}" -o json 2>/dev/null || true)
+            else
+                local describe_err="/tmp/rosa-describe-err.$$"
+                cluster_desc=$(rosa describe cluster -c "${cluster_id}" -o json 2>"${describe_err}" || true)
+                if [[ -z "${cluster_desc}" && -s "${describe_err}" ]]; then
+                    log "DEBUG: rosa describe cluster stderr: $(cat "${describe_err}")"
+                fi
+                rm -f "${describe_err}"
+            fi
+            if [[ -n "${cluster_desc}" ]]; then
+                break
+            fi
+            log "WARNING: Failed to describe cluster ${cluster_id} (attempt ${describe_attempt}/5)"
+            sleep 10
+        done
+        if [[ -z "${cluster_desc}" ]]; then
+            log "ERROR: Failed to describe cluster ${cluster_id} after 5 attempts, skipping deletion"
+            return 1
+        fi
+        roles_prefix=$(echo "${cluster_desc}" | jq -r '.aws.sts.operator_role_prefix // empty' 2>/dev/null || true)
+        oidc_config_id=$(echo "${cluster_desc}" | jq -r '.aws.sts.oidc_config.id // empty' 2>/dev/null || true)
+
+        rosa delete cluster -c "${cluster_id}" -y
+        log "Waiting for cluster ${cluster_id} to be fully removed before cleaning up IAM resources..."
+        local wait_attempt
+        for wait_attempt in $(seq 1 60); do
+            ocm_check_cluster "${cluster_id}" "${CURRENT_OCM_ENV}"
+            if [[ "${OCM_CHECK_RESULT}" == "not-found" ]]; then
+                log "Cluster ${cluster_id} fully removed"
+                break
+            fi
+            if [[ "${OCM_CHECK_RESULT}" == "unreachable" ]]; then
+                log "WARNING: Unable to confirm removal of cluster ${cluster_id} (attempt ${wait_attempt}/60)"
+            else
+                log "  Cluster ${cluster_id} still being removed (attempt ${wait_attempt}/60)"
+            fi
+            sleep 60
+        done
+        if [[ "${OCM_CHECK_RESULT}" != "not-found" ]]; then
+            log "ERROR: Cluster ${cluster_id} removal was not confirmed after 60 attempts, skipping IAM cleanup"
+            return 1
+        fi
+        if [[ -n "${roles_prefix}" ]]; then
+            rosa delete operator-roles --prefix "${roles_prefix}" -y --mode auto || true
+        fi
+        if [[ -n "${oidc_config_id}" ]]; then
+            rosa delete oidc-provider --oidc-config-id "${oidc_config_id}" -y --mode auto || true
+        fi
+    fi
+}
+
+# List available upgrades for a cluster
+list_upgrades() {
+    local cluster_id="$1" type="$2" desired_version="$3"
+    if [[ "${type}" == "osd-gcp" || "${type}" == "osd-aws" ]]; then
+        ocm get "/api/clusters_mgmt/v1/clusters/${cluster_id}" 2>/dev/null \
+            | jq -r --arg desired "${desired_version}" \
+              '.version.available_upgrades[] | select(startswith($desired))' 2>/dev/null \
+            | sort -V | tail -n1
+    else
+        rosa list upgrades -c "${cluster_id}" -o json 2>/dev/null \
+            | jq -r --arg desired "${desired_version}" \
+              '.[] | select(.version | startswith($desired)) | .version' 2>/dev/null \
+            | sort -V | tail -n1
+    fi
+}
+
+# Schedule an upgrade for a cluster
+schedule_upgrade() {
+    local cluster_id="$1" type="$2" target_version="$3"
+    local next_run
+    next_run=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    if [[ "${type}" == "osd-gcp" || "${type}" == "osd-aws" ]]; then
+        echo "{\"version\": \"${target_version}\", \"schedule_type\": \"manual\", \"next_run\": \"${next_run}\"}" \
+            | ocm post "/api/clusters_mgmt/v1/clusters/${cluster_id}/upgrade_policies"
+    else
+        rosa upgrade cluster -c "${cluster_id}" \
+            --version "${target_version}" \
+            --schedule-date "$(date -u +%Y-%m-%d)" \
+            --schedule-time "$(date -u +%H:%M)" \
+            -y
+    fi
+}
+
+ocm_authenticate || exit $?
+
+# Reconciliation start time. Deliberately fixed for stamps written outside this
+# run (acquired-at, operators, registered-at), so every cluster in one pass is
+# judged against the same clock. Stamps this run may write itself, such as
+# error-at, must use error_age_seconds instead.
 NOW_EPOCH=$(date +%s)
 STALE_THRESHOLD=$((STALE_LEASE_HOURS * 3600))
 ERROR_THRESHOLD=$((ERROR_REPLACE_HOURS * 3600))
@@ -217,6 +525,11 @@ log "Phase 3: Checking for missing clusters"
 while IFS= read -r cluster_json; do
     [[ -z "${cluster_json}" ]] && continue
 
+    PROVISION_STATE=unknown
+    PROVISION_ATTEMPT=0
+    PROVISION_LOOKUP=not_attempted
+    PROVISION_STARTED=${SECONDS}
+
     NAME=$(echo "${cluster_json}" | jq -r '.name')
     ENV=$(echo "${cluster_json}" | jq -r '.env // "staging"')
     REGION=$(echo "${cluster_json}" | jq -r '.region // "us-east-1"')
@@ -288,64 +601,23 @@ while IFS= read -r cluster_json; do
     fi
 
     log "PROVISION: ${NAME} (${TYPE}, ${ENV}, ${REGION}, ${VERSION})"
-    echo "PROVISION: ${NAME} env=${ENV} region=${REGION} version=${VERSION}" >> "${REPORT}"
+    echo "PROVISION: ${NAME} env=${ENV} region=${REGION} version=${VERSION} type=${TYPE}" >> "${REPORT}"
 
     if dry_run_guard "Would provision ${NAME}"; then
         continue
     fi
 
-    # Resolve latest version
-    FULL_VERSION=$(rosa list versions --channel-group "${CHANNEL}" -o json 2>/dev/null \
-        | jq -r '.[] | select(.enabled == true) | select(.raw_id | startswith("'"${VERSION}"'")) | .raw_id' \
-        | sort -V | tail -n1)
-
+    FULL_VERSION=$(resolve_version "${TYPE}" "${VERSION}" "${CHANNEL}")
     if [[ -z "${FULL_VERSION}" ]]; then
-        log "WARNING: No available version matching ${VERSION} in ${CHANNEL}. Skipping ${NAME}."
+        log "WARNING: No available version matching ${VERSION} in ${CHANNEL} for ${TYPE}. Skipping ${NAME}."
         continue
     fi
-
     log "Resolved version: ${FULL_VERSION}"
 
-    # Read OIDC config ID (per-cluster, then fall back to global)
-    OIDC_CONFIG_ID=$(echo "${cluster_json}" | jq -r '.["oidc-config-id"] // empty')
-    if [[ -z "${OIDC_CONFIG_ID}" ]]; then
-        OIDC_CONFIG_ID=$(echo "${DESIRED_CM}" | jq -r '.data["oidc-config-id"] // empty')
-    fi
-    if [[ -z "${OIDC_CONFIG_ID}" ]]; then
-        log "WARNING: No oidc-config-id for ${NAME}. Skipping."
+    if ! provision_cluster "${NAME}" "${TYPE}" "${REGION}" "${FULL_VERSION}" "${CHANNEL}" \
+        "${COMPUTE_NODES}" "${MACHINE_TYPE}" "${cluster_json}" "${DESIRED_CM}"; then
         continue
     fi
-
-    # Read account role prefix (per-cluster, then fall back to global)
-    ROLE_PREFIX=$(echo "${cluster_json}" | jq -r '.["account-role-prefix"] // empty')
-    if [[ -z "${ROLE_PREFIX}" ]]; then
-        ROLE_PREFIX=$(echo "${DESIRED_CM}" | jq -r '.data["account-role-prefix"] // "rosa-lease"')
-    fi
-
-    # Get AWS account ID for role ARNs
-    AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text 2>/dev/null || true)
-    if [[ -z "${AWS_ACCOUNT_ID}" ]]; then
-        log "WARNING: Cannot determine AWS account ID. Skipping ${NAME}."
-        continue
-    fi
-
-    rosa create cluster -y \
-        --cluster-name "${NAME}" \
-        --sts \
-        --mode auto \
-        --region "${REGION}" \
-        --version "${FULL_VERSION}" \
-        --channel-group "${CHANNEL}" \
-        --compute-nodes "${COMPUTE_NODES}" \
-        --compute-machine-type "${MACHINE_TYPE}" \
-        --role-arn "arn:aws:iam::${AWS_ACCOUNT_ID}:role/${ROLE_PREFIX}-Installer-Role" \
-        --support-role-arn "arn:aws:iam::${AWS_ACCOUNT_ID}:role/${ROLE_PREFIX}-Support-Role" \
-        --worker-iam-role "arn:aws:iam::${AWS_ACCOUNT_ID}:role/${ROLE_PREFIX}-Worker-Role" \
-        --controlplane-iam-role "arn:aws:iam::${AWS_ACCOUNT_ID}:role/${ROLE_PREFIX}-ControlPlane-Role" \
-        --oidc-config-id "${OIDC_CONFIG_ID}" \
-        --operator-roles-prefix "${NAME}" \
-        --tags "rosa-cluster-lease:true,lease-managed:true" \
-        || { log "ERROR: Failed to create cluster ${NAME}"; continue; }
 
     # Register immediately as provisioning
     CLUSTER_ID=$(ocm_get_cluster "${NAME}" | jq -r '.id // empty' 2>/dev/null || true)
@@ -355,8 +627,21 @@ while IFS= read -r cluster_json; do
 
     # Wait for cluster to be ready (up to 60 min)
     log "Waiting for ${NAME} to be ready..."
+    PROVISION_STARTED=${SECONDS}
     for attempt in $(seq 1 60); do
-        STATE=$(ocm_get_cluster "${NAME}" | jq -r '.status.state // "unknown"' 2>/dev/null || echo "unknown")
+        PROVISION_ATTEMPT=${attempt}
+        if POLL_CLUSTER_JSON=$(ocm_get_cluster "${NAME}"); then
+            PROVISION_LOOKUP=ok
+            STATE=$(echo "${POLL_CLUSTER_JSON}" | jq -r '.status.state // "unknown"' 2>/dev/null || echo "unknown")
+        else
+            PROVISION_LOOKUP=failed
+            STATE=unknown
+        fi
+        case "${STATE}" in
+            ready|error|installing|pending|waiting|uninstalling) ;;
+            *) STATE=unknown ;;
+        esac
+        PROVISION_STATE=${STATE}
         if [[ "${STATE}" == "ready" ]]; then
             break
         fi
@@ -369,6 +654,11 @@ while IFS= read -r cluster_json; do
     done
 
     if [[ "${STATE}" != "ready" ]]; then
+        if [[ "${STATE}" == "error" ]]; then
+            record_provisioning_outcome error
+        else
+            record_provisioning_outcome exhausted
+        fi
         log "WARNING: ${NAME} not ready after 60 min (state: ${STATE}). Will retry next reconcile."
         continue
     fi
@@ -414,9 +704,43 @@ log "Phase 4: Health checking existing clusters"
 ACTUAL_CMS=$(lease_oc get configmap -n "${LEASE_NAMESPACE}" -l "rosa-cluster-lease/managed=true" -o json 2>/dev/null || echo '{"items":[]}')
 ACTUAL_COUNT=$(echo "${ACTUAL_CMS}" | jq '.items | length')
 
+# Summary counters:
+#   HEALTHY       clusters the run leaves usable: available ones that passed
+#                 every check below, in-use ones OCM reports ready, clusters
+#                 that finished installing during the run, and clusters
+#                 restored from error. Also maintenance clusters (upgrading or
+#                 being refreshed), unconditionally: they are not leasable, but
+#                 folding them into HEALTHY is pre-existing behaviour this
+#                 change does not alter.
+#   PROVISIONING  clusters OCM is still building (pending/installing/waiting),
+#                 counted apart from HEALTHY so in-flight capacity is not
+#                 reported as usable.
+#   UNHEALTHY     clusters the run found or left unusable: the ones it marks
+#                 error, in-use ones with a bad OCM status (reported only, no
+#                 action while a job holds them), provisioning ones that are
+#                 gone from OCM, and clusters already in error whose restore
+#                 this run defers.
+#   RECOVERED     stale leases released back to the pool.
+# Clusters left for the next reconcile are counted in none of these -- OCM
+# unreachable, an unexpected OCM state, or a ready cluster whose data was
+# incomplete or whose patch failed -- so the totals may be lower than the
+# inventory.
 HEALTHY=0
+PROVISIONING=0
 UNHEALTHY=0
 RECOVERED=0
+# Retry sleeps the whole run may spend waiting for dedicated-admins RBAC to
+# propagate, shared by every cluster below. One propagation window is 12 probes
+# 15s apart, so 11 sleeps, and the run gets one window in total rather than one
+# per cluster -- that is what keeps the run inside its 15m cron period however
+# many clusters are lagging. Every sleep is charged here whatever the cluster
+# goes on to answer, so one that recovers on its last attempt costs the run as
+# much as one that stays broken. What is left over carries forward: a later
+# cluster retries only while the allowance holds out, getting a full window
+# while it is untouched, fewer attempts once an earlier cluster has partly
+# spent it, and a single probe once it is exhausted. A cluster that answers
+# "yes" on its first probe never sleeps and so never charges the budget.
+RBAC_RETRY_BUDGET_REMAINING=11
 
 for i in $(seq 0 $((ACTUAL_COUNT - 1))); do
     CM=$(echo "${ACTUAL_CMS}" | jq ".items[${i}]")
@@ -524,7 +848,7 @@ for i in $(seq 0 $((ACTUAL_COUNT - 1))); do
         continue
     fi
 
-    # Verify provisioning clusters still exist in OCM
+    # Reconcile provisioning clusters from their current OCM state
     if [[ "${STATUS}" == "provisioning" ]]; then
         ocm_check_cluster "${CLUSTER_ID}" "$(echo "${CM}" | jq -r '.data["ocm-env"] // "staging"')"
         if [[ "${OCM_CHECK_RESULT}" == "unreachable" ]]; then
@@ -541,8 +865,54 @@ for i in $(seq 0 $((ACTUAL_COUNT - 1))); do
                 echo "STALE PROVISIONING: ${CM_NAME} (delete failed)" >> "${REPORT}"
             fi
             UNHEALTHY=$((UNHEALTHY + 1))
-        else
+        elif [[ "${OCM_CHECK_STATUS}" == "ready" ]]; then
+            API_URL=$(echo "${OCM_CHECK_RESPONSE}" | jq -r '.api.url // empty')
+            ACTUAL_VERSION=$(echo "${OCM_CHECK_RESPONSE}" | jq -r '.openshift_version // empty')
+            VERSION_LABEL=$(echo "${ACTUAL_VERSION}" | cut -d. -f1,2)
+            if [[ -z "${API_URL}" || -z "${ACTUAL_VERSION}" ]]; then
+                log "WARNING: Incomplete cluster data for ${CM_NAME}, leaving provisioning for retry"
+                echo "SKIPPED: ${CM_NAME} (ready, incomplete cluster data)" >> "${REPORT}"
+                continue
+            fi
+            if dry_run_guard "Would mark ${CM_NAME} as available"; then
+                echo "DRY RUN: ${CM_NAME} (ready, would mark available)" >> "${REPORT}"
+            elif lease_oc patch configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}" --type merge -p "$(jq -n \
+                --arg api_url "${API_URL}" --arg version "${ACTUAL_VERSION}" --arg version_label "${VERSION_LABEL}" '{
+                    metadata: {labels: {"rosa-cluster-lease/status": "available", "rosa-cluster-lease/version": $version_label}},
+                    data: {"api-url": $api_url, version: $version}
+                }')"; then
+                log "PROVISIONED: ${CM_NAME} is ready, restored to available"
+                echo "PROVISIONED: ${CM_NAME} (available)" >> "${REPORT}"
+            else
+                log "WARNING: Failed to mark ${CM_NAME} as available"
+                echo "SKIPPED: ${CM_NAME} (ready, patch failed)" >> "${REPORT}"
+                continue
+            fi
             HEALTHY=$((HEALTHY + 1))
+        elif [[ "${OCM_CHECK_STATUS}" == "error" || "${OCM_CHECK_STATUS}" == "uninstalling" ]]; then
+            log "UNHEALTHY: ${CM_NAME} OCM status is ${OCM_CHECK_STATUS}"
+            if dry_run_guard "Would mark ${CM_NAME} as error"; then
+                echo "DRY RUN: ${CM_NAME} (OCM: ${OCM_CHECK_STATUS}, would mark error)" >> "${REPORT}"
+            elif lease_oc patch configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}" --type merge -p "$(jq -n \
+                --arg reason "OCM status: ${OCM_CHECK_STATUS}" --arg error_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{
+                    metadata: {
+                        labels: {"rosa-cluster-lease/status": "error"},
+                        annotations: {"rosa-cluster-lease/error-reason": $reason, "rosa-cluster-lease/error-at": $error_at}
+                    }
+                }')"; then
+                echo "UNHEALTHY: ${CM_NAME} (OCM: ${OCM_CHECK_STATUS})" >> "${REPORT}"
+            else
+                log "WARNING: Failed to mark ${CM_NAME} as error"
+                echo "UNHEALTHY: ${CM_NAME} (OCM: ${OCM_CHECK_STATUS}, patch failed)" >> "${REPORT}"
+            fi
+            UNHEALTHY=$((UNHEALTHY + 1))
+        elif [[ "${OCM_CHECK_STATUS}" == "pending" || "${OCM_CHECK_STATUS}" == "installing" || "${OCM_CHECK_STATUS}" == "waiting" ]]; then
+            # Still building in OCM: not an error, but not usable capacity either.
+            echo "PROVISIONING: ${CM_NAME} (OCM: ${OCM_CHECK_STATUS})" >> "${REPORT}"
+            PROVISIONING=$((PROVISIONING + 1))
+        else
+            log "WARNING: ${CM_NAME} has unexpected OCM state ${OCM_CHECK_STATUS}, leaving provisioning for retry"
+            echo "SKIPPED: ${CM_NAME} (unexpected OCM state: ${OCM_CHECK_STATUS})" >> "${REPORT}"
         fi
         continue
     fi
@@ -566,6 +936,24 @@ for i in $(seq 0 $((ACTUAL_COUNT - 1))); do
                 }' || true
             fi
             echo "UPGRADE COMPLETE: ${CM_NAME} -> ${CURRENT_VERSION}" >> "${REPORT}"
+        elif [[ "${OCM_CHECK_STATUS}" == "ready" && -z "${UPGRADE_TARGET}" ]]; then
+            log "REFRESH RECOVERY: ${CM_NAME} is ready in OCM but stuck in maintenance (no upgrade target), restoring to available"
+            CURRENT_VERSION=$(echo "${OCM_CHECK_RESPONSE}" | jq -r '.openshift_version // ""' 2>/dev/null || true)
+            VERSION_LABEL=$(echo "${CURRENT_VERSION}" | cut -d. -f1,2)
+            if ! dry_run_guard "Would restore ${CM_NAME} to available"; then
+                if lease_oc patch configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}" --type merge -p '{
+                    "metadata": {
+                        "labels": { "rosa-cluster-lease/status": "available", "rosa-cluster-lease/version": "'"${VERSION_LABEL}"'" }
+                    },
+                    "data": { "version": "'"${CURRENT_VERSION}"'" }
+                }'; then
+                    echo "REFRESH RECOVERY: ${CM_NAME} (restored to available)" >> "${REPORT}"
+                else
+                    log "ERROR: Failed to restore ${CM_NAME} to available after refresh recovery"
+                fi
+            else
+                echo "REFRESH RECOVERY: ${CM_NAME} (would restore to available, dry-run)" >> "${REPORT}"
+            fi
         fi
         HEALTHY=$((HEALTHY + 1))
         continue
@@ -610,22 +998,268 @@ for i in $(seq 0 $((ACTUAL_COUNT - 1))); do
         continue
     fi
 
-    # Restore clusters that recovered from error
+    # RBAC smoke test: verify dedicated-admins group permissions are propagated.
+    # This catches broken rbac-permissions-operator before clusters are leased,
+    # preventing e2e test timeouts waiting for permissions that never arrive.
+    #
+    # A freshly provisioned cluster can reach OCM "ready" before the SyncSet that
+    # carries the dedicated-admins RBAC has landed, so a single "no" does not
+    # prove the cluster is broken. Re-probe over the same propagation window the
+    # rosa-cluster-validate-rbac step uses (12 attempts, 15s apart) before
+    # classifying the cluster. A single probe is enough when the cluster is
+    # already labelled error -- it is classified, so waiting buys the run
+    # nothing, and one that recovered answers "yes" on the first probe.
+    # Otherwise the cluster retries for as long as the run's shared sleep
+    # allowance lasts, which is one more attempt than the sleeps still left in
+    # it, down to a single probe once it is exhausted.
+    RBAC_RETRY_INTERVAL=15
     if [[ "${STATUS}" == "error" ]]; then
-        log "RESTORED: ${CM_NAME} is healthy again"
-        if ! dry_run_guard "Would restore ${CM_NAME} to available"; then
+        RBAC_MAX_ATTEMPTS=1
+    else
+        RBAC_MAX_ATTEMPTS=$((RBAC_RETRY_BUDGET_REMAINING + 1))
+    fi
+    RBAC_KUBECONFIG=$(mktemp)
+    trap 'rm -f "${RBAC_KUBECONFIG}"' EXIT
+    RBAC_CHECK_FAILED=false
+    if ocm get "/api/clusters_mgmt/v1/clusters/${CLUSTER_ID}/credentials" 2>/dev/null \
+        | jq -r '.kubeconfig // empty' > "${RBAC_KUBECONFIG}" 2>/dev/null \
+        && [[ -s "${RBAC_KUBECONFIG}" ]]; then
+        RBAC_ATTEMPT=0
+        RBAC_STARTED=${SECONDS}
+        while true; do
+            RBAC_ATTEMPT=$((RBAC_ATTEMPT + 1))
+            RBAC_RESULT=$(oc auth can-i create configmaps \
+                --as=dedicated-admin-check --as-group=dedicated-admins \
+                -n dedicated-admin \
+                --request-timeout=30s \
+                --kubeconfig="${RBAC_KUBECONFIG}" 2>&1) || true
+            if [[ "${RBAC_RESULT}" == "yes" ]]; then
+                break
+            fi
+            if [[ "${RBAC_RESULT}" != "no" ]]; then
+                log "WARNING: ${CM_NAME} RBAC check inconclusive (connectivity issue?), skipping"
+                break
+            fi
+            if [[ "${RBAC_ATTEMPT}" -ge "${RBAC_MAX_ATTEMPTS}" ]]; then
+                log "UNHEALTHY: ${CM_NAME} RBAC check failed - dedicated-admins cannot create configmaps after ${RBAC_ATTEMPT} attempt(s) over $((SECONDS - RBAC_STARTED))s"
+                RBAC_CHECK_FAILED=true
+                break
+            fi
+            log "${CM_NAME} RBAC check returned 'no' (attempt ${RBAC_ATTEMPT}/${RBAC_MAX_ATTEMPTS}), dedicated-admins RBAC may still be propagating, retrying in ${RBAC_RETRY_INTERVAL}s"
+            RBAC_RETRY_BUDGET_REMAINING=$((RBAC_RETRY_BUDGET_REMAINING - 1))
+            sleep "${RBAC_RETRY_INTERVAL}"
+        done
+    else
+        log "WARNING: ${CM_NAME} could not retrieve cluster kubeconfig for RBAC check, skipping"
+    fi
+    rm -f "${RBAC_KUBECONFIG}"
+    trap - EXIT
+
+    if [[ "${RBAC_CHECK_FAILED}" == "true" ]]; then
+        if [[ "${STATUS}" != "error" ]] && ! dry_run_guard "Would mark ${CM_NAME} as error (RBAC)"; then
             lease_oc patch configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}" --type merge -p '{
                 "metadata": {
-                    "labels": { "rosa-cluster-lease/status": "available" },
-                    "annotations": { "rosa-cluster-lease/error-reason": "", "rosa-cluster-lease/error-at": "" }
+                    "labels": { "rosa-cluster-lease/status": "error" },
+                    "annotations": { "rosa-cluster-lease/error-reason": "RBAC: dedicated-admins permissions not functional", "rosa-cluster-lease/error-at": "'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'" }
                 }
-            }' || true
+            }'
         fi
-        echo "RESTORED: ${CM_NAME}" >> "${REPORT}"
+        UNHEALTHY=$((UNHEALTHY + 1))
+        echo "UNHEALTHY: ${CM_NAME} (RBAC: dedicated-admins broken)" >> "${REPORT}"
+        continue
+    fi
+
+    # PKO health check: detect ClusterPackages stuck on "refusing adoption"
+    # and repair CRD ownership labels so PKO can re-adopt.
+    PKO_KUBECONFIG=$(mktemp)
+    trap 'rm -f "${PKO_KUBECONFIG}"' EXIT
+    PKO_CHECK_FAILED=false
+    if ocm get "/api/clusters_mgmt/v1/clusters/${CLUSTER_ID}/credentials" 2>/dev/null \
+        | jq -r '.kubeconfig // empty' > "${PKO_KUBECONFIG}" 2>/dev/null \
+        && [[ -s "${PKO_KUBECONFIG}" ]]; then
+        STUCK_PKGS=$(oc get clusterpackage -l "hive.openshift.io/managed=true" \
+            -o json --kubeconfig="${PKO_KUBECONFIG}" 2>/dev/null \
+            | jq -r '.items[] | select(.status.conditions[]? | select(.type=="Progressing" and (.message // "" | contains("refusing adoption")))) | .metadata.name + "|" + (.status.conditions[] | select(.type=="Progressing") | .message)' 2>/dev/null) || true
+        if [[ -n "${STUCK_PKGS}" ]]; then
+            while IFS='|' read -r PKG_NAME PKG_MSG; do
+                [[ -z "${PKG_NAME}" ]] && continue
+                # Parse CRD name from message format: "object /<crd-name> kind:CustomResourceDefinition"
+                CRD_NAME=$(echo "${PKG_MSG}" | sed -n 's|.*object /\([^ ]*\) kind:CustomResourceDefinition.*|\1|p')
+                if [[ -z "${CRD_NAME}" ]]; then
+                    log "WARNING: ${CM_NAME} could not parse CRD name from PKO error: ${PKG_MSG}"
+                    continue
+                fi
+                # Check the CRD's instance label
+                CRD_INSTANCE=$(oc get crd "${CRD_NAME}" \
+                    -o jsonpath='{.metadata.labels.package-operator\.run/instance}' \
+                    --kubeconfig="${PKO_KUBECONFIG}" 2>/dev/null || true)
+                if [[ "${CRD_INSTANCE}" != "${PKG_NAME}" ]]; then
+                    log "Repairing CRD ${CRD_NAME} ownership: instance=${CRD_INSTANCE:-<empty>} -> ${PKG_NAME}"
+                    if dry_run_guard "Would repair CRD ${CRD_NAME} ownership for ${PKG_NAME}"; then continue; fi
+                    if ! oc patch crd "${CRD_NAME}" --type merge \
+                        -p '{"metadata":{"ownerReferences":[],"labels":{"package-operator.run/instance":"'"${PKG_NAME}"'"}}}' \
+                        --kubeconfig="${PKO_KUBECONFIG}" 2>/dev/null; then
+                        log "UNHEALTHY: ${CM_NAME} PKO CRD repair failed for ${CRD_NAME}"
+                        PKO_CHECK_FAILED=true
+                    else
+                        log "Repaired CRD ${CRD_NAME} for ClusterPackage ${PKG_NAME}"
+                    fi
+                fi
+            done <<< "${STUCK_PKGS}"
+        fi
+
+        # ClusterPackage Available check: detect any ClusterPackage with Available != True.
+        # This catches degraded CPs that the "refusing adoption" check above does not cover,
+        # matching the health check's ClusterPackage backstop stamp format.
+        if [[ "${PKO_CHECK_FAILED}" != "true" ]]; then
+            DEGRADED_CP=$(oc get clusterpackage -l "hive.openshift.io/managed=true" \
+                -o json --kubeconfig="${PKO_KUBECONFIG}" 2>/dev/null \
+                | jq -r '.items[] |
+                    select(any(.status.conditions[]?;
+                        .type == "Available" and .status == "True") | not) |
+                    .metadata.name' 2>/dev/null | head -n1) || true
+            if [[ -n "${DEGRADED_CP}" ]]; then
+                log "UNHEALTHY: ${CM_NAME} ClusterPackage ${DEGRADED_CP} has Available != True"
+                if [[ "${STATUS}" != "error" ]] && ! dry_run_guard "Would mark ${CM_NAME} as error (ClusterPackage degraded)"; then
+                    lease_oc patch configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}" --type merge -p '{
+                        "metadata": {
+                            "labels": { "rosa-cluster-lease/status": "error" },
+                            "annotations": { "rosa-cluster-lease/error-reason": "ClusterPackage: degraded:'"${DEGRADED_CP}"'", "rosa-cluster-lease/error-at": "'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'" }
+                        }
+                    }'
+                fi
+                rm -f "${PKO_KUBECONFIG}"
+                trap - EXIT
+                UNHEALTHY=$((UNHEALTHY + 1))
+                echo "UNHEALTHY: ${CM_NAME} (ClusterPackage: degraded:${DEGRADED_CP})" >> "${REPORT}"
+                continue
+            fi
+        fi
+    else
+        log "WARNING: ${CM_NAME} could not retrieve cluster kubeconfig for PKO check, skipping"
+    fi
+    rm -f "${PKO_KUBECONFIG}"
+    trap - EXIT
+
+    if [[ "${PKO_CHECK_FAILED}" == "true" ]]; then
+        if [[ "${STATUS}" != "error" ]] && ! dry_run_guard "Would mark ${CM_NAME} as error (PKO)"; then
+            lease_oc patch configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}" --type merge -p '{
+                "metadata": {
+                    "labels": { "rosa-cluster-lease/status": "error" },
+                    "annotations": { "rosa-cluster-lease/error-reason": "PKO: CRD ownership repair failed", "rosa-cluster-lease/error-at": "'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'" }
+                }
+            }'
+        fi
+        UNHEALTHY=$((UNHEALTHY + 1))
+        echo "UNHEALTHY: ${CM_NAME} (PKO: CRD ownership repair failed)" >> "${REPORT}"
+        continue
+    fi
+
+    # Restore clusters that recovered from error
+    if [[ "${STATUS}" == "error" ]]; then
+        ERROR_REASON=$(echo "${CM}" | jq -r '.metadata.annotations["rosa-cluster-lease/error-reason"] // ""')
+        if [[ "${ERROR_REASON}" == ClusterPackage:* ]]; then
+            log "SKIPPING RESTORE: ${CM_NAME} has health-check ClusterPackage error-reason, deferring to health check for recovery"
+            echo "SKIPPED RESTORE: ${CM_NAME} (error-reason: ${ERROR_REASON})" >> "${REPORT}"
+            UNHEALTHY=$((UNHEALTHY + 1))
+            continue
+        else
+            log "RESTORED: ${CM_NAME} is healthy again"
+            if ! dry_run_guard "Would restore ${CM_NAME} to available"; then
+                lease_oc patch configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}" --type merge -p '{
+                    "metadata": {
+                        "labels": { "rosa-cluster-lease/status": "available" },
+                        "annotations": { "rosa-cluster-lease/error-reason": "", "rosa-cluster-lease/error-at": "" }
+                    }
+                }' || true
+            fi
+            echo "RESTORED: ${CM_NAME}" >> "${REPORT}"
+        fi
     fi
 
     HEALTHY=$((HEALTHY + 1))
 done
+
+# ---------------------------------------------------------------
+# Phase 4.5: Cluster Refresh (age-based rotation)
+# ---------------------------------------------------------------
+if [[ "${MAX_CLUSTER_AGE_HOURS}" -eq 0 ]]; then
+    log "Phase 4.5: Cluster refresh skipped (MAX_CLUSTER_AGE_HOURS=0)"
+else
+    log "Phase 4.5: Checking for clusters to refresh (max age: ${MAX_CLUSTER_AGE_HOURS}h)"
+
+    CURRENT_DAY=$(date +%u)
+    if [[ "${CURRENT_DAY}" != "${REFRESH_DAY}" ]]; then
+        log "Phase 4.5: Skipping refresh (today=${CURRENT_DAY}, refresh day=${REFRESH_DAY})"
+    else
+        log "Phase 4.5: Refresh day matched (day=${CURRENT_DAY}), scanning available clusters"
+
+        REFRESH_COUNT=0
+        REFRESH_REMAINING=0
+
+        AVAILABLE_CMS=$(lease_oc get configmaps -n "${LEASE_NAMESPACE}" -l "rosa-cluster-lease/managed=true,rosa-cluster-lease/status=available" -o json 2>/dev/null || echo '{"items":[]}')
+        AVAILABLE_COUNT=$(echo "${AVAILABLE_CMS}" | jq '.items | length')
+
+        for i in $(seq 0 $((AVAILABLE_COUNT - 1))); do
+            CM=$(echo "${AVAILABLE_CMS}" | jq ".items[${i}]")
+            CM_NAME=$(echo "${CM}" | jq -r '.metadata.name')
+            CLUSTER_ID=$(echo "${CM}" | jq -r '.data["cluster-id"]')
+            REGISTERED_AT=$(echo "${CM}" | jq -r '.metadata.annotations["rosa-cluster-lease/registered-at"] // ""')
+
+            if [[ -z "${REGISTERED_AT}" ]]; then
+                log "WARNING: ${CM_NAME} has no registered-at annotation, skipping refresh check"
+                continue
+            fi
+
+            REGISTERED_EPOCH=$(date -d "${REGISTERED_AT}" +%s 2>/dev/null || date -j -f "%Y-%m-%dT%H:%M:%SZ" "${REGISTERED_AT}" +%s 2>/dev/null || true)
+            if [[ -z "${REGISTERED_EPOCH}" || "${REGISTERED_EPOCH}" == "0" ]]; then
+                log "WARNING: ${CM_NAME} has unparseable registered-at '${REGISTERED_AT}', skipping refresh check"
+                continue
+            fi
+            AGE_SECONDS=$(( NOW_EPOCH - REGISTERED_EPOCH ))
+            AGE_HOURS=$(( AGE_SECONDS / 3600 ))
+
+            if [[ ${AGE_HOURS} -gt ${MAX_CLUSTER_AGE_HOURS} ]]; then
+                if [[ ${REFRESH_COUNT} -ge ${MAX_REFRESH_PER_RUN} ]]; then
+                    log "Stagger limit reached (${MAX_REFRESH_PER_RUN}), deferring remaining refreshes to next run"
+                    REFRESH_REMAINING=$((REFRESH_REMAINING + 1))
+                    continue
+                fi
+
+                log "REFRESH: Cluster ${CM_NAME} is ${AGE_HOURS}h old (max: ${MAX_CLUSTER_AGE_HOURS}), marking for replacement"
+                echo "REFRESH: ${CM_NAME} (age: ${AGE_HOURS}h, max: ${MAX_CLUSTER_AGE_HOURS}h)" >> "${REPORT}"
+
+                if dry_run_guard "Would refresh ${CM_NAME}"; then
+                    REFRESH_COUNT=$((REFRESH_COUNT + 1))
+                    continue
+                fi
+
+                CLUSTER_OCM_ENV=$(echo "${CM}" | jq -r '.data["ocm-env"] // "staging"')
+                CLUSTER_TYPE=$(echo "${CM}" | jq -r '.metadata.labels["rosa-cluster-lease/type"] // "classic-sts"')
+                ocm_ensure_env "${CLUSTER_OCM_ENV}"
+
+                lease_oc patch configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}" --type merge -p '{
+                    "metadata": { "labels": { "rosa-cluster-lease/status": "maintenance" } }
+                }'
+                if ! delete_cluster "${CLUSTER_ID}" "${CLUSTER_TYPE}"; then
+                    log "WARNING: delete_cluster failed for ${CM_NAME}, restoring to available"
+                    if ! lease_oc patch configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}" --type merge -p '{
+                        "metadata": { "labels": { "rosa-cluster-lease/status": "available" } }
+                    }'; then
+                        log "ERROR: Failed to restore ${CM_NAME} to available after delete failure"
+                    fi
+                    continue
+                fi
+                lease_oc delete configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}"
+
+                REFRESH_COUNT=$((REFRESH_COUNT + 1))
+                log "Deleted ${CM_NAME} for refresh. Replacement will be provisioned on next reconcile."
+            fi
+        done
+
+        log "Refreshed ${REFRESH_COUNT} clusters, ${REFRESH_REMAINING} remaining for next run"
+    fi
+fi
 
 # ---------------------------------------------------------------
 # Phase 5: Replace unhealthy clusters
@@ -639,14 +1273,13 @@ for i in $(seq 0 $((ERROR_COUNT - 1))); do
     CM=$(echo "${ACTUAL_CMS}" | jq ".items[${i}]")
     CM_NAME=$(echo "${CM}" | jq -r '.metadata.name')
     CLUSTER_ID=$(echo "${CM}" | jq -r '.data["cluster-id"]')
-    ERROR_AT=$(echo "${CM}" | jq -r '.metadata.annotations["rosa-cluster-lease/error-at"] // ""')
+    ERROR_AT=$(echo "${CM}" | jq -r '(.metadata.annotations["rosa-cluster-lease/error-at"] | select(. != "")) // .metadata.creationTimestamp // ""')
 
     if [[ -z "${ERROR_AT}" ]]; then
         continue
     fi
 
-    ERROR_EPOCH=$(date -d "${ERROR_AT}" +%s 2>/dev/null || date -j -f "%Y-%m-%dT%H:%M:%SZ" "${ERROR_AT}" +%s 2>/dev/null || echo "0")
-    ERROR_AGE=$(( NOW_EPOCH - ERROR_EPOCH ))
+    ERROR_AGE=$(error_age_seconds "${ERROR_AT}")
 
     if [[ ${ERROR_AGE} -lt ${ERROR_THRESHOLD} ]]; then
         log "${CM_NAME}: in error for $((ERROR_AGE / 60))m, threshold is $((ERROR_THRESHOLD / 60))m. Waiting."
@@ -660,18 +1293,22 @@ for i in $(seq 0 $((ERROR_COUNT - 1))); do
         continue
     fi
 
-    # Delete the ROSA cluster
     CLUSTER_OCM_ENV=$(echo "${CM}" | jq -r '.data["ocm-env"] // "staging"')
+    CLUSTER_TYPE=$(echo "${CM}" | jq -r '.metadata.labels["rosa-cluster-lease/type"] // "classic-sts"')
     ocm_ensure_env "${CLUSTER_OCM_ENV}"
 
-    rosa delete cluster -c "${CLUSTER_ID}" -y 2>/dev/null || true
-
-    # Clean up operator roles and OIDC provider (best effort)
-    rosa delete operator-roles -c "${CLUSTER_ID}" -y --mode auto 2>/dev/null || true
-    rosa delete oidc-provider -c "${CLUSTER_ID}" -y --mode auto 2>/dev/null || true
+    ocm_check_cluster "${CLUSTER_ID}" "${CLUSTER_OCM_ENV}"
+    if [[ "${OCM_CHECK_RESULT}" == "not-found" ]]; then
+        log "${CM_NAME}: cluster already deleted from OCM, skipping delete_cluster"
+    else
+        if ! delete_cluster "${CLUSTER_ID}" "${CLUSTER_TYPE}"; then
+            log "WARNING: delete_cluster failed for ${CM_NAME}, preserving ConfigMap"
+            continue
+        fi
+    fi
 
     # Remove the ConfigMap (next reconcile will provision a replacement)
-    lease_oc delete configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}" || true
+    lease_oc delete configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}"
     log "Deleted ${CM_NAME}. Replacement will be provisioned on next reconcile."
 done
 
@@ -714,10 +1351,8 @@ while IFS= read -r cluster_json; do
     CLUSTER_OCM_ENV=$(echo "${ACTUAL_CM}" | jq -r '.data["ocm-env"] // "staging"')
     ocm_ensure_env "${CLUSTER_OCM_ENV}"
 
-    TARGET_VERSION=$(rosa list upgrades -c "${CLUSTER_ID}" -o json 2>/dev/null \
-        | jq -r --arg desired "${DESIRED_VERSION}" \
-          '.[] | select(.version | startswith($desired)) | .version' 2>/dev/null \
-        | sort -V | tail -n1 || true)
+    CLUSTER_TYPE=$(echo "${ACTUAL_CM}" | jq -r '.metadata.labels["rosa-cluster-lease/type"] // "classic-sts"')
+    TARGET_VERSION=$(list_upgrades "${CLUSTER_ID}" "${CLUSTER_TYPE}" "${DESIRED_VERSION}")
 
     if [[ -z "${TARGET_VERSION}" ]]; then
         continue
@@ -738,11 +1373,7 @@ while IFS= read -r cluster_json; do
         }
     }' || true
 
-    rosa upgrade cluster -c "${CLUSTER_ID}" \
-        --version "${TARGET_VERSION}" \
-        --schedule-date "$(date -u +%Y-%m-%d)" \
-        --schedule-time "$(date -u +%H:%M)" \
-        -y 2>/dev/null || {
+    schedule_upgrade "${CLUSTER_ID}" "${CLUSTER_TYPE}" "${TARGET_VERSION}" 2>/dev/null || {
             log "WARNING: Failed to schedule upgrade for ${NAME}"
             lease_oc patch configmap "${NAME}" -n "${LEASE_NAMESPACE}" --type merge -p '{
                 "metadata": { "labels": { "rosa-cluster-lease/status": "available" } }
@@ -783,11 +1414,10 @@ for i in $(seq 0 $((ACTUAL_COUNT - 1))); do
     fi
 
     CLUSTER_OCM_ENV=$(echo "${ACTUAL_CMS}" | jq -r ".items[${i}].data[\"ocm-env\"] // \"staging\"")
+    CLUSTER_TYPE=$(echo "${ACTUAL_CMS}" | jq -r ".items[${i}].metadata.labels[\"rosa-cluster-lease/type\"] // \"classic-sts\"")
     ocm_ensure_env "${CLUSTER_OCM_ENV}"
 
-    rosa delete cluster -c "${CLUSTER_ID}" -y 2>/dev/null || true
-    rosa delete operator-roles -c "${CLUSTER_ID}" -y --mode auto 2>/dev/null || true
-    rosa delete oidc-provider -c "${CLUSTER_ID}" -y --mode auto 2>/dev/null || true
+    delete_cluster "${CLUSTER_ID}" "${CLUSTER_TYPE}" || true
     lease_oc delete configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}" || true
     log "Decommissioned ${CM_NAME}"
 done
@@ -796,7 +1426,26 @@ done
 # Summary
 # ---------------------------------------------------------------
 echo "" >> "${REPORT}"
-echo "Summary: ${HEALTHY} healthy, ${UNHEALTHY} unhealthy, ${RECOVERED} recovered" >> "${REPORT}"
+echo "=== Cluster Inventory ===" >> "${REPORT}"
+FINAL_CMS=$(lease_oc get configmap -n "${LEASE_NAMESPACE}" -l "rosa-cluster-lease/managed=true" -o json 2>/dev/null || echo '{"items":[]}')
+FINAL_COUNT=$(echo "${FINAL_CMS}" | jq '.items | length')
+for i in $(seq 0 $((FINAL_COUNT - 1))); do
+    F_CM=$(echo "${FINAL_CMS}" | jq ".items[${i}]")
+    F_NAME=$(echo "${F_CM}" | jq -r '.metadata.name')
+    F_STATUS=$(echo "${F_CM}" | jq -r '.metadata.labels["rosa-cluster-lease/status"] // "unknown"')
+    F_ENV=$(echo "${F_CM}" | jq -r '.metadata.labels["rosa-cluster-lease/env"] // ""')
+    F_TYPE=$(echo "${F_CM}" | jq -r '.metadata.labels["rosa-cluster-lease/type"] // ""')
+    F_OPS=$(echo "${F_CM}" | jq -r '.metadata.annotations["rosa-cluster-lease/operators"] // ""')
+    F_HOLDER=$(echo "${F_CM}" | jq -r '.metadata.annotations["rosa-cluster-lease/holder"] // ""')
+    F_BUILD=$(echo "${F_CM}" | jq -r '.metadata.annotations["rosa-cluster-lease/build-id"] // ""')
+    F_ACQ=$(echo "${F_CM}" | jq -r '.metadata.annotations["rosa-cluster-lease/acquired-at"] // ""')
+    printf "  %-40s status=%-12s env=%-10s type=%s\n" "${F_NAME}" "${F_STATUS}" "${F_ENV}" "${F_TYPE}" >> "${REPORT}"
+    [[ -n "${F_OPS}" ]] && echo "    operators: ${F_OPS}" >> "${REPORT}"
+    [[ -n "${F_HOLDER}" ]] && echo "    holder: ${F_HOLDER} build=${F_BUILD} acquired=${F_ACQ}" >> "${REPORT}"
+done
 
-log "Controller reconcile complete"
+echo "" >> "${REPORT}"
+echo "Summary: ${HEALTHY} healthy, ${PROVISIONING} provisioning, ${UNHEALTHY} unhealthy, ${RECOVERED} recovered" >> "${REPORT}"
+
+log "Controller reconcile complete: ${HEALTHY} healthy, ${PROVISIONING} provisioning, ${UNHEALTHY} unhealthy, ${RECOVERED} recovered"
 cat "${REPORT}"

@@ -37,7 +37,7 @@ get_artifacts_url() {
     echo "Warning: namespace parameter is empty (this is expected only for top level artifacts directory)" >&2
   fi
 
-  local artifacts_base_url="https://gcsweb-ci.apps.ci.l2s4.p1.openshiftapps.com/gcs/test-platform-results"
+  local artifacts_base_url="https://gcs.ci.openshift.org/gcs/test-platform-results-public"
   local artifacts_complete_url
   if [ -n "${PULL_NUMBER:-}" ]; then
     local part_1="${JOB_NAME##pull-ci-redhat-developer-rhdh-main-}"         # e.g. "e2e-ocp-operator-nightly"
@@ -72,7 +72,7 @@ get_artifacts_url() {
 }
 
 get_job_url() {
-  local job_base_url="https://prow.ci.openshift.org/view/gs/test-platform-results"
+  local job_base_url="https://prow.ci.openshift.org/view/gs/test-platform-results-public"
   local job_complete_url
   if [ -n "${PULL_NUMBER:-}" ]; then
     job_complete_url="${job_base_url}/pr-logs/pull/${REPO_OWNER}_${REPO_NAME}/${PULL_NUMBER}/${JOB_NAME}/${BUILD_ID}"
@@ -98,16 +98,9 @@ get_slack_alert_text() {
   # Build base notification
   notification_text="${status_icon} \`${JOB_NAME}\`, 📜 <$URL_CI_RESULTS|logs>"
 
-  # Add ReportPortal URL or Data Router failure note
-  if [[ -n "${STATUS_URL_REPORTPORTAL}" ]]; then
-    notification_text="${notification_text}, :reportportal: <${STATUS_URL_REPORTPORTAL}|ReportPortal>"
-  elif [[ "${STATUS_DATA_ROUTER_FAILED}" == "true" ]]; then
-    notification_text="${notification_text}, :warning: Data Router failed"
-  fi
-
   # Add mention for failures
   if [[ "$needs_mention" == "true" ]]; then
-    notification_text="${notification_text}, <!subteam^S07BMJ56R8S> <@U08UP0REWG1>"
+    notification_text="${notification_text}, <@U08UP0REWG1>"
   fi
 
   notification_text="${notification_text}."
@@ -153,24 +146,6 @@ main() {
     fi
   done
 
-  # Read STATUS_URL_REPORTPORTAL as a single value
-  if [[ -f "$SHARED_DIR/STATUS_URL_REPORTPORTAL.txt" ]]; then
-    echo "Reading $SHARED_DIR/STATUS_URL_REPORTPORTAL.txt"
-    STATUS_URL_REPORTPORTAL=$(<"$SHARED_DIR/STATUS_URL_REPORTPORTAL.txt")
-  else
-    echo "Notice: $SHARED_DIR/STATUS_URL_REPORTPORTAL.txt not found." >&2
-    STATUS_URL_REPORTPORTAL=""
-  fi
-
-  # Read STATUS_DATA_ROUTER_FAILED as a single value
-  if [[ -f "$SHARED_DIR/STATUS_DATA_ROUTER_FAILED.txt" ]]; then
-    echo "Reading $SHARED_DIR/STATUS_DATA_ROUTER_FAILED.txt"
-    STATUS_DATA_ROUTER_FAILED=$(<"$SHARED_DIR/STATUS_DATA_ROUTER_FAILED.txt")
-  else
-    echo "Notice: $SHARED_DIR/STATUS_DATA_ROUTER_FAILED.txt not found." >&2
-    STATUS_DATA_ROUTER_FAILED="false"
-  fi
-
   if [[ -f "$SHARED_DIR/OVERALL_RESULT.txt" ]]; then
     echo "Reading $SHARED_DIR/OVERALL_RESULT.txt"
     OVERALL_RESULT=$(<"$SHARED_DIR/OVERALL_RESULT.txt")
@@ -187,7 +162,7 @@ main() {
     URL_ARTIFACTS_TOP=$(get_artifacts_url)
     echo "No fine-grained results available, sending default message."
     curl -X POST -H 'Content-type: application/json' \
-      --data "{\"text\":\":failed: \`$JOB_NAME\`, 📜 <$URL_CI_RESULTS|logs>, 📦 <$URL_ARTIFACTS_TOP|artifacts>, <!subteam^S07BMJ56R8S> <@U08UP0REWG1>.\"}" \
+      --data "{\"text\":\":failed: \`$JOB_NAME\`, 📜 <$URL_CI_RESULTS|logs>, 📦 <$URL_ARTIFACTS_TOP|artifacts>, <@U08UP0REWG1>.\"}" \
       "$SLACK_ALERTS_WEBHOOK_URL"
     exit 1
   else

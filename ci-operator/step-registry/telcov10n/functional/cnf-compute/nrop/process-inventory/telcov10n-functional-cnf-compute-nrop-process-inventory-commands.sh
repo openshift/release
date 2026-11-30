@@ -31,6 +31,8 @@ process_inventory() {
         return 1
     fi
 
+    # Inventory values can contain credentials; do not print them in shell traces.
+    set +x
     find "$directory" -type f | while IFS= read -r filename; do
         if [[ $filename == *"secretsync-vault-source-path"* ]]; then
           continue
@@ -38,6 +40,7 @@ process_inventory() {
           echo "$(basename "${filename}")": \'"$(cat "$filename")"\'
         fi
     done > "${dest_file}"
+    set -x
 
     echo "Processing complete. Check \"${dest_file}\""
 }
@@ -77,6 +80,11 @@ main() {
         echo "Process group inventory file: ${dir}"
         process_inventory "$dir" /eco-ci-cd/inventories/ocp-deployment/host_vars/"$(basename "${dir}")"
     done
+
+    # # shared hypervisor helilx47
+    # if [[ "${CLUSTER_NAME}" == "kni-qe-135" ]]; then
+    #     process_inventory "/var/host_variables/helix47" /eco-ci-cd/inventories/ocp-deployment/host_vars/hypervisor
+    # fi
 
     echo "Store inventory in SHARED_DIR"
     copy_to_shared_dir /eco-ci-cd/inventories/ocp-deployment/host_vars

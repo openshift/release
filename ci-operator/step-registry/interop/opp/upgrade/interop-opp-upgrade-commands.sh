@@ -1,6 +1,34 @@
 #!/bin/bash
-set -euxo pipefail
+set -euo pipefail
 shopt -s inherit_errexit
+
+# --- Trace-to-file: always capture, dump on failure only ---
+_xtrace_log="/tmp/xtrace-$(basename "$0" .sh).log"
+exec {_xtrace_fd}>"${_xtrace_log}"
+BASH_XTRACEFD=${_xtrace_fd}
+set -x
+
+# shellcheck disable=SC2154
+_opp_cleanup() {
+  _exit_code=${1:-$?}
+  set +x 2>/dev/null
+  # Scrub credentials before copying
+  sed -i -E \
+    -e 's/(password|token|secret|key|credential)=[^ ]*/\1=REDACTED/gi' \
+    -e 's/Bearer [A-Za-z0-9._~+\/=-]+/Bearer [REDACTED]/g' \
+    -e 's/password=[^ &]+/password=[REDACTED]/g' \
+    -e 's/token=[^ &]+/token=[REDACTED]/g' \
+    -e 's|://[^:@/]*:[^:@/]*@|://[REDACTED]:[REDACTED]@|g' \
+    "${_xtrace_log}" 2>/dev/null || true
+  if [[ ${_exit_code} -ne 0 && -n "${ARTIFACT_DIR:-}" ]]; then
+    cp "${_xtrace_log}" "${ARTIFACT_DIR}/" 2>/dev/null || true
+    echo ">>> TRACE: xtrace log saved to artifacts (exit code ${_exit_code})"
+  fi
+}
+_jrc=0
+trap '_jrc=$?; set +e; _opp_cleanup ${_jrc}' EXIT
+
+echo ">>> PHASE: initialization"
 
 # NOTE: UPGRADE_TIMEOUT, POLL_INTERVAL, STALL_WINDOW, OPP_OPERATORS are set via step config YAML
 # (naming deviates from OPP__ convention)
@@ -14,6 +42,12 @@ export XDG_RUNTIME_DIR="${HOME}/run"
 export REGISTRY_AUTH_PREFERENCE=podman
 mkdir -p "${XDG_RUNTIME_DIR}"
 
+if [[ -f "${SHARED_DIR}/proxy-conf.sh" ]]; then
+    set +x
+    source "${SHARED_DIR}/proxy-conf.sh"
+    set -x
+fi
+
 typeset -i exitCode=0
 typeset upgradeTarget=""
 typeset targetVersion=""
@@ -22,56 +56,53 @@ typeset sourceVersion=""
 typeset -i sourceMinorVersion=0
 typeset isForceUpdate="false"
 
-DebugOnExit() {
+function DebugOnExit () {
     if (( exitCode != 0 )); then
-        : "### DEBUG: Upgrade failure diagnostics ###"
+        echo "### DEBUG: Upgrade failure diagnostics ###"
         if [[ -n "${targetMinorVersion:-}" ]] && (( targetMinorVersion >= 16 )); then
-            : "# oc adm upgrade status"
+            echo "# oc adm upgrade status"
             env OC_ENABLE_CMD_UPGRADE_STATUS='true' oc adm upgrade status --details=all || true
         fi
-        : "# ClusterVersion YAML"
-        oc get clusterversion/version -oyaml || : "unavailable"
-        : "# MachineConfigs"
-        oc get machineconfig || : "unavailable"
+        echo "# ClusterVersion YAML"
+        oc get clusterversion/version -oyaml || echo "unavailable"
+        echo "# MachineConfigs"
+        oc get machineconfig || echo "unavailable"
 
-        : "# Abnormal nodes"
-        oc get node -o json | jq -r '.items[] | select(.status.conditions[] | select(.type=="Ready" and .status!="True")) | .metadata.name' | while read -r node; do
-            : "### oc describe node ${node} ###"
+        echo "# Abnormal nodes"
+        typeset node=""
+        for node in $(oc get node -o go-template='{{range .items}}{{$ready := ""}}{{range .status.conditions}}{{if eq .type "Ready"}}{{$ready = .status}}{{end}}{{end}}{{if ne $ready "True"}}{{.metadata.name}}{{"\n"}}{{end}}{{end}}' || true); do
+            echo "### oc describe node ${node} ###"
             oc describe node "${node}" || true
-        done || true
+        done
 
-        : "# Abnormal ClusterOperators"
-        oc get co -o json | jq -r '.items[] | select(
-            (.status.conditions[] | select(.type=="Available")).status != "True" or
-            (.status.conditions[] | select(.type=="Progressing")).status != "False" or
-            (.status.conditions[] | select(.type=="Degraded")).status != "False"
-        ) | .metadata.name' | while read -r co; do
-            : "### oc describe co ${co} ###"
+        echo "# Abnormal ClusterOperators"
+        typeset co=""
+        for co in $(oc get co -o go-template='{{range .items}}{{$avail := ""}}{{$prog := ""}}{{$deg := ""}}{{range .status.conditions}}{{if eq .type "Available"}}{{$avail = .status}}{{end}}{{if eq .type "Progressing"}}{{$prog = .status}}{{end}}{{if eq .type "Degraded"}}{{$deg = .status}}{{end}}{{end}}{{if or (ne $avail "True") (ne $prog "False") (ne $deg "False")}}{{.metadata.name}}{{"\n"}}{{end}}{{end}}' || true); do
+            echo "### oc describe co ${co} ###"
             oc describe co "${co}" || true
-        done || true
+        done
 
-        : "# Abnormal MachineConfigPools"
-        oc get machineconfigpools -o json | jq -r '.items[] | select(
-            (.status.conditions[] | select(.type=="Updated")).status != "True" or
-            (.status.conditions[] | select(.type=="Updating")).status != "False" or
-            (.status.conditions[] | select(.type=="Degraded")).status != "False"
-        ) | .metadata.name' | while read -r mcp; do
-            : "### oc describe mcp ${mcp} ###"
+        echo "# Abnormal MachineConfigPools"
+        typeset mcp=""
+        for mcp in $(oc get machineconfigpools -o go-template='{{range .items}}{{$upd := ""}}{{$upting := ""}}{{$deg := ""}}{{range .status.conditions}}{{if eq .type "Updated"}}{{$upd = .status}}{{end}}{{if eq .type "Updating"}}{{$upting = .status}}{{end}}{{if eq .type "Degraded"}}{{$deg = .status}}{{end}}{{end}}{{if or (ne $upd "True") (ne $upting "False") (ne $deg "False")}}{{.metadata.name}}{{"\n"}}{{end}}{{end}}' || true); do
+            echo "### oc describe mcp ${mcp} ###"
             oc describe mcp "${mcp}" || true
-        done || true
+        done
 
-        : "# OPP Operator CSVs"
-        oc get csv -A || : "unavailable"
+        echo "# OPP Operator CSVs"
+        oc get csv -A || echo "unavailable"
     fi
+    true
 }
 
-trap 'exitCode=$?; DebugOnExit' EXIT TERM
+trap '_jrc=$?; set +e; _opp_cleanup ${_jrc}; exitCode=${_jrc}; DebugOnExit' EXIT
+trap 'exit 143' TERM
 
 set +x
 KUBECONFIG="" oc registry login
 set -x
 
-ResolveTargetImage() {
+function ResolveTargetImage () {
     typeset image="${OPENSHIFT_UPGRADE_RELEASE_IMAGE_OVERRIDE:-}"
     if [[ -z "${image}" ]]; then
         : "OPENSHIFT_UPGRADE_RELEASE_IMAGE_OVERRIDE is not set; cannot resolve upgrade target"
@@ -79,16 +110,17 @@ ResolveTargetImage() {
     fi
     : "Target image: ${image}"
     upgradeTarget="${image}"
+    true
 }
 
-CheckSigned() {
+function CheckSigned () {
     typeset payload="${1:-}"; (($#)) && shift
     typeset digest="" algorithm="" hashValue=""
     typeset -i response=0 try=0 maxRetries=3
     if [[ "${payload}" =~ "@sha256:" ]]; then
         digest="$(echo "${payload}" | cut -f2 -d@)"
     else
-        digest="$(oc image info "${payload}" -o json | jq -r '.digest')"
+        digest="$(oc image info "${payload}" -o jsonpath='{.digest}')"
     fi
     : "Image digest: ${digest}"
     algorithm="$(echo "${digest}" | cut -f1 -d:)"
@@ -113,7 +145,7 @@ CheckSigned() {
     fi
 }
 
-AdminAck() {
+function AdminAck () {
     typeset -i srcMinor="${1:-0}"; (($#)) && shift
     typeset -i tgtMinor="${1:-0}"; (($#)) && shift
     if (( srcMinor == tgtMinor )) || (( srcMinor < 8 )); then
@@ -122,9 +154,16 @@ AdminAck() {
     fi
 
     typeset gates=""
-    gates="$(oc -n openshift-config-managed get configmap admin-gates -o json | jq -r '.data')" || true
-    if [[ -z "${gates}" || "${gates}" == "null" ]]; then
-        : "No admin gates found"
+    if ! gates="$(oc -n openshift-config-managed get configmap admin-gates -o go-template='{{range $k, $v := .data}}{{$k}}{{"\n"}}{{end}}' 2>&1)"; then
+        if [[ "${gates}" == *"NotFound"* ]]; then
+            : "No admin-gates configmap; no acks required"
+            return 0
+        fi
+        : "Failed to query admin-gates configmap: ${gates}"
+        return 1
+    fi
+    if [[ -z "${gates}" ]]; then
+        : "admin-gates configmap exists but has no data keys"
         return 0
     fi
     : "Admin gates: ${gates}"
@@ -135,10 +174,8 @@ AdminAck() {
     fi
 
     : "Patching admin acks for 4.${srcMinor} -> 4.${tgtMinor}"
-    typeset ackKeys=""
-    ackKeys="$(echo "${gates}" | jq -r 'keys[]')"
     typeset ack=""
-    for ack in ${ackKeys}; do
+    for ack in ${gates}; do
         if [[ "${ack}" == *"ack-4.${srcMinor}"* ]]; then
             : "Applying ack: ${ack}"
             oc -n openshift-config patch configmap admin-acks \
@@ -163,7 +200,7 @@ AdminAck() {
     return 1
 }
 
-UpdateCcoAnnotation() {
+function UpdateCcoAnnotation () {
     typeset srcVersion="${1:-}"; (($#)) && shift
     typeset tgtVersion="${1:-}"; (($#)) && shift
     typeset -i srcMinor=0 tgtMinor=0
@@ -206,8 +243,9 @@ UpdateCcoAnnotation() {
     return 1
 }
 
-InitiateUpgrade() {
+function InitiateUpgrade () {
     typeset isForce="${1:-}"; (($#)) && shift
+    echo ">>> PHASE: Initiating upgrade"
     : "Initiating upgrade to ${upgradeTarget}"
     : "Force flag: ${isForce}"
     oc adm upgrade --to-image="${upgradeTarget}" --allow-explicit-upgrade --force="${isForce}"
@@ -221,17 +259,14 @@ InitiateUpgrade() {
     else
         : "CVO confirmed Progressing=True"
     fi
+    true
 }
 
-MonitorUpgrade() {
+function MonitorUpgrade () {
+    echo ">>> PHASE: Monitoring upgrade"
     typeset -i pollCount=0
     typeset -i lastProgressChange=0
     lastProgressChange=$(date +%s)
-
-    typeset statCmd="oc adm upgrade 2>&1 | grep -vE 'Upstream is unset|Upstream: https|available channels|No updates available|^$'"
-    if (( targetMinorVersion >= 16 )); then
-        statCmd="env OC_ENABLE_CMD_UPGRADE_STATUS=true oc adm upgrade status 2>&1 | grep -vE 'no token is currently in use|for additional description and links'"
-    fi
 
     typeset prevStatus=""
     typeset snapshotDir="${ARTIFACT_DIR:-/tmp}/upgrade-progress"
@@ -248,7 +283,11 @@ MonitorUpgrade() {
         (( pollCount += 1 ))
 
         typeset currentStatus=""
-        currentStatus="$(eval "${statCmd}")" || true
+        if (( targetMinorVersion >= 16 )); then
+            currentStatus="$(env OC_ENABLE_CMD_UPGRADE_STATUS=true oc adm upgrade status 2>&1 | grep -vE 'no token is currently in use|for additional description and links')" || currentStatus=""
+        else
+            currentStatus="$(oc adm upgrade 2>&1 | grep -vE 'Upstream is unset|Upstream: https|available channels|No updates available|^$')" || currentStatus=""
+        fi
         if [[ -n "${currentStatus}" && "${currentStatus}" != "${prevStatus}" ]]; then
             : "=== Upgrade Status $(date '+%T') ==="
             echo "${currentStatus}"
@@ -289,60 +328,71 @@ MonitorUpgrade() {
     exit 2
 }
 
-StabilizeCluster() {
+function StabilizeCluster () {
+    echo ">>> PHASE: Stabilizing cluster"
     : "Waiting for cluster stability (minimum-stable-period=5m, timeout=30m)"
-    oc adm wait-for-stable-cluster --minimum-stable-period=5m --timeout=30m
+    if ! oc adm wait-for-stable-cluster --minimum-stable-period=5m --timeout=30m; then
+        : "Cluster stabilization failed; gathering diagnostics"
+        oc get co || true
+        oc get nodes || true
+        oc get machineconfigpools || true
+        exit 1
+    fi
     : "Cluster is stable"
-}
-
-ValidatePlatformHealth() {
-    : "Validating platform health"
-
-    typeset avail="" progressing="" degraded=""
-    avail="$(oc get clusterversion version -o jsonpath='{.status.conditions[?(@.type=="Available")].status}')"
-    progressing="$(oc get clusterversion version -o jsonpath='{.status.conditions[?(@.type=="Progressing")].status}')"
-    degraded="$(oc get clusterversion version -o jsonpath='{.status.conditions[?(@.type=="Degraded")].status}')"
-    if [[ "${avail}" != "True" || "${progressing}" != "False" || "${degraded}" != "False" ]]; then
-        : "CVO health check failed: Available=${avail} Progressing=${progressing} Degraded=${degraded}"
-        return 1
-    fi
-    : "CVO: Available=True, Progressing=False, Degraded=False"
-
-    typeset unhealthyCo=""
-    unhealthyCo="$(oc get co -o json | jq -r '.items[] | select(
-        (.status.conditions[] | select(.type=="Available")).status != "True" or
-        (.status.conditions[] | select(.type=="Progressing")).status != "False" or
-        (.status.conditions[] | select(.type=="Degraded")).status != "False"
-    ) | .metadata.name')"
-    if [[ -n "${unhealthyCo}" ]]; then
-        : "Unhealthy ClusterOperators: ${unhealthyCo}"
-        return 1
-    fi
-    : "All ClusterOperators healthy"
-
-    typeset unreadyNodes=""
-    unreadyNodes="$(oc get node -o json | jq -r '.items[] | select(.status.conditions[] | select(.type=="Ready" and .status!="True")) | .metadata.name')"
-    if [[ -n "${unreadyNodes}" ]]; then
-        : "Not-Ready nodes: ${unreadyNodes}"
-        return 1
-    fi
-    : "All nodes Ready"
-
-    typeset mcpIssues=""
-    mcpIssues="$(oc get machineconfigpools -o json | jq -r '.items[] | select(
-        (.status.conditions[] | select(.type=="Updated")).status != "True" or
-        (.status.conditions[] | select(.type=="Updating")).status != "False" or
-        (.status.conditions[] | select(.type=="Degraded")).status != "False"
-    ) | .metadata.name')"
-    if [[ -n "${mcpIssues}" ]]; then
-        : "Unhealthy MachineConfigPools: ${mcpIssues}"
-        return 1
-    fi
-    : "All MachineConfigPools updated"
     true
 }
 
-ValidateOppOperators() {
+function ValidatePlatformHealth () {
+    echo ">>> PHASE: Validating platform health"
+    echo "Validating platform health"
+
+    typeset avail="" progressing="" degraded="" failing=""
+    avail="$(oc get clusterversion version -o jsonpath='{.status.conditions[?(@.type=="Available")].status}')"
+    progressing="$(oc get clusterversion version -o jsonpath='{.status.conditions[?(@.type=="Progressing")].status}')"
+    degraded="$(oc get clusterversion version -o jsonpath='{.status.conditions[?(@.type=="Degraded")].status}')"
+    failing="$(oc get clusterversion version -o jsonpath='{.status.conditions[?(@.type=="Failing")].status}')"
+    if [[ "${avail}" != "True" || "${progressing}" != "False" ]]; then
+        echo "CVO health check failed: Available=${avail} Progressing=${progressing}"
+        return 1
+    fi
+    if [[ -n "${degraded}" && "${degraded}" != "False" ]] || [[ -n "${failing}" && "${failing}" != "False" ]]; then
+        echo "CVO health check failed: Degraded=${degraded} Failing=${failing}"
+        return 1
+    fi
+    if [[ -z "${degraded}" && -z "${failing}" ]]; then
+        echo "CVO health check unjudgeable: neither Degraded nor Failing condition is published"
+        return 1
+    fi
+    echo "CVO healthy: Available=${avail} Progressing=${progressing} Degraded=${degraded:-<absent>} Failing=${failing:-<absent>}"
+
+    typeset unhealthyCo=""
+    unhealthyCo="$(oc get co -o go-template='{{range .items}}{{$avail := ""}}{{$prog := ""}}{{$deg := ""}}{{range .status.conditions}}{{if eq .type "Available"}}{{$avail = .status}}{{end}}{{if eq .type "Progressing"}}{{$prog = .status}}{{end}}{{if eq .type "Degraded"}}{{$deg = .status}}{{end}}{{end}}{{if or (ne $avail "True") (ne $prog "False") (ne $deg "False")}}{{.metadata.name}}{{"\n"}}{{end}}{{end}}')"
+    if [[ -n "${unhealthyCo}" ]]; then
+        echo "Unhealthy ClusterOperators: ${unhealthyCo}"
+        return 1
+    fi
+    echo "All ClusterOperators healthy"
+
+    typeset unreadyNodes=""
+    unreadyNodes="$(oc get node -o go-template='{{range .items}}{{$ready := ""}}{{range .status.conditions}}{{if eq .type "Ready"}}{{$ready = .status}}{{end}}{{end}}{{if ne $ready "True"}}{{.metadata.name}}{{"\n"}}{{end}}{{end}}')"
+    if [[ -n "${unreadyNodes}" ]]; then
+        echo "Not-Ready nodes: ${unreadyNodes}"
+        return 1
+    fi
+    echo "All nodes Ready"
+
+    typeset mcpIssues=""
+    mcpIssues="$(oc get machineconfigpools -o go-template='{{range .items}}{{$upd := ""}}{{$upting := ""}}{{$deg := ""}}{{range .status.conditions}}{{if eq .type "Updated"}}{{$upd = .status}}{{end}}{{if eq .type "Updating"}}{{$upting = .status}}{{end}}{{if eq .type "Degraded"}}{{$deg = .status}}{{end}}{{end}}{{if or (ne $upd "True") (ne $upting "False") (ne $deg "False")}}{{.metadata.name}}{{"\n"}}{{end}}{{end}}')"
+    if [[ -n "${mcpIssues}" ]]; then
+        echo "Unhealthy MachineConfigPools: ${mcpIssues}"
+        return 1
+    fi
+    echo "All MachineConfigPools updated"
+    true
+}
+
+function ValidateOppOperators () {
+    echo ">>> PHASE: Validating OPP operators"
     : "Validating OPP operator health"
     typeset -a operatorsArr=()
     IFS=',' read -ra operatorsArr <<< "${OPP_OPERATORS}"
@@ -352,14 +402,14 @@ ValidateOppOperators() {
 
     typeset allCsvsJson=""
     typeset -i failCount=0
-    allCsvsJson="$(oc get csv -A -o json)" || {
+    allCsvsJson="$(oc get csv -A -o go-template='{{range .items}}{{.metadata.namespace}}{{"\t"}}{{.metadata.name}}{{"\t"}}{{with .status}}{{.phase}}{{end}}{{"\n"}}{{end}}')" || {
         : "Failed to retrieve CSVs"
         return 1
     }
 
-    typeset phase=""
+    typeset phase="" op=""
     for op in "${operatorsArr[@]}"; do
-        phase="$(echo "${allCsvsJson}" | jq -r --arg op "${op}" '[.items[] | select(.metadata.name | contains($op))][0].status.phase // empty')" || true
+        phase="$(awk -F'\t' -v op="${op}" 'index($2, op) == 1 {print $3; exit}' <<< "${allCsvsJson}")"
         if [[ -z "${phase}" ]]; then
             : "CSV not found for operator: ${op}"
             (( failCount += 1 ))
@@ -376,16 +426,19 @@ ValidateOppOperators() {
     if (( failCount > 0 )); then
         : "${failCount} OPP operator(s) not healthy after upgrade"
         : "Full CSV listing:"
-        echo "${allCsvsJson}" | jq -r '.items[] | "\(.metadata.namespace)\t\(.metadata.name)\t\(.status.phase)"'
+        echo "${allCsvsJson}"
         return 1
     fi
 
     : "Checking pod readiness for OPP operator namespaces"
-    typeset oppNamespaces=""
-    oppNamespaces="$(echo "${allCsvsJson}" | jq -r --arg ops "${OPP_OPERATORS}" '($ops | split(",")) as $opArr | [.items[] | select(.metadata.name as $n | $opArr | any(. as $op | $n | contains($op))) | .metadata.namespace] | unique | .[]')"
-    typeset notReady="" ns=""
-    for ns in ${oppNamespaces}; do
-        notReady="$(oc get pods -n "${ns}" --no-headers | grep -v 'Completed' | grep -v 'Running' | grep -v 'Succeeded')" || true
+    typeset notReady="" ns="" podList=""
+    for ns in $(awk -F'\t' -v ops="${OPP_OPERATORS}" 'BEGIN{n=split(ops,arr,",")} {for(i=1;i<=n;i++) if(index($2,arr[i])==1){ns[$1]=1;break}} END{for(k in ns) print k}' <<< "${allCsvsJson}"); do
+        if ! podList="$(oc get pods -n "${ns}" --no-headers)"; then
+            : "Failed to list pods in ${ns}"
+            (( failCount += 1 ))
+            continue
+        fi
+        notReady="$(awk '!/Completed/ && !/Running/ && !/Succeeded/' <<< "${podList}")"
         if [[ -n "${notReady}" ]]; then
             : "WARNING: Non-running pods in ${ns}:"
             echo "${notReady}"
@@ -404,22 +457,22 @@ ValidateOppOperators() {
     true
 }
 
-Main() {
+function Main () {
     if [[ -f "${SHARED_DIR}/kubeconfig" ]]; then
         export KUBECONFIG="${SHARED_DIR}/kubeconfig"
     fi
 
     ResolveTargetImage
 
-    targetVersion="$(oc adm release info "${upgradeTarget}" --output=json | jq -r '.metadata.version')"
+    targetVersion="$(oc adm release info "${upgradeTarget}" -o jsonpath='{.metadata.version}')"
     targetMinorVersion="$(echo "${targetVersion}" | cut -f2 -d.)"
-    export targetVersion targetMinorVersion
     : "Target release: ${targetVersion} (minor: ${targetMinorVersion})"
 
     sourceVersion="$(oc get clusterversion version -o jsonpath='{.status.desired.version}')"
     sourceMinorVersion="$(echo "${sourceVersion}" | cut -f2 -d.)"
-    export sourceVersion sourceMinorVersion
     : "Source release: ${sourceVersion} (minor: ${sourceMinorVersion})"
+
+    echo ">>> PHASE: OCP upgrade starting"
 
     isForceUpdate="false"
     if ! CheckSigned "${upgradeTarget}"; then
@@ -441,4 +494,35 @@ Main() {
     true
 }
 
+SUITE_NAME="${SUITE_NAME:-ocp-upgrade}"
+# --- JUnit wrapper ---
+# shellcheck disable=SC2317  # invoked via trap
+WriteJunit() {
+  local rc=${1:-0}
+  TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  JUNIT_FILE="${ARTIFACT_DIR}/junit_${SUITE_NAME}.xml"
+  if [[ $rc -eq 0 ]]; then
+    cat > "${JUNIT_FILE}" <<JEOF
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="${SUITE_NAME}" tests="1" failures="0" time="0">
+  <testcase name="${SUITE_NAME}" classname="interop.opp">
+    <system-out>Step completed successfully at ${TIMESTAMP}</system-out>
+  </testcase>
+</testsuite>
+JEOF
+  else
+    cat > "${JUNIT_FILE}" <<JEOF
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="${SUITE_NAME}" tests="1" failures="1" time="0">
+  <testcase name="${SUITE_NAME}" classname="interop.opp">
+    <failure message="${SUITE_NAME} failed with exit code ${rc}">
+Step failed at ${TIMESTAMP} with exit code ${rc}
+    </failure>
+  </testcase>
+</testsuite>
+JEOF
+  fi
+}
+
+trap '_jrc=$?; set +e; _opp_cleanup ${_jrc}; exitCode=${_jrc}; DebugOnExit; WriteJunit ${_jrc}; exit 0' EXIT
 Main "$@"

@@ -104,28 +104,6 @@ resources:
       cpu: 100m
       memory: 200Mi
 tests:
-- as: ocp-e2e-ibmcloud-ovn-multi-x-xz
-  cron: 59 2 * * 0
-  steps:
-    cluster_profile: ibmcloud-multi-s390x
-    env:
-      ADDITIONAL_WORKER_ARCHITECTURE: s390x
-      ADDITIONAL_WORKER_VM_TYPE: bz2-4x16
-      BASE_DOMAIN: multi-arch-cicd.cis.ibm.net
-      LOKI_ENABLED: "false"
-      RESOURCE_GROUP: ibmcloud-multi-s390x-rg
-      TEST_SKIPS: deploymentconfigs\| should expose cluster services outside the cluster\|
-        FIPS TestFIPS\| Multi-stage image builds should succeed\| Optimized image
-        builds should succeed\| build can reference a cluster service\| custom build
-        with buildah\| oc new-app should succeed\| prune builds based on settings\|
-        s2i build with a root\| verify /run filesystem contents\| oc can run\| oc
-        debug\| oc idle\| Pods cannot access\| Image append should create\| Image
-        extract should extract\| Image info should display\| Image layer subresource\|
-        oc tag should change image\| when installed on the cluster should\| OpenShift
-        alerting rules\| The HAProxy router should\| egressrouter cni resources\|
-        pod should start\| pod sysctls\| build volumes should mount given secrets
-        and configmaps into the build pod
-    workflow: openshift-e2e-ibmcloud-heterogeneous
 - as: ocp-e2e-powervs-ovn-multi-p-px
   cron: '@yearly'
   steps:
@@ -408,7 +386,7 @@ tests:
 - as: ocp-e2e-ovn-remote-libvirt-s390x
   capabilities:
   - intranet
-  cron: 0 21 * * 1,3
+  cron: 0 21 * * 1-4
   steps:
     cluster_profile: libvirt-s390x-vpn
     dependencies:
@@ -424,7 +402,7 @@ tests:
 - as: ocp-e2e-ovn-remote-libvirt-multi-z-z
   capabilities:
   - intranet
-  cron: 0 21 * * 2,4
+  cron: 0 22 * * 1-4
   steps:
     cluster_profile: libvirt-s390x-vpn
     env:
@@ -451,22 +429,29 @@ tests:
       USE_EXTERNAL_DNS: "true"
       VOLUME_CAPACITY: 120G
     workflow: openshift-e2e-libvirt-vpn
-- as: ocp-e2e-ovn-remote-libvirt-multi-z-xz
+- as: ocp-e2e-ovn-remote-libvirt-multi-z-zx
   capabilities:
-  - sshd-bastion
-  cron: 16 11 * * 0
+  - intranet
+  cron: '@yearly'
   steps:
-    cluster_profile: libvirt-s390x-amd64
+    cluster_profile: libvirt-s390x-vpn-amd64
     env:
+      ADDITIONAL_WORKER_ARCHITECTURE: amd64
+      ADDITIONAL_WORKER_COUNT: "1"
       ARCH: s390x
       BRANCH: "4.19"
+      COMPUTE_COUNT: "1"
+      CONTROL_COUNT: "3"
+      DOMAIN_MEMORY: "16384"
+      ETCD_DISK_SPEED: slow
+      NODE_TUNING: "true"
       TEST_TYPE: conformance-parallel
-      USE_RAMFS: "true"
-    workflow: openshift-e2e-libvirt-upi-heterogeneous
+      USE_EXTERNAL_DNS: "true"
+    workflow: openshift-e2e-libvirt-heterogeneous-vpn
 - as: ocp-image-ecosystem-ovn-remote-libvirt-multi-z-z
   capabilities:
   - intranet
-  cron: 0 21 * * 0
+  cron: 0 22 * * 0
   steps:
     cluster_profile: libvirt-s390x-vpn
     env:
@@ -479,7 +464,7 @@ tests:
 - as: ocp-e2e-serial-ovn-remote-libvirt-multi-z-z
   capabilities:
   - intranet
-  cron: 0 21 * * 6
+  cron: 0 22 * * 6
   steps:
     cluster_profile: libvirt-s390x-vpn
     env:
@@ -492,7 +477,7 @@ tests:
 - as: ocp-fips-ovn-remote-libvirt-multi-z-z
   capabilities:
   - intranet
-  cron: 0 22 * * 6
+  cron: 0 23 * * 6
   steps:
     cluster_profile: libvirt-s390x-vpn
     env:
@@ -507,9 +492,9 @@ tests:
 - as: ocp-e2e-ovn-remote-s2s-libvirt-ppc64le
   capabilities:
   - intranet
-  cron: 0 21 * * 1,3
+  cron: 0 21 * * 1-4
   steps:
-    cluster_profile: libvirt-ppc64le-s2s
+    cluster_profile: power-s2s
     dependencies:
       OPENSHIFT_INSTALL_TARGET: release:ppc64le-latest
     env:
@@ -524,9 +509,9 @@ tests:
 - as: ocp-e2e-ovn-remote-s2s-libvirt-multi-p-p
   capabilities:
   - intranet
-  cron: 0 21 * * 2,4
+  cron: 0 22 * * 1-4
   steps:
-    cluster_profile: libvirt-ppc64le-s2s
+    cluster_profile: power-s2s
     env:
       ARCH: ppc64le
       BRANCH: "4.19"
@@ -541,7 +526,7 @@ tests:
   - intranet
   cron: 0 23 * * 0
   steps:
-    cluster_profile: libvirt-ppc64le-s2s
+    cluster_profile: power-s2s
     env:
       ARCH: ppc64le
       BRANCH: "4.19"
@@ -556,9 +541,9 @@ tests:
 - as: ocp-image-ecosystem-ovn-remote-s2s-libvirt-multi-p-p
   capabilities:
   - intranet
-  cron: 0 21 * * 0
+  cron: 0 22 * * 0
   steps:
-    cluster_profile: libvirt-ppc64le-s2s
+    cluster_profile: power-s2s
     env:
       ARCH: ppc64le
       BRANCH: "4.19"
@@ -569,9 +554,9 @@ tests:
 - as: ocp-e2e-serial-ovn-remote-s2s-libvirt-multi-p-p
   capabilities:
   - intranet
-  cron: 0 21 * * 6
+  cron: 0 22 * * 6
   steps:
-    cluster_profile: libvirt-ppc64le-s2s
+    cluster_profile: power-s2s
     env:
       ARCH: ppc64le
       BRANCH: "4.19"
@@ -582,9 +567,9 @@ tests:
 - as: ocp-fips-ovn-remote-s2s-libvirt-multi-p-p
   capabilities:
   - intranet
-  cron: 0 22 * * 6
+  cron: 0 23 * * 6
   steps:
-    cluster_profile: libvirt-ppc64le-s2s
+    cluster_profile: power-s2s
     env:
       ARCH: ppc64le
       BRANCH: "4.19"
@@ -654,7 +639,7 @@ tests:
 - as: ocp-e2e-gcp-ovn-multi-a-a
   interval: 168h
   steps:
-    cluster_profile: openshift-org-gcp
+    cluster_profile: openshift-org-gcp-arm64
     env:
       COMPUTE_NODE_TYPE: t2a-standard-2
       OCP_ARCH: arm64
@@ -663,7 +648,7 @@ tests:
 - as: ocp-e2e-upgrade-gcp-ovn-multi-a-a
   cron: 45 0 * * 0
   steps:
-    cluster_profile: openshift-org-gcp
+    cluster_profile: openshift-org-gcp-arm64
     env:
       COMPUTE_NODE_TYPE: t2a-standard-2
       OCP_ARCH: arm64
@@ -673,7 +658,7 @@ tests:
 - as: ocp-e2e-gcp-ovn-multi-x-ax
   interval: 174h
   steps:
-    cluster_profile: openshift-org-gcp
+    cluster_profile: openshift-org-gcp-arm64
     env:
       ADDITIONAL_WORKER_ARCHITECTURE: aarch64
       ADDITIONAL_WORKER_VM_TYPE: t2a-standard-2
@@ -698,7 +683,7 @@ tests:
 - as: ocp-e2e-gcp-ovn-multi-day-0-a-x
   interval: 180h
   steps:
-    cluster_profile: openshift-org-gcp
+    cluster_profile: openshift-org-gcp-arm64
     env:
       COMPUTE_ARCH: amd64
       CONTROL_ARCH: arm64
@@ -719,7 +704,7 @@ tests:
 - as: ocp-e2e-upgrade-gcp-ovn-multi-x-ax
   cron: 28 22 * * 6
   steps:
-    cluster_profile: openshift-org-gcp
+    cluster_profile: openshift-org-gcp-arm64
     env:
       ADDITIONAL_WORKER_ARCHITECTURE: aarch64
       ADDITIONAL_WORKER_VM_TYPE: t2a-standard-2
@@ -728,6 +713,36 @@ tests:
       TEST_SUITE: upgrade-conformance
       ZONES_EXCLUSION_PATTERN: (asia-southeast1-a|us-central1-c)
     workflow: openshift-upgrade-gcp-heterogeneous
+- as: e2e-agent-ibmz-sno
+  capabilities:
+  - intranet
+  cron: 40 11 8 3 *
+  steps:
+    cluster_profile: libvirt-s390x-vpn
+    dependencies:
+      OPENSHIFT_INSTALL_TARGET: release:s390x-latest
+    env:
+      ARCH: s390x
+      BRANCH: "4.19"
+      COMPUTE_COUNT: "0"
+      CONTROL_COUNT: "1"
+      ETCD_DISK_SPEED: slow
+      INSTALLER_TYPE: agent
+      NODE_TUNING: "true"
+      USE_EXTERNAL_DNS: "true"
+      VOLUME_CAPACITY: 120G
+    test:
+    - as: verify-sno-cluster
+      commands: |
+        set -euo pipefail
+        oc wait node --all --for=condition=Ready=true --timeout=30m
+        oc wait --all=true clusteroperator --for=condition=Available=True --timeout=30m
+      from: cli
+      resources:
+        requests:
+          cpu: 100m
+          memory: 100Mi
+    workflow: openshift-e2e-libvirt-vpn
 zz_generated_metadata:
   branch: main
   org: openshift

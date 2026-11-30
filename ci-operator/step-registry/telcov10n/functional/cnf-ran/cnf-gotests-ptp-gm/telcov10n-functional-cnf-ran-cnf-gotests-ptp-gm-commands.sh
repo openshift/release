@@ -9,6 +9,14 @@ if [ -f "${SHARED_DIR}/skip.txt" ]; then
 fi
 
 ECO_CI_CD_DIR=/eco-ci-cd
+if [[ -n "${ECO_CI_CD_FORK_REPO:-}" ]]; then
+  ECO_CI_CD_FORK_DIR=$(mktemp -d /tmp/eco-ci-cd-fork.XXXXXXXX)
+  ECO_CI_CD_DIR="${ECO_CI_CD_FORK_DIR}"
+  git clone --depth 1 --branch "${ECO_CI_CD_FORK_BRANCH:-main}" -- \
+    "${ECO_CI_CD_FORK_REPO}" "${ECO_CI_CD_DIR}"
+  # Use the Ansible collections installed in the step image.
+  export ANSIBLE_COLLECTIONS_PATH=/eco-ci-cd/collections
+fi
 ECO_CI_CD_INVENTORY_PATH="${ECO_CI_CD_DIR}/inventories/cnf"
 
 process_inventory() {
@@ -136,6 +144,9 @@ cleanup() {
   ssh "${SSH_OPTS[@]}" "${BASTION_USER}@${BASTION_IP}" -i "${WORKDIR}/temp_ssh_key" \
     "rm -rf '${REMOTE_WORKDIR}'" 2>/dev/null || true
   rm -rf "${WORKDIR}"
+  if [[ -n "${ECO_CI_CD_FORK_DIR:-}" ]]; then
+    rm -rf "${ECO_CI_CD_FORK_DIR}"
+  fi
 }
 trap cleanup EXIT
 
@@ -159,9 +170,15 @@ echo "Read BMC credentials from ansible group_all secret"
 [[ -f /var/group_variables/common/all/bmc_password ]] && BMC_PASSWORD=$(tr -d '[:space:]' < /var/group_variables/common/all/bmc_password)
 echo "BMC_USER=${BMC_USER}"
 
+echo "Write pull secret to bastion for registry authentication"
+PULL_SECRET_PATH="${REMOTE_WORKDIR}/pull-secret.json"
+base64 -d /var/group_variables/common/bastions/pull_secret_string > "${WORKDIR}/pull-secret.json"
+scp "${SSH_OPTS[@]}" -i "${WORKDIR}/temp_ssh_key" \
+  "${WORKDIR}/pull-secret.json" "${BASTION_USER}@${BASTION_IP}:${PULL_SECRET_PATH}"
+
 echo "Resolve OCP tools image for CNF_TEST_IMAGE (available on disconnected registry)"
 CNF_TEST_IMAGE=$(ssh "${SSH_OPTS[@]}" "${BASTION_USER}@${BASTION_IP}" -i "${WORKDIR}/temp_ssh_key" \
-  "oc --kubeconfig='${SPOKE_KUBECONFIG}' adm release info --image-for=tools")
+  "REGISTRY_AUTH_FILE='${PULL_SECRET_PATH}' oc --kubeconfig='${SPOKE_KUBECONFIG}' adm release info --image-for=tools")
 echo "CNF_TEST_IMAGE=${CNF_TEST_IMAGE}"
 
 cd "${ECO_CI_CD_DIR}"

@@ -141,39 +141,6 @@ validate_and_set_defaults() {
         exit 1
     fi
 
-    # Allow override of test scenarios
-    TEST_SCENARIOS="${TEST_SCENARIOS:-sig-kata.*Kata Author}"
-
-    # exclude C00133 from test by default
-    TEST_FILTERS="${TEST_FILTERS:-~DisconnectedOnly&;~Disruptive&;~C00133&}"
-    local -a _test_filter_segments
-    local _test_filter_seg
-    local _test_filter_re='^~?[a-zA-Z0-9_]+&?$'
-    IFS=';' read -ra _test_filter_segments <<< "${TEST_FILTERS}"
-    for _test_filter_seg in "${_test_filter_segments[@]}"; do
-        [[ -z "${_test_filter_seg}" ]] && continue
-        if [[ ! "${_test_filter_seg}" =~ ${_test_filter_re} ]]; then
-            echo "ERROR: Invalid TEST_FILTERS segment '${_test_filter_seg}'."
-            echo "Each non-empty segment must match ${_test_filter_re} (openshift-extended-test)."
-            echo "Example skipping Polarion cases C00317 and C00133:"
-            echo ""
-            echo "export TEST_FILTERS='~DisconnectedOnly&;~Disruptive&;~C00317&;~C00133&'"
-            echo ""
-            echo '* leading "~" excludes any selected dry-run line matching that token (grep -v -E)'
-            echo '* ";" separates filters'
-            echo '* trailing "&" means AND-combined'
-            exit 1
-        fi
-    done
-
-    # Let the tests run for this many minutes before killing the cluster and interupting the test
-    TEST_TIMEOUT="${TEST_TIMEOUT:-90}"
-    # Validate TEST_TIMEOUT is numeric
-    if ! [[ "${TEST_TIMEOUT}" =~ ^[0-9]+$ ]]; then
-        echo "ERROR: TEST_TIMEOUT should be numeric, got: ${TEST_TIMEOUT}"
-        exit 1
-    fi
-
     # Must-gather Configuration
     ENABLE_MUST_GATHER="${ENABLE_MUST_GATHER:-true}"
     # Validate ENABLE_MUST_GATHER
@@ -183,7 +150,7 @@ validate_and_set_defaults() {
     fi
 
     # Must-gather image to use for collecting debug information
-    MUST_GATHER_IMAGE="${MUST_GATHER_IMAGE:-registry.redhat.io/openshift-sandboxed-containers/osc-must-gather-rhel9:latest}"
+    MUST_GATHER_IMAGE="${MUST_GATHER_IMAGE:-quay.io/redhat-user-workloads/ose-osc-tenant/osc-must-gather:latest}"
 
     # Only collect must-gather on test failure
     MUST_GATHER_ON_FAILURE_ONLY="${MUST_GATHER_ON_FAILURE_ONLY:-true}"
@@ -205,10 +172,12 @@ validate_and_set_defaults() {
     # Set catalog source variables based on TEST_RELEASE_TYPE
     if [[ "${TEST_RELEASE_TYPE}" == "Pre-GA" ]]; then
       # OSC Catalog Configuration - always use :latest tag
-      # The env-cm step will resolve the actual latest tag at runtime
+      # The install-osc-operator step will resolve the actual latest tag at runtime
+      # (default repo: osc-test-fbc tracking the FBC main branch; per-release
+      # osc-test-fbc-vN-M repos track the release-N.M branches)
       OSC_CATALOG_TAG="${OSC_CATALOG_TAG:-latest}"
       echo "Using OSC_CATALOG_TAG: ${OSC_CATALOG_TAG}"
-      CATALOG_SOURCE_IMAGE="${CATALOG_SOURCE_IMAGE:-quay.io/redhat-user-workloads/ose-osc-tenant/osc-test-fbc:${OSC_CATALOG_TAG}}"
+      CATALOG_SOURCE_IMAGE="${CATALOG_SOURCE_IMAGE:-quay.io/redhat-user-workloads/ose-osc-tenant/osc-test-fbc-v1-14:${OSC_CATALOG_TAG}}"
       CATALOG_SOURCE_NAME="${CATALOG_SOURCE_NAME:-brew-catalog}"
     else # GA
       CATALOG_SOURCE_NAME="redhat-operators"
@@ -238,16 +207,12 @@ show_usage() {
     echo "  INSTALL_KATA_RPM               - Install Kata RPM: true or false (default: true)"
     echo "  KATA_RPM_VERSION               - Kata RPM version (default: 3.17.0-3.rhaos4.19.el9)"
     echo "  SLEEP_DURATION                 - Sleep duration after tests (default: 0h)"
-    echo "  TEST_SCENARIOS                 - Test scenarios filter (default: sig-kata.*Kata Author)"
-    echo "  TEST_FILTERS                   - openshift-extended-test filters (default: ~DisconnectedOnly&;~Disruptive&)"
-    echo "                                   Append ;~Cnnnnn& to skip a Polarion-style id appearing in case lines"
-    echo "  TEST_TIMEOUT                   - Test timeout in minutes (default: 90)"
     echo "  ENABLE_MUST_GATHER             - Enable must-gather: true or false (default: true)"
-    echo "  MUST_GATHER_IMAGE              - Must-gather image (default: registry.redhat.io/openshift-sandboxed-containers/osc-must-gather-rhel9:latest)"
+    echo "  MUST_GATHER_IMAGE              - Must-gather image (default: quay.io/redhat-user-workloads/ose-osc-tenant/osc-must-gather:latest)"
     echo "  MUST_GATHER_ON_FAILURE_ONLY    - Must-gather on failure only: true or false (default: true)"
     echo "  AWS_REGION_OVERRIDE            - AWS region (default: us-east-2)"
     echo "  CUSTOM_AZURE_REGION            - Azure region (default: eastus)"
-    echo "  OSC_CATALOG_TAG                - OSC catalog tag (default: latest, resolved at runtime by env-cm step)"
+    echo "  OSC_CATALOG_TAG                - OSC catalog tag (default: latest, resolved at runtime by install-osc-operator step)"
     echo "  TRUSTEE_URL                    - Trustee URL (default: empty)"
     echo "  INITDATA                       - Initdata from Trustee(default: empty) The gzipped and base64 encoded initdata.toml file from Trustee"
 }
@@ -331,10 +296,7 @@ generate_workflow() {
     "MUST_GATHER_IMAGE: ${MUST_GATHER_IMAGE}"
     "MUST_GATHER_ON_FAILURE_ONLY: \"${MUST_GATHER_ON_FAILURE_ONLY}\""
     "SLEEP_DURATION: ${SLEEP_DURATION}"
-    "TEST_FILTERS: ${TEST_FILTERS}"
     "TEST_RELEASE_TYPE: ${TEST_RELEASE_TYPE}"
-    "TEST_SCENARIOS: ${TEST_SCENARIOS}"
-    "TEST_TIMEOUT: \"${TEST_TIMEOUT}\""
     "TRUSTEE_URL: ${TRUSTEE_URL:-\"\"}"
   )
 
@@ -380,10 +342,6 @@ command_create() {
 
     cat > "${OUTPUT_FILE}" <<EOF
 base_images:
-  tests-private:
-    name: tests-private
-    namespace: ci
-    tag: "4.22"
   upi-installer:
     name: "${UPI_INSTALLER_VERSION}"
     namespace: ocp
@@ -407,7 +365,6 @@ generate_workflow azure azure-qe sandboxed-containers-operator-e2e-azure coco >>
 generate_workflow aro azure-qe sandboxed-containers-operator-e2e-aro peerpods >> "${OUTPUT_FILE}"
 generate_workflow aro azure-qe sandboxed-containers-operator-e2e-aro coco >> "${OUTPUT_FILE}"
 generate_workflow aws aws-sandboxed-containers-operator sandboxed-containers-operator-e2e-aws peerpods >> "${OUTPUT_FILE}"
-generate_workflow aws aws-sandboxed-containers-operator sandboxed-containers-operator-e2e-aws coco >> "${OUTPUT_FILE}"
 	cat >> "${OUTPUT_FILE}" <<EOF
 zz_generated_metadata:
   branch: devel
@@ -456,8 +413,6 @@ EOF
     echo "  • Azure Region: ${CUSTOM_AZURE_REGION}"
     echo "  • Kata RPM: ${INSTALL_KATA_RPM} (${KATA_RPM_VERSION})"
     echo "  • Sleep Duration: ${SLEEP_DURATION}"
-    echo "  • Test Timeout: ${TEST_TIMEOUT}"
-    echo "  • TEST_FILTERS: ${TEST_FILTERS}"
 
     if [[ "${TEST_RELEASE_TYPE}" == "Pre-GA" ]]; then
         echo "  • Catalog Source: ${CATALOG_SOURCE_NAME} (${CATALOG_SOURCE_IMAGE})"

@@ -1,6 +1,6 @@
 ref:
   as: aro-hcp-provision-from-main
-  from: aro-hcp-e2e-tools
+  from: aro-hcp-e2e-tests
   commands: aro-hcp-provision-from-main-commands.sh
   grace_period: 15s
   resources:
@@ -8,8 +8,8 @@ ref:
       cpu: 1000m
       memory: 1Gi
   credentials:
-    - namespace: test-credentials
-      name: cluster-secrets-aro-hcp-dev
+    - collection: hcm-aro
+      group: aro-hcp-dev
       mount_path: /var/run/aro-hcp-dev
   env:
     - name: VAULT_SECRET_PROFILE
@@ -33,6 +33,15 @@ ref:
     - name: COMPRESS_TIMING_METADATA
       default: "true"
       documentation: Whether to compress timing metadata files with gzip.
+    - name: RAW_CONFIG_OVERRIDES
+      default: ""
+      documentation: |-
+        Raw configuration overrides for experiments, one path.to.key=value
+        entry per line. Paths are rooted at the configuration override
+        document (for example
+        clouds.dev.environments.ci00.defaults.mgmt.aks.userAgentPool.vmSize)
+        and values are YAML. Applied over every generated override. Values
+        are logged verbatim; never put secrets here.
   documentation: |-
     Provision an ARO HCP baseline environment from the main branch.
     Used as the first phase of upgrade-path validation: the environment

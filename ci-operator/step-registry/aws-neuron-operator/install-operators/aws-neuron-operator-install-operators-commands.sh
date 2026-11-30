@@ -7,14 +7,19 @@ export KUBECONFIG="${SHARED_DIR}/kubeconfig"
 
 DEVICECONFIG_SAMPLE="/tmp/deviceconfig-sample.yaml"
 REPO="awslabs/operator-for-ai-chips-on-aws"
+DOWNLOAD_URL="https://github.com/${REPO}/releases/latest/download/deviceconfig-sample.yaml"
 
 echo "Fetching deviceconfig-sample.yaml from latest ${REPO} release..."
-DOWNLOAD_URL=$(curl -sfL --connect-timeout 10 --max-time 30 --retry 3 --retry-connrefused --retry-delay 5 \
-    "https://api.github.com/repos/${REPO}/releases/latest" \
-    | python3 -c "import json,sys; assets=json.load(sys.stdin).get('assets',[]); print(next(a['browser_download_url'] for a in assets if a['name']=='deviceconfig-sample.yaml'))")
-
-curl -sfL --connect-timeout 10 --max-time 30 --retry 3 --retry-connrefused --retry-delay 5 \
-    "${DOWNLOAD_URL}" -o "${DEVICECONFIG_SAMPLE}"
+if ! DOWNLOAD_STATUS=$(curl -sS -L --connect-timeout 10 --max-time 30 --retry 3 \
+    --retry-connrefused --retry-delay 5 -o "${DEVICECONFIG_SAMPLE}" -w '%{http_code}' \
+    "${DOWNLOAD_URL}"); then
+    echo "ERROR: failed to download ${DOWNLOAD_URL}" >&2
+    exit 1
+fi
+if [[ "${DOWNLOAD_STATUS}" != "200" || ! -s "${DEVICECONFIG_SAMPLE}" ]]; then
+    echo "ERROR: deviceconfig-sample.yaml download returned HTTP ${DOWNLOAD_STATUS} or an empty file" >&2
+    exit 1
+fi
 echo "Downloaded deviceconfig-sample.yaml"
 
 python3 -c "
@@ -34,6 +39,7 @@ raw_drivers_image = spec.get('driversImage', '')
 force_in_cluster = os.environ.get('ECO_HWACCEL_NEURON_IN_CLUSTER_BUILD', '').lower() == 'true'
 resolved_drivers_image = '' if force_in_cluster else (os.environ.get('ECO_HWACCEL_NEURON_DRIVERS_IMAGE', '') or raw_drivers_image)
 in_cluster_build = not bool(resolved_drivers_image)
+dra_mode = bool(os.environ.get('ECO_HWACCEL_NEURON_DRA_DRIVER_IMAGE', ''))
 
 version_source = resolved_drivers_image or raw_drivers_image
 if version_source and ':' in version_source:
@@ -48,10 +54,14 @@ mapping = {
     'ECO_HWACCEL_NEURON_SCHEDULER_IMAGE': spec.get('customSchedulerImage', ''),
     'ECO_HWACCEL_NEURON_SCHEDULER_EXTENSION_IMAGE': spec.get('schedulerExtensionImage', ''),
     'ECO_HWACCEL_NEURON_NODE_METRICS_IMAGE': spec.get('nodeMetricsImage', ''),
+    'ECO_HWACCEL_NEURON_DRA_DRIVER_IMAGE': spec.get('draDriverImage', ''),
 }
 
 optional_when_in_cluster = {
     'ECO_HWACCEL_NEURON_DRIVERS_IMAGE',
+}
+dra_only = {
+    'ECO_HWACCEL_NEURON_DRA_DRIVER_IMAGE',
 }
 
 image_re = re.compile(r'^[a-zA-Z0-9._/:-]+(@sha256:[0-9a-fA-F]{64})?$')
@@ -65,6 +75,10 @@ with open(env_path, 'w') as ef:
             continue
         existing = os.environ.get(key, '')
         final = existing if existing else value
+        if not dra_mode and key in dra_only:
+            ef.write(f'export {key}=\n')
+            print(f'  {key}= (not used in this allocation mode)')
+            continue
         if not final:
             print(f'ERROR: {key} resolved to empty', file=sys.stderr)
             sys.exit(1)
@@ -76,6 +90,8 @@ with open(env_path, 'w') as ef:
     icb = 'true' if in_cluster_build else 'false'
     ef.write(f'export ECO_HWACCEL_NEURON_IN_CLUSTER_BUILD={icb}\n')
     print(f'  ECO_HWACCEL_NEURON_IN_CLUSTER_BUILD={icb}')
+    mode = 'dra' if dra_mode else 'device-plugin'
+    print(f'  allocation mode={mode}')
 "
 echo "DeviceConfig values resolved (written to SHARED_DIR/neuron-deviceconfig.env)"
 

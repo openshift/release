@@ -33,8 +33,7 @@ operator:
     with: pipeline:file-integrity-operator
 promotion:
   to:
-  - disabled: true
-    name: "5.0"
+  - name: "5.0"
     namespace: ocp-priv
 prowgen:
   private: true
@@ -66,8 +65,9 @@ tests:
   commands: make verify
   container:
     from: src
-- as: e2e-aws
-  skip_if_only_changed: ^(?:\.github|\.tekton)|\.md$|bundle-hack|^(?:\.gitignore|OWNERS|LICENSE)$
+- always_run: false
+  as: e2e-aws
+  pipeline_skip_if_only_changed: ^(?:\.github|\.tekton)|\.md$|bundle-hack|^(?:\.gitignore|OWNERS|LICENSE)$
   steps:
     cluster_profile: openshift-org-aws
     test:
@@ -83,35 +83,9 @@ tests:
           cpu: 100m
     workflow: ipi-aws
 - always_run: false
-  as: e2e-rosa
-  optional: true
-  steps:
-    cluster_profile: quay-aws
-    env:
-      BYO_OIDC: "true"
-      CHANNEL_GROUP: stable
-      ENABLE_BILLING_ACCOUNT: "yes"
-      OCM_LOGIN_ENV: integration
-      OPENSHIFT_VERSION: "4.15"
-      REGION: us-east-2
-    test:
-    - ref: ipi-install-rbac
-    - as: test-rosa
-      cli: latest
-      commands: oc adm wait-for-stable-cluster --minimum-stable-period 5m --timeout
-        30m; make e2e-rosa
-      dependencies:
-      - env: IMAGE_FROM_CI
-        name: file-integrity-operator
-      from: src
-      resources:
-        requests:
-          cpu: 100m
-    workflow: rosa-aws-sts-hcp
-- always_run: false
   as: e2e-bundle-aws
   optional: true
-  run_if_changed: ^(config|bundle)
+  pipeline_run_if_changed: ^(config|bundle)
   steps:
     cluster_profile: openshift-org-aws
     test:
@@ -143,7 +117,7 @@ tests:
 - always_run: false
   as: e2e-bundle-aws-upgrade
   optional: true
-  run_if_changed: ^(config|bundle)
+  pipeline_run_if_changed: ^(config|bundle)
   steps:
     cluster_profile: openshift-org-aws
     test:

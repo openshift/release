@@ -8,7 +8,7 @@ export PATH=/usr/libexec/origin:$PATH
 
 # Initial check
 case "${CLUSTER_TYPE}" in
-libvirt-ppc64le*|libvirt-s390x*|powervs*|powervc*)
+libvirt-ppc64le*|libvirt-s390x*|powervs*|powervc*|power-s2s*)
     ;;
 *)
     >&2 echo "Unsupported cluster type '${CLUSTER_TYPE}'"
@@ -49,7 +49,12 @@ function urlencode() {
 function prometheus_var_init() {
 	HOSTNAME=$(oc get routes/prometheus-k8s -n openshift-monitoring -o json | jq -r '.spec.host')
 	# Do not exit with err if a token was not obtained. Collecting metrics is optional and should not fail the whole run
+	[[ $- == *x* ]] && WAS_TRACING=true || WAS_TRACING=false
+	set +x
 	TOKEN=$(oc -n openshift-monitoring sa get-token prometheus-k8s || true)
+	if [[ "${WAS_TRACING}" == true ]]; then
+		set -x
+	fi
 	export HOSTNAME
 	export TOKEN
 }
@@ -286,18 +291,23 @@ function oc_adm_top_nodes_loop() {
 
 function suite() {
     if [ -f "${SHARED_DIR}/excluded_tests" ]; then
+        # Match exact names and substrings so short theme patterns (Power/AWS
+        # TEST_SKIPS style) still apply after openshift-tests renames/tags tests.
         cat > ${SHARED_DIR}/invert_excluded.py <<EOSCRIPT
 #!/usr/libexec/platform-python
 import sys
 all_tests = set()
-excluded_tests = set()
+excluded_tests = []
 for l in sys.stdin.readlines():
     all_tests.add(l.strip())
 with open(sys.argv[1], "r") as f:
     for l in f.readlines():
-        excluded_tests.add(l.strip())
-test_suite = all_tests - excluded_tests
-for t in test_suite:
+        e = l.strip()
+        if e:
+            excluded_tests.append(e)
+for t in sorted(all_tests):
+    if any(e == t or e in t for e in excluded_tests):
+        continue
     print(t)
 EOSCRIPT
         chmod +x ${SHARED_DIR}/invert_excluded.py
@@ -331,10 +341,17 @@ export KUBE_TEST_REPO_LIST=${SHARED_DIR}/kube-test-repo-list
 	powervs*)
 	    TEST_ARGS="${TEST_ARGS:-} --disable-monitor=external-aws-cloud-service-availability,external-azure-cloud-service-availability,external-gcp-cloud-service-availability,service-type-load-balancer-availability"
 		;;
-	libvirt-ppc64le*)
+	powervc*)
+	    TEST_ARGS="${TEST_ARGS:-} --disable-monitor=external-aws-cloud-service-availability,external-azure-cloud-service-availability,external-gcp-cloud-service-availability,service-type-load-balancer-availability"
+		;;
+	libvirt-ppc64le*|power-s2s*)
         TEST_ARGS="${TEST_ARGS:-} --disable-monitor=external-aws-cloud-service-availability,external-azure-cloud-service-availability,external-gcp-cloud-service-availability"
         ;;
 	esac
+
+	if [[ "${DISABLE_LOAD_BALANCER_MONITOR:-false}" == "true" ]]; then
+		TEST_ARGS="${TEST_ARGS:-} --disable-monitor=service-type-load-balancer-availability"
+	fi
 
     VERBOSITY="" # "--v 9"
     set -x

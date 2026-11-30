@@ -3,11 +3,8 @@
 # Install Trustee Operator for Confidential Containers (CoCo)
 #
 # This script installs and configures the Trustee operator and operands using
-# helm charts from https://github.com/confidential-devhub/charts
-#
-# NETWORK ACCESS:
-#   Uses HELM_CHART_IMAGE (pre-built image with helm and charts)
-#   Works with restrict_network_access: true for rehearsals
+# helm charts cloned from TRUSTEE_CHARTS_REPO
+# Requires ci/rhdh-e2e-runner base image (provides helm, oc, git, jq).
 #
 # Environment Variables:
 #   TRUSTEE_INSTALL               - "true" to install, "false" to skip (default: false)
@@ -15,7 +12,9 @@
 #   TRUSTEE_CATALOG_SOURCE_IMAGE  - Custom catalog image (optional)
 #                                   NOTE: CatalogSource name is hardcoded to "trustee-operator-dev-catalog"
 #                                   in the helm chart and cannot be overridden
-#   HELM_CHART_IMAGE              - Pre-built image with helm and charts at /charts/ (required)
+
+#   TRUSTEE_CHARTS_REPO           - Charts repo URL
+#   TRUSTEE_CHARTS_REF            - Charts git ref (default: main)
 #   KBS_CLIENT_TAG                - kbs-client version override (optional)
 #
 # Outputs to SHARED_DIR:
@@ -38,6 +37,8 @@ export KUBECONFIG=${KUBECONFIG:-${SHARED_DIR}/kubeconfig}
 TRUSTEE_INSTALL=${TRUSTEE_INSTALL:-false}
 TRUSTEE_NAMESPACE=${TRUSTEE_NAMESPACE:-trustee-operator-system}
 TRUSTEE_CATALOG_SOURCE_IMAGE=${TRUSTEE_CATALOG_SOURCE_IMAGE:-}
+TRUSTEE_CHARTS_REPO=${TRUSTEE_CHARTS_REPO:-https://github.com/confidential-devhub/charts.git}
+TRUSTEE_CHARTS_REF=${TRUSTEE_CHARTS_REF:-main}
 
 # Early exit if installation disabled
 if [[ "${TRUSTEE_INSTALL}" != "true" ]]; then
@@ -45,13 +46,14 @@ if [[ "${TRUSTEE_INSTALL}" != "true" ]]; then
   exit 0
 fi
 
-if [[ -z "${HELM_CHART_IMAGE:-}" ]]; then
-  echo ">>> ERROR: HELM_CHART_IMAGE is required but not set" >&2
+# Verify helm is available (pre-installed in base image)
+if ! command -v helm &> /dev/null; then
+  echo ">>> ERROR: helm not found in base image"
   exit 1
 fi
 
 # Show configuration
-echo ">>> Trustee charts image: ${HELM_CHART_IMAGE}"
+echo ">>> Trustee charts: ${TRUSTEE_CHARTS_REPO} (ref: ${TRUSTEE_CHARTS_REF})"
 if [[ -n "${TRUSTEE_CATALOG_SOURCE_IMAGE}" ]]; then
   echo ">>> Trustee catalog source: trustee-operator-dev-catalog (image: ${TRUSTEE_CATALOG_SOURCE_IMAGE})"
 else
@@ -76,6 +78,10 @@ function exit_handler() {
     oc get all -n "${TRUSTEE_NAMESPACE}" || true
     echo ">>> Operator logs:"
     oc logs -n "${TRUSTEE_NAMESPACE}" -l control-plane=controller-manager --tail=50 || true
+    echo ">>> Trustee deployment pod logs (last 100 lines):"
+    oc logs -n "${TRUSTEE_NAMESPACE}" -l app=kbs --tail=100 --prefix 2>/dev/null || true
+    echo ">>> Trustee deployment pod events:"
+    oc describe pods -n "${TRUSTEE_NAMESPACE}" -l app=kbs 2>/dev/null | grep -A 20 "^Events:" | tail -25 || true
   fi
 }
 trap 'exit_handler' EXIT
@@ -128,50 +134,51 @@ function wait_until() {
   return 1
 }
 
-# Extract trustee helm charts and helm binary from pre-built container image.
-# The returned directory contains trustee-operator/ and trustee-operands/ subdirectories.
-# Also extracts helm to ${SCRATCH}/bin/ and adds it to PATH.
+# Dump the cluster state needed to diagnose an OLM resolution stall, where a
+# CatalogSource reports READY and its gRPC endpoint then refuses connections.
+# Catalog pod age and restart counts show whether the pod was replaced; node and
+# MachineConfigPool state shows whether a rollout drained it; the catalog-operator
+# log shows what the resolver itself hit.
+function dump_olm_diagnostics() {
+  echo ">>> CatalogSources in openshift-marketplace:" >&2
+  oc get catalogsource -n openshift-marketplace -o wide || true
+  oc get catalogsource -n openshift-marketplace -o yaml || true
+  echo ">>> Catalog pods in openshift-marketplace:" >&2
+  oc get pods -n openshift-marketplace -o wide || true
+  oc describe pods -n openshift-marketplace -l olm.catalogSource | tail -120 || true
+  echo ">>> Recent events in openshift-marketplace:" >&2
+  oc get events -n openshift-marketplace --sort-by=.lastTimestamp | tail -50 || true
+  echo ">>> MachineConfigPools:" >&2
+  oc get mcp || true
+  echo ">>> Nodes:" >&2
+  oc get nodes || true
+  echo ">>> OLM catalog-operator log:" >&2
+  oc logs -n openshift-operator-lifecycle-manager deploy/catalog-operator --tail=200 || true
+}
+
+# Fetch trustee helm charts (from git repository)
 function fetch_trustee_charts() {
   local charts_dir="${SCRATCH}/charts"
-  local bin_dir="${SCRATCH}/bin"
 
+  echo ">>> Fetching trustee charts from: ${TRUSTEE_CHARTS_REPO} (ref: ${TRUSTEE_CHARTS_REF})" >&2
 
+  echo ">>> Cloning charts via git" >&2
+  git clone --depth 1 --branch "${TRUSTEE_CHARTS_REF}" "${TRUSTEE_CHARTS_REPO}" "${charts_dir}"
 
-  echo ">>> Extracting charts and helm from image: ${HELM_CHART_IMAGE}" >&2
-
-  mkdir -p "${charts_dir}" "${bin_dir}"
-  local extract_output
-  local lib_dir="${SCRATCH}/lib"
-  mkdir -p "${lib_dir}"
-  if extract_output=$(oc image extract "${HELM_CHART_IMAGE}" \
-    --path "/charts/:${charts_dir}/" \
-    --path "/usr/local/bin/helm:${bin_dir}/" \
-    --path "/usr/bin/jq:${bin_dir}/" \
-    --path "/usr/local/lib/libjq.so.1:${lib_dir}/" \
-    --path "/usr/local/lib/libonig.so.5:${lib_dir}/" 2>&1); then
-    echo ">>> Extracted from image" >&2
-    echo ">>> Chart files:" >&2
-    find "${charts_dir}" -type f | head -50 >&2
-
-    if [[ -f "${bin_dir}/helm" ]]; then
-      chmod +x "${bin_dir}/helm"
-      [[ -f "${bin_dir}/jq" ]] && chmod +x "${bin_dir}/jq"
-      export PATH="${bin_dir}:${PATH}"
-      export LD_LIBRARY_PATH="${lib_dir}:${LD_LIBRARY_PATH:-}"
-      echo ">>> helm version: $(helm version --short 2>/dev/null)" >&2
-      echo ">>> jq version: $(jq --version 2>/dev/null || echo 'not found')" >&2
-    else
-      echo ">>> ERROR: helm binary not found in image at /usr/local/bin/helm" >&2
-      return 1
-    fi
-
-    echo "${charts_dir}"
-    return 0
+  if [[ ! -d "${charts_dir}" ]]; then
+    echo ">>> ERROR: Failed to clone charts repository" >&2
+    exit 1
   fi
 
-  echo ">>> ERROR: Failed to extract from image" >&2
-  echo "$extract_output" >&2
-  return 1
+  echo ">>> Charts fetched" >&2
+  # charts are under charts/ subdirectory
+  if [[ -d "${charts_dir}/charts" ]]; then
+    echo "${charts_dir}/charts"
+  else
+    echo "${charts_dir}"
+  fi
+  return 0
+
 }
 
 # Get cluster domain from ingress config, console route, or console URL
@@ -226,6 +233,16 @@ function render_trustee_operator_chart() {
     "${operator_chart}"
     "--set" "namespaceOverride=${TRUSTEE_NAMESPACE}"
   )
+
+  # The chart ships an ImageTagMirrorSet/ImageDigestMirrorSet named
+  # "trustee-registry", the same name used by the mirror set the OSC install
+  # step applies from the trustee-fbc repository. Letting the chart create it
+  # would overwrite that authoritative set with its own copy, so skip it
+  # whenever those mirrors are already on the cluster.
+  if [[ -f "${SHARED_DIR}/konflux-mirrors-applied" ]]; then
+    helm_args+=("--set" "dev.createMirrorSets=false")
+    echo ">>> Helm parameters: dev.createMirrorSets=false (konflux mirror sets already applied)" >&2
+  fi
 
   # Add catalog source configuration if custom image provided
   if [[ -n "${TRUSTEE_CATALOG_SOURCE_IMAGE}" ]]; then
@@ -286,11 +303,76 @@ function render_trustee_operands_chart() {
 # Installation Functions
 #========================================
 
+# Apply the chart's mirror sets on their own and let the rollout finish before
+# anything subscribes.
+#
+# A mirror set is a change to /etc/containers/registries.conf, which the MCO
+# rolls out by draining and rebooting every node. Applying it in the same pass
+# as the Subscription loses that race: OLM creates the bundle-unpack pod within
+# seconds, it lands on a node still carrying the old config, and the pre-GA
+# bundle is pulled straight from registry.redhat.io, where Konflux builds are
+# never published ("manifest unknown"). OLM gives that unpack job 10 minutes and
+# does not retry it unless the OperatorGroup carries
+# operatorframework.io/bundle-unpack-min-retry-interval, which the chart does
+# not set, so the Subscription then stays wedged until the job is deleted by
+# hand. Whether the install survives comes down to which node the unpack pod
+# happens to land on, which is why this fails often but not always.
+#
+# The full chart applied afterwards re-renders these same objects; re-applying
+# identical content is a no-op and triggers no second rollout.
+function apply_trustee_mirror_sets() {
+  local charts_dir="$1"
+  local operator_chart="${charts_dir}/trustee-operator"
+  local mirrors_yaml="${SCRATCH}/mirrorsets.yaml"
+
+  echo ">>> Rendering trustee mirror sets ahead of the Subscription" >&2
+  if ! helm template trustee-operator "${operator_chart}" \
+    --set "namespaceOverride=${TRUSTEE_NAMESPACE}" \
+    --set "dev.enabled=true" \
+    --set "dev.image=${TRUSTEE_CATALOG_SOURCE_IMAGE}" \
+    --show-only templates/mirrorsets.yaml > "${mirrors_yaml}" 2>/dev/null; then
+    # Keep going rather than fail: without this phase the install is just back
+    # to racing the rollout, which is the pre-existing behaviour.
+    echo ">>> WARN: could not render mirrorsets.yaml from the chart — skipping the" >&2
+    echo ">>>       pre-apply; the install will race the mirror rollout" >&2
+    return 0
+  fi
+
+  # Checked explicitly: this function is called from a "|| return 1" list, which
+  # suppresses errexit inside it.
+  echo ">>> Applying trustee mirror sets" >&2
+  if ! oc apply -f "${mirrors_yaml}"; then
+    echo ">>> ERROR: failed to apply trustee mirror sets" >&2
+    return 1
+  fi
+
+  # Give the MCO time to observe the new registries.conf; the pools still report
+  # Updated=True for a moment after the apply and the wait would pass on it.
+  sleep 30
+
+  if ! wait_until "all MachineConfigPools updated" 1800 30 \
+    "oc wait mcp --all --for=condition=Updated --timeout=0s 2>/dev/null"; then
+    echo ">>> ERROR: MachineConfigPools did not settle after 30 minutes" >&2
+    oc get mcp || true
+    oc get nodes || true
+    return 1
+  fi
+
+  echo ">>> Trustee mirrors are live on all nodes" >&2
+}
+
 # Install trustee operator via OLM using helm-rendered manifests
 function install_trustee_operator() {
   local charts_dir="$1"
 
   echo ">>> Installing Trustee operator"
+
+  # Only the dev-catalog path pulls pre-GA images that need mirroring. GA and
+  # disconnected jobs render no mirror sets and are left untouched. The marker
+  # means mirror_konflux already applied the authoritative sets and waited.
+  if [[ -n "${TRUSTEE_CATALOG_SOURCE_IMAGE}" ]] && [[ ! -f "${SHARED_DIR}/konflux-mirrors-applied" ]]; then
+    apply_trustee_mirror_sets "${charts_dir}" || return 1
+  fi
 
   # Render operator chart
   local operator_yaml="${SCRATCH}/operator-manifests.yaml"
@@ -318,74 +400,16 @@ function install_trustee_operator() {
 }
 
 # Wait for operator installation through all OLM stages
-# Stages: All CatalogSources READY → Subscription → InstallPlan → CSV → Deployment
+# Stages: Trustee CatalogSource READY → Subscription → InstallPlan → CSV → Deployment
 function wait_for_operator() {
-  # Stage 0: Wait for ALL CatalogSources to be READY (600s / 10 minutes)
-  # This prevents Subscription failures due to missing/unavailable catalogs
-  echo ">>> Waiting for all CatalogSources to be READY..."
-  local all_catalogs_ready=false
-  for i in {1..120}; do
-    # Get all catalogs and their states
-    local catalog_states
-    catalog_states=$(oc get catalogsource -n openshift-marketplace -o jsonpath='{range .items[*]}{.metadata.name}={.status.connectionState.lastObservedState}{"\n"}{end}' 2>/dev/null || echo "")
-
-    if [[ -z "${catalog_states}" ]]; then
-      echo ">>> WARNING: Unable to get catalog states (attempt ${i}/120)"
-      [[ ${i} -lt 120 ]] && sleep 5
-      continue
-    fi
-
-    # Count total vs ready catalogs
-    local total_catalogs
-    total_catalogs=$(echo "${catalog_states}" | wc -l)
-    local ready_catalogs
-    ready_catalogs=$(echo "${catalog_states}" | grep -c "=READY" || echo "0")
-
-    if [[ ${ready_catalogs} -eq ${total_catalogs} && ${ready_catalogs} -gt 0 ]]; then
-      echo ">>> All CatalogSources are READY (${ready_catalogs}/${total_catalogs})"
-      all_catalogs_ready=true
-      break
-    fi
-
-    # Show progress every 6 iterations (30 seconds)
-    if [[ $((i % 6)) -eq 0 ]]; then
-      echo ">>> CatalogSources ready: ${ready_catalogs}/${total_catalogs} (checking ${i}/120, $((i*5))s elapsed)..."
-      echo "${catalog_states}" | grep -v "=READY" | head -5 || true
-    fi
-
-    [[ ${i} -lt 120 ]] && sleep 5
-  done
-
-  if [[ "${all_catalogs_ready}" != "true" ]]; then
-    echo ">>> ERROR: Not all CatalogSources are READY after 600s"
-    echo ">>> Current CatalogSource states:"
-    oc get catalogsource -n openshift-marketplace -o custom-columns=NAME:.metadata.name,STATE:.status.connectionState.lastObservedState || true
-    echo ">>> CatalogSource pods:"
-    oc get pods -n openshift-marketplace || true
-    return 1
-  fi
-
-  # Stage 1: Wait for Trustee CatalogSource to be READY (60s)
-  # Skip if using existing catalog (no TRUSTEE_CATALOG_SOURCE_IMAGE provided)
+  # Wait only for the dev CatalogSource created by this step, not the existing GA catalog.
   if [[ -n "${TRUSTEE_CATALOG_SOURCE_IMAGE}" ]]; then
     # Helm chart hardcodes the CatalogSource name to trustee-operator-dev-catalog
-    # Auto-discover in case the helm chart changes this in the future
-    local actual_catalog_name
-    actual_catalog_name=$(oc get catalogsource -n openshift-marketplace -l olm.catalogSource!=redhat-operators -o name 2>/dev/null | grep -i trustee | head -1 | cut -d/ -f2 || echo "")
+    local actual_catalog_name="trustee-operator-dev-catalog"
 
-    if [[ -z "$actual_catalog_name" ]]; then
-      # Fallback: use the hardcoded name from the helm chart
-      actual_catalog_name="trustee-operator-dev-catalog"
-    fi
-
-    if ! wait_until "Trustee CatalogSource ${actual_catalog_name} READY" 60 5 \
+    if ! wait_until "Trustee CatalogSource ${actual_catalog_name} READY" 600 5 \
       "[[ \"\$(oc get catalogsource -n openshift-marketplace '${actual_catalog_name}' -o jsonpath='{.status.connectionState.lastObservedState}' 2>/dev/null)\" == \"READY\" ]]"; then
-      echo ">>> All CatalogSources in openshift-marketplace:" >&2
-      oc get catalogsource -n openshift-marketplace || true
-      echo ">>> Details of ${actual_catalog_name}:" >&2
-      oc get catalogsource -n openshift-marketplace "${actual_catalog_name}" -o yaml || true
-      oc get pods -n openshift-marketplace -l olm.catalogSource="${actual_catalog_name}" || true
-      oc describe pods -n openshift-marketplace -l olm.catalogSource="${actual_catalog_name}" | tail -50 || true
+      dump_olm_diagnostics
       return 1
     fi
   else
@@ -398,6 +422,7 @@ function wait_for_operator() {
     "installplan_ref=\$(oc get subscription -n '${TRUSTEE_NAMESPACE}' trustee-operator -o jsonpath='{.status.installplan.name}' 2>/dev/null); [[ -n \"\${installplan_ref}\" ]]"; then
     echo ">>> ERROR: Subscription has no InstallPlan reference" >&2
     oc get subscription -n "${TRUSTEE_NAMESPACE}" trustee-operator -o yaml || true
+    dump_olm_diagnostics
     return 1
   fi
 
@@ -539,6 +564,27 @@ function wait_for_operands() {
         echo ">>> ERROR: ${deployment} not ready after timeout" >&2
         oc get "${deployment}" -n "${TRUSTEE_NAMESPACE}" || true
         oc describe "${deployment}" -n "${TRUSTEE_NAMESPACE}" || true
+        exit 1
+      fi
+
+      # Verify pods are actually Ready — the Available condition can pass transiently
+      # before a CrashLoopBackOff pod crashes again.
+      if ! oc wait pods -n "${TRUSTEE_NAMESPACE}" -l app=kbs \
+        --for=condition=Ready --timeout=150s; then
+        echo ">>> ERROR: ${deployment} pods not Ready" >&2
+        oc get pods -n "${TRUSTEE_NAMESPACE}" || true
+        oc logs -n "${TRUSTEE_NAMESPACE}" -l app=kbs --tail=50 --prefix 2>/dev/null || true
+        exit 1
+      fi
+
+      # Wait for the rollout to fully complete. The TrusteeConfig reconciler can
+      # update the deployment (smart-merge) shortly after the initial pods become
+      # Ready, which triggers a second rollout. Without this wait the connectivity
+      # test races the new pod startup and gets ECONNREFUSED.
+      echo ">>> Waiting for ${deployment} rollout to complete..." >&2
+      if ! oc rollout status "${deployment}" -n "${TRUSTEE_NAMESPACE}" --timeout=150s; then
+        echo ">>> ERROR: ${deployment} rollout did not complete" >&2
+        oc get "${deployment}" -n "${TRUSTEE_NAMESPACE}" || true
         exit 1
       fi
     done
@@ -829,69 +875,11 @@ function map_trustee_to_kbs_client_version() {
   esac
 }
 
-# Determine kbs-client image tag (from KBS_CLIENT_TAG, trustee CSV, or auto-discover)
-function get_kbs_client_tag() {
-  # 1. Use explicit override if provided
-  if [[ -n "${KBS_CLIENT_TAG:-}" ]]; then
-    echo ">>> kbs-client tag (from KBS_CLIENT_TAG): ${KBS_CLIENT_TAG}" >&2
-    echo "${KBS_CLIENT_TAG}"
-    return 0
-  fi
-
-  # 2. Try to map from trustee operator CSV version
-  if [[ -n "${TRUSTEE_CSV_NAME:-}" ]]; then
-    # Extract version from CSV name (e.g., "trustee-operator.v1.10.0" -> "1.10.0")
-    local trustee_version
-    trustee_version="${TRUSTEE_CSV_NAME#trustee-operator.v}"
-
-    if [[ -n "${trustee_version}" ]]; then
-      # Try major.minor mapping first (e.g., "1.10.0" -> "1.10")
-      local trustee_minor="${trustee_version%.*}"
-      local mapped_tag
-      mapped_tag=$(map_trustee_to_kbs_client_version "${trustee_minor}")
-
-      if [[ -n "${mapped_tag}" ]]; then
-        echo ">>> kbs-client tag (mapped from trustee ${trustee_version}): ${mapped_tag}" >&2
-        echo "${mapped_tag}"
-        return 0
-      fi
-
-      # Try full version mapping if minor didn't match
-      mapped_tag=$(map_trustee_to_kbs_client_version "${trustee_version}")
-      if [[ -n "${mapped_tag}" ]]; then
-        echo ">>> kbs-client tag (mapped from trustee ${trustee_version}): ${mapped_tag}" >&2
-        echo "${mapped_tag}"
-        return 0
-      fi
-    fi
-  fi
-
-  # 3. Auto-discover latest semver tag from registry
-  local latest_tag=""
-  latest_tag=$(skopeo list-tags docker://quay.io/confidential-containers/kbs-client 2>/dev/null | \
-    jq -r '.Tags[]' | \
-    grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | \
-    sort -V | \
-    tail -1 || echo "")
-
-  if [[ -n "${latest_tag}" ]]; then
-    echo ">>> kbs-client tag (auto-discovered latest semver): ${latest_tag}" >&2
-    echo "${latest_tag}"
-    return 0
-  fi
-
-  # 4. Fallback to known-good version
-  echo ">>> WARN: Could not determine kbs-client tag, using fallback: v0.17.0" >&2
-  echo "v0.17.0"
-}
-
 # Verify Trustee KBS connectivity using kbs-client test pod
 function verify_trustee_connectivity() {
   local kbs_client_pod="kbs-client-test"
   local kbs_client_namespace="${TRUSTEE_NAMESPACE}"
-  local kbs_client_tag
-  kbs_client_tag=$(get_kbs_client_tag)
-  local kbs_client_image="quay.io/confidential-containers/kbs-client:${kbs_client_tag}"
+  local kbs_client_image="quay.io/confidential-containers/kbs-client:${KBS_CLIENT_TAG}"
 
   echo ">>> Creating kbs-client test pod (image: ${kbs_client_image})"
   get_kbs_client_manifest | \
@@ -903,26 +891,46 @@ function verify_trustee_connectivity() {
   # Wait for pod to become ready
   if ! wait_until "kbs-client pod Ready" 150 15 \
     "oc get pod/${kbs_client_pod} -n ${kbs_client_namespace} -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}' 2>/dev/null | grep -q 'True'"; then
-    echo ">>> ERROR: kbs-client pod not ready" >&2
+    local wait_reason
+    wait_reason=$(oc get "pod/${kbs_client_pod}" -n "${kbs_client_namespace}" \
+      -o jsonpath='{.status.containerStatuses[0].state.waiting.reason}' 2>/dev/null || echo "")
+    if [[ "${wait_reason}" == "ErrImagePull" || "${wait_reason}" == "ImagePullBackOff" || "${wait_reason}" == "InvalidImageName" ]]; then
+      echo ">>> ERROR: kbs-client image not found: ${kbs_client_image}" >&2
+    else
+      echo ">>> ERROR: kbs-client pod not ready" >&2
+    fi
     oc describe "pod/${kbs_client_pod}" -n "${kbs_client_namespace}" || true
     oc logs "pod/${kbs_client_pod}" -n "${kbs_client_namespace}" || true
     oc delete "pod/${kbs_client_pod}" -n "${kbs_client_namespace}" --ignore-not-found=true
     return 1
   fi
 
-  # Get expected resource value from KbsConfig
+  # Get expected resource value from Secrets
   local expected_value=""
-  local configmap_name
-  configmap_name=$(oc get kbsconfig -n "${TRUSTEE_NAMESPACE}" -o jsonpath='{.items[0].spec.kbsConfigMapName}' 2>/dev/null || echo "")
+  expected_value=$(oc get secret/kbsres1 -n "${TRUSTEE_NAMESPACE}" -o jsonpath='{.data.key1}' 2>/dev/null || echo "")
 
-  if [[ -n "${configmap_name}" ]]; then
-    expected_value=$(oc get configmap "${configmap_name}" -n "${TRUSTEE_NAMESPACE}" -o jsonpath='{.data.kbsres1}' 2>/dev/null || echo "")
-  fi
-
+  # TODO: Trustee <= 1.12 has the resources specified in either kbsconfig or
+  # kbsconfig configmap. This code is kept for backward compatibility and
+  # should be removed once older versions get supported.
   if [[ -z "${expected_value}" ]]; then
-    echo ">>> WARN: Could not determine expected resource value from KbsConfig ConfigMap" >&2
-    # Fallback: check the KbsConfig resource data directly
-    expected_value=$(oc get kbsconfig -n "${TRUSTEE_NAMESPACE}" -o jsonpath='{.items[0].spec.resourceData.default.kbsres1.key1}' 2>/dev/null || echo "key1")
+    echo "WARN: Could not determine expected resource value from kbsres1 secret. Falling back to get from KbsConfig ConfigMap"
+    local configmap_name
+    configmap_name=$(oc get kbsconfig -n "${TRUSTEE_NAMESPACE}" -o jsonpath='{.items[0].spec.kbsConfigMapName}' 2>/dev/null || echo "")
+
+    if [[ -n "${configmap_name}" ]]; then
+      expected_value=$(oc get configmap "${configmap_name}" -n "${TRUSTEE_NAMESPACE}" -o jsonpath='{.data.kbsres1}' 2>/dev/null || echo "")
+    else
+      echo ">>> WARN: Could not determine the KbsConfig ConfigMap" >&2
+    fi
+
+    if [[ -z "${expected_value}" ]]; then
+      echo ">>> WARN: Could not determine expected resource value from KbsConfig ConfigMap. Falling back to check the KbsConfig resource data directly" >&2
+      expected_value=$(oc get kbsconfig -n "${TRUSTEE_NAMESPACE}" -o jsonpath='{.items[0].spec.resourceData.default.kbsres1.key1}' 2>/dev/null || echo "")
+      if [[ -z "${expected_value}" ]]; then
+        echo ">>> ERROR: Failed to determine the expected resource value. Cannot proceed with kbs-client connectivity test" >&2
+        return 1
+      fi
+    fi
   fi
 
   # Test KBS connectivity using RCA protocol
@@ -948,7 +956,7 @@ function verify_trustee_connectivity() {
     echo ">>> Retrieved resource value: ${resource_value}"
 
     # Validate the retrieved value matches what was configured
-    if [[ -n "${expected_value}" ]] && [[ "${resource_value}" != "${expected_value}" ]]; then
+    if [[ "${resource_value}" != "${expected_value}" ]]; then
       echo ">>> ERROR: Resource value mismatch!"
       echo ">>>   Expected: ${expected_value}"
       echo ">>>   Retrieved: ${resource_value}"

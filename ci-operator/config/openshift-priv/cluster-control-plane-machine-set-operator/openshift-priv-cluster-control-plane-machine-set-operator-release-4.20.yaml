@@ -66,24 +66,28 @@ tests:
   commands: make test
   container:
     from: src
-- as: e2e-aws-ovn
-  skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$
+- always_run: false
+  as: e2e-aws-ovn
+  pipeline_skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$
   steps:
     cluster_profile: openshift-org-aws
     workflow: openshift-e2e-aws
-- as: e2e-aws-ovn-serial
+- always_run: false
+  as: e2e-aws-ovn-serial
+  pipeline_skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$
   shard_count: 2
-  skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$
   steps:
     cluster_profile: openshift-org-aws
     workflow: openshift-e2e-aws-serial
-- as: e2e-aws-ovn-upgrade
-  skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$
+- always_run: false
+  as: e2e-aws-ovn-upgrade
+  pipeline_skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$
   steps:
     cluster_profile: openshift-org-aws
     workflow: openshift-upgrade-aws
-- as: e2e-aws-operator
-  skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$
+- always_run: false
+  as: e2e-aws-operator
+  pipeline_skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$
   steps:
     cluster_profile: openshift-org-aws
     test:
@@ -94,10 +98,11 @@ tests:
       resources:
         requests:
           cpu: 100m
-      timeout: 4h0m0s
+      timeout: 5h0m0s
     workflow: ipi-aws
-- as: e2e-aws-operator-techpreview
-  skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$
+- always_run: false
+  as: e2e-aws-operator-techpreview
+  pipeline_skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$
   steps:
     cluster_profile: openshift-org-aws
     env:
@@ -110,12 +115,12 @@ tests:
       resources:
         requests:
           cpu: 100m
-      timeout: 4h0m0s
+      timeout: 5h0m0s
     workflow: ipi-aws
 - always_run: false
   as: e2e-aws-periodic-pre
   optional: true
-  run_if_changed: .*periodic.*
+  pipeline_run_if_changed: .*periodic.*
   steps:
     cluster_profile: openshift-org-aws
     test:
@@ -126,12 +131,12 @@ tests:
       resources:
         requests:
           cpu: 100m
-      timeout: 4h0m0s
+      timeout: 6h0m0s
     workflow: ipi-aws
 - always_run: false
   as: e2e-aws-periodic-pre-techpreview
   optional: true
-  run_if_changed: .*periodic.*
+  pipeline_run_if_changed: .*periodic.*
   steps:
     cluster_profile: openshift-org-aws
     env:
@@ -144,12 +149,12 @@ tests:
       resources:
         requests:
           cpu: 100m
-      timeout: 4h0m0s
+      timeout: 6h0m0s
     workflow: ipi-aws
 - always_run: false
   as: e2e-azure-operator
   optional: true
-  run_if_changed: pkg/machineproviders/providers/openshift/machine/v1beta1/.*|.*azure.*
+  pipeline_run_if_changed: pkg/machineproviders/providers/openshift/machine/v1beta1/.*|.*azure.*
   steps:
     cluster_profile: openshift-org-azure
     test:
@@ -160,12 +165,12 @@ tests:
       resources:
         requests:
           cpu: 100m
-      timeout: 4h0m0s
+      timeout: 5h0m0s
     workflow: ipi-azure
 - always_run: false
   as: e2e-azure-periodic-pre
   optional: true
-  run_if_changed: .*periodic.*|.*azure.*
+  pipeline_run_if_changed: .*periodic.*|.*azure.*
   steps:
     cluster_profile: openshift-org-azure
     test:
@@ -176,12 +181,12 @@ tests:
       resources:
         requests:
           cpu: 100m
-      timeout: 4h0m0s
+      timeout: 6h0m0s
     workflow: ipi-azure
 - always_run: false
   as: e2e-azure-periodic-pre-techpreview
   optional: true
-  run_if_changed: .*periodic.*|.*azure.*
+  pipeline_run_if_changed: .*periodic.*|.*azure.*
   steps:
     cluster_profile: openshift-org-azure
     env:
@@ -194,12 +199,12 @@ tests:
       resources:
         requests:
           cpu: 100m
-      timeout: 4h0m0s
+      timeout: 6h0m0s
     workflow: ipi-azure
 - always_run: false
   as: e2e-gcp-operator
   optional: true
-  run_if_changed: pkg/machineproviders/providers/openshift/machine/v1beta1/.*|.*gcp.*
+  pipeline_run_if_changed: pkg/machineproviders/providers/openshift/machine/v1beta1/.*|.*gcp.*
   steps:
     cluster_profile: openshift-org-gcp
     test:
@@ -210,12 +215,12 @@ tests:
       resources:
         requests:
           cpu: 100m
-      timeout: 4h0m0s
+      timeout: 5h0m0s
     workflow: ipi-gcp
 - always_run: false
   as: e2e-gcp-periodic-pre
   optional: true
-  run_if_changed: .*periodic.*|.*gcp.*
+  pipeline_run_if_changed: .*periodic.*|.*gcp.*
   steps:
     cluster_profile: openshift-org-gcp
     test:
@@ -226,12 +231,12 @@ tests:
       resources:
         requests:
           cpu: 100m
-      timeout: 4h0m0s
+      timeout: 6h0m0s
     workflow: ipi-gcp
 - always_run: false
   as: e2e-gcp-periodic-pre-techpreview
   optional: true
-  run_if_changed: .*periodic.*|.*gcp.*
+  pipeline_run_if_changed: .*periodic.*|.*gcp.*
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -244,12 +249,12 @@ tests:
       resources:
         requests:
           cpu: 100m
-      timeout: 4h0m0s
+      timeout: 6h0m0s
     workflow: ipi-gcp
 - always_run: false
   as: e2e-vsphere-operator
   optional: true
-  run_if_changed: pkg/machineproviders/providers/openshift/machine/v1beta1/.*|.*vsphere.*
+  pipeline_run_if_changed: pkg/machineproviders/providers/openshift/machine/v1beta1/.*|.*vsphere.*
   steps:
     cluster_profile: vsphere-elastic
     test:
@@ -260,12 +265,12 @@ tests:
       resources:
         requests:
           cpu: 100m
-      timeout: 4h0m0s
+      timeout: 5h0m0s
     workflow: openshift-e2e-vsphere
 - always_run: false
   as: e2e-vsphere-multi-zone-operator
   optional: true
-  run_if_changed: pkg/machineproviders/providers/openshift/machine/v1beta1/.*|.*vsphere.*
+  pipeline_run_if_changed: pkg/machineproviders/providers/openshift/machine/v1beta1/.*|.*vsphere.*
   steps:
     cluster_profile: vsphere-elastic
     test:
@@ -276,17 +281,14 @@ tests:
       resources:
         requests:
           cpu: 100m
-      timeout: 4h0m0s
+      timeout: 5h0m0s
     workflow: openshift-e2e-vsphere-zones
 - always_run: false
   as: e2e-vsphere-multi-vcenter-operator
   optional: true
-  run_if_changed: pkg/machineproviders/providers/openshift/machine/v1beta1/.*|.*vsphere.*
+  pipeline_run_if_changed: pkg/machineproviders/providers/openshift/machine/v1beta1/.*|.*vsphere.*
   steps:
     cluster_profile: vsphere-elastic
-    env:
-      POOLS: vcenter.ci.ibmc.devcluster.openshift.com-cidatacenter-cicluster vcenter.ci.ibmc.devcluster.openshift.com-cidatacenter-1-cicluster-1
-        vcenter-1.ci.ibmc.devcluster.openshift.com-cidatacenter-2-cicluster-3
     test:
     - as: test
       commands: |
@@ -295,12 +297,12 @@ tests:
       resources:
         requests:
           cpu: 100m
-      timeout: 4h0m0s
+      timeout: 5h0m0s
     workflow: openshift-e2e-vsphere-multi-vcenter
 - always_run: false
   as: e2e-vsphere-operator-periodic-pre
   optional: true
-  run_if_changed: .*periodic.*|.*vsphere.*
+  pipeline_run_if_changed: .*periodic.*|.*vsphere.*
   steps:
     cluster_profile: vsphere-elastic
     test:
@@ -311,12 +313,12 @@ tests:
       resources:
         requests:
           cpu: 100m
-      timeout: 4h0m0s
+      timeout: 6h0m0s
     workflow: openshift-e2e-vsphere
 - always_run: false
   as: e2e-vsphere-operator-periodic-pre-techpreview
   optional: true
-  run_if_changed: .*periodic.*|.*vsphere.*
+  pipeline_run_if_changed: .*periodic.*|.*vsphere.*
   steps:
     cluster_profile: vsphere-elastic
     env:
@@ -329,12 +331,12 @@ tests:
       resources:
         requests:
           cpu: 100m
-      timeout: 4h0m0s
+      timeout: 6h0m0s
     workflow: openshift-e2e-vsphere
 - always_run: false
   as: e2e-openstack-operator
   optional: true
-  run_if_changed: pkg/machineproviders/providers/openshift/machine/v1beta1/.*|.*openstack.*
+  pipeline_run_if_changed: pkg/machineproviders/providers/openshift/machine/v1beta1/.*|.*openstack.*
   steps:
     cluster_profile: openstack-vexxhost
     test:
@@ -346,12 +348,12 @@ tests:
       resources:
         requests:
           cpu: 100m
-      timeout: 4h0m0s
+      timeout: 5h0m0s
     workflow: openshift-e2e-openstack-ipi
 - always_run: false
   as: e2e-openstack-periodic-pre
   optional: true
-  run_if_changed: .*periodic.*|.*openstack.*
+  pipeline_run_if_changed: .*periodic.*|.*openstack.*
   steps:
     cluster_profile: openstack-vexxhost
     test:
@@ -363,12 +365,12 @@ tests:
       resources:
         requests:
           cpu: 100m
-      timeout: 4h0m0s
+      timeout: 6h0m0s
     workflow: openshift-e2e-openstack-ipi
 - always_run: false
   as: e2e-openstack-periodic-pre-techpreview
   optional: true
-  run_if_changed: .*periodic.*|.*openstack.*
+  pipeline_run_if_changed: .*periodic.*|.*openstack.*
   steps:
     cluster_profile: openstack-vexxhost
     env:
@@ -382,31 +384,32 @@ tests:
       resources:
         requests:
           cpu: 100m
-      timeout: 4h0m0s
+      timeout: 6h0m0s
     workflow: openshift-e2e-openstack-ipi
-- as: e2e-aws-ovn-etcd-scaling
-  skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$
+- always_run: false
+  as: e2e-aws-ovn-etcd-scaling
+  pipeline_skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$
   steps:
     cluster_profile: openshift-org-aws
     workflow: openshift-e2e-aws-etcd-scaling
 - always_run: false
   as: e2e-gcp-ovn-etcd-scaling
   optional: true
-  run_if_changed: pkg/machineproviders/providers/openshift/machine/v1beta1/.*|.*gcp.*
+  pipeline_run_if_changed: pkg/machineproviders/providers/openshift/machine/v1beta1/.*|.*gcp.*
   steps:
     cluster_profile: openshift-org-gcp
     workflow: openshift-e2e-gcp-etcd-scaling
 - always_run: false
   as: e2e-azure-ovn-etcd-scaling
   optional: true
-  run_if_changed: pkg/machineproviders/providers/openshift/machine/v1beta1/.*|.*azure.*
+  pipeline_run_if_changed: pkg/machineproviders/providers/openshift/machine/v1beta1/.*|.*azure.*
   steps:
     cluster_profile: openshift-org-azure
     workflow: openshift-e2e-azure-etcd-scaling
 - always_run: false
   as: e2e-vsphere-ovn-etcd-scaling
   optional: true
-  run_if_changed: pkg/machineproviders/providers/openshift/machine/v1beta1/.*|.*vsphere.*
+  pipeline_run_if_changed: pkg/machineproviders/providers/openshift/machine/v1beta1/.*|.*vsphere.*
   steps:
     cluster_profile: vsphere-elastic
     workflow: openshift-e2e-vsphere-etcd-scaling
@@ -414,7 +417,7 @@ tests:
   as: e2e-nutanix-ovn
   cluster: build01
   optional: true
-  run_if_changed: pkg/machineproviders/providers/openshift/machine/v1beta1/.*|.*nutanix.*
+  pipeline_run_if_changed: pkg/machineproviders/providers/openshift/machine/v1beta1/.*|.*nutanix.*
   steps:
     cluster_profile: nutanix
     test:
@@ -425,7 +428,7 @@ tests:
       resources:
         requests:
           cpu: 100m
-      timeout: 4h0m0s
+      timeout: 5h0m0s
     workflow: ipi-nutanix
 - as: regression-clusterinfra-aws-ipi-cpms-allcases
   optional: true

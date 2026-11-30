@@ -1,14 +1,14 @@
 base_images:
   assisted-image-service:
-    name: backplane-5.0
+    name: backplane-5.1
     namespace: edge-infrastructure
     tag: assisted-image-service
   assisted-installer-agent:
-    name: backplane-5.0
+    name: backplane-5.1
     namespace: edge-infrastructure
     tag: assisted-installer-agent
   assisted-service:
-    name: backplane-5.0
+    name: backplane-5.1
     namespace: edge-infrastructure
     tag: assisted-service
   assisted-service-index:
@@ -16,15 +16,15 @@ base_images:
     namespace: edge-infrastructure
     tag: latest
   assisted-service-scripts:
-    name: backplane-5.0
+    name: backplane-5.1
     namespace: edge-infrastructure
     tag: assisted-service-scripts
   assisted-test-infra:
-    name: backplane-5.0
+    name: backplane-5.1
     namespace: edge-infrastructure
     tag: assisted-test-infra
   assisted-test-infra-internal:
-    name: backplane-5.0
+    name: backplane-5.1
     namespace: edge-infrastructure
     tag: assisted-test-infra-internal
   dev-scripts:
@@ -32,7 +32,7 @@ base_images:
     namespace: ocp-kni
     tag: dev-scripts
   upi-installer:
-    name: "5.0"
+    name: "5.1"
     namespace: ocp
     tag: upi-installer
 build_root:
@@ -47,14 +47,14 @@ images:
     to: assisted-installer-build
 promotion:
   to:
-  - name: backplane-5.0
+  - name: backplane-5.1
     namespace: edge-infrastructure
 releases:
   latest:
     candidate:
       product: ocp
       stream: nightly
-      version: "5.0"
+      version: "5.1"
 resources:
   '*':
     requests:
@@ -123,8 +123,9 @@ tests:
     clone: true
     from: assisted-installer-build
   secret:
+    collection: edge-group
+    group: assisted-installer-codecov-token
     mount_path: /tmp/secret
-    name: assisted-installer-codecov-token
   skip_if_only_changed: ^docs/|^\.github/|\.md$|^(?:.*/)?(?:\.gitignore|.tekton/.*|OWNERS|OWNERS_ALIASES|PROJECT|LICENSE)$
 - as: unit-test-postsubmit
   commands: |
@@ -136,20 +137,22 @@ tests:
     from: assisted-installer-build
   postsubmit: true
   secret:
+    collection: edge-group
+    group: assisted-installer-codecov-token
     mount_path: /tmp/secret
-    name: assisted-installer-codecov-token
-- as: e2e-metal-assisted-5-0
+- always_run: false
+  as: e2e-metal-assisted-5-1
   capabilities:
   - intranet
-  skip_if_only_changed: ^docs/|^\.github/|\.md$|^(?:.*/)?(?:\.gitignore|.tekton/.*|OWNERS|OWNERS_ALIASES|PROJECT|LICENSE)$
+  pipeline_skip_if_only_changed: ^docs/|^\.github/|\.md$|^(?:.*/)?(?:\.gitignore|.tekton/.*|OWNERS|OWNERS_ALIASES|PROJECT|LICENSE)$
   steps:
     cluster_profile: packet-assisted
     env:
       ASSISTED_CONFIG: |
-        OPENSHIFT_VERSION=5.0
+        OPENSHIFT_VERSION=5.1
     workflow: assisted-ofcir-baremetal
 - always_run: false
-  as: e2e-metal-assisted-ipv6-5-0
+  as: e2e-metal-assisted-ipv6-5-1
   capabilities:
   - intranet
   optional: true
@@ -159,10 +162,10 @@ tests:
       ASSISTED_CONFIG: |
         IPv6=yes
         IPv4=no
-        OPENSHIFT_VERSION=5.0
+        OPENSHIFT_VERSION=5.1
     workflow: assisted-ofcir-baremetal
 - always_run: false
-  as: e2e-metal-assisted-single-node-5-0
+  as: e2e-metal-assisted-single-node-5-1
   capabilities:
   - intranet
   optional: true
@@ -171,10 +174,10 @@ tests:
     env:
       ASSISTED_CONFIG: |
         NUM_MASTERS=1
-        OPENSHIFT_VERSION=5.0
+        OPENSHIFT_VERSION=5.1
     workflow: assisted-ofcir-baremetal
 - always_run: false
-  as: e2e-metal-assisted-cnv-4-19
+  as: e2e-metal-assisted-cnv-5-1
   capabilities:
   - intranet
   optional: true
@@ -183,7 +186,7 @@ tests:
     env:
       ASSISTED_CONFIG: |
         OLM_OPERATORS=cnv
-        OPENSHIFT_VERSION=4.19
+        OPENSHIFT_VERSION=5.1
         MASTER_MEMORY=18700
         MASTER_CPU=9
         WORKER_MEMORY=9216
@@ -209,7 +212,7 @@ tests:
         OPENSHIFT_VERSION=5.0
     workflow: assisted-ofcir-baremetal
 - always_run: false
-  as: e2e-metal-assisted-odf-4-19
+  as: e2e-metal-assisted-odf-5-0
   capabilities:
   - intranet
   optional: true
@@ -218,13 +221,15 @@ tests:
     env:
       ASSISTED_CONFIG: |
         OLM_OPERATORS=odf
-        OPENSHIFT_VERSION=4.19
+        OPENSHIFT_VERSION=5.0
       CLUSTERTYPE: assisted_large_el9
     workflow: assisted-ofcir-baremetal
-- as: e2e-ai-operator-ztp
+- always_run: false
+  as: e2e-ai-operator-ztp
   capabilities:
   - intranet
-  skip_if_only_changed: ^docs/|^\.github/|\.md$|^(?:.*/)?(?:\.gitignore|.tekton/.*|OWNERS|OWNERS_ALIASES|PROJECT|LICENSE)$
+  optional: true
+  pipeline_skip_if_only_changed: ^docs/|^\.github/|\.md$|^(?:.*/)?(?:\.gitignore|.tekton/.*|OWNERS|OWNERS_ALIASES|PROJECT|LICENSE)$
   steps:
     cluster_profile: packet-assisted
     dependencies:
@@ -235,16 +240,16 @@ tests:
       CLUSTERTYPE: assisted_medium_el9
     workflow: assisted-ofcir-baremetal-operator-ztp
 - always_run: false
-  as: e2e-oci-assisted-5-0
+  as: e2e-oci-assisted-5-1
   optional: true
   steps:
     cluster_profile: oci-assisted
     env:
       ASSISTED_CONFIG: |
-        OPENSHIFT_VERSION=5.0
+        OPENSHIFT_VERSION=5.1
     workflow: assisted-oci
 - always_run: false
-  as: e2e-metal-assisted-external-5-0
+  as: e2e-metal-assisted-external-5-1
   capabilities:
   - intranet
   optional: true
@@ -253,10 +258,10 @@ tests:
     env:
       ASSISTED_CONFIG: |
         PLATFORM=external
-        OPENSHIFT_VERSION=5.0
+        OPENSHIFT_VERSION=5.1
     workflow: assisted-ofcir-baremetal
 - always_run: false
-  as: e2e-vsphere-assisted-5-0
+  as: e2e-vsphere-assisted-5-1
   optional: true
   steps:
     cluster_profile: vsphere-elastic
@@ -264,7 +269,7 @@ tests:
       ASSISTED_CONFIG: |
         NUM_WORKERS=0
         MAKEFILE_TARGET=test
-        OPENSHIFT_VERSION=5.0
+        OPENSHIFT_VERSION=5.1
       PLATFORM: vsphere
     workflow: assisted-vsphere
 zz_generated_metadata:

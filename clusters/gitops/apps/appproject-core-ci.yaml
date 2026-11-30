@@ -1,6 +1,8 @@
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
 metadata:
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
   name: core-ci
   namespace: openshift-gitops
 spec:
@@ -20,6 +22,8 @@ spec:
     kind: CustomResourceDefinition
   - group: admissionregistration.k8s.io
     kind: MutatingWebhookConfiguration
+  - group: cert-manager.io
+    kind: ClusterIssuer
   - group: node.k8s.io
     kind: RuntimeClass
   - group: scheduling.k8s.io
@@ -28,6 +32,8 @@ spec:
     kind: GitopsService
   - group: operator.openshift.io
     kind: ClusterCSIDriver
+  - group: storage.k8s.io
+    kind: StorageClass
   namespaceResourceWhitelist:
   - group: apps
     kind: DaemonSet
@@ -43,18 +49,28 @@ spec:
     kind: Grafana
   - group: grafana.integreatly.org
     kind: GrafanaDatasource
+  - group: grafana.integreatly.org
+    kind: GrafanaDashboard
   - group: image.openshift.io
     kind: ImageStream
   - group: machine.openshift.io
     kind: MachineSet
+  - group: networking.k8s.io
+    kind: Ingress
+  - group: networking.k8s.io
+    kind: NetworkPolicy
   - group: monitoring.coreos.com
     kind: ServiceMonitor
+  - group: monitoring.coreos.com
+    kind: PodMonitor
   - group: monitoring.coreos.com
     kind: PrometheusRule
   - group: monitoring.thanos.io
     kind: ThanosQuery
   - group: monitoring.thanos.io
     kind: ThanosReceive
+  - group: monitoring.thanos.io
+    kind: ThanosRuler
   - group: observability.openshift.io
     kind: ClusterLogForwarder
   - group: operator.openshift.io
@@ -63,6 +79,8 @@ spec:
     kind: OperatorGroup
   - group: operators.coreos.com
     kind: Subscription
+  - group: policy
+    kind: PodDisruptionBudget
   - group: rbac.authorization.k8s.io
     kind: Role
   - group: rbac.authorization.k8s.io
@@ -71,9 +89,21 @@ spec:
     kind: Route
   - group: secrets-store.csi.x-k8s.io
     kind: SecretProviderClass
+  - group: template.openshift.io
+    kind: Template
   - group: ''
     kind: ConfigMap
+  - group: ''
+    kind: PersistentVolumeClaim
+  - group: ''
+    kind: Secret
   - group: ''
     kind: Service
   - group: ''
     kind: ServiceAccount
+  - group: batch
+    kind: CronJob
+  - group: monitoring.coreos.com
+    kind: Alertmanager
+  - group: monitoring.coreos.com
+    kind: PrometheusAgent
