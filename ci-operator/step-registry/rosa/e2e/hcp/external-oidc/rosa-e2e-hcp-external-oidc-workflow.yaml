@@ -10,6 +10,13 @@ workflow:
       # subnets 3". Use 3 (same as the other workflows on this VPC); dropping
       # to 2 would require ZONES_COUNT=1 on aws-provision-vpc-shared.
       REPLICAS: "3"
+      # Unmanaged OIDC config: the issuer is an S3-backed discovery document
+      # in the CI AWS account, so the external auth provider created by
+      # rosa-e2e-hcp-external-oidc-provider-create points at a fully
+      # self-owned issuer and the workflow has no dependency on any shared
+      # IdP secret collection (the fxie collection once blocked this row).
+      # Cleanup rides the existing rosa-sts-oidc-config-delete post chain.
+      OIDC_CONFIG_MANAGED: "false"
     pre:
       # rosa-CLI provisioner head, external-OIDC variant: provisions the HCP
       # cluster with external auth enabled, configures the external auth provider,
@@ -43,6 +50,10 @@ workflow:
         best_effort: true
       - ref: rosa-gap-analysis-cluster-install-delete-metrics
         best_effort: true
+      # Remove the external auth provider before the cluster deprovision;
+      # best-effort, the deprovision removes any survivor.
+      - ref: rosa-e2e-hcp-external-oidc-provider-delete
+        best_effort: true
       - chain: rosa-cluster-deprovision
         best_effort: true
       - chain: rosa-sts-oidc-config-delete
@@ -54,7 +65,7 @@ workflow:
       - chain: rosa-gather-hcp-diagnostics
         best_effort: true
   documentation: |-
-    This workflow provisions a ROSA HCP cluster with external authentication
+    This workflow provisions a ROSA HCP cluster with external authentication served by the cluster's own unmanaged OIDC issuer (no shared IdP secret collection)
     (external OIDC) enabled at provision time via the rosa-CLI head
     (rosa-e2e-hcp-rosa-cli-external-oidc-provision), which also configures an
     external auth provider via rosa-conf-external-oidc-create, mints the
