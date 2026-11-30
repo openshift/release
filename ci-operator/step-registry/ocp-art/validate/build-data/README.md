@@ -23,6 +23,8 @@ The validator checks:
   midstream and public upstream. The default Dockerfile is `Dockerfile`.
 - Image and bundle repositories under their own components in stage and production RPAs.
 - Production FBC catalog availability for configured `OCP_TARGET_VERSIONS`.
+- For LP applications, compatibility of image, bundle and advisory RPA tags with
+  the assembly and incrementer tags applied when creating shipments.
 
 Disabled images are skipped. WIP findings are nonblocking. Images marked
 `for_release: false` are excluded from RPA checks. A failed access check is
@@ -32,9 +34,14 @@ reported as an error rather than treated as evidence that a resource is missing.
 
 Each branch configuration sets `KONFLUX_APPLICATION` to select its stage and
 production RPAs. Set this explicitly because rehearsals target the release PR
-rather than a metadata PR.
+rather than a metadata PR. The validator automatically checks LP tag policy for
+applications whose names do not start with `openshift-`. It checks the standard
+`v{{ assembly }}` and `v{{ assembly }}-{{ incrementer }}` templates without
+requiring shipment files or additional CI arguments. OCP applications retain
+the existing schema, source, dependency, RPA and catalog checks without this
+LP tag policy.
 
-The step fetches `ART_TOOLS_REF` (default `main`) outside the metadata checkout,
+The step fetches the pinned `ART_TOOLS_REF` outside the metadata checkout,
 logs the checked-out commit, and uses its locked dependencies through `uv run`. Python `-I` prevents metadata PR
 modules from shadowing the trusted validator. `RELEASE_DATA_REF` selects the
 release-data revision (default `main`). The runtime uses internal CA trust and
@@ -62,7 +69,8 @@ specific `public_upstreams` mapping supplies it. Public branch overrides apply
 only to the public source. Missing or inaccessible sources remain errors.
 
 `ART_TOOLS_REF` accepts a branch, tag or commit from `openshift-eng/art-tools`,
-or `owner:ref` for a fork. It defaults to `main`.
+or `owner:ref` for a fork. The shared step pins an immutable validator commit;
+update that pin when rolling out a reviewed validator change.
 
 ## Local testing
 
