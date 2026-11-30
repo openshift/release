@@ -1006,17 +1006,27 @@ git clone "${PTP_REPO}" -b "${PTP_UNDER_TEST_BRANCH}" ptp-operator-under-test
 
 cd ptp-operator-under-test
 
-# `make deploy` installs kustomize through hack/install_kustomize.sh, which
-# resolves the release via the unauthenticated GitHub API. Shared CI egress IPs
-# can exhaust that quota and fail the phase with "Github rate-limiter failed the
-# request." Build the pinned module into bin/ instead; the Makefile skips its
-# installer when bin/kustomize already exists.
+# `make deploy` installs kustomize through hack/install_kustomize.sh on current
+# branches, which resolves the release via the unauthenticated GitHub API.
+# Shared CI egress IPs can exhaust that quota and fail the phase with "Github
+# rate-limiter failed the request." Pre-build the version pinned by the operator
+# Makefile into bin/ instead; the Makefile skips its installer when
+# bin/kustomize already exists. The module path must match the pin's major
+# version (/v4 for 4.x, /v5 for 5.x). Legacy branches (4.12-4.15) have no
+# KUSTOMIZE_VERSION and install kustomize with go install in their own Makefile,
+# so leave bin/kustomize absent for them.
 kustomize_version="$(sed -n 's/^KUSTOMIZE_VERSION[[:space:]]*?=[[:space:]]*//p' Makefile | head -n1 || true)"
-kustomize_version="${kustomize_version:-v5.4.2}"
-mkdir -p bin
-GOFLAGS=-mod=mod GOBIN="$PWD/bin" go install \
-  -ldflags="-X sigs.k8s.io/kustomize/api/provenance.version=${kustomize_version}" \
-  "sigs.k8s.io/kustomize/kustomize/v5@${kustomize_version}"
+case "${kustomize_version}" in
+  v4.*) kustomize_module="sigs.k8s.io/kustomize/kustomize/v4" ;;
+  v5.*) kustomize_module="sigs.k8s.io/kustomize/kustomize/v5" ;;
+  *) kustomize_module="" ;;
+esac
+if [[ -n "${kustomize_module}" ]]; then
+  mkdir -p bin
+  GOFLAGS=-mod=mod GOBIN="$PWD/bin" go install \
+    -ldflags="-X sigs.k8s.io/kustomize/api/provenance.version=${kustomize_version}" \
+    "${kustomize_module}@${kustomize_version}"
+fi
 
 # force downloading fresh images
 grep -r "imagePullPolicy: IfNotPresent" --files-with-matches | awk '{print  "sed -i -e \"s@imagePullPolicy: IfNotPresent@imagePullPolicy: Always@g\" " $1 }' | bash
