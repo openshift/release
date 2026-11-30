@@ -74,11 +74,21 @@ fi
 
 # Delete the dedicated unmanaged OIDC config and its S3 discovery bucket.
 # Unlike the cluster's own OIDC config, nothing else references it, so a
-# failure here would leak the bucket — log it loudly.
+# failure here would leak the bucket — retry a few times (OCM reference GC
+# can lag) and log loudly if it still fails.
 if [[ -s "${SHARED_DIR}/external-oidc-config" ]]; then
   EXT_OIDC_CONFIG_ID=$(jq -r '.id' "${SHARED_DIR}/external-oidc-config")
   echo "Deleting dedicated OIDC config ${EXT_OIDC_CONFIG_ID}"
-  if rosa delete oidc-config -y --mode auto --oidc-config-id "${EXT_OIDC_CONFIG_ID}"; then
+  deleted=false
+  for _ in $(seq 1 3); do
+    if rosa delete oidc-config -y --mode auto --oidc-config-id "${EXT_OIDC_CONFIG_ID}"; then
+      deleted=true
+      break
+    fi
+    echo "Retrying dedicated OIDC config deletion in 30s..."
+    sleep 30
+  done
+  if [[ "${deleted}" == true ]]; then
     echo "Deleted dedicated OIDC config ${EXT_OIDC_CONFIG_ID}"
   else
     echo "WARNING: failed to delete dedicated OIDC config ${EXT_OIDC_CONFIG_ID}; its S3 bucket remains in the CI account"

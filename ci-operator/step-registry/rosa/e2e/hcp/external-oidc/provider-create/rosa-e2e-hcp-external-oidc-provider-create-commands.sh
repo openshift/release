@@ -83,9 +83,10 @@ fi
 
 # Create the dedicated unmanaged OIDC config. Its issuer URL differs from
 # the cluster's service-account issuer by construction, and its S3-backed
-# discovery document and JWKS are what the apiserver fetches.
-CLUSTER_NAME=$(rosa describe cluster -c "${CLUSTER_ID}" -o json | jq -r '.name')
-EXT_OIDC_PREFIX="${CLUSTER_NAME}-ext"
+# discovery document and JWKS are what the apiserver fetches. The rosa CLI
+# rejects prefixes longer than 15 characters, so derive a short unique one
+# from the cluster ID rather than the (longer) cluster name.
+EXT_OIDC_PREFIX="ext-${CLUSTER_ID: -10}"
 rosa create oidc-config -y --mode auto --managed=false --prefix "${EXT_OIDC_PREFIX}" --output json \
   > "${SHARED_DIR}/external-oidc-config"
 EXT_OIDC_CONFIG_ID=$(jq -r '.id' "${SHARED_DIR}/external-oidc-config")
