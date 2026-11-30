@@ -44,6 +44,16 @@ No shipment files or additional CI arguments are required. OCP applications
 retain the existing schema, source, dependency, RPA and catalog checks without
 this LP tag policy.
 
+LP image source checks also audit explicit final-stage Containerfile labels
+against build-data on the resolved target/fallback/public branch (ART-26639).
+Component and image/bundle delivery-name mismatches are warnings, recorded in
+`validation.json`, and do not fail the job. Template comparisons are skipped.
+The audit shares the source-check client and file cache and follows the same
+changed-component policy; `--schema-only` skips it.
+
+The default `ART_TOOLS_REF` is `shruti-rh:art-26604-lp-advisory-tags`.
+Jobs may override it with a commit or a mutable ref such as a branch. The selected
+ref determines which validator the job runs.
 The step fetches the configured `ART_TOOLS_REF` outside the metadata checkout,
 logs the checked-out commit, and uses its locked dependencies through `uv run`.
 Python `-I` prevents metadata PR modules from shadowing the trusted validator.
