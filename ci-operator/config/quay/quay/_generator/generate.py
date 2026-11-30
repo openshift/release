@@ -107,7 +107,7 @@ TRIGGER_FIELDS = (
 # Every downstream (redhat-*) periodic posts its failures to the team channel,
 # where the chai-bot mention asks the bot for a first triage.
 DOWNSTREAM_REPORTER_CONFIG = {
-    "channel": "#team-quay-downstream-interruptions",
+    "channel": "#team-quay-downstream-notifications",
     "job_states_to_report": ["failure", "error"],
     "report_template": (
         ":red_circle: *{{.Spec.Job}}* run {{.Status.BuildID}} ended"
