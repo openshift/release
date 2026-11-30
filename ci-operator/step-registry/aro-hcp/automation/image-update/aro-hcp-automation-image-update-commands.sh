@@ -221,6 +221,13 @@ process_bundle() {
   run make -C config materialize || { fail "bundle: ${bundle} configuration materialization failed"; return 1; }
   log "bundle: ${bundle} configuration materialized"
 
+  # Re-read the changes: the render targets can create or modify files.
+  status_out="$(git status --porcelain)" || { fail "bundle: cannot inspect the rendered ${bundle} changes"; return 1; }
+  if [[ -z "${status_out}" ]]; then
+    fail "bundle: ${bundle} produced no changes after rendering"
+    return 1
+  fi
+
   paths_file="/tmp/image-updater-paths-${bundle}.txt"
   body_file="/tmp/image-updater-body-${bundle}.md"
   body_table_file="/tmp/image-updater-table-${bundle}.md"
