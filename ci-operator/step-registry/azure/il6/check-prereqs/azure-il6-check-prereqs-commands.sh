@@ -55,9 +55,13 @@ if ! az network vnet show -g "${AZURE_IL6_RESOURCE_GROUP}" -n "${AZURE_IL6_VNET_
 fi
 
 vnet_json="$(az network vnet show -g "${AZURE_IL6_RESOURCE_GROUP}" -n "${AZURE_IL6_VNET_NAME}" -o json)"
-vnet_prefix="$(jq -r '.addressSpace.addressPrefixes[0] // empty' <<<"${vnet_json}")"
-[[ -n "${vnet_prefix}" ]] || fail "VNet has no address space."
-echo "OK   vnet address space: ${vnet_prefix}"
+# Every prefix, not just the first. azure-provision-bastionhost reads the whole of
+# addressSpace.addressPrefixes when it looks for a free /24; counting only [0] here would let
+# this step reject a VNet that has room in a later prefix, and would describe a different
+# address space than the step it exists to fail fast for.
+vnet_prefixes="$(jq -r '.addressSpace.addressPrefixes[]?' <<<"${vnet_json}" | awk 'NF && $0 != "null"' | tr '\n' ' ')"
+[[ -n "${vnet_prefixes// /}" ]] || fail "VNet has no address space."
+echo "OK   vnet address space: ${vnet_prefixes}"
 
 # The VNet's DNS servers are the emulator's resolvers, reached across the tunnels. They are the
 # only way *.microsoft.scloud resolves for anything in this VNet, bastion included. If they are
@@ -70,15 +74,31 @@ else
 fi
 
 # ---------------------------------------------------------------- free subnet space
-used_prefixes="$(jq -r '[.subnets[].addressPrefix] | join(" ")' <<<"${vnet_json}")"
-echo "     existing subnets: ${used_prefixes}"
+# Both fields. A subnet may carry addressPrefix (singular) or addressPrefixes (an array), and
+# reading only the singular drops the array-only ones -- join turns the null into an empty field,
+# so the space they occupy counts as free. The count below would then pass while
+# azure-provision-bastionhost, which reads both, finds nothing free and falls through to adding
+# an address prefix to the shared VNet. That fallback is exactly what this step exists to prevent.
+used_prefixes="$(
+  jq -r '
+    [.subnets[]? | ((.addressPrefixes // [])[]), (.addressPrefix // empty)]
+    | unique
+    | join(" ")
+  ' <<<"${vnet_json}"
+)"
+echo "     existing subnets: ${used_prefixes:-<none>}"
 
-free_count="$(python3 - "${vnet_prefix}" ${used_prefixes} <<'PY'
+# shellcheck disable=SC2086  # vnet_prefixes is one argument; used_prefixes must word-split
+free_count="$(python3 - "${vnet_prefixes}" ${used_prefixes} <<'PY'
 import ipaddress, sys
-vnet = ipaddress.ip_network(sys.argv[1])
+prefixes = [ipaddress.ip_network(p) for p in sys.argv[1].split()]
 used = [ipaddress.ip_network(p) for p in sys.argv[2:]]
-free = sum(1 for c in vnet.subnets(new_prefix=24)
-           if not any(c.overlaps(u) for u in used))
+free = 0
+for vnet in prefixes:
+    if vnet.version != 4 or vnet.prefixlen > 24:
+        continue
+    free += sum(1 for c in vnet.subnets(new_prefix=24)
+                if not any(c.overlaps(u) for u in used))
 print(free)
 PY
 )"

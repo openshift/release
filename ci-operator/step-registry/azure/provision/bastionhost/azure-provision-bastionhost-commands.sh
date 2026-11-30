@@ -337,6 +337,15 @@ if [[ -z "${bastion_subnet}" ]] && [[ -z "${bastion_nsg}" ]]; then
     echo "Finding an unused IPv4 /24 fully contained in the VNET..."
     bastion_subnet_cidr=$(find_available_cidr contained ipv4 24 "${vnet_address_prefixes}" "${existing_subnet_prefixes}") || true
     if [[ -z "${bastion_subnet_cidr}" ]]; then
+        # Only ever grow a VNET this run owns. Adding an address prefix is irreversible here:
+        # teardown deletes subnets but never a prefix, so expanding a VNET that outlives the run
+        # permanently enlarges shared infrastructure that CI cannot recreate.
+        if [[ "${bastion_vnet_rg}" != "${bastion_rg}" ]]; then
+            echo "ERROR: no free IPv4 /24 in VNET ${bastion_vnet_name} (${bastion_vnet_rg})."
+            echo "This VNet is outside the run's resource group (${bastion_rg}). Refusing to add an"
+            echo "address prefix: teardown never removes one, and CI cannot recreate this VNet."
+            exit 1
+        fi
         echo "Existing VNET address space is fully allocated; adding a new IPv4 prefix..."
         bastion_subnet_cidr=$(find_available_cidr expand ipv4 24 "${vnet_address_prefixes}" "")
         echo "Selected new VNET prefix: ${bastion_subnet_cidr}"
@@ -359,6 +368,13 @@ if [[ -z "${bastion_subnet}" ]] && [[ -z "${bastion_nsg}" ]]; then
         echo "Finding an unused IPv6 /64 fully contained in the VNET..."
         bastion_subnet_cidr_ipv6=$(find_available_cidr contained ipv6 64 "${vnet_address_prefixes}" "${existing_subnet_prefixes}") || true
         if [[ -z "${bastion_subnet_cidr_ipv6}" ]]; then
+            # Same reasoning as the IPv4 branch above: never grow a VNET the run does not own.
+            if [[ "${bastion_vnet_rg}" != "${bastion_rg}" ]]; then
+                echo "ERROR: no free IPv6 /64 in VNET ${bastion_vnet_name} (${bastion_vnet_rg})."
+                echo "This VNet is outside the run's resource group (${bastion_rg}). Refusing to add an"
+                echo "address prefix: teardown never removes one, and CI cannot recreate this VNet."
+                exit 1
+            fi
             echo "Existing VNET IPv6 address space is fully allocated; adding a new IPv6 prefix..."
             bastion_subnet_cidr_ipv6=$(find_available_cidr expand ipv6 64 "${vnet_address_prefixes}" "")
             echo "Selected new VNET IPv6 prefix: ${bastion_subnet_cidr_ipv6}"

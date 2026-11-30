@@ -86,5 +86,28 @@ echo
 echo "Anything still carrying this run's prefix in the shared group (should be empty):"
 az resource list -g "${RG}" --query "[?starts_with(name, '${RESOURCE_PREFIX}')].{name:name,type:type}" -o table || true
 
+# ----------------------------------------------------------------- verify
+#
+# Every az call above tolerates failure, so without this the step exits 0 and prints "Cleanup
+# complete" having deleted nothing -- the same way azure-il6-detach-subnet-nsgs once passed a
+# whole run while doing nothing. Best-effort applies to the individual deletes, not to the
+# outcome: a subnet left behind in the shared VNet blocks the next run on a fixed CIDR, so it
+# has to fail the step. A verification query that itself fails is a failure too, not an
+# all-clear.
+echo
+if ! remaining="$(az network vnet subnet list \
+        -g "${RG}" --vnet-name "${AZURE_IL6_VNET_NAME}" \
+        --query "[?starts_with(name, '${RESOURCE_PREFIX}')].name" -o tsv)"; then
+    echo "ERROR: could not re-read subnets to verify deletion."
+    exit 1
+fi
+if [[ -n "${remaining//$'\r'/}" ]]; then
+    echo "ERROR: these subnets are still in ${AZURE_IL6_VNET_NAME}:"
+    echo "${remaining//$'\r'/}"
+    echo "Delete them from the shared VNet before re-running."
+    exit 1
+fi
+echo "Verified: no subnets with prefix '${RESOURCE_PREFIX}' remain in ${AZURE_IL6_VNET_NAME}."
+
 echo
 echo "Cleanup complete. The resource group, VNet, VPN gateway and both IPsec tunnels are untouched."

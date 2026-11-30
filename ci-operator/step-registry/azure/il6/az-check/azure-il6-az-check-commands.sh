@@ -93,6 +93,7 @@ rm -f /tmp/azil6.env
 on_bastion 'chmod 0600 /tmp/azil6.env'
 
 login_ok=0
+on_expected_subscription=0
 if on_bastion "${az_run} ${az_env} ${AZURE_CLI_IMAGE} sh -c 'az login --service-principal -u \"\$AZURE_IL6_APP_ID\" -p \"\$AZURE_IL6_SECRET\" --tenant \"\$AZURE_IL6_TENANT\" --output none && echo logged-in'"; then
     login_ok=1
     # az login leaves the principal's own default subscription active, which is not necessarily
@@ -106,10 +107,11 @@ if on_bastion "${az_run} ${az_env} ${AZURE_CLI_IMAGE} sh -c 'az login --service-
         || echo "NOTE: 'az account set' failed; checking which subscription is active anyway."
     active_sub="$(on_bastion "${az_run} ${az_env} ${AZURE_CLI_IMAGE} az account show --query id -o tsv" | tr -d '\r')"
     if [[ "${active_sub}" == "${subscription_id}" ]]; then
+        on_expected_subscription=1
         echo "OK: active subscription is ${subscription_id}."
     else
         fail "active subscription is '${active_sub:-<unknown>}', not ${subscription_id}."
-        echo "  Every typed query below would describe a different subscription."
+        echo "  Every typed query below would describe a different subscription, so they are skipped."
     fi
 else
     fail "az login failed with the azure-qe principal."
@@ -145,7 +147,11 @@ elif [[ "${login_ok}" -eq 1 ]]; then
     echo "  the remaining checks are skipped rather than reported as passing."
 fi
 
-if [[ "${on_emulated_plane}" -eq 1 ]]; then
+# Gated on the subscription as well as the plane. A mismatch already fails the step, so nothing
+# can pass by mistake here -- but running the typed reads anyway would describe a subscription
+# this job created nothing in, and the resulting "VNet not returned" would read as an emulator
+# gap rather than as the configuration error it is.
+if [[ "${on_emulated_plane}" -eq 1 && "${on_expected_subscription}" -eq 1 ]]; then
     echo
     echo "=== 5/6 list resource groups on the emulated plane ==="
     if on_bastion "${az_run} ${az_env} ${AZURE_CLI_IMAGE} az group list -o table"; then
@@ -243,7 +249,7 @@ if [[ "${on_emulated_plane}" -eq 1 ]]; then
     fi
 else
     echo
-    echo "=== 5/6, 6/6 skipped: not on the emulated plane ==="
+    echo "=== 5/6, 6/6 skipped: not on the emulated plane, or not on subscription ${subscription_id} ==="
 fi
 
 echo
