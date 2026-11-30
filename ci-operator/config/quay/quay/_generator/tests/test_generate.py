@@ -213,7 +213,7 @@ def test_kind_settings_periodic_passes_through_resolved_cron() -> None:
 def test_kind_settings_downstream_periodic_reports_failures_to_slack() -> None:
     downstream = apply_kind_settings({"tests": [{"steps": {}}]}, _phase0_cell())
     reporter = downstream["tests"][0]["reporter_config"]
-    assert reporter["channel"] == "#team-quay-downstream-interruptions"
+    assert reporter["channel"] == "#team-quay-downstream-notifications"
     assert reporter["job_states_to_report"] == ["failure", "error"]
     assert "{{.Status.URL}}" in reporter["report_template"]
 
