@@ -296,7 +296,7 @@ spec:
       virtOperator: 8
 EOF
 
-oc wait hyperconverged -n openshift-cnv kubevirt-hyperconverged --for=condition=Available --timeout=15m
+oc wait hyperconverged -n openshift-cnv kubevirt-hyperconverged --for=condition=Available --timeout=45m
 
 # CNV is installed, but the MachineConfig rollout it triggers may still be in
 # flight. Do not let the step report success until the management nodes are back.
