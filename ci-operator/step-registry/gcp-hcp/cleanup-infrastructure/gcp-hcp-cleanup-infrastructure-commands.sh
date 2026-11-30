@@ -4,7 +4,6 @@ set -euo pipefail
 LOG="${ARTIFACT_DIR}/cleanup.log"
 log() { echo "$(date -u '+%Y-%m-%d %H:%M:%S UTC') | $*" | tee -a "${LOG}"; }
 CLEANUP_FAILED=0
-readonly GAR_CLEANUP_FAILED_PATH="${SHARED_DIR}/gcp-hcp-gar-cleanup-failed"
 
 # Validate required dependencies
 for cmd in jq gcloud curl; do
@@ -74,12 +73,6 @@ if [[ -n "${CUSTOMER_PROJECT}" ]]; then
 fi
 log "  Region:   ${REGION}"
 log ""
-
-gar_cleanup_failed() {
-  log "ERROR: $*; retaining Terraform state for recovery"
-  CLEANUP_FAILED=1
-  touch "${GAR_CLEANUP_FAILED_PATH}"
-}
 
 find_gar_secret_member() {
   jq -er --arg member "$1" '
@@ -730,7 +723,10 @@ if [[ -n "${SERVICE_PROJECT}" ]]; then
 fi
 
 # Verify the external binding even on a partial apply, before deleting its project.
-cleanup_gar_secret_binding || gar_cleanup_failed "Could not verify removal of the run's shared Quay secret binding"
+if ! cleanup_gar_secret_binding; then
+  log "ERROR: Could not verify removal of the run's shared Quay secret binding"
+  CLEANUP_FAILED=1
+fi
 
 # Phase 5: Force-delete projects (this is the key difference from terraform destroy)
 log ""
@@ -745,13 +741,8 @@ if [[ -n "${CUSTOMER_PROJECT}" ]]; then
   delete_project "${CUSTOMER_PROJECT}" "Customer" || CLEANUP_FAILED=1
 fi
 
-folder_cleanup_succeeded=false
 if [[ -n "${REGION_FOLDER_ID}" ]]; then
-  if delete_folder "${REGION_FOLDER_ID}" "E2E Region"; then
-    folder_cleanup_succeeded=true
-  else
-    CLEANUP_FAILED=1
-  fi
+  delete_folder "${REGION_FOLDER_ID}" "E2E Region" || CLEANUP_FAILED=1
 else
   log "ERROR: No E2E region folder ID available; retaining TFC workspace and state for auto-destroy"
   CLEANUP_FAILED=1
@@ -759,12 +750,10 @@ fi
 
 # Phase 6: Clear TFC workspace state
 log ""
-if [[ -e "${GAR_CLEANUP_FAILED_PATH}" ]]; then
-  log "Skipping TFC workspace cleanup because GAR secret IAM cleanup did not complete"
-elif [[ "${folder_cleanup_succeeded}" == "true" ]]; then
+if [[ "${CLEANUP_FAILED}" -eq 0 ]]; then
   clear_tfc_workspace || CLEANUP_FAILED=1
 else
-  log "Skipping TFC workspace cleanup because folder cleanup did not complete"
+  log "Skipping TFC workspace cleanup because earlier cleanup did not complete"
 fi
 
 log ""
