@@ -7,14 +7,27 @@ set -o pipefail
 trap 'CHILDREN=$(jobs -p); if test -n "${CHILDREN}"; then kill ${CHILDREN} && wait; fi' TERM
 
 # Delete the external auth provider created by
-# rosa-e2e-hcp-external-oidc-provider-create. Best-effort and idempotent: the
-# cluster deprovision that follows removes any provider that survives this
-# step, so a failure here is logged loudly but does not fail the post chain.
+# rosa-e2e-hcp-external-oidc-provider-create and the dedicated unmanaged OIDC
+# config it provisioned (S3-backed discovery document in the CI AWS
+# account). Best-effort and idempotent: the cluster deprovision that
+# follows removes any provider that survives this step, so failures are
+# logged loudly but do not fail the post chain.
 
 CLUSTER_ID=$(cat "${SHARED_DIR}/cluster-id")
 PROVIDER_NAME="${EXTERNAL_OIDC_PROVIDER_NAME:-rosa-e2e-own}"
 if [[ -s "${SHARED_DIR}/external-oidc-provider-name" ]]; then
   PROVIDER_NAME=$(cat "${SHARED_DIR}/external-oidc-provider-name")
+fi
+
+# Configure aws: deleting the unmanaged OIDC config removes its S3 bucket.
+CLOUD_PROVIDER_REGION="${REGION:-${LEASED_RESOURCE}}"
+AWSCRED="${CLUSTER_PROFILE_DIR}/.awscred"
+if [[ -f "${AWSCRED}" ]]; then
+  export AWS_SHARED_CREDENTIALS_FILE="${AWSCRED}"
+  export AWS_DEFAULT_REGION="${CLOUD_PROVIDER_REGION}"
+else
+  echo "Did not find compatible cloud provider cluster_profile"
+  exit 1
 fi
 
 function set_proxy () {
@@ -48,9 +61,28 @@ else
   exit 1
 fi
 
+# Delete the provider first: the dedicated OIDC config is independent of the
+# cluster, so nothing orders these two against the cluster deprovision
+# except keeping the provider removal explicit. The provider name is a
+# positional argument (the rosa CLI has no --name flag here).
 echo "Deleting external auth provider ${PROVIDER_NAME} from cluster ${CLUSTER_ID}"
-if rosa delete external-auth-provider -c "${CLUSTER_ID}" --name "${PROVIDER_NAME}" -y; then
+if rosa delete external-auth-provider "${PROVIDER_NAME}" -c "${CLUSTER_ID}" -y; then
   echo "Deleted external auth provider ${PROVIDER_NAME}"
 else
   echo "WARNING: failed to delete external auth provider ${PROVIDER_NAME}; the cluster deprovision will remove it"
+fi
+
+# Delete the dedicated unmanaged OIDC config and its S3 discovery bucket.
+# Unlike the cluster's own OIDC config, nothing else references it, so a
+# failure here would leak the bucket — log it loudly.
+if [[ -s "${SHARED_DIR}/external-oidc-config" ]]; then
+  EXT_OIDC_CONFIG_ID=$(jq -r '.id' "${SHARED_DIR}/external-oidc-config")
+  echo "Deleting dedicated OIDC config ${EXT_OIDC_CONFIG_ID}"
+  if rosa delete oidc-config -y --mode auto --oidc-config-id "${EXT_OIDC_CONFIG_ID}"; then
+    echo "Deleted dedicated OIDC config ${EXT_OIDC_CONFIG_ID}"
+  else
+    echo "WARNING: failed to delete dedicated OIDC config ${EXT_OIDC_CONFIG_ID}; its S3 bucket remains in the CI account"
+  fi
+else
+  echo "No dedicated OIDC config recorded; nothing extra to delete"
 fi
