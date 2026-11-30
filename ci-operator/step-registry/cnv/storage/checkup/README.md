@@ -4,7 +4,7 @@ The initial integration targets CNV builds from `main`. The calling ci-operator
 configuration selects the OCP payload, CNV catalog image/channel, worker sizing,
 cloud profile, and schedule. These registry components do not pin a product
 version. Release configurations can reuse them when coverage is cascaded later.
-The Azure periodic is tracked in [PR #89611](https://github.com/openshift/release/pull/89611).
+The other periodics are tracked separately. [Azure PR #89611](https://github.com/openshift/release/pull/89611) · [GCP PR #89612](https://github.com/openshift/release/pull/89612)
 The initial job follows the existing `cnv-dev-preview-konflux` development lane:
 `CNV_VERSION=4.99` and `CNV_OPERATOR_CHANNEL=dev-preview`. With
 `CNV_CATALOG_SOURCE=cnv-iib-catalog`, the installer resolves the current catalog
@@ -40,26 +40,22 @@ explicitly select a valid development image for the rehearsal.
    `cnv-storage-checkup-cleanup` removes the namespace and its cluster-scoped role
    and bindings, followed by platform teardown.
 
-## Cloud workflows
+## AWS workflow
 
-`cnv-storage-checkup-{aws,gcp}` compose the common steps with each
-platform's existing provisioning and teardown chains. AWS also runs its nested
-virtualization enablement step. Each caller supplies the matching
-`cluster_profile`, VM-capable instance types, and the `CNV_VERSION` and catalog/
-channel inputs required by `cnv-deploy-cnv`. Preparation checks for advertised
-KVM capacity rather than relying on the instance type alone.
+`cnv-storage-checkup-aws` combines the common checkup steps with the AWS
+provisioning, nested virtualization enablement, and teardown steps. The caller
+supplies the cluster profile, VM-capable instance types, and CNV catalog and
+channel inputs. Preparation checks for advertised KVM capacity.
 
-The product checkup defaults to ten concurrent VMs. The cloud jobs explicitly
-use `CHECKUP_NUM_VMS=10` to exercise the concurrent-boot scale check in the
+The product checkup defaults to ten concurrent VMs. The job explicitly sets
+`CHECKUP_NUM_VMS=10` to exercise the concurrent-boot scale check in the
 [OpenShift Virtualization CSI certification policy](https://docs.redhat.com/en/documentation/red_hat_software_certification/2026/html/red_hat_openshift_software_certification_policy_guide/assembly-specialized-certifications-for-openshift-badges_openshift-sw-cert-policy-products-managed).
-The first AWS ten-VM rehearsal exceeded the EBS per-volume snapshot rate;
-four-VM rehearsals passed on AWS and GCP, and a six-VM rehearsal passed
-on GCP. Those reduced runs established functionality but do not
-validate the ten-VM configuration. Worker sizing must account for guest memory,
+The first AWS ten-VM rehearsal exceeded the EBS per-volume snapshot rate.
+Worker sizing must account for guest memory,
 virtualization overhead, boot-source imports, and CNV.
 
-Each cloud source job asserts its CSI provisioner. On AWS and GCP the snapshot step
-patches the selected StorageProfile to use snapshot-backed DataImportCron boot
+The job asserts its CSI provisioner. The snapshot step patches the selected
+StorageProfile to use snapshot-backed DataImportCron boot
 sources. It waits for every managed golden-image DataSource to reference a ready
 VolumeSnapshot before running the checkup. CDI can restore many VM volumes from
 one prepared snapshot instead of creating a temporary snapshot of the same
@@ -67,12 +63,7 @@ source PVC for each clone.
 The failed AWS run selected `gp3-csi`, whose StorageProfile reported
 `cloneStrategy=snapshot` and `dataImportCronSourceFormat=pvc`; its managed
 DataSources referenced PVCs.
-The separate VM snapshot and restore checks remain required. Ten-VM rehearsals passed on
-[AWS](https://prow.ci.openshift.org/view/gs/test-platform-results-public/pr-logs/pull/openshift_release/87544/rehearse-87544-periodic-ci-openshift-release-main-cnv-storage-checkup-storage-checkup-aws/2119749852416970752)
-and [GCP](https://prow.ci.openshift.org/view/gs/test-platform-results-public/pr-logs/pull/openshift_release/87544/rehearse-87544-periodic-ci-openshift-release-main-cnv-storage-checkup-storage-checkup-gcp/2119749857445941248)
-with the longer checkup budgets described below. A later
-[GCP rehearsal](https://prow.ci.openshift.org/view/gs/test-platform-results-public/pr-logs/pull/openshift_release/87544/rehearse-87544-periodic-ci-openshift-release-main-cnv-storage-checkup-storage-checkup-gcp/2120521427516919808)
-verified snapshot-backed golden images and VM snapshot and restore on `standard-csi`.
+The job also requires VM snapshot and restore.
 
 For ODF or HPP, insert backend installation and default-class configuration
 before installing CNV so CDI imports the golden images to the selected backend.
@@ -81,42 +72,21 @@ CNV installation in that list as well.
 
 ### Live migration coverage
 
-Earlier rehearsals selected `gp3-csi` and `standard-csi`.
-Those VM disks were nonshared and the checkup skipped live migration.
-The weekly jobs now select storage configured for shared VM disks.
+Earlier rehearsals selected `gp3-csi`, whose VM disks were nonshared, so the
+checkup skipped live migration. The weekly job selects shared VM disks.
 
 [CDI's StorageClass capabilities](https://github.com/kubevirt/containerized-data-importer/blob/2711c053918b325c1fa0b3981d27e92ec83d63e9/pkg/storagecapabilities/storagecapabilities.go#L78-L95)
-include RWX block for AWS EBS `io2` and GCP Hyperdisk.
+include RWX block for AWS EBS `io2`.
 
-The `storage-checkup-{aws,gcp}` jobs run Mondays at 03:00 and 09:00 UTC
-respectively. The shared storage setup selects an existing
-class or creates one from `CHECKUP_STORAGE_CLASS_PARAMETERS`. For the full
-checkup it selects the virtualization default before CNV imports golden images.
-
-- AWS creates `checkup-ebs-io2` with `type: io2` and runs the workers in one
-  availability zone for EBS Multi-Attach.
-- GCP runs one shipped checkup on zonal `hyperdisk-balanced`. Three C3
-  workers share one zone so the source and destination can attach the same
-  RWX Block guest disk during live migration. CDI imports the golden image
-  on RWO storage and publishes it through `csi-gce-pd-vsc-images`.
-  The checkup boots a VM from that image, exercises volume hotplug and
-  unplug, migrates the VM, and snapshots and restores its disks. The same
-  invocation also runs the ten-VM boot test.
+The job creates `checkup-ebs-io2` with `type: io2` and runs the workers in one
+availability zone for EBS Multi-Attach. It sets the virtualization default
+before CNV imports golden images.
 
 `CHECKUP_REQUIRE_LIVE_MIGRATION=true` requires the checkup's migration completion
 result and a matching KubeVirt success event for the migration in the checkup
-namespace. Both jobs require this evidence and a successful
-VM snapshot and restore.
-
-The GCP job requires the snapshot of the VM's RWX Block disk to
-use `csi-gce-pd-vsc`. Its `vm-disk-snapshots.json` artifact links the VM
-snapshot to its boot PVC, access mode, volume mode, and CSI snapshot class.
-The runner reads these from the retained checkup resources. The post step
-collects artifacts and deletes the checkup namespace. Google documents standard snapshots of
-multi-writer Hyperdisks, while the OpenShift storage guide still lists an RWX
-snapshot limitation. The GCP rehearsal tests that combination on the installed
-payload. [Google Compute Engine release notes](https://docs.cloud.google.com/compute/docs/release-notes#July_18_2025)
-and [OpenShift storage guide](https://docs.redhat.com/en/documentation/openshift_container_platform/4.22/html/storage/understanding-persistent-storage).
+namespace. The job requires this evidence and a successful VM snapshot and
+restore. The snapshot failure after live migration is tracked in
+[CNV-102195](https://redhat.atlassian.net/browse/CNV-102195).
 
 ## Results and artifacts
 
@@ -144,13 +114,11 @@ expectations. The expressions allow generated resource names, timestamps, and
 durations to vary. These checks supplement the runner's required Job completion,
 successful overall result, empty failure reason, and core operation results.
 They match the result format observed in the successful manual CNV 5.0.0 run.
-These jobs require snapshot/restore support from the selected backend. The Monday jobs
-set `CHECKUP_EXPECTED_PROVISIONER` to `ebs.csi.aws.com` and `pd.csi.storage.gke.io`,
-respectively. Preparation fails if the selected
-class does not use the lane's CSI driver. The resolved class and provisioner
+The job sets `CHECKUP_EXPECTED_PROVISIONER` to `ebs.csi.aws.com`. Preparation
+fails if the selected class uses a different driver. The resolved class and provisioner
 are captured in the run context.
 
-Each job requires a successful migration and VM snapshot and restore. It also
+The job requires a successful migration and VM snapshot and restore. It also
 requires positive results for PVC binding, golden-image boot, hotplug and
 unplug, and ten concurrent VM boots. The runner requires the checkup's overall
 success and an empty failure reason.
@@ -168,12 +136,11 @@ still be written.
 Job status reads retry transient API failures until the Job deadline and retain
 the last complete Job document in the artifacts.
 
-Previous ten-VM rehearsals passed with 20 minutes per VMI operation, 30 minutes
-for the checkup, and 2100 seconds for the Job. The current jobs use these budgets.
+The AWS lane uses these budgets.
 
 | Input | Cloud job value |
 | --- | --- |
-| `CHECKUP_VMI_TIMEOUT` | AWS `6m`, GCP `3m` |
+| `CHECKUP_VMI_TIMEOUT` | `6m` |
 | `CHECKUP_TIMEOUT` | `10m` |
 | `CHECKUP_JOB_TIMEOUT_SECONDS` | `900` (15 minutes) |
 | `CHECKUP_POST_GATHER_HOLD_SECONDS` | `7200` (2 hours) |
@@ -198,7 +165,7 @@ Each parent job retains a five-hour limit, including installation and teardown.
 
 ### Interactive debugging
 
-The cloud jobs retain checkup resources until cleanup using
+The job retains checkup resources until cleanup using
 `CHECKUP_SKIP_TEARDOWN=always`. Open the `test` container for
 `cnv-storage-checkup-debug-hold` in Prow after the gather step finishes.
 The step logs when the two-hour window starts. From that container, inspect
@@ -238,27 +205,16 @@ multi-architecture image index can resolve to a different platform digest.
 
 ## Initial periodic configuration
 
-The [cloud jobs](../../../../config/openshift/release/openshift-release-main__cnv-storage-checkup.yaml)
-use shared profiles, three VM-capable workers per cluster, selected RWX StorageClasses,
-and ten checkup VMs. Their schedules are staggered in UTC:
+The [AWS configuration](../../../../config/openshift/release/openshift-release-main__cnv-storage-checkup.yaml)
+uses a shared profile, three VM-capable workers, and ten checkup VMs.
 
 | Job | Profile | Worker type | Expected CSI provisioner | Schedule |
 | --- | --- | --- | --- | --- |
 | AWS | `openshift-org-aws` | `m8i.4xlarge` | `ebs.csi.aws.com` | Mondays 03:00 UTC |
-| GCP | `openshift-org-gcp` | `c3-standard-8` | `pd.csi.storage.gke.io` | Mondays 09:00 UTC |
 
-The jobs select the OCP 5.1 nightly stream; the CNV development build is
-selected separately. Ten-VM rehearsals confirmed driver selection,
-snapshot/restore behavior, and post-step cleanup on both platforms with the
-previous 30-minute checkup budget. The shorter default budgets are a new trial.
-The GCP PD coverage story [CNV-72113](https://redhat.atlassian.net/browse/CNV-72113)
-provides platform test context; [CNV-99261](https://redhat.atlassian.net/browse/CNV-99261)
-tracks its integration with this shared CNV checkup. Confirm the final
-provisioning and maintenance ownership with the GCP QE owners during review.
+The job selects the OCP 5.1 nightly stream and resolves the CNV development
+build separately.
 
-Each job adds the existing CNV CI Brew and Konflux credentials to the cluster pull
+The job adds the existing CNV CI Brew and Konflux credentials to the cluster pull
 secret before CNV installation using a helper pinned to a reviewed CNV CI commit.
-Generated Prow jobs live under
-`ci-operator/jobs/openshift/release/`. Previous four-VM rehearsals passed on
-[AWS](https://prow.ci.openshift.org/view/gs/test-platform-results-public/pr-logs/pull/openshift_release/87544/rehearse-87544-periodic-ci-openshift-release-main-cnv-storage-checkup-storage-checkup-aws/2118636387866513408)
-and [GCP](https://prow.ci.openshift.org/view/gs/test-platform-results-public/pr-logs/pull/openshift_release/87544/rehearse-87544-periodic-ci-openshift-release-main-cnv-storage-checkup-storage-checkup-gcp/2118706423209660416).
+Generated Prow jobs live under `ci-operator/jobs/openshift/release/`.
