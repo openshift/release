@@ -2,6 +2,8 @@ presubmits:
   openshift/prom-label-proxy:
   - agent: kubernetes
     always_run: false
+    annotations:
+      pipeline_skip_if_only_changed: (?:^|/)(?:go\.(?:mod|sum|work|work\.sum)|package(?:-lock)?\.json|yarn\.lock|pnpm-lock\.yaml|requirements[^/]*\.(?:txt|in)|Pipfile(?:\.lock)?|poetry\.lock|uv\.lock)$|(?:^|/)vendor/
     branches:
     - ^release-4\.21$
     - ^release-4\.21-
@@ -102,9 +104,11 @@ presubmits:
       - name: result-aggregator
         secret:
           secretName: result-aggregator
-    trigger: (?m)^/test( | .* )(e2e-agnostic-cmo|remaining-required),?($|\s.*)
+    trigger: (?m)^/test( | .* )e2e-agnostic-cmo,?($|\s.*)
   - agent: kubernetes
     always_run: false
+    annotations:
+      pipeline_skip_if_only_changed: (?:^|/)(?:go\.(?:mod|sum|work|work\.sum)|package(?:-lock)?\.json|yarn\.lock|pnpm-lock\.yaml|requirements[^/]*\.(?:txt|in)|Pipfile(?:\.lock)?|poetry\.lock|uv\.lock)$|(?:^|/)vendor/
     branches:
     - ^release-4\.21$
     - ^release-4\.21-
@@ -205,9 +209,9 @@ presubmits:
       - name: result-aggregator
         secret:
           secretName: result-aggregator
-    trigger: (?m)^/test( | .* )(e2e-aws|remaining-required),?($|\s.*)
+    trigger: (?m)^/test( | .* )e2e-aws,?($|\s.*)
   - agent: kubernetes
-    always_run: true
+    always_run: false
     branches:
     - ^release-4\.21$
     - ^release-4\.21-
@@ -226,6 +230,7 @@ presubmits:
     name: pull-ci-openshift-prom-label-proxy-release-4.21-ginkgo-tests-cmo
     optional: true
     rerun_command: /test ginkgo-tests-cmo
+    skip_if_only_changed: (?:^|/)(?:go\.(?:mod|sum|work|work\.sum)|package(?:-lock)?\.json|yarn\.lock|pnpm-lock\.yaml|requirements[^/]*\.(?:txt|in)|Pipfile(?:\.lock)?|poetry\.lock|uv\.lock)$|(?:^|/)vendor/
     spec:
       containers:
       - args:

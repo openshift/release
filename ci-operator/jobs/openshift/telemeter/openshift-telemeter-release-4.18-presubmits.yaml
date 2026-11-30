@@ -1,7 +1,7 @@
 presubmits:
   openshift/telemeter:
   - agent: kubernetes
-    always_run: true
+    always_run: false
     branches:
     - ^release-4\.18$
     - ^release-4\.18-
@@ -19,6 +19,7 @@ presubmits:
       pj-rehearse.openshift.io/can-be-rehearsed: "true"
     name: pull-ci-openshift-telemeter-release-4.18-benchmark
     rerun_command: /test benchmark
+    skip_if_only_changed: (?:^|/)(?:go\.(?:mod|sum|work|work\.sum)|package(?:-lock)?\.json|yarn\.lock|pnpm-lock\.yaml|requirements[^/]*\.(?:txt|in)|Pipfile(?:\.lock)?|poetry\.lock|uv\.lock)$|(?:^|/)vendor/
     spec:
       containers:
       - args:
@@ -105,6 +106,8 @@ presubmits:
     trigger: (?m)^/test( | .* )benchmark,?($|\s.*)
   - agent: kubernetes
     always_run: false
+    annotations:
+      pipeline_skip_if_only_changed: (?:^|/)(?:go\.(?:mod|sum|work|work\.sum)|package(?:-lock)?\.json|yarn\.lock|pnpm-lock\.yaml|requirements[^/]*\.(?:txt|in)|Pipfile(?:\.lock)?|poetry\.lock|uv\.lock)$|(?:^|/)vendor/
     branches:
     - ^release-4\.18$
     - ^release-4\.18-
@@ -205,9 +208,11 @@ presubmits:
       - name: result-aggregator
         secret:
           secretName: result-aggregator
-    trigger: (?m)^/test( | .* )(e2e-aws-ovn|remaining-required),?($|\s.*)
+    trigger: (?m)^/test( | .* )e2e-aws-ovn,?($|\s.*)
   - agent: kubernetes
     always_run: false
+    annotations:
+      pipeline_skip_if_only_changed: (?:^|/)(?:go\.(?:mod|sum|work|work\.sum)|package(?:-lock)?\.json|yarn\.lock|pnpm-lock\.yaml|requirements[^/]*\.(?:txt|in)|Pipfile(?:\.lock)?|poetry\.lock|uv\.lock)$|(?:^|/)vendor/
     branches:
     - ^release-4\.18$
     - ^release-4\.18-
@@ -308,7 +313,7 @@ presubmits:
       - name: result-aggregator
         secret:
           secretName: result-aggregator
-    trigger: (?m)^/test( | .* )(e2e-aws-upgrade|remaining-required),?($|\s.*)
+    trigger: (?m)^/test( | .* )e2e-aws-upgrade,?($|\s.*)
   - agent: kubernetes
     always_run: true
     branches:

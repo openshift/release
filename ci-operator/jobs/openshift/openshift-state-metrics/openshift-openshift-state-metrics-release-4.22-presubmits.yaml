@@ -67,6 +67,8 @@ presubmits:
     trigger: (?m)^/test( | .* )doccheck,?($|\s.*)
   - agent: kubernetes
     always_run: false
+    annotations:
+      pipeline_skip_if_only_changed: (?:^|/)(?:go\.(?:mod|sum|work|work\.sum)|package(?:-lock)?\.json|yarn\.lock|pnpm-lock\.yaml|requirements[^/]*\.(?:txt|in)|Pipfile(?:\.lock)?|poetry\.lock|uv\.lock)$|(?:^|/)vendor/
     branches:
     - ^release-4\.22$
     - ^release-4\.22-
@@ -167,9 +169,11 @@ presubmits:
       - name: result-aggregator
         secret:
           secretName: result-aggregator
-    trigger: (?m)^/test( | .* )(e2e-agnostic-cmo|remaining-required),?($|\s.*)
+    trigger: (?m)^/test( | .* )e2e-agnostic-cmo,?($|\s.*)
   - agent: kubernetes
     always_run: false
+    annotations:
+      pipeline_skip_if_only_changed: (?:^|/)(?:go\.(?:mod|sum|work|work\.sum)|package(?:-lock)?\.json|yarn\.lock|pnpm-lock\.yaml|requirements[^/]*\.(?:txt|in)|Pipfile(?:\.lock)?|poetry\.lock|uv\.lock)$|(?:^|/)vendor/
     branches:
     - ^release-4\.22$
     - ^release-4\.22-
@@ -270,9 +274,9 @@ presubmits:
       - name: result-aggregator
         secret:
           secretName: result-aggregator
-    trigger: (?m)^/test( | .* )(e2e-aws-ovn|remaining-required),?($|\s.*)
+    trigger: (?m)^/test( | .* )e2e-aws-ovn,?($|\s.*)
   - agent: kubernetes
-    always_run: true
+    always_run: false
     branches:
     - ^release-4\.22$
     - ^release-4\.22-
@@ -290,6 +294,7 @@ presubmits:
       pj-rehearse.openshift.io/can-be-rehearsed: "true"
     name: pull-ci-openshift-openshift-state-metrics-release-4.22-ginkgo-tests-cmo
     rerun_command: /test ginkgo-tests-cmo
+    skip_if_only_changed: (?:^|/)(?:go\.(?:mod|sum|work|work\.sum)|package(?:-lock)?\.json|yarn\.lock|pnpm-lock\.yaml|requirements[^/]*\.(?:txt|in)|Pipfile(?:\.lock)?|poetry\.lock|uv\.lock)$|(?:^|/)vendor/
     spec:
       containers:
       - args:

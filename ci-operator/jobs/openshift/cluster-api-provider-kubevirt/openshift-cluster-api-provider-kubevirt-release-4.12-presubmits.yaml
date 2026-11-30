@@ -2,6 +2,8 @@ presubmits:
   openshift/cluster-api-provider-kubevirt:
   - agent: kubernetes
     always_run: false
+    annotations:
+      pipeline_skip_if_only_changed: (?:^|/)(?:go\.(?:mod|sum|work|work\.sum)|package(?:-lock)?\.json|yarn\.lock|pnpm-lock\.yaml|requirements[^/]*\.(?:txt|in)|Pipfile(?:\.lock)?|poetry\.lock|uv\.lock)$|(?:^|/)vendor/
     branches:
     - ^release-4\.12$
     - ^release-4\.12-
@@ -100,9 +102,9 @@ presubmits:
       - name: result-aggregator
         secret:
           secretName: result-aggregator
-    trigger: (?m)^/test( | .* )(cluster-api-provider-kubevirt-e2e|remaining-required),?($|\s.*)
+    trigger: (?m)^/test( | .* )cluster-api-provider-kubevirt-e2e,?($|\s.*)
   - agent: kubernetes
-    always_run: true
+    always_run: false
     branches:
     - ^release-4\.12$
     - ^release-4\.12-
@@ -118,6 +120,7 @@ presubmits:
       pj-rehearse.openshift.io/can-be-rehearsed: "true"
     name: pull-ci-openshift-cluster-api-provider-kubevirt-release-4.12-cluster-api-provider-kubevirt-with-hypershift
     rerun_command: /test cluster-api-provider-kubevirt-with-hypershift
+    skip_if_only_changed: (?:^|/)(?:go\.(?:mod|sum|work|work\.sum)|package(?:-lock)?\.json|yarn\.lock|pnpm-lock\.yaml|requirements[^/]*\.(?:txt|in)|Pipfile(?:\.lock)?|poetry\.lock|uv\.lock)$|(?:^|/)vendor/
     spec:
       containers:
       - args:
