@@ -33,11 +33,13 @@ explicitly select a valid development image for the rehearsal.
    and Job manifests are in the run ref's `CHECKUP_*_MANIFEST` defaults, separate
    from the execution script. The script substitutes only the namespace, image,
    timeout, storage class, and checkup parameters.
+   A run-specific ClusterRole lets the checkup service account list CDI instances
+   at startup for version reporting.
 7. `cnv-storage-checkup-gather` collects diagnostics after the checkup runner
    finishes, including on failure.
 8. `cnv-storage-checkup-debug-hold` keeps the cluster available for inspection.
-   `cnv-storage-checkup-cleanup` then removes the namespace and its cluster-reader
-   binding, followed by the platform's OCP teardown.
+   `cnv-storage-checkup-cleanup` then removes the namespace and its cluster-scoped
+   role and bindings, followed by the platform's OCP teardown.
 
 ## Cloud workflows
 

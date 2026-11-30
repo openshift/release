@@ -117,7 +117,29 @@ ref:
         apiGroup: rbac.authorization.k8s.io
         kind: ClusterRole
         name: cluster-reader
-    documentation: Namespaced permissions and run-specific cluster-reader binding; __NAMESPACE__ is substituted at runtime.
+      ---
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRole
+      metadata:
+        name: __NAMESPACE__-cdi-reader
+      rules:
+      - apiGroups: [cdi.kubevirt.io]
+        resources: [cdis]
+        verbs: [list]
+      ---
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRoleBinding
+      metadata:
+        name: __NAMESPACE__-cdi-reader
+      subjects:
+      - kind: ServiceAccount
+        name: storage-checkup-sa
+        namespace: __NAMESPACE__
+      roleRef:
+        apiGroup: rbac.authorization.k8s.io
+        kind: ClusterRole
+        name: __NAMESPACE__-cdi-reader
+    documentation: Namespaced permissions, cluster-reader binding, and permission to list CDI instances for version reporting. __NAMESPACE__ is substituted at runtime.
   - name: CHECKUP_CONFIGMAP_MANIFEST
     default: |-
       apiVersion: v1

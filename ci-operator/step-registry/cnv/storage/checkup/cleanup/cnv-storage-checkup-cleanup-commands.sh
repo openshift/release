@@ -15,6 +15,8 @@ fi
 
 # Platform teardown removes the cluster even if a finalizer delays namespace deletion.
 cleanup_status=0
-oc --request-timeout=30s delete clusterrolebinding "${namespace}-reader" --ignore-not-found=true || cleanup_status=1
+oc --request-timeout=30s delete clusterrolebinding "${namespace}-reader" "${namespace}-cdi-reader" \
+  --ignore-not-found=true || cleanup_status=1
+oc --request-timeout=30s delete clusterrole "${namespace}-cdi-reader" --ignore-not-found=true || cleanup_status=1
 oc --request-timeout=30s delete namespace "${namespace}" --ignore-not-found=true --wait=false || cleanup_status=1
 exit "${cleanup_status}"
