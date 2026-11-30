@@ -63,21 +63,103 @@ error_age_seconds() {
     echo "$(( $(date +%s) - error_epoch ))"
 }
 
+# Monotonic seconds since boot, for budget arithmetic that must not follow
+# wall-clock jumps. The run's deadlines are stamps on this clock.
+monotonic_seconds() {
+    local uptime
+    IFS=' ' read -r uptime _ < /proc/uptime
+    printf '%s\n' "${uptime%%.*}"
+}
+
+# Seconds left before "deadline", a monotonic_seconds stamp. Returns 1 once the
+# deadline has passed so callers branch on exhaustion instead of reading a
+# negative number.
+remaining_seconds() {
+    local deadline="$1" now
+    now=$(monotonic_seconds)
+    # A clock that cannot be read must stop the work it budgets rather than
+    # silently report an unlimited allowance.
+    [[ "${now}" =~ ^[0-9]+$ ]] || return 1
+    if (( now >= deadline )); then
+        return 1
+    fi
+    printf '%s\n' "$((deadline - now))"
+}
+
+# True when at least "needed" seconds remain before "deadline". Guards every
+# operation whose worst case would otherwise run past the step timeout.
+budget_allows() {
+    local needed="$1" deadline="$2" remaining
+    remaining=$(remaining_seconds "${deadline}") || return 1
+    (( remaining >= needed ))
+}
+
+# Render one documented OCM ClusterStatus boolean condition for the
+# provisioning artifact, which is publicly retained. The conditions come from
+# the cluster response this step already reads; their schema is
+# openshift-online/ocm-api-model, model/clusters_mgmt/v1/cluster_status_type
+# (DNSReady and OIDCReady, both Boolean), so no extra API, scope or credential
+# is involved. Only the fixed vocabulary below is ever emitted: "true"/"false"
+# for the condition itself, "unavailable" when OCM did not report it, and
+# "unsupported" when it reported something this step does not model. The
+# sibling status fields that carry free-form installer text -- description and
+# provision_error_message -- are deliberately never read.
+ocm_status_condition() {
+    local cluster_json="$1" condition="$2" value
+    value=$(printf '%s' "${cluster_json}" | jq -r --arg condition "${condition}" '
+        ((.status // {})[$condition]) as $value
+        | if $value == null then "unavailable"
+          elif ($value | type) == "boolean" then ($value | tostring)
+          else "unsupported" end' 2>/dev/null) || value="unavailable"
+    case "${value}" in
+        true|false) printf '%s\n' "${value}" ;;
+        ""|unavailable) printf 'unavailable\n' ;;
+        *) printf 'unsupported\n' ;;
+    esac
+}
+
+# Same contract for status.configuration_mode, whose schema is the
+# ClusterConfigurationMode enum of the same model (Full, ReadOnly), serialized
+# as "full" and "read_only".
+ocm_status_configuration_mode() {
+    local cluster_json="$1" value
+    value=$(printf '%s' "${cluster_json}" | jq -r '
+        ((.status // {}).configuration_mode) as $value
+        | if $value == null then "unavailable" else ($value | tostring) end' 2>/dev/null) || value="unavailable"
+    case "${value}" in
+        full|read_only) printf '%s\n' "${value}" ;;
+        ""|unavailable) printf 'unavailable\n' ;;
+        *) printf 'unsupported\n' ;;
+    esac
+}
+
 if [[ "${BASH_SOURCE[0]:-$0}" != "$0" ]]; then
     return 0
 fi
 
-PROVISION_STATE=unknown
-PROVISION_ATTEMPT=0
-PROVISION_LOOKUP=not_attempted
-PROVISION_STARTED=${SECONDS}
+reset_provisioning_state() {
+    PROVISION_STATE=unknown
+    PROVISION_ATTEMPT=0
+    PROVISION_LOOKUP=not_attempted
+    # Whether this run got as far as writing a "provisioning" lease entry for
+    # the install it submitted; a deferral reports the two cases differently.
+    PROVISION_REGISTERED=false
+    PROVISION_STARTED=${SECONDS}
+    # Allowlisted OCM status conditions for the artifact; see
+    # ocm_status_condition for the vocabulary and why it is bounded.
+    PROVISION_DNS_READY=unavailable
+    PROVISION_OIDC_READY=unavailable
+    PROVISION_CONFIGURATION_MODE=unavailable
+}
+reset_provisioning_state
 
 record_provisioning_outcome() {
     local outcome="$1"
     if [[ -n "${ARTIFACT_DIR:-}" ]]; then
-        printf '{"outcome":"%s","state":"%s","attempts":%d,"elapsed_seconds":%d,"lookup":"%s"}\n' \
+        printf '{"outcome":"%s","state":"%s","attempts":%d,"elapsed_seconds":%d,"lookup":"%s","dns_ready":"%s","oidc_ready":"%s","configuration_mode":"%s"}\n' \
             "${outcome}" "${PROVISION_STATE}" "${PROVISION_ATTEMPT}" \
             "$((SECONDS - PROVISION_STARTED))" "${PROVISION_LOOKUP}" \
+            "${PROVISION_DNS_READY}" "${PROVISION_OIDC_READY}" "${PROVISION_CONFIGURATION_MODE}" \
             2>/dev/null >> "${ARTIFACT_DIR}/provisioning-outcomes.jsonl" || true
     fi
 }
@@ -93,7 +175,10 @@ trap 'cancel_provisioning 143' TERM
 trap 'cancel_provisioning 130' INT
 
 LEASE_NAMESPACE="${LEASE_NAMESPACE:-rosa-cluster-lease}"
-LEASE_HOST_KUBECONFIG="/etc/rosa-cluster-lease-manager/kubeconfig"
+# Overridable so the offline test suite can point at a stub kubeconfig. The ref
+# does not declare it, so ci-operator always leaves it at the mounted
+# rosa-cluster-lease-manager credential.
+LEASE_HOST_KUBECONFIG="${LEASE_HOST_KUBECONFIG:-/etc/rosa-cluster-lease-manager/kubeconfig}"
 OCM_LOGIN_ENV="${OCM_LOGIN_ENV:-staging}"
 STALE_LEASE_HOURS="${STALE_LEASE_HOURS:-1}"
 ERROR_REPLACE_HOURS="${ERROR_REPLACE_HOURS:-1}"
@@ -101,6 +186,119 @@ MAX_CLUSTER_AGE_HOURS="${MAX_CLUSTER_AGE_HOURS:-0}"
 REFRESH_DAY="${REFRESH_DAY:-6}"
 MAX_REFRESH_PER_RUN="${MAX_REFRESH_PER_RUN:-2}"
 DRY_RUN="${DRY_RUN:-false}"
+
+# Wall-clock budget for the whole reconcile. The ref gives this step a 2h
+# timeout, after which Prow sends SIGTERM: a run that waits out two serial
+# 44-minute installs in phase 3 is already 88 minutes in, and waiting a third
+# one out to its own attempt limit means being killed mid-wait, before the
+# health, replacement, decommission and reporting phases run at all. Phase 3's
+# waits, and the start of any cluster deletion, are therefore charged against
+# one monotonic budget. (The ocm_login retries and the dedicated-admins RBAC
+# propagation retries keep their own, much smaller, attempt allowances.)
+#
+#   CONTROLLER_DEADLINE_SECONDS  nothing whose wait cannot be abandoned safely
+#                                is started past this point, leaving the
+#                                shutdown reserve for an orderly exit.
+#   PROVISION_DEADLINE_SECONDS   phase 3 starts no further install and stops
+#                                polling here, leaving the finalization reserve
+#                                for the health, refresh, replacement and
+#                                decommission phases and the report.
+#
+# The finalization reserve covers those phases' own API calls, not a cluster
+# deletion: a deletion must additionally fit its removal confirmation before
+# the controller deadline, so a run that spends its full provisioning budget
+# defers its deletions. That is not starvation -- phase 3 only waits on installs
+# it creates itself, so the reconciles that follow (one every 15 minutes) skip
+# straight past provisioning and have the budget to delete.
+#
+# Reaching a deadline is not an installer failure and never marks a cluster
+# error or available: an install already submitted keeps its "provisioning"
+# lease entry, and the next reconcile adopts that same install from OCM rather
+# than creating a second one.
+STEP_TIMEOUT_SECONDS="${STEP_TIMEOUT_SECONDS:-7200}"
+CONTROLLER_SHUTDOWN_RESERVE_SECONDS="${CONTROLLER_SHUTDOWN_RESERVE_SECONDS:-300}"
+CONTROLLER_FINALIZATION_RESERVE_SECONDS="${CONTROLLER_FINALIZATION_RESERVE_SECONDS:-900}"
+# Budget a new install needs before it may be created: enough to submit it,
+# register its lease entry and confirm it started. A create cancelled before
+# register_lease leaves an install only the OCM name lookup can adopt.
+PROVISION_MIN_BUDGET_SECONDS="${PROVISION_MIN_BUDGET_SECONDS:-600}"
+PROVISION_POLL_INTERVAL_SECONDS="${PROVISION_POLL_INTERVAL_SECONDS:-60}"
+PROVISION_MAX_POLL_ATTEMPTS="${PROVISION_MAX_POLL_ATTEMPTS:-60}"
+# delete_cluster's removal confirmation for an STS cluster, and the slack the
+# rest of a deletion needs (the describe retries before it, the operator-role
+# and OIDC-provider cleanup after it, and the ConfigMap removal). The budget a
+# deletion must have before it may be started is derived from these rather than
+# hard-coded, so changing the confirmation loop cannot leave the guard stale.
+DELETE_CONFIRM_MAX_ATTEMPTS="${DELETE_CONFIRM_MAX_ATTEMPTS:-60}"
+DELETE_CONFIRM_INTERVAL_SECONDS="${DELETE_CONFIRM_INTERVAL_SECONDS:-60}"
+DELETE_CLEANUP_SLACK_SECONDS="${DELETE_CLEANUP_SLACK_SECONDS:-300}"
+
+# Ceiling for every run-budget setting: a year, far above any step timeout
+# Prow will ever grant. Bounding the inputs is what keeps the sums and products
+# below inside signed 64-bit arithmetic. Unbounded, a shutdown reserve of
+# 9223372036854775700 passes a bare positive-number check and then wraps the
+# reserve sum negative, so an impossible budget would be accepted.
+BUDGET_SETTING_MAX_SECONDS=31536000
+
+for budget_setting in STEP_TIMEOUT_SECONDS CONTROLLER_SHUTDOWN_RESERVE_SECONDS \
+    CONTROLLER_FINALIZATION_RESERVE_SECONDS PROVISION_MIN_BUDGET_SECONDS \
+    PROVISION_POLL_INTERVAL_SECONDS PROVISION_MAX_POLL_ATTEMPTS \
+    DELETE_CONFIRM_MAX_ATTEMPTS DELETE_CONFIRM_INTERVAL_SECONDS \
+    DELETE_CLEANUP_SLACK_SECONDS; do
+    budget_value="${!budget_setting}"
+    # Drop leading zeros before any arithmetic reads the value: this check is
+    # decimal, but every arithmetic context treats a leading zero as an octal
+    # prefix, so "07200" would otherwise budget 3712 seconds and "08200" would
+    # not be a number at all. Ordinary values are unchanged.
+    while [[ "${budget_value}" == 0?* ]]; do
+        budget_value="${budget_value#0}"
+    done
+    # The digit count is checked before the value reaches arithmetic, because
+    # bash wraps an over-long number silently instead of rejecting it.
+    if [[ ! "${!budget_setting}" =~ ^[0-9]+$ ]] \
+        || (( ${#budget_value} > 9 )) \
+        || (( budget_value < 1 || budget_value > BUDGET_SETTING_MAX_SECONDS )); then
+        log "ERROR: Invalid run budget: ${budget_setting} must be a whole number of seconds from 1 to ${BUDGET_SETTING_MAX_SECONDS}"
+        exit 2
+    fi
+    printf -v "${budget_setting}" '%s' "${budget_value}"
+done
+
+if (( CONTROLLER_SHUTDOWN_RESERVE_SECONDS + CONTROLLER_FINALIZATION_RESERVE_SECONDS >= STEP_TIMEOUT_SECONDS )); then
+    log "ERROR: Invalid run budget: reserves must be smaller than the ${STEP_TIMEOUT_SECONDS}s step timeout"
+    exit 2
+fi
+
+CONTROLLER_STARTED_SECONDS=$(monotonic_seconds)
+CONTROLLER_DEADLINE_SECONDS=$((CONTROLLER_STARTED_SECONDS + STEP_TIMEOUT_SECONDS - CONTROLLER_SHUTDOWN_RESERVE_SECONDS))
+PROVISION_DEADLINE_SECONDS=$((CONTROLLER_DEADLINE_SECONDS - CONTROLLER_FINALIZATION_RESERVE_SECONDS))
+DELETE_STS_BUDGET_SECONDS=$((DELETE_CONFIRM_MAX_ATTEMPTS * DELETE_CONFIRM_INTERVAL_SECONDS + DELETE_CLEANUP_SLACK_SECONDS))
+# An OSD deletion is a single OCM call with no confirmation loop.
+DELETE_OSD_BUDGET_SECONDS="${DELETE_CLEANUP_SLACK_SECONDS}"
+
+# Seconds a deletion of this cluster type needs before it may be started.
+delete_budget_seconds() {
+    local type="$1"
+    if [[ "${type}" == "osd-gcp" || "${type}" == "osd-aws" ]]; then
+        printf '%s\n' "${DELETE_OSD_BUDGET_SECONDS}"
+    else
+        printf '%s\n' "${DELETE_STS_BUDGET_SECONDS}"
+    fi
+}
+
+# Succeeds, and reports the deferral, when the run cannot see a deletion
+# through to its cleanup. A deletion already submitted cannot be abandoned
+# without orphaning the operator roles and OIDC provider, so callers defer the
+# whole operation to the next reconcile instead of starting it.
+defer_without_delete_budget() {
+    local name="$1" verb="$2" type="$3" needed
+    needed=$(delete_budget_seconds "${type}")
+    if budget_allows "${needed}" "${CONTROLLER_DEADLINE_SECONDS}"; then
+        return 1
+    fi
+    log "DEFERRED: not enough run budget left to ${verb} ${name}, deferring to next run"
+    echo "DEFERRED: ${name} (${verb} needs more run budget)" >> "${REPORT}"
+}
 
 if [[ ! -f "${LEASE_HOST_KUBECONFIG}" ]]; then
     log "ERROR: Lease host kubeconfig not found at ${LEASE_HOST_KUBECONFIG}"
@@ -386,21 +584,21 @@ delete_cluster() {
         rosa delete cluster -c "${cluster_id}" -y
         log "Waiting for cluster ${cluster_id} to be fully removed before cleaning up IAM resources..."
         local wait_attempt
-        for wait_attempt in $(seq 1 60); do
+        for wait_attempt in $(seq 1 "${DELETE_CONFIRM_MAX_ATTEMPTS}"); do
             ocm_check_cluster "${cluster_id}" "${CURRENT_OCM_ENV}"
             if [[ "${OCM_CHECK_RESULT}" == "not-found" ]]; then
                 log "Cluster ${cluster_id} fully removed"
                 break
             fi
             if [[ "${OCM_CHECK_RESULT}" == "unreachable" ]]; then
-                log "WARNING: Unable to confirm removal of cluster ${cluster_id} (attempt ${wait_attempt}/60)"
+                log "WARNING: Unable to confirm removal of cluster ${cluster_id} (attempt ${wait_attempt}/${DELETE_CONFIRM_MAX_ATTEMPTS})"
             else
-                log "  Cluster ${cluster_id} still being removed (attempt ${wait_attempt}/60)"
+                log "  Cluster ${cluster_id} still being removed (attempt ${wait_attempt}/${DELETE_CONFIRM_MAX_ATTEMPTS})"
             fi
-            sleep 60
+            sleep "${DELETE_CONFIRM_INTERVAL_SECONDS}"
         done
         if [[ "${OCM_CHECK_RESULT}" != "not-found" ]]; then
-            log "ERROR: Cluster ${cluster_id} removal was not confirmed after 60 attempts, skipping IAM cleanup"
+            log "ERROR: Cluster ${cluster_id} removal was not confirmed after ${DELETE_CONFIRM_MAX_ATTEMPTS} attempts, skipping IAM cleanup"
             return 1
         fi
         if [[ -n "${roles_prefix}" ]]; then
@@ -525,10 +723,7 @@ log "Phase 3: Checking for missing clusters"
 while IFS= read -r cluster_json; do
     [[ -z "${cluster_json}" ]] && continue
 
-    PROVISION_STATE=unknown
-    PROVISION_ATTEMPT=0
-    PROVISION_LOOKUP=not_attempted
-    PROVISION_STARTED=${SECONDS}
+    reset_provisioning_state
 
     NAME=$(echo "${cluster_json}" | jq -r '.name')
     ENV=$(echo "${cluster_json}" | jq -r '.env // "staging"')
@@ -600,6 +795,24 @@ while IFS= read -r cluster_json; do
         continue
     fi
 
+    # Creating a cluster is the least reversible thing this run does: for an
+    # STS cluster it first deletes the stale operator roles for ${NAME}, then
+    # submits an install that outlives this process. Start one only while the
+    # run can still register it and begin waiting on it; otherwise leave it for
+    # the next reconcile. Clusters already present in OCM are still adopted
+    # above, so deferring here never loses provisioning already in flight.
+    # Guarded before the PROVISION report line, so that line is not written at
+    # all for a cluster this run never attempts.
+    if ! budget_allows "${PROVISION_MIN_BUDGET_SECONDS}" "${PROVISION_DEADLINE_SECONDS}"; then
+        log "DEFERRED: not enough run budget left to start provisioning ${NAME}; the next reconcile will provision it"
+        PROVISION_STATE=not_started
+        # The OCM lookup above is how this run knows the cluster is missing.
+        PROVISION_LOOKUP=ok
+        record_provisioning_outcome deferred
+        echo "DEFERRED: ${NAME} (insufficient run budget to start provisioning)" >> "${REPORT}"
+        continue
+    fi
+
     log "PROVISION: ${NAME} (${TYPE}, ${ENV}, ${REGION}, ${VERSION})"
     echo "PROVISION: ${NAME} env=${ENV} region=${REGION} version=${VERSION} type=${TYPE}" >> "${REPORT}"
 
@@ -614,28 +827,69 @@ while IFS= read -r cluster_json; do
     fi
     log "Resolved version: ${FULL_VERSION}"
 
+    # resolve_version runs its own OCM or rosa lookup, so the budget that
+    # admitted this create is rechecked immediately before the first mutation:
+    # for an STS cluster provision_cluster deletes the stale operator roles for
+    # ${NAME} before it submits anything. Nothing has been touched yet at this
+    # point, so the deferral is as clean as the one above.
+    if ! budget_allows "${PROVISION_MIN_BUDGET_SECONDS}" "${PROVISION_DEADLINE_SECONDS}"; then
+        log "DEFERRED: run budget ran out resolving the version for ${NAME}; nothing was submitted and the next reconcile will provision it"
+        PROVISION_STATE=not_started
+        PROVISION_LOOKUP=ok
+        record_provisioning_outcome deferred
+        echo "DEFERRED: ${NAME} (run budget reached before the install was submitted)" >> "${REPORT}"
+        continue
+    fi
+
     if ! provision_cluster "${NAME}" "${TYPE}" "${REGION}" "${FULL_VERSION}" "${CHANNEL}" \
         "${COMPUTE_NODES}" "${MACHINE_TYPE}" "${cluster_json}" "${DESIRED_CM}"; then
         continue
     fi
 
-    # Register immediately as provisioning
+    # Register immediately as provisioning. A create that OCM has accepted but
+    # cannot yet be looked up by name leaves no lease entry at all, which the
+    # deferral below has to report differently: there is nothing for the next
+    # reconcile to resume from, only an install to adopt by name.
+    PROVISION_REGISTERED=false
     CLUSTER_ID=$(ocm_get_cluster "${NAME}" | jq -r '.id // empty' 2>/dev/null || true)
     if [[ -n "${CLUSTER_ID}" ]]; then
         register_lease "${NAME}" "provisioning" "${CLUSTER_ID}" "${TYPE}" "${ENV}" "${REGION}" "${VERSION}"
+        PROVISION_REGISTERED=true
+    else
+        log "WARNING: ${NAME} was submitted but OCM returned no cluster ID for it, so no lease entry was registered"
     fi
 
-    # Wait for cluster to be ready (up to 60 min)
+    # Wait for cluster to be ready (up to PROVISION_MAX_POLL_ATTEMPTS polls, and
+    # never past the provisioning deadline)
     log "Waiting for ${NAME} to be ready..."
     PROVISION_STARTED=${SECONDS}
-    for attempt in $(seq 1 60); do
+    PROVISION_DEADLINE_REACHED=false
+    # Carries the verdict of the loop below, and must not be inherited from an
+    # earlier cluster if the loop body never runs.
+    STATE=unknown
+    for attempt in $(seq 1 "${PROVISION_MAX_POLL_ATTEMPTS}"); do
+        # No lookup is started at or past the deadline, including the first one
+        # after a create that took longer than its minimum budget: the deadline
+        # is what the later phases and the report are paid out of.
+        if ! remaining_seconds "${PROVISION_DEADLINE_SECONDS}" > /dev/null; then
+            PROVISION_DEADLINE_REACHED=true
+            break
+        fi
         PROVISION_ATTEMPT=${attempt}
         if POLL_CLUSTER_JSON=$(ocm_get_cluster "${NAME}"); then
             PROVISION_LOOKUP=ok
             STATE=$(echo "${POLL_CLUSTER_JSON}" | jq -r '.status.state // "unknown"' 2>/dev/null || echo "unknown")
+            PROVISION_DNS_READY=$(ocm_status_condition "${POLL_CLUSTER_JSON}" dns_ready)
+            PROVISION_OIDC_READY=$(ocm_status_condition "${POLL_CLUSTER_JSON}" oidc_ready)
+            PROVISION_CONFIGURATION_MODE=$(ocm_status_configuration_mode "${POLL_CLUSTER_JSON}")
         else
             PROVISION_LOOKUP=failed
             STATE=unknown
+            # Nothing was observed this attempt: do not report the previous
+            # attempt's conditions as current.
+            PROVISION_DNS_READY=unavailable
+            PROVISION_OIDC_READY=unavailable
+            PROVISION_CONFIGURATION_MODE=unavailable
         fi
         case "${STATE}" in
             ready|error|installing|pending|waiting|uninstalling) ;;
@@ -649,17 +903,43 @@ while IFS= read -r cluster_json; do
             log "ERROR: Cluster ${NAME} entered error state during provisioning"
             break
         fi
-        log "  ${NAME}: state=${STATE} (attempt ${attempt}/60)"
-        sleep 60
+        log "  ${NAME}: state=${STATE} (attempt ${attempt}/${PROVISION_MAX_POLL_ATTEMPTS})"
+        # The attempt limit decides the outcome on the last permitted poll:
+        # there is no further lookup left to defer, so this is exhaustion
+        # whatever the budget says.
+        if (( attempt >= PROVISION_MAX_POLL_ATTEMPTS )); then
+            break
+        fi
+        # Stop polling rather than be killed mid-wait: the remaining phases, and
+        # the report they write, need the rest of the budget.
+        if ! budget_allows "${PROVISION_POLL_INTERVAL_SECONDS}" "${PROVISION_DEADLINE_SECONDS}"; then
+            PROVISION_DEADLINE_REACHED=true
+            break
+        fi
+        sleep "${PROVISION_POLL_INTERVAL_SECONDS}"
     done
 
     if [[ "${STATE}" != "ready" ]]; then
-        if [[ "${STATE}" == "error" ]]; then
-            record_provisioning_outcome error
+        if [[ "${PROVISION_DEADLINE_REACHED}" == "true" ]]; then
+            # The install is still running. Either its lease entry stays
+            # "provisioning" and the next reconcile resumes watching this same
+            # install, or registration never happened and that reconcile has to
+            # adopt the install from OCM by name. Neither creates a second one.
+            record_provisioning_outcome deferred
+            if [[ "${PROVISION_REGISTERED}" == "true" ]]; then
+                log "DEFERRED: ${NAME} was still ${STATE} when the run budget ran out; its lease entry stays provisioning for the next reconcile"
+            else
+                log "DEFERRED: ${NAME} was still ${STATE} when the run budget ran out; no lease entry was registered, so the next reconcile adopts the install from OCM by name"
+            fi
+            echo "DEFERRED: ${NAME} (run budget reached while provisioning)" >> "${REPORT}"
         else
-            record_provisioning_outcome exhausted
+            if [[ "${STATE}" == "error" ]]; then
+                record_provisioning_outcome error
+            else
+                record_provisioning_outcome exhausted
+            fi
+            log "WARNING: ${NAME} not ready after ${PROVISION_ATTEMPT} attempt(s) (state: ${STATE}). Will retry next reconcile."
         fi
-        log "WARNING: ${NAME} not ready after 60 min (state: ${STATE}). Will retry next reconcile."
         continue
     fi
 
@@ -1226,6 +1506,18 @@ else
                     continue
                 fi
 
+                CLUSTER_OCM_ENV=$(echo "${CM}" | jq -r '.data["ocm-env"] // "staging"')
+                CLUSTER_TYPE=$(echo "${CM}" | jq -r '.metadata.labels["rosa-cluster-lease/type"] // "classic-sts"')
+
+                # A refresh takes a healthy cluster out of the pool before
+                # deleting it, so it is only worth starting when the whole
+                # deletion still fits in the budget. An age-based refresh has no
+                # deadline of its own: deferring it costs the run nothing.
+                if defer_without_delete_budget "${CM_NAME}" refresh "${CLUSTER_TYPE}"; then
+                    REFRESH_REMAINING=$((REFRESH_REMAINING + 1))
+                    continue
+                fi
+
                 log "REFRESH: Cluster ${CM_NAME} is ${AGE_HOURS}h old (max: ${MAX_CLUSTER_AGE_HOURS}), marking for replacement"
                 echo "REFRESH: ${CM_NAME} (age: ${AGE_HOURS}h, max: ${MAX_CLUSTER_AGE_HOURS}h)" >> "${REPORT}"
 
@@ -1234,8 +1526,6 @@ else
                     continue
                 fi
 
-                CLUSTER_OCM_ENV=$(echo "${CM}" | jq -r '.data["ocm-env"] // "staging"')
-                CLUSTER_TYPE=$(echo "${CM}" | jq -r '.metadata.labels["rosa-cluster-lease/type"] // "classic-sts"')
                 ocm_ensure_env "${CLUSTER_OCM_ENV}"
 
                 lease_oc patch configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}" --type merge -p '{
@@ -1286,6 +1576,15 @@ for i in $(seq 0 $((ERROR_COUNT - 1))); do
         continue
     fi
 
+    CLUSTER_OCM_ENV=$(echo "${CM}" | jq -r '.data["ocm-env"] // "staging"')
+    CLUSTER_TYPE=$(echo "${CM}" | jq -r '.metadata.labels["rosa-cluster-lease/type"] // "classic-sts"')
+
+    # Same worst case as a refresh, and the cluster is already labelled error:
+    # the next reconcile replaces it with its error stamp untouched.
+    if defer_without_delete_budget "${CM_NAME}" replacement "${CLUSTER_TYPE}"; then
+        continue
+    fi
+
     log "REPLACE: ${CM_NAME} has been in error for $((ERROR_AGE / 3600))h, deleting"
     echo "REPLACE: ${CM_NAME} (error for $((ERROR_AGE / 3600))h)" >> "${REPORT}"
 
@@ -1293,8 +1592,6 @@ for i in $(seq 0 $((ERROR_COUNT - 1))); do
         continue
     fi
 
-    CLUSTER_OCM_ENV=$(echo "${CM}" | jq -r '.data["ocm-env"] // "staging"')
-    CLUSTER_TYPE=$(echo "${CM}" | jq -r '.metadata.labels["rosa-cluster-lease/type"] // "classic-sts"')
     ocm_ensure_env "${CLUSTER_OCM_ENV}"
 
     ocm_check_cluster "${CLUSTER_ID}" "${CLUSTER_OCM_ENV}"
@@ -1405,6 +1702,15 @@ for i in $(seq 0 $((ACTUAL_COUNT - 1))); do
         continue
     fi
 
+    CLUSTER_OCM_ENV=$(echo "${ACTUAL_CMS}" | jq -r ".items[${i}].data[\"ocm-env\"] // \"staging\"")
+    CLUSTER_TYPE=$(echo "${ACTUAL_CMS}" | jq -r ".items[${i}].metadata.labels[\"rosa-cluster-lease/type\"] // \"classic-sts\"")
+
+    # Decommissioning deletes the cluster and its IAM resources; an undesired
+    # cluster can wait for a run that can see the deletion through.
+    if defer_without_delete_budget "${CM_NAME}" decommission "${CLUSTER_TYPE}"; then
+        continue
+    fi
+
     CLUSTER_ID=$(echo "${ACTUAL_CMS}" | jq -r ".items[${i}].data[\"cluster-id\"]")
     log "DECOMMISSION: ${CM_NAME} (${CLUSTER_ID}) no longer in desired state"
     echo "DECOMMISSION: ${CM_NAME}" >> "${REPORT}"
@@ -1413,8 +1719,6 @@ for i in $(seq 0 $((ACTUAL_COUNT - 1))); do
         continue
     fi
 
-    CLUSTER_OCM_ENV=$(echo "${ACTUAL_CMS}" | jq -r ".items[${i}].data[\"ocm-env\"] // \"staging\"")
-    CLUSTER_TYPE=$(echo "${ACTUAL_CMS}" | jq -r ".items[${i}].metadata.labels[\"rosa-cluster-lease/type\"] // \"classic-sts\"")
     ocm_ensure_env "${CLUSTER_OCM_ENV}"
 
     delete_cluster "${CLUSTER_ID}" "${CLUSTER_TYPE}" || true
