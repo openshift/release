@@ -4,6 +4,8 @@ set -euo pipefail
 LOG="${ARTIFACT_DIR}/cleanup.log"
 log() { echo "$(date -u '+%Y-%m-%d %H:%M:%S UTC') | $*" | tee -a "${LOG}"; }
 CLEANUP_FAILED=0
+GAR_CLEANUP_VERIFIED=false
+readonly GAR_CLEANUP_FAILED_PATH="${SHARED_DIR}/gcp-hcp-gar-cleanup-failed"
 
 # Validate required dependencies
 for cmd in jq gcloud curl; do
@@ -73,6 +75,49 @@ if [[ -n "${CUSTOMER_PROJECT}" ]]; then
 fi
 log "  Region:   ${REGION}"
 log ""
+
+gar_cleanup_failed() {
+  log "ERROR: $*; retaining Terraform state for recovery"
+  CLEANUP_FAILED=1
+  touch "${GAR_CLEANUP_FAILED_PATH}"
+}
+
+find_gar_secret_member() {
+  jq -er --arg member "$1" '
+    if (.etag | type != "string" or length == 0) then error("Missing policy etag") else
+      [.bindings[]? | select(.role == "roles/secretmanager.secretAccessor") |
+       .condition as $condition | .members[] |
+       select(. == $member or startswith("deleted:" + $member + "?uid=")) |
+       {member: ., condition: $condition}] |
+      if length == 0 then ""
+      elif length == 1 and .[0].condition == null then .[0].member
+      else error("Ambiguous or conditional GAR secret binding") end
+    end'
+}
+
+cleanup_gar_secret_binding() {
+  local run_id member policy target
+  # Derive the run suffix from Prow, not from the shared project ID.
+  if [[ ! "${BUILD_ID:-}" =~ ^[0-9]{16,19}$ ||
+    ! "${REGION_PROJECT_NUMBER}" =~ ^[1-9][0-9]*$ ]]; then
+    return 1
+  fi
+  run_id="b$(printf '%s' "${BUILD_ID}" | sha256sum | cut -c1-7)" || return 1
+  [[ "${REGION_PROJECT}" =~ ^e2e-reg-[a-z0-9-]+-${run_id}$ ]] || return 1
+  member="serviceAccount:service-${REGION_PROJECT_NUMBER}@gcp-sa-artifactregistry.iam.gserviceaccount.com"
+
+  local -a secret_args=(default-openshift-gar-quay-secret --project=gcp-hcp-int-global)
+  policy=$(gcloud secrets get-iam-policy "${secret_args[@]}" --format=json) || return 1
+  target=$(find_gar_secret_member "${member}" <<<"${policy}") || return 1
+  if [[ -n "${target}" ]]; then
+    gcloud secrets remove-iam-policy-binding "${secret_args[@]}" \
+      --role=roles/secretmanager.secretAccessor --member="${target}" --condition=None --format=none || return 1
+    policy=$(gcloud secrets get-iam-policy "${secret_args[@]}" --format=json) || return 1
+    target=$(find_gar_secret_member "${member}" <<<"${policy}") || return 1
+    [[ -z "${target}" ]] || return 1
+  fi
+  log "Verified no shared Quay secret grant remains for ${member}"
+}
 
 # Helper: build kubeconfig with fresh access token using Connect Gateway
 build_kubeconfig() {
@@ -451,6 +496,11 @@ TFEOF
     CLEANUP_FAILED=1
     return 0
   fi
+  if [[ "${GAR_CLEANUP_VERIFIED}" != "true" ]] &&
+    grep -Fxq 'module.region.module.gar_quay_cache[0].google_secret_manager_secret_iam_member.upstream_token' <<<"${state_resources}"; then
+    gar_cleanup_failed "GAR secret IAM cleanup was not verified; confirm Platform CI access and GCP_HCP_GAR_CLEANUP_ENABLED"
+    return 0
+  fi
   local resource_count
   resource_count=0
   if [[ -n "${state_resources}" ]]; then
@@ -685,6 +735,16 @@ if [[ -n "${SERVICE_PROJECT}" ]]; then
   gcloud endpoints services delete "hcp-api.endpoints.${SERVICE_PROJECT}.cloud.goog" --project="${SERVICE_PROJECT}" --quiet 2>/dev/null || true
 fi
 
+# Use the Platform CI WIF login to verify the external binding even on a partial
+# apply, before deleting the project. Enable only after its secret IAM is approved.
+if [[ "${GCP_HCP_GAR_CLEANUP_ENABLED:-false}" == "true" ]]; then
+  if cleanup_gar_secret_binding; then
+    GAR_CLEANUP_VERIFIED=true
+  else
+    gar_cleanup_failed "Could not verify removal of the run's shared Quay secret binding"
+  fi
+fi
+
 # Phase 5: Force-delete projects (this is the key difference from terraform destroy)
 log ""
 log "=== Force-deleting GCP projects ==="
@@ -712,7 +772,9 @@ fi
 
 # Phase 6: Clear TFC workspace state
 log ""
-if [[ "${folder_cleanup_succeeded}" == "true" ]]; then
+if [[ -e "${GAR_CLEANUP_FAILED_PATH}" ]]; then
+  log "Skipping TFC workspace cleanup because GAR secret IAM cleanup did not complete"
+elif [[ "${folder_cleanup_succeeded}" == "true" ]]; then
   clear_tfc_workspace || CLEANUP_FAILED=1
 else
   log "Skipping TFC workspace cleanup because folder cleanup did not complete"
