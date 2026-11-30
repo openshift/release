@@ -190,7 +190,7 @@ fail() { log "[error] $*"; return 1; }
 
 process_bundle() {
   local bundle="${1}"
-  local groups bundle_output paths_file body_file body_table_file
+  local groups bundle_output paths_file body_file body_table_file status_out
   local publish_out publish_err pr_url path entry
 
   log "bundle: starting ${bundle}"
@@ -209,7 +209,8 @@ process_bundle() {
   make image-updater GROUPS="${groups}" OUTPUT_FILE="${bundle_output}" OUTPUT_FORMAT=json ||
     { fail "bundle: ${bundle} digest resolution failed"; return 1; }
 
-  if [[ $(git status --porcelain) == "" ]]; then
+  status_out="$(git status --porcelain)" || { fail "bundle: cannot inspect the ${bundle} changes"; return 1; }
+  if [[ -z "${status_out}" ]]; then
     log "bundle: ${bundle} has no changes"
     return 0
   fi
@@ -225,6 +226,7 @@ process_bundle() {
   body_table_file="/tmp/image-updater-table-${bundle}.md"
   : > "${paths_file}"
   while IFS= read -r entry; do
+    [[ -n "${entry}" ]] || continue
     path="${entry:3}"
     case "${path}" in
       "tooling/image-updater/config.yaml"|config/*|*zz_fixture_TestHelmTemplate*)
@@ -232,7 +234,7 @@ process_bundle() {
       *)
         fail "bundle: ${bundle} changed an unexpected path: ${path}"; return 1 ;;
     esac
-  done < <(git status --porcelain)
+  done <<< "${status_out}"
 
   if [[ ! -s "${paths_file}" ]]; then
     fail "bundle: ${bundle} produced no publishable changes"; return 1
@@ -321,8 +323,8 @@ if [[ ${#PUBLISHED[@]} -gt 0 ]]; then
 fi
 
 if [[ ${#FAILED[@]} -gt 0 ]]; then
-  NOTIFIED=1
   notify "❌ Image digest updater job finished with failed bundles: ${FAILED[*]}. Published: ${REPORTED:-none}. Please check prow at ${PROW_JOB_URL}"
+  NOTIFIED=1
   exit 1
 fi
 
