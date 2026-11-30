@@ -133,7 +133,7 @@ fi
 # TEMPORARY: rehearse the unreleased summary command from its branch
 SUMMARY_SRC="/tmp/image-updater-summary-src"
 SUMMARY_BIN="${SUMMARY_SRC}/tooling/image-updater/image-updater"
-git clone --quiet --depth 1 --branch rael/image-updater-summary https://github.com/raelga/ARO-HCP.git "${SUMMARY_SRC}" || error "summary: failed to clone the rehearsal revision"
+git clone --quiet --depth 1 --branch rael/image-updater-frame-height https://github.com/raelga/ARO-HCP.git "${SUMMARY_SRC}" || error "summary: failed to clone the rehearsal revision"
 ( cd "${SUMMARY_SRC}/tooling/image-updater" && go build -o "${SUMMARY_BIN}" . ) || error "summary: failed to build the rehearsal binary"
 log "summary: built the rehearsal binary from the branch"
 
@@ -180,7 +180,7 @@ debug "azure: authentication configured successfully (credentials redacted)"
 
 # Image Updater: Build and run the image-updater tool
 info "image: fetching the latest image digests for all components"
-make image-updater OUTPUT_FILE="${IMAGE_UPDATER_OUTPUT}" OUTPUT_FORMAT="${IMAGE_UPDATER_OUTPUT_FORMAT}"
+make image-updater GROUPS="cs,hypershift-stack" OUTPUT_FILE="${IMAGE_UPDATER_OUTPUT}" OUTPUT_FORMAT="${IMAGE_UPDATER_OUTPUT_FORMAT}"
 
 # Check if there are any changes from image updates
 if [[ $(git status --porcelain) == "" ]]; then
@@ -228,6 +228,7 @@ info "summary: preparing the pull request body"
   --updates "${IMAGE_UPDATER_OUTPUT}" \
   --revision "${BASE_COMMIT}" \
   --branch "${GITHUB_REPO_BRANCH}" \
+  --bundle control-plane \
   "${SUMMARY_FLAGS[@]}" \
   --body-output "${BODY_TABLE_FILE}" || error "summary: failed to prepare the pull request body"
 
@@ -284,6 +285,7 @@ if [[ -n "${ARTIFACT_DIR:-}" ]]; then
     --receipt "${PUBLISH_OUT}" \
     --revision "${BASE_COMMIT}" \
       --branch "${GITHUB_REPO_BRANCH}" \
+    --bundle control-plane \
     "${SUMMARY_FLAGS[@]}" \
     --output "${ARTIFACT_DIR}/image-updater-summary.html" \
     --json-output "${ARTIFACT_DIR}/image-updater-summary.json" ||
