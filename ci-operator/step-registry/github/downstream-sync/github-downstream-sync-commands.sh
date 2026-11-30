@@ -480,6 +480,7 @@ promotion_targets_from_config_file() {
   local file="$1"
   local line rest key raw value seen_keys
   local in_promotion=false in_to=false seen_promotion=false seen_to=false entry_open=false
+  local nested_allowed=false
   local namespace="" name="" disabled=false
 
   # read would silently drop NUL bytes, so a name such as "5<NUL>.2" could pass.
@@ -497,6 +498,12 @@ promotion_targets_from_config_file() {
       return 1
     fi
     if [[ "${line}" != " "* ]]; then
+      # A tab-indented line, document marker or other non-key line would end
+      # the stanza here and could hide a later target.
+      if [[ "${in_promotion}" == "true" && ! "${line}" =~ ^[a-z_]+: ]]; then
+        echo "unsupported promotion layout: unexpected line after the promotion stanza" >&2
+        return 1
+      fi
       if [[ "${entry_open}" == "true" ]]; then
         printf '%s\t%s\t%s\n' "${namespace}" "${name}" "${disabled}"
         entry_open=false
@@ -551,6 +558,7 @@ promotion_targets_from_config_file() {
         fi
         in_to=true
         seen_to=true
+        nested_allowed=false
       elif [[ "${line}" == "  to:"* ]]; then
         echo "unsupported promotion layout: promotion.to is not a block sequence" >&2
         return 1
@@ -567,8 +575,14 @@ promotion_targets_from_config_file() {
       echo "unsupported promotion layout: unexpected indentation" >&2
       return 1
     else
-      # Deeper lines are nested values of an entry key, such as
-      # additional_images or excluded_images.
+      # Deeper lines are nested values of an entry key without an inline value,
+      # such as additional_images or excluded_images. After an inline value
+      # they would continue a plain scalar (namespace: ocp followed by an
+      # indented "x" is the namespace "ocp x"), so they are rejected.
+      if [[ "${in_to}" == "true" && "${nested_allowed}" != "true" ]]; then
+        echo "unsupported promotion layout: unexpected continuation line in promotion.to" >&2
+        return 1
+      fi
       continue
     fi
 
@@ -578,6 +592,11 @@ promotion_targets_from_config_file() {
     fi
     key=${BASH_REMATCH[1]}
     raw=${BASH_REMATCH[3]}
+    if [[ -n "${raw}" ]]; then
+      nested_allowed=false
+    else
+      nested_allowed=true
+    fi
     case "${key}" in
       name|namespace|disabled) ;;
       *) continue ;;

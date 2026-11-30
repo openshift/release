@@ -1079,6 +1079,20 @@ ${PROMOTION_5_2}" > "${case_dir}/two-stanzas.yaml"
     name: \"5.3\"
     namespace: ocp" > "${case_dir}/bare-dash.yaml"
   printf 'promotion:\n  to:\n  - name: "5\0.2"\n    namespace: ocp\n' > "${case_dir}/nul-in-name.yaml"
+  # YAML reads this namespace as "ocp extra", so the target is not ocp.
+  config_with_promotion 'promotion:
+  to:
+  - name: "5.3"
+    namespace: ocp
+      extra' > "${case_dir}/namespace-continuation.yaml"
+  config_with_promotion "${PROMOTION_5_2}
+$(printf '\t')x: y
+  - name: \"5.3\"
+    namespace: ocp" > "${case_dir}/tab-line.yaml"
+  config_with_promotion "${PROMOTION_5_2}
+---
+  - name: \"5.3\"
+    namespace: ocp" > "${case_dir}/document-marker.yaml"
 
   while IFS='|' read -r fixture expected; do
     set +e
@@ -1119,6 +1133,9 @@ promotion-at-end|5.2
 comment-between-entries|ERR:unsupported promotion layout: comment in the promotion stanza
 bare-dash|ERR:unsupported promotion layout: unexpected promotion line
 nul-in-name|ERR:unsupported promotion layout: the configuration contains NUL bytes
+namespace-continuation|ERR:unsupported promotion layout: unexpected continuation line in promotion.to
+tab-line|ERR:unsupported promotion layout: unexpected line after the promotion stanza
+document-marker|ERR:unsupported promotion layout: unexpected line after the promotion stanza
 EOF
 }
 
