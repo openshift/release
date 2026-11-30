@@ -88,6 +88,8 @@ find_gar_secret_member() {
 }
 
 cleanup_gar_secret_binding() {
+  log "--- Verify and delete shared Quay secret binding ---"
+
   local run_id member policy target
   # Derive the run suffix from Prow, not from the shared project ID.
   if [[ ! "${BUILD_ID:-}" =~ ^[0-9]{16,19}$ ||
@@ -104,13 +106,16 @@ cleanup_gar_secret_binding() {
   policy=$(gcloud secrets get-iam-policy "${secret_args[@]}" --format=json) || return 1
   target=$(find_gar_secret_member "${member}" <<<"${policy}") || return 1
   if [[ -n "${target}" ]]; then
+    log "  Found matching binding for ${target}; removing it"
     gcloud secrets remove-iam-policy-binding "${secret_args[@]}" \
       --role=roles/secretmanager.secretAccessor --member="${target}" --condition=None --format=none || return 1
     policy=$(gcloud secrets get-iam-policy "${secret_args[@]}" --format=json) || return 1
     target=$(find_gar_secret_member "${member}" <<<"${policy}") || return 1
     [[ -z "${target}" ]] || return 1
+    log "  Removed binding for ${member} and verified it is absent"
+  else
+    log "  No matching binding for ${member}; nothing to remove"
   fi
-  log "Verified no shared Quay secret grant remains for ${member}"
 }
 
 # Helper: build kubeconfig with fresh access token using Connect Gateway
