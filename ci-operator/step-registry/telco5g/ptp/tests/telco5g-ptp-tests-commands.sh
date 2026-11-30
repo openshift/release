@@ -1014,7 +1014,7 @@ cd ptp-operator-under-test
 kustomize_version="$(sed -n 's/^KUSTOMIZE_VERSION[[:space:]]*?=[[:space:]]*//p' Makefile | head -n1 || true)"
 kustomize_version="${kustomize_version:-v5.4.2}"
 mkdir -p bin
-GOBIN="$PWD/bin" go install \
+GOFLAGS=-mod=mod GOBIN="$PWD/bin" go install \
   -ldflags="-X sigs.k8s.io/kustomize/api/provenance.version=${kustomize_version}" \
   "sigs.k8s.io/kustomize/kustomize/v5@${kustomize_version}"
 
