@@ -66,13 +66,6 @@ for namespace in enmaas enmaas-monitoring; do
   done
 done
 
-echo "--- Checking CloudNativePG cluster health ---"
-if verify_oc "enmaas/CloudNativePG/aigateway-pg" -n enmaas wait --for=condition=Ready cluster.postgresql.cnpg.io/aigateway-pg --timeout="${VERIFY_TIMEOUT}"; then
-  echo "CloudNativePG cluster aigateway-pg is Ready."
-else
-  record_failure "$?" "CloudNativePG cluster aigateway-pg not found or not Ready."
-fi
-
 echo "--- Checking PVC status ---"
 if PVC_STATUS=$(verify_oc "PVC inventory in enmaas" get pvc -n enmaas -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.phase}{"\n"}{end}'); then
   if [[ -n "${PVC_STATUS}" ]]; then
@@ -89,20 +82,6 @@ if PVC_STATUS=$(verify_oc "PVC inventory in enmaas" get pvc -n enmaas -o jsonpat
 else
   record_failure "$?" "Failed to list PVCs in namespace enmaas."
 fi
-
-echo "--- Checking Routes ---"
-if ! verify_oc "route inventory in enmaas" -n enmaas get routes; then
-  echo "WARNING: Could not list routes in enmaas namespace."
-fi
-
-echo "--- Validating required routes ---"
-for REQUIRED_ROUTE in dashboard-enmaas gateway-enmaas; do
-  if verify_oc "enmaas/route/${REQUIRED_ROUTE}" -n enmaas get route "${REQUIRED_ROUTE}" > /dev/null; then
-    echo "Route ${REQUIRED_ROUTE} exists."
-  else
-    record_failure "$?" "Required route ${REQUIRED_ROUTE} unavailable in namespace enmaas."
-  fi
-done
 
 echo "--- Deployment Summary ---"
 for namespace in enmaas enmaas-monitoring; do

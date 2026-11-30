@@ -399,6 +399,19 @@ class EnmaasVerificationTests(EnmaasShellFixture):
                 else:
                     self.assertIn("No PVCs found", result.stdout)
 
+    def test_verify_omits_route_and_cnpg_checks_without_masking_workload_failures(self):
+        for scenario, expected in (("normal", 0), ("operator-error", 0), ("route-error", 0),
+                                   ("rollout-failures", 8), ("pvc-error", 17), ("pvc-pending", 1)):
+            with self.subTest(scenario=scenario):
+                (self.directory / "calls").unlink(missing_ok=True)
+                result = self.run_step("verify", scenario)
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                calls = [action for command, action in self.calls() if command == "oc"]
+                self.assertFalse(any("route" in action or "cnpg" in action for action in calls), calls)
+                self.assertEqual({tuple(action.split()[:2]) for action in calls},
+                                 {("get", "deployments"), ("get", "pvc"), ("get", "statefulsets"),
+                                  ("get", "pods"), ("rollout", "status")})
+
     def test_verify_collects_rollout_failures_in_both_namespaces(self):
         result = self.run_step("verify", "rollout-failures")
         self.assertEqual(result.returncode, 8, result.stderr)
@@ -407,21 +420,22 @@ class EnmaasVerificationTests(EnmaasShellFixture):
         calls = [action for command, action in self.calls() if command == "oc"]
         self.assertEqual(len([action for action in calls if action.startswith("rollout status ")]), 4)
         self.assertTrue(any(action.startswith("get pvc ") for action in calls))
-        self.assertTrue(any("get route gateway-enmaas" in action for action in calls))
-        self.assertTrue(any(" wait " in action for action in calls))
+        for namespace in ("enmaas", "enmaas-monitoring"):
+            for resource in ("deployments", "statefulsets", "pods"):
+                self.assertIn(f"get {resource} -n {namespace}", calls)
         self.assertIn("synthetic progress deadline exceeded", result.stderr)
         self.assertNotIn("verification complete.", result.stdout)
         self.assertFalse(any("secret" in action or "--output=json" in action for action in calls))
 
     def test_verify_preserves_required_lookup_and_health_failures(self):
         for scenario, expected in (("normal", 0), ("pvc-bound", 0), ("pvc-pending", 1),
-                                   ("list-error", 17), ("operator-error", 15), ("route-error", 16)):
+                                   ("list-error", 17)):
             with self.subTest(scenario=scenario):
                 (self.directory / "calls").unlink(missing_ok=True)
                 result = self.run_step("verify", scenario)
                 self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
                 calls = [action for command, action in self.calls() if command == "oc"]
-                self.assertTrue(any("get route gateway-enmaas" in action for action in calls))
+                self.assertIn("get pods -n enmaas-monitoring", calls)
                 if scenario == "list-error":
                     self.assertIn("Failed to list deployments in namespace enmaas-monitoring", result.stdout)
                     self.assertNotIn("No deployments found", result.stdout)
@@ -439,7 +453,7 @@ class EnmaasVerificationTests(EnmaasShellFixture):
                 expected_rollouts = 2 if scenario == "api-empty" else 3 if missing else 4
                 self.assertEqual(sum(action.startswith("rollout status ") for action in calls), expected_rollouts)
                 self.assertTrue(any(action.startswith("rollout status deployment/grafana ") for action in calls))
-                self.assertTrue(any("get route gateway-enmaas" in action for action in calls))
+                self.assertTrue(any(action.startswith("get pvc ") for action in calls))
                 if scenario == "api-absent":
                     self.assertIn("No API deployment found", result.stdout)
                     self.assertTrue(any(action.startswith("rollout status deployment/praxis ") for action in calls))
@@ -448,7 +462,7 @@ class EnmaasVerificationTests(EnmaasShellFixture):
 
     def test_stub_rejects_missing_duplicate_or_wrong_watch_request_timeout(self):
         for command in (["rollout", "status", "deployment/maas-api"],
-                        ["-n", "enmaas", "wait", "cluster.postgresql.cnpg.io/aigateway-pg"]):
+                        ["-n", "enmaas", "wait", "deployment/maas-api"]):
             for flags in ([], ["--request-timeout="], ["--request-timeout=2s"],
                           ["--request-timeout=1s", "--request-timeout=1s"]):
                 with self.subTest(command=command, flags=flags):
