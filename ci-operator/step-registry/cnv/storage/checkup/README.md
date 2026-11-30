@@ -37,9 +37,10 @@ explicitly select a valid development image for the rehearsal.
    at startup for version reporting.
 7. `cnv-storage-checkup-gather` collects diagnostics after the checkup runner
    finishes, including on failure.
-8. `cnv-storage-checkup-debug-hold` keeps the cluster available for inspection.
-   `cnv-storage-checkup-cleanup` then removes the namespace and its cluster-scoped
-   role and bindings, followed by the platform's OCP teardown.
+8. On AWS and GCP, `cnv-storage-checkup-debug-hold` keeps the cluster available
+   for inspection. The `cnv-storage-checkup-cleanup` step removes the namespace
+   and its cluster-scoped role and bindings, followed by platform teardown.
+   Azure starts cleanup immediately after gathering artifacts.
 
 ## Cloud workflows
 
@@ -179,8 +180,8 @@ success and an empty failure reason.
 Timeout inputs accept positive durations in hours, minutes, or seconds. The VMI
 timeout must be shorter than the checkup timeout, which must be shorter than the
 Job deadline. The Job deadline starts when the Job is created. It is
-capped at 3000 seconds to leave at least five minutes for setup and reporting
-within the 55-minute runner timeout. Invalid timeouts and result
+capped at 2100 seconds to leave at least five minutes for setup and reporting
+within the 40-minute runner timeout. Invalid timeouts and result
 expressions are rejected before creating checkup resources. Failed API reads
 retain the last complete result document so that a failing JUnit report can
 still be written.
@@ -192,19 +193,21 @@ for the checkup, and 2100 seconds for the Job. The current jobs use these budget
 
 | Input | Cloud job value |
 | --- | --- |
-| `CHECKUP_VMI_TIMEOUT` | AWS `6m`, Azure `30m`, GCP `3m` |
-| `CHECKUP_TIMEOUT` | Azure `45m`, AWS and GCP `10m` |
-| `CHECKUP_JOB_TIMEOUT_SECONDS` | Azure `3000` (50 minutes), AWS and GCP `900` (15 minutes) |
-| `CHECKUP_POST_GATHER_HOLD_SECONDS` | `7200` (2 hours) |
+| `CHECKUP_VMI_TIMEOUT` | AWS `6m`, Azure `18m`, GCP `3m` |
+| `CHECKUP_TIMEOUT` | Azure `33m`, AWS and GCP `10m` |
+| `CHECKUP_JOB_TIMEOUT_SECONDS` | Azure `2100` (35 minutes), AWS and GCP `900` (15 minutes) |
+| `CHECKUP_POST_GATHER_HOLD_SECONDS` | AWS and GCP `7200` (2 hours). Azure starts cleanup after gather. |
 
 The [Azure File NFS rehearsal](https://prow.ci.openshift.org/view/gs/test-platform-results-public/pr-logs/pull/openshift_release/87544/rehearse-87544-periodic-ci-openshift-release-main-cnv-storage-checkup-storage-checkup-azure/2125558401814499328)
 passed migration, snapshot, and restore. The first VM started in 5m36s, and the
 hotplug DataVolume became ready in 9m50s. Both exceeded the former three-minute
 VMI timeout. In a [later Azure rehearsal](https://prow.ci.openshift.org/view/gs/test-platform-results-public/pr-logs/pull/openshift_release/87544/rehearse-87544-periodic-ci-openshift-release-main-cnv-storage-checkup-storage-checkup-azure/2125946322094657536),
 all ten boot copies were still progressing when the 12-minute waits expired,
-at 82–95% in the CDI controller logs. Concurrent boot began about 12m16s into
-that checkup. With the new shared 45-minute deadline, earlier checks can take
-up to 15 minutes and still leave all ten boots their 30-minute wait.
+at 82–95% in the CDI controller logs. A [passing Azure checkup](https://prow.ci.openshift.org/view/gs/test-platform-results-public/pr-logs/pull/openshift_release/87544/rehearse-87544-periodic-ci-openshift-release-main-cnv-storage-checkup-storage-checkup-azure/2127293045245218816)
+then booted all ten in 14m47s and completed the full checkup in 28m23s.
+The 18-minute VMI timeout gives the observed boot stage 3m13s of headroom.
+The shared 33-minute deadline allows the full 18-minute boot wait when
+the earlier checks finish within 15 minutes.
 
 The first clone of a freshly imported golden image can wait for an EBS snapshot.
 In the initial [AWS ten-VM rehearsal](https://prow.ci.openshift.org/view/gs/test-platform-results-public/pr-logs/pull/openshift_release/87544/rehearse-87544-periodic-ci-openshift-release-main-cnv-storage-checkup-storage-checkup-aws/2118584516665675776),
@@ -226,11 +229,11 @@ Each parent job retains a five-hour limit, including installation and teardown.
 
 ### Interactive debugging
 
-The cloud jobs retain checkup resources with `CHECKUP_SKIP_TEARDOWN=always`.
-Once the runner and artifact gather steps finish, open the `test` container
-for the `cnv-storage-checkup-debug-hold` step in Prow. The step logs when the
-two-hour window starts. From that container, inspect the checkup namespace
-and logs using the installed cluster's credentials.
+The cloud jobs retain checkup resources until cleanup using
+`CHECKUP_SKIP_TEARDOWN=always`. On AWS and GCP, open the `test` container for
+`cnv-storage-checkup-debug-hold` in Prow after the gather step finishes.
+The step logs when the two-hour window starts. From that container, inspect
+the checkup namespace and logs using the installed cluster's credentials.
 
 ```bash
 ns=$(cat "${SHARED_DIR}/cnv-storage-checkup-namespace")
