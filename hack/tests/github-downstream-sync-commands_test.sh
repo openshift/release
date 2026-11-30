@@ -970,6 +970,29 @@ PROMOTION_UNQUOTED='promotion:
 PROMOTION_FLOW='promotion:
   to: [{name: "5.2", namespace: ocp}]'
 
+# A canonical promotion stanza, unrelated content, then a second top-level key
+# given as $1. YAML reads a quoted or spaced promotion key as a duplicate whose
+# 5.3 target replaces the canonical 5.2 one.
+config_with_later_key() {
+  cat <<EOF
+build_root:
+  from_repository: true
+${PROMOTION_5_2}
+resources:
+  '*':
+    requests:
+      cpu: 100m
+${1}
+  to:
+  - name: "5.3"
+    namespace: ocp
+zz_generated_metadata:
+  branch: main
+  org: openshift
+  repo: ovn-kubernetes
+EOF
+}
+
 test_release_selection_rules() {
   local tsv expected output rc
   # Each line is "<promotion target TSV, printf %b escapes>|<release or ERR:message>".
@@ -1093,6 +1116,12 @@ $(printf '\t')x: y
 ---
   - name: \"5.3\"
     namespace: ocp" > "${case_dir}/document-marker.yaml"
+  config_with_later_key '"promotion":' > "${case_dir}/duplicate-double-quoted.yaml"
+  config_with_later_key '"promotion" :' > "${case_dir}/duplicate-double-quoted-space.yaml"
+  config_with_later_key "'promotion':" > "${case_dir}/duplicate-single-quoted.yaml"
+  config_with_later_key "'promotion' :" > "${case_dir}/duplicate-single-quoted-space.yaml"
+  config_with_later_key 'promotion :' > "${case_dir}/duplicate-plain-space.yaml"
+  config_with_later_key 'promotion_notes:' > "${case_dir}/unrelated-promotion-prefix.yaml"
 
   while IFS='|' read -r fixture expected; do
     set +e
@@ -1136,6 +1165,12 @@ nul-in-name|ERR:unsupported promotion layout: the configuration contains NUL byt
 namespace-continuation|ERR:unsupported promotion layout: unexpected continuation line in promotion.to
 tab-line|ERR:unsupported promotion layout: unexpected line after the promotion stanza
 document-marker|ERR:unsupported promotion layout: unexpected line after the promotion stanza
+duplicate-double-quoted|ERR:unsupported promotion layout: unsupported promotion key spelling
+duplicate-double-quoted-space|ERR:unsupported promotion layout: unsupported promotion key spelling
+duplicate-single-quoted|ERR:unsupported promotion layout: unsupported promotion key spelling
+duplicate-single-quoted-space|ERR:unsupported promotion layout: unsupported promotion key spelling
+duplicate-plain-space|ERR:unsupported promotion layout: unsupported promotion key spelling
+unrelated-promotion-prefix|5.2
 EOF
 }
 
@@ -1302,6 +1337,9 @@ test_release_resolution_failure_stops_before_github release_ambiguous 1 \
 test_release_resolution_failure_stops_before_github release_malformed 1 \
   "ocp promotion target '<unquoted number 5.2>' in the openshift/ovn-kubernetes@main ci-operator configuration is not an X.Y release" \
   "$(config_with_promotion "${PROMOTION_UNQUOTED}")"
+test_release_resolution_failure_stops_before_github release_quoted_duplicate 1 \
+  "unsupported promotion layout: unsupported promotion key spelling" \
+  "$(config_with_later_key '"promotion":')"
 test_release_resolution_failure_stops_before_github release_unsupported_layout 1 \
   "the openshift/ovn-kubernetes@main ci-operator configuration could not be parsed" \
   "$(config_with_promotion "${PROMOTION_FLOW}")"

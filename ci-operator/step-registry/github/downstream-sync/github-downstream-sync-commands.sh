@@ -481,6 +481,7 @@ promotion_targets_from_config_file() {
   local line rest key raw value seen_keys
   local in_promotion=false in_to=false seen_promotion=false seen_to=false entry_open=false
   local nested_allowed=false
+  local promotion_key_spelling="^(\"promotion\"|'promotion')[[:space:]]*:|^promotion[[:space:]]+:"
   local namespace="" name="" disabled=false
 
   # read would silently drop NUL bytes, so a name such as "5<NUL>.2" could pass.
@@ -521,6 +522,11 @@ promotion_targets_from_config_file() {
         seen_promotion=true
       elif [[ "${line}" == promotion:* ]]; then
         echo "unsupported promotion layout: promotion is not a block mapping" >&2
+        return 1
+      elif [[ "${line}" =~ ${promotion_key_spelling} ]]; then
+        # YAML reads these as the promotion key too; skipping them could hide
+        # a duplicate stanza that replaces the canonical one.
+        echo "unsupported promotion layout: unsupported promotion key spelling" >&2
         return 1
       fi
       continue
