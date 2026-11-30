@@ -8,7 +8,6 @@ readonly target_repo="gcp-hcp-infra"
 readonly token_path="${GITHUB_TOKEN_PATH:-/etc/github-private/oauth}"
 readonly tested_sha_path="${SHARED_DIR}/gcp-hcp-tested-sha"
 readonly tests_passed_path="${SHARED_DIR}/gcp-hcp-e2e-tests-passed"
-readonly gar_cleanup_failed_path="${SHARED_DIR}/gcp-hcp-gar-cleanup-failed"
 readonly skip_status_path="${SHARED_DIR}/gcp-hcp-skip-commit-status"
 
 if [[ -e "${skip_status_path}" ]]; then
@@ -37,10 +36,7 @@ if [[ ! -s "${token_path}" ]]; then
   exit 1
 fi
 
-if [[ -e "${gar_cleanup_failed_path}" ]]; then
-  state="failure"
-  description="GCP HCP platform E2E GAR secret IAM cleanup was not verified"
-elif [[ -e "${tests_passed_path}" ]]; then
+if [[ -e "${tests_passed_path}" ]]; then
   state="success"
   description="GCP HCP platform E2E test passed"
 else

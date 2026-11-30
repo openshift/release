@@ -4,7 +4,6 @@ set -euo pipefail
 LOG="${ARTIFACT_DIR}/cleanup.log"
 log() { echo "$(date -u '+%Y-%m-%d %H:%M:%S UTC') | $*" | tee -a "${LOG}"; }
 CLEANUP_FAILED=0
-GAR_CLEANUP_VERIFIED=false
 readonly GAR_CLEANUP_FAILED_PATH="${SHARED_DIR}/gcp-hcp-gar-cleanup-failed"
 
 # Validate required dependencies
@@ -496,11 +495,6 @@ TFEOF
     CLEANUP_FAILED=1
     return 0
   fi
-  if [[ "${GAR_CLEANUP_VERIFIED}" != "true" ]] &&
-    grep -Fxq 'module.region.module.gar_quay_cache[0].google_secret_manager_secret_iam_member.upstream_token' <<<"${state_resources}"; then
-    gar_cleanup_failed "GAR secret IAM cleanup was not verified; confirm Platform CI access and GCP_HCP_GAR_CLEANUP_ENABLED"
-    return 0
-  fi
   local resource_count
   resource_count=0
   if [[ -n "${state_resources}" ]]; then
@@ -735,15 +729,8 @@ if [[ -n "${SERVICE_PROJECT}" ]]; then
   gcloud endpoints services delete "hcp-api.endpoints.${SERVICE_PROJECT}.cloud.goog" --project="${SERVICE_PROJECT}" --quiet 2>/dev/null || true
 fi
 
-# Use the Platform CI WIF login to verify the external binding even on a partial
-# apply, before deleting the project. Enable only after its secret IAM is approved.
-if [[ "${GCP_HCP_GAR_CLEANUP_ENABLED:-false}" == "true" ]]; then
-  if cleanup_gar_secret_binding; then
-    GAR_CLEANUP_VERIFIED=true
-  else
-    gar_cleanup_failed "Could not verify removal of the run's shared Quay secret binding"
-  fi
-fi
+# Verify the external binding even on a partial apply, before deleting its project.
+cleanup_gar_secret_binding || gar_cleanup_failed "Could not verify removal of the run's shared Quay secret binding"
 
 # Phase 5: Force-delete projects (this is the key difference from terraform destroy)
 log ""

@@ -22,12 +22,6 @@ ref:
   - name: GCP_REGION
     default: "northamerica-northeast2"
     documentation: "GCP region for e2e infrastructure deployment"
-  - name: GCP_HCP_GAR_CLEANUP_ENABLED
-    default: "false"
-    documentation: |-
-      Enable only once the Platform CI WIF identity has getIamPolicy and setIamPolicy
-      on the integration GAR Quay secret. No impersonation or secret value access is required.
-      When disabled, runs with a tracked Quay secret binding retain Terraform state for recovery.
   timeout: 30m0s
   grace_period: 10m0s
   best_effort: true
@@ -41,12 +35,13 @@ ref:
     2. Deletes Gateway API resources (triggers NEG cleanup)
     3. Force-deletes any remaining NEGs
     4. Deletes DNS records from regional zones
-    5. When configured, removes and verifies the run's IAM binding on the shared Quay secret
+    5. Removes and verifies the run's IAM binding on the shared Quay secret
     6. Force-deletes GCP projects (cascades to all resources)
     7. Deletes the now-empty per-run E2E folder
     8. Clears Terraform Cloud workspace state, retaining it if GAR secret IAM cleanup was not verified
     
     WIF credential is read from SHARED_DIR/wif-cred.json (written by hypershift-gcp-wif-auth).
+    The Platform CI WIF identity needs getIamPolicy and setIamPolicy on the shared Quay secret.
     HCP Terraform CLI credentials are mounted from the tfcloud-token group.
     
     Uses best_effort: true so cleanup failures don't block the job.
