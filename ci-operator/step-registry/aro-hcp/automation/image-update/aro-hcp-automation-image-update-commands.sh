@@ -201,6 +201,8 @@ process_bundle() {
   # Start every bundle from the same base so its change set is independent.
   git checkout --quiet -- . || { fail "bundle: cannot reset tracked files for ${bundle}"; return 1; }
   git reset --quiet --hard "${BASE_COMMIT}" || { fail "bundle: cannot reset ${bundle} to ${BASE_COMMIT}"; return 1; }
+  git clean --quiet -fd -- config tooling/image-updater || { fail "bundle: cannot clean the ${bundle} outputs"; return 1; }
+  git clean --quiet -fd -- '*zz_fixture_TestHelmTemplate*' || { fail "bundle: cannot clean the ${bundle} fixtures"; return 1; }
 
   bundle_output="/tmp/image-updater-updates-${bundle}.json"
   info "image: fetching the latest image digests for ${bundle}"
