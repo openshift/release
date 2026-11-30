@@ -98,7 +98,9 @@ cleanup_gar_secret_binding() {
   [[ "${REGION_PROJECT}" =~ ^e2e-reg-[a-z0-9-]+-${run_id}$ ]] || return 1
   member="serviceAccount:service-${REGION_PROJECT_NUMBER}@gcp-sa-artifactregistry.iam.gserviceaccount.com"
 
-  local -a secret_args=(default-openshift-gar-quay-secret --project=gcp-hcp-int-global)
+  local secret_project=gcp-hcp-int-global secret_name=default-openshift-gar-quay-secret
+  local -a secret_args=("${secret_name}" "--project=${secret_project}")
+  log "Checking roles/secretmanager.secretAccessor for ${member} on projects/${secret_project}/secrets/${secret_name}"
   policy=$(gcloud secrets get-iam-policy "${secret_args[@]}" --format=json) || return 1
   target=$(find_gar_secret_member "${member}" <<<"${policy}") || return 1
   if [[ -n "${target}" ]]; then
@@ -741,8 +743,13 @@ if [[ -n "${CUSTOMER_PROJECT}" ]]; then
   delete_project "${CUSTOMER_PROJECT}" "Customer" || CLEANUP_FAILED=1
 fi
 
+folder_cleanup_succeeded=false
 if [[ -n "${REGION_FOLDER_ID}" ]]; then
-  delete_folder "${REGION_FOLDER_ID}" "E2E Region" || CLEANUP_FAILED=1
+  if delete_folder "${REGION_FOLDER_ID}" "E2E Region"; then
+    folder_cleanup_succeeded=true
+  else
+    CLEANUP_FAILED=1
+  fi
 else
   log "ERROR: No E2E region folder ID available; retaining TFC workspace and state for auto-destroy"
   CLEANUP_FAILED=1
@@ -750,10 +757,10 @@ fi
 
 # Phase 6: Clear TFC workspace state
 log ""
-if [[ "${CLEANUP_FAILED}" -eq 0 ]]; then
+if [[ "${folder_cleanup_succeeded}" == "true" ]]; then
   clear_tfc_workspace || CLEANUP_FAILED=1
 else
-  log "Skipping TFC workspace cleanup because earlier cleanup did not complete"
+  log "Skipping TFC workspace cleanup because folder cleanup did not complete"
 fi
 
 log ""
