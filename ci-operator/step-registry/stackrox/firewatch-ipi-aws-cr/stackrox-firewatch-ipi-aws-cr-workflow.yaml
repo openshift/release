@@ -2,18 +2,27 @@ workflow:
   as: stackrox-firewatch-ipi-aws-cr
   steps:
     allow_best_effort_post_steps: true
+    dnsConfig:
+      nameservers:
+      - 8.8.8.8  # ROX-37043/ROX-37908 - workaround for recurring cluster-DNS flakes
     pre:
     - chain: ipi-aws-pre
     post:
     - chain: ipi-aws-post
-    - ref: mpiit-data-router-reporter
-      best_effort: true
-      timeout: 15m
+    - ref: stackrox-mpiit-data-router-reporter
     - ref: firewatch-report-issues
   documentation: |-
-    StackRox-owned variant of firewatch-ipi-aws-cr. Identical to that workflow
-    except the mpiit-data-router-reporter post step is marked best_effort, so a
-    recurring outage of the Data Router / Report Portal reporting service
-    (intermittent 503s from datarouter.ccitredhat.com, tracked as LPINTEROP-6864)
-    no longer fails an otherwise-green job. firewatch-report-issues still runs and
-    files Jira issues for real failures.
+    StackRox-owned variant of firewatch-ipi-aws-cr, differing in two ways:
+
+    The mpiit-data-router-reporter post step is best_effort, so a recurring outage
+    of the Data Router / Report Portal reporting service (intermittent 503s and
+    TLS certificate errors from datarouter.ccitredhat.com, tracked as
+    LPINTEROP-6864) no longer fails an otherwise-green job. The reporter is
+    referenced through a stackrox-owned copy of the mpiit ref with best_effort set
+    in the ref definition, because best_effort on a ref reference site is silently
+    dropped by the ci-operator registry resolver. firewatch-report-issues still
+    runs and files Jira issues for real failures.
+
+    All step pods use external DNS to work around recurring cluster-DNS flakes
+    where the CI cluster resolver intermittently returns NXDOMAIN for publicly
+    resolvable names (ROX-37043, ROX-37908).
