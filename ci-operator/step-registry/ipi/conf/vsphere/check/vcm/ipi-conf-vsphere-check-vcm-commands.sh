@@ -222,9 +222,8 @@ function min_vcenters_error() {
   fi
 }
 
-# Keep this marker directly above the first statement that has side effects:
-# hack/tests/ipi-conf-vsphere-check-vcm-commands_test.sh sources this file up to
-# the marker to exercise the release-capability helpers on their own.
+# Keep this marker directly above the first statement that has side effects so
+# helper-level tests can source just the pure functions above it.
 # END_RELEASE_CAPABILITY_HELPERS
 
 if [[ "${CLUSTER_PROFILE_NAME:-}" != "vsphere-elastic" ]]; then
