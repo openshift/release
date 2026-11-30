@@ -356,6 +356,342 @@ github_api_request() {
   return 1
 }
 
+# When RELEASE is empty and the job syncs openshift/ovn-kubernetes main, the
+# payload release is the ocp promotion target of that branch's regular
+# ci-operator configuration: the release main is currently tied to. The
+# configuration is read with one unauthenticated HTTPS request to a fixed
+# raw.githubusercontent.com path, before any credential is read. Redirects are
+# refused and the response is bounded in time and size. The YAML is parsed
+# line by line in bash (the step image has no YAML tool); nothing fetched is
+# evaluated.
+RELEASE_LOOKUP_REPO="openshift/ovn-kubernetes"
+RELEASE_LOOKUP_BRANCH="main"
+RELEASE_LOOKUP_CONFIG_URL="https://raw.githubusercontent.com/openshift/release/refs/heads/main/ci-operator/config/openshift/ovn-kubernetes/openshift-ovn-kubernetes-main.yaml"
+RELEASE_LOOKUP_BUDGET_SECONDS=${RELEASE_LOOKUP_BUDGET_SECONDS:-90}
+RELEASE_LOOKUP_MAX_TIME_SECONDS=${RELEASE_LOOKUP_MAX_TIME_SECONDS:-30}
+RELEASE_LOOKUP_MAX_BYTES=${RELEASE_LOOKUP_MAX_BYTES:-1048576}
+OCP_RELEASE_PATTERN='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+
+# Download the OVN main ci-operator configuration into the given file.
+# Transient HTTP and transport failures are retried within the deadline using
+# the same classification as the GitHub requests.
+fetch_release_lookup_config() {
+  local output_file="$1" deadline="$2"
+  local attempt curl_rc http_code delay remaining max_time connect_timeout error_file header_file size
+  error_file=$(mktemp)
+  header_file=$(mktemp)
+  delay=${RETRY_INITIAL_DELAY_SECONDS}
+
+  for ((attempt = 1; attempt <= RETRY_MAX_ATTEMPTS; attempt++)); do
+    : > "${output_file}"
+    : > "${error_file}"
+    : > "${header_file}"
+    if ! remaining=$(remaining_seconds "${deadline}"); then
+      echo "Release lookup request cannot start: its time budget is exhausted" >&2
+      rm -f "${error_file}" "${header_file}"
+      return 124
+    fi
+    max_time=${RELEASE_LOOKUP_MAX_TIME_SECONDS}
+    (( max_time <= remaining )) || max_time=${remaining}
+    connect_timeout=${CURL_CONNECT_TIMEOUT_SECONDS}
+    (( connect_timeout <= max_time )) || connect_timeout=${max_time}
+    curl_rc=0
+    http_code=$(
+      curl --disable --silent --show-error \
+        --proto '=https' --max-redirs 0 \
+        --connect-timeout "${connect_timeout}" \
+        --max-time "${max_time}" \
+        --max-filesize "${RELEASE_LOOKUP_MAX_BYTES}" \
+        --dump-header "${header_file}" \
+        --output "${output_file}" \
+        --write-out '%{http_code}' \
+        "${RELEASE_LOOKUP_CONFIG_URL}" 2>"${error_file}"
+    ) || curl_rc=$?
+
+    if [[ ${curl_rc} -eq 0 && "${http_code}" =~ ^2[0-9][0-9]$ ]]; then
+      size=$(wc -c < "${output_file}")
+      rm -f "${error_file}" "${header_file}"
+      if (( size == 0 || size > RELEASE_LOOKUP_MAX_BYTES )); then
+        echo "Release lookup response has ${size} bytes; expected 1 to ${RELEASE_LOOKUP_MAX_BYTES}" >&2
+        return 1
+      fi
+      return 0
+    fi
+
+    if { [[ ${curl_rc} -eq 0 ]] && is_transient_http_status "${http_code}" "${header_file}"; } || \
+      { [[ ${curl_rc} -ne 0 ]] && is_transient_curl_error "${curl_rc}"; }; then
+      if (( attempt == RETRY_MAX_ATTEMPTS )); then
+        echo "Release lookup request failed after ${attempt} attempts (last curl exit ${curl_rc}, HTTP ${http_code:-none})" >&2
+        redact_output < "${error_file}" >&2
+        redact_output < "${output_file}" >&2
+        rm -f "${error_file}" "${header_file}"
+        [[ ${curl_rc} -ne 0 ]] || curl_rc=22
+        return "${curl_rc}"
+      fi
+      if [[ ${curl_rc} -eq 0 ]] && is_rate_limited_response "${http_code}" "${header_file}"; then
+        delay=$(retry_delay_from_headers "${header_file}" "${delay}")
+      fi
+      echo "Release lookup request had a transient failure (attempt ${attempt}/${RETRY_MAX_ATTEMPTS}, curl exit ${curl_rc}, HTTP ${http_code:-none}); retrying in ${delay}s" >&2
+    else
+      echo "Release lookup request failed (curl exit ${curl_rc}, HTTP ${http_code:-none}); not retrying" >&2
+      redact_output < "${error_file}" >&2
+      redact_output < "${output_file}" >&2
+      rm -f "${error_file}" "${header_file}"
+      [[ ${curl_rc} -ne 0 ]] || curl_rc=22
+      return "${curl_rc}"
+    fi
+
+    if ! sleep_before_retry "Release lookup request" "${delay}" "${deadline}"; then
+      redact_output < "${error_file}" >&2
+      redact_output < "${output_file}" >&2
+      rm -f "${error_file}" "${header_file}"
+      return 124
+    fi
+    delay=$((delay * 2))
+  done
+
+  rm -f "${error_file}" "${header_file}"
+  return 1
+}
+
+# Print a single-line YAML scalar: double- or single-quoted without escapes or
+# control characters, or a plain word. Fail on any other form.
+decode_config_scalar() {
+  local raw="$1"
+  if [[ "${raw}" =~ ^\"([^\"\\[:cntrl:]]*)\"$ ]]; then
+    printf '%s\n' "${BASH_REMATCH[1]}"
+  elif [[ "${raw}" =~ ^\'([^\'[:cntrl:]]*)\'$ ]]; then
+    printf '%s\n' "${BASH_REMATCH[1]}"
+  elif [[ "${raw}" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+    printf '%s\n' "${raw}"
+  else
+    return 1
+  fi
+}
+
+# Print one "namespace<TAB>name<TAB>disabled" line per promotion.to entry of a
+# ci-operator configuration. determinize-ci-operator writes these files with a
+# fixed block layout: "promotion:" at column 0, "  to:", entries starting with
+# "  - " and entry keys indented by four spaces. Only that layout is accepted
+# in the promotion stanza, and only the name, namespace and disabled values are
+# read. An empty "promotion: {}" has no entries. Unquoted names that YAML would
+# read as numbers are replaced by a marker that fails release validation.
+promotion_targets_from_config_file() {
+  local file="$1"
+  local line rest key raw value seen_keys
+  local in_promotion=false in_to=false seen_promotion=false seen_to=false entry_open=false
+  local namespace="" name="" disabled=false
+
+  # read would silently drop NUL bytes, so a name such as "5<NUL>.2" could pass.
+  if [[ "$(tr -d '\000' < "${file}" | wc -c)" != "$(wc -c < "${file}")" ]]; then
+    echo "unsupported promotion layout: the configuration contains NUL bytes" >&2
+    return 1
+  fi
+
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    [[ -n "${line}" ]] || continue
+    # determinize-ci-operator writes no comments. Inside the promotion stanza a
+    # comment could end the to list early, so it is rejected there.
+    if [[ "${in_promotion}" == "true" && "${line}" =~ ^\ *# ]]; then
+      echo "unsupported promotion layout: comment in the promotion stanza" >&2
+      return 1
+    fi
+    if [[ "${line}" != " "* ]]; then
+      if [[ "${entry_open}" == "true" ]]; then
+        printf '%s\t%s\t%s\n' "${namespace}" "${name}" "${disabled}"
+        entry_open=false
+      fi
+      in_promotion=false
+      in_to=false
+      if [[ "${line}" == "promotion:" || "${line}" == "promotion: {}" ]]; then
+        if [[ "${seen_promotion}" == "true" ]]; then
+          echo "unsupported promotion layout: more than one promotion stanza" >&2
+          return 1
+        fi
+        if [[ "${line}" == "promotion:" ]]; then
+          in_promotion=true
+        fi
+        seen_promotion=true
+      elif [[ "${line}" == promotion:* ]]; then
+        echo "unsupported promotion layout: promotion is not a block mapping" >&2
+        return 1
+      fi
+      continue
+    fi
+    [[ "${in_promotion}" == "true" ]] || continue
+
+    if [[ "${line}" == "  - "* ]]; then
+      if [[ "${in_to}" != "true" ]]; then
+        echo "unsupported promotion layout: list item outside promotion.to" >&2
+        return 1
+      fi
+      if [[ "${entry_open}" == "true" ]]; then
+        printf '%s\t%s\t%s\n' "${namespace}" "${name}" "${disabled}"
+      fi
+      entry_open=true
+      namespace=""
+      name=""
+      disabled=false
+      seen_keys=" "
+      rest=${line:4}
+    elif [[ "${line}" =~ ^\ \ [^\ ] ]]; then
+      if [[ ! "${line}" =~ ^\ \ [a-z_]+: ]]; then
+        echo "unsupported promotion layout: unexpected promotion line" >&2
+        return 1
+      fi
+      if [[ "${entry_open}" == "true" ]]; then
+        printf '%s\t%s\t%s\n' "${namespace}" "${name}" "${disabled}"
+        entry_open=false
+      fi
+      in_to=false
+      if [[ "${line}" == "  to:" ]]; then
+        if [[ "${seen_to}" == "true" ]]; then
+          echo "unsupported promotion layout: more than one promotion.to" >&2
+          return 1
+        fi
+        in_to=true
+        seen_to=true
+      elif [[ "${line}" == "  to:"* ]]; then
+        echo "unsupported promotion layout: promotion.to is not a block sequence" >&2
+        return 1
+      fi
+      continue
+    elif [[ "${line}" =~ ^\ \ \ \ [^\ -] ]]; then
+      [[ "${in_to}" == "true" ]] || continue
+      if [[ "${entry_open}" != "true" ]]; then
+        echo "unsupported promotion layout: promotion.to content before its first entry" >&2
+        return 1
+      fi
+      rest=${line:4}
+    elif [[ "${line}" =~ ^\ (\ \ )?[^\ ] ]]; then
+      echo "unsupported promotion layout: unexpected indentation" >&2
+      return 1
+    else
+      # Deeper lines are nested values of an entry key, such as
+      # additional_images or excluded_images.
+      continue
+    fi
+
+    if [[ ! "${rest}" =~ ^([a-z_]+):(\ (.*))?$ ]]; then
+      echo "unsupported promotion layout: unexpected promotion.to entry line" >&2
+      return 1
+    fi
+    key=${BASH_REMATCH[1]}
+    raw=${BASH_REMATCH[3]}
+    case "${key}" in
+      name|namespace|disabled) ;;
+      *) continue ;;
+    esac
+    if [[ "${seen_keys}" == *" ${key} "* ]]; then
+      echo "unsupported promotion layout: repeated ${key} in a promotion.to entry" >&2
+      return 1
+    fi
+    seen_keys+="${key} "
+    case "${key}" in
+      disabled)
+        if [[ "${raw}" != "true" && "${raw}" != "false" ]]; then
+          echo "unsupported promotion layout: disabled must be true or false" >&2
+          return 1
+        fi
+        disabled=${raw}
+        ;;
+      name)
+        if [[ "${raw}" =~ ^[-+]?[0-9_]*(\.[0-9_]*)?([eE][-+]?[0-9]+)?$ && "${raw}" =~ [0-9] ]]; then
+          name="<unquoted number ${raw}>"
+        elif value=$(decode_config_scalar "${raw}"); then
+          name=${value}
+        else
+          echo "unsupported promotion layout: unsupported name value" >&2
+          return 1
+        fi
+        ;;
+      namespace)
+        if ! value=$(decode_config_scalar "${raw}"); then
+          echo "unsupported promotion layout: unsupported namespace value" >&2
+          return 1
+        fi
+        namespace=${value}
+        ;;
+    esac
+  done < "${file}"
+
+  if [[ "${entry_open}" == "true" ]]; then
+    printf '%s\t%s\t%s\n' "${namespace}" "${name}" "${disabled}"
+  fi
+}
+
+# Read promotion targets on stdin and print the single enabled ocp X.Y release.
+# Missing, malformed and ambiguous targets are errors: the release is never
+# guessed from another namespace, a disabled target or a partial match.
+select_ocp_promotion_release() {
+  local config_name="$1"
+  local line rest namespace name disabled
+  local -a releases=()
+  # Split each line on its two tabs explicitly: read with IFS=$'\t' would merge
+  # empty fields because tab is IFS whitespace.
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    [[ -n "${line}" ]] || continue
+    if [[ "${line}" != *$'\t'*$'\t'* || "${line}" == *$'\t'*$'\t'*$'\t'* ]]; then
+      echo "❌ ERROR: ${config_name} has a malformed promotion target entry" >&2
+      return 1
+    fi
+    namespace=${line%%$'\t'*}
+    rest=${line#*$'\t'}
+    name=${rest%%$'\t'*}
+    disabled=${rest#*$'\t'}
+    [[ "${namespace}" == "ocp" && "${disabled}" != "true" ]] || continue
+    if [[ ! "${name}" =~ ${OCP_RELEASE_PATTERN} ]]; then
+      echo "❌ ERROR: ocp promotion target '${name}' in ${config_name} is not an X.Y release" >&2
+      return 1
+    fi
+    [[ " ${releases[*]} " == *" ${name} "* ]] || releases+=("${name}")
+  done
+
+  case ${#releases[@]} in
+    1)
+      printf '%s\n' "${releases[0]}"
+      ;;
+    0)
+      echo "❌ ERROR: ${config_name} has no enabled ocp promotion target" >&2
+      return 1
+      ;;
+    *)
+      echo "❌ ERROR: ${config_name} has ambiguous ocp promotion targets: ${releases[*]}" >&2
+      return 1
+      ;;
+  esac
+}
+
+# Print the payload release for openshift/ovn-kubernetes main from its regular
+# ci-operator configuration. Other repositories and branches must set RELEASE.
+resolve_release_from_ovn_main_config() {
+  local config_name config_file targets rc deadline
+  config_name="the ${RELEASE_LOOKUP_REPO}@${RELEASE_LOOKUP_BRANCH} ci-operator configuration"
+  if [[ "${DOWNSTREAM_REPO}" != "${RELEASE_LOOKUP_REPO}" || "${DEFAULT_BRANCH}" != "${RELEASE_LOOKUP_BRANCH}" ]]; then
+    echo "❌ ERROR: RELEASE must be set for ${DOWNSTREAM_REPO}@${DEFAULT_BRANCH}; it is only derived for ${RELEASE_LOOKUP_REPO}@${RELEASE_LOOKUP_BRANCH}" >&2
+    return 1
+  fi
+  echo "🔎 RELEASE not set; reading the ocp promotion target from ${RELEASE_LOOKUP_CONFIG_URL}…" >&2
+
+  deadline=$(( $(monotonic_seconds) + RELEASE_LOOKUP_BUDGET_SECONDS ))
+  (( deadline <= PREFLIGHT_DEADLINE_SECONDS )) || deadline=${PREFLIGHT_DEADLINE_SECONDS}
+  config_file=$(mktemp)
+  rc=0
+  fetch_release_lookup_config "${config_file}" "${deadline}" || rc=$?
+  if (( rc != 0 )); then
+    rm -f "${config_file}"
+    echo "❌ ERROR: could not read ${config_name} from ${RELEASE_LOOKUP_CONFIG_URL}" >&2
+    return "${rc}"
+  fi
+  if ! targets=$(promotion_targets_from_config_file "${config_file}"); then
+    rm -f "${config_file}"
+    echo "❌ ERROR: ${config_name} could not be parsed" >&2
+    return 1
+  fi
+  rm -f "${config_file}"
+  select_ocp_promotion_release "${config_name}" <<< "${targets}"
+}
+
 is_transient_git_error() {
   local output_file="$1"
   grep -Eqi \
@@ -463,6 +799,18 @@ delete_ds_merge_branches() {
       "https://api.github.com/repos/${DOWNSTREAM_REPO}/git/refs/heads/${branch}" || true
   done <<< "${refs}"
 }
+
+# Resolve the payload release before any credential is read or GitHub write is
+# attempted, so a missing, malformed or ambiguous source fails cleanly.
+if [[ -z "${RELEASE:-}" ]]; then
+  RELEASE_RC=0
+  RELEASE=$(resolve_release_from_ovn_main_config) || RELEASE_RC=$?
+  if (( RELEASE_RC != 0 )); then
+    echo "❌ ERROR: could not determine RELEASE; no GitHub changes were made" >&2
+    exit "${RELEASE_RC}"
+  fi
+  echo "✅ Using RELEASE ${RELEASE} from the ${DOWNSTREAM_REPO}@${DEFAULT_BRANCH} ocp promotion target"
+fi
 
 echo "🔐 Generating JWT…"
 # create the JWT needed to get an app install token needed for API requests
