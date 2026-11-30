@@ -97,12 +97,24 @@ if [[ -z "${ISSUER_URL}" || "${EXT_OIDC_CONFIG_ID}" == "null" ]]; then
 fi
 echo "Dedicated OIDC config ${EXT_OIDC_CONFIG_ID} with issuer: ${ISSUER_URL}"
 
+# Console client credentials: the service materializes the guest's
+# console-oauth-config secret from them — without them the console operator
+# stays OAuthClientSecretGetDegraded. The values are syntactic: the
+# dedicated issuer has no token endpoint, so an interactive console login
+# cannot complete (nothing in this row tests it); the console still serves,
+# and its startup discovery fetch succeeds against the issuer's published
+# discovery document.
+CONSOLE_CLIENT_ID="${EXTERNAL_OIDC_CONSOLE_CLIENT_ID:-rosa-e2e-console}"
+CONSOLE_CLIENT_SECRET="${EXTERNAL_OIDC_CONSOLE_CLIENT_SECRET:-$(openssl rand -hex 16)}"
+
 rosa create external-auth-provider -c "${CLUSTER_ID}" \
   --name "${PROVIDER_NAME}" \
   --issuer-url "${ISSUER_URL}" \
   --issuer-audiences "${ISSUER_AUDIENCES}" \
   --claim-mapping-username-claim "${USERNAME_CLAIM}" \
-  --claim-mapping-groups-claim "${GROUPS_CLAIM}"
+  --claim-mapping-groups-claim "${GROUPS_CLAIM}" \
+  --console-client-id "${CONSOLE_CLIENT_ID}" \
+  --console-client-secret "${CONSOLE_CLIENT_SECRET}"
 
 echo "Configured external auth providers:"
 rosa list external-auth-provider -c "${CLUSTER_ID}"
