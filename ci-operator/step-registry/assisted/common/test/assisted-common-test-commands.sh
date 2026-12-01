@@ -12,5 +12,6 @@ source /root/config.sh
 
 set -x
 cd /home/assisted
+git clone https://gitlab.cee.redhat.com/ocp-edge-qe/ocp-edge.git
 make \${MAKEFILE_TARGET:-test_parallel}
 EOF
