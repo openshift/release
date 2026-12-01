@@ -244,6 +244,13 @@ chain:
         TEST_SUITE="openshift/conformance/parallel"
       fi
 
+      # TEST_SKIPS_EXTRA is appended rather than replacing TEST_SKIPS, so a job can
+      # add its own skips without having to restate the workflow's list (a job-level
+      # TEST_SKIPS would override the workflow value, silently dropping those skips).
+      if [[ -n "${TEST_SKIPS_EXTRA}" ]]; then
+        TEST_SKIPS="${TEST_SKIPS:+${TEST_SKIPS}\|}${TEST_SKIPS_EXTRA}"
+      fi
+
       if [[ -n "${TEST_CSI_DRIVER_MANIFEST}" ]]; then
         export TEST_CSI_DRIVER_FILES=${SHARED_DIR}/${TEST_CSI_DRIVER_MANIFEST}
       fi
@@ -334,6 +341,15 @@ chain:
         It is suggested to test the regex to make sure that it matches with the available tests.
         Tests can be listed by using 'openshift-tests run --dry-run (...)'. Sometimes, the tests
         that are printed in Prow won't exactly match the list returned by openshift-tests.
+    - name: TEST_SKIPS_EXTRA
+      default: ""
+      documentation: |
+        Additional skip patterns, appended to TEST_SKIPS with '\|' instead of
+        replacing it. Workflows that use this chain set TEST_SKIPS themselves, and a
+        ci-operator config setting TEST_SKIPS on a single test would override the
+        workflow value rather than extend it. Use this to add job-specific skips
+        (for example tests that cannot pass on a given NodePool architecture) while
+        keeping the workflow's skips in effect.
     - name: TEST_INCLUDES
       default: ""
       documentation: |
