@@ -11,6 +11,26 @@ ref:
   env:
   - name: HOME
     default: /tmp/secret
+  - name: MICROSHIFT_EUS_DIAGNOSTICS
+    default: "false"
+    documentation: |-
+      Set to "true" to collect opt-in, read-only RHEL EUS diagnostics on the
+      build host. A "before-update" checkpoint runs once after configure-vm.sh
+      sets the RHEL release and enables the EUS BaseOS and AppStream
+      repositories, right before its DNF update, through a pass-through sudo
+      wrapper that then runs the unchanged update command.
+      A "post" checkpoint runs when the build script exits. Each checkpoint
+      reports the enabled repository IDs, the installed and available versions
+      of selected RPM families and a no-apply DNF update preview restricted, for that
+      command only, to the architecture-specific EUS BaseOS and AppStream
+      repositories. Only allowlisted fields are reported, probe failures are
+      ignored, and the summaries are saved in the
+      microshift-eus-diagnostics artifacts directory.
+  - name: MICROSHIFT_EUS_DIAG_RELEASEVER
+    default: "9.6"
+    documentation: |-
+      RHEL release version (MAJOR.MINOR) used by the EUS diagnostics probes
+      when MICROSHIFT_EUS_DIAGNOSTICS is "true".
   credentials:
   - collection: redhat-et
     group: microshift-rhsm-creds
