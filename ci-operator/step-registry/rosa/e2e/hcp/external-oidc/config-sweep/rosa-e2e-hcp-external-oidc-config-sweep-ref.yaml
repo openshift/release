@@ -1,0 +1,35 @@
+ref:
+  as: rosa-e2e-hcp-external-oidc-config-sweep
+  from: rosa-aws-cli
+  grace_period: 10m
+  commands: rosa-e2e-hcp-external-oidc-config-sweep-commands.sh
+  resources:
+    requests:
+      cpu: 100m
+      memory: 100Mi
+  env:
+  - name: OCM_LOGIN_ENV
+    default: "staging"
+    documentation: OCM environment the OIDC configs live in.
+  - name: SWEEP_AGE_HOURS
+    default: "24"
+    documentation: >-
+      Only buckets older than this many hours are swept. The age guard makes
+      the sweep safe to run while other jobs are mid-run: a live run's
+      dedicated config is created and deleted within hours.
+  - name: DRY_RUN
+    default: "false"
+    documentation: >-
+      When true, report what would be swept without deleting anything.
+  documentation: |-
+    Sweep dedicated external-OIDC configs leaked by failed runs of the
+    external-oidc row: rosa-e2e-hcp-external-oidc-provider-delete is
+    best-effort, and when its retries are exhausted the unmanaged OIDC
+    config's S3 discovery bucket and OCM record remain in the CI account.
+
+    Candidates are found by S3 bucket age — the dedicated configs follow
+    ext-<cluster-id-suffix>-oidc-<random>, and any such bucket older than
+    SWEEP_AGE_HOURS is a leftover. For each: delete the matching OCM OIDC
+    config (rosa delete oidc-config refuses while a cluster references it,
+    protecting in-use configs), then empty and delete the bucket if it
+    survived. OCM login failure degrades to bucket-only cleanup.
