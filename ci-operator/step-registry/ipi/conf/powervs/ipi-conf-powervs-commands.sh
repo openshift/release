@@ -526,6 +526,16 @@ cat >> "${CONFIG}" << EOF
 EOF
 fi
 
+# Releases 5.1 and later use the DHCPServer network type for PowerVS, default being DHCPSubnet
+# Overriding default DHCPSubnet to older DHCPServer network type.
+# See https://github.com/openshift/installer/pull/11030
+if printf '%s\n' "${BRANCH}" | awk -F. '{ if ($1 > 5 || ($1 == 5 && $2 >= 1)) { exit 0 } else { exit 1 } }'; then
+  echo "Adding 'networkType: DHCPServer' to install-config.yaml"
+  cat >> "${CONFIG}" << EOF
+    networkType: DHCPServer
+EOF
+fi
+
 cat >> "${CONFIG}" << EOF
 publish: External
 pullSecret: >
