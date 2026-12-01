@@ -57,7 +57,10 @@ if [[ -n "${NUTANIX_QUOTA_SLICE:-}" ]]; then
   fi
   # The ingress canary and other guest Routes use the hosted apps domain through Squid.
   # Builds clone from GitHub and resolve Red Hat builder images; guest pods extract the release image from its registry and R2 blob storage.
-  hosts=$(printf '%s\n' "${hosts}" ".apps.${cluster_name}.${base_domain}" github.com "${release_registry}" .r2.cloudflarestorage.com registry.access.redhat.com registry.redhat.io brew.registry.redhat.io .quay.io quay-proxy.ci.openshift.org | sort -u)
+  # Konflux operator images are pulled through the staging registry mirror.
+  hosts=$(printf '%s\n' "${hosts}" ".apps.${cluster_name}.${base_domain}" github.com "${release_registry}" \
+    .r2.cloudflarestorage.com registry.access.redhat.com registry.redhat.io brew.registry.redhat.io \
+    registry.stage.redhat.io .quay.io quay-proxy.ci.openshift.org | sort -u)
 
   printf '%s\n' "${hosts}" > "${SHARED_DIR}/nutanix_squid_allowed_hosts"
   scp "${SSHOPTS[@]}" "${SHARED_DIR}/nutanix_squid_allowed_hosts" "root@${IP}:/tmp/nutanix_squid_allowed_hosts"
