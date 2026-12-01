@@ -587,8 +587,15 @@ _finalize_exit() {
     _JUNIT_MESSAGE="Script exited with code ${rc} before classification"
     _EXIT_CLASS="infra"
   fi
+  # Product no-op results exit green (below), so their JUnit row must be green
+  # too: a failures="1" row under the canonical suite name would report a
+  # product defect for a successful no-op (INTEROP-9625).
   if [[ -n "${_JUNIT_KIND}" ]]; then
-    _junit_emit_safe "${_JUNIT_KIND}" "${_JUNIT_MESSAGE}" "${rc}"
+    if [[ "${_EXIT_CLASS}" == "product" ]]; then
+      _junit_emit_safe "${_JUNIT_KIND}" "${_JUNIT_MESSAGE}" 0
+    else
+      _junit_emit_safe "${_JUNIT_KIND}" "${_JUNIT_MESSAGE}" "${rc}"
+    fi
   fi
   # Product no-op results should not emit trace or cluster diagnostics.
   if [[ "${_EXIT_CLASS}" == "product" ]]; then
