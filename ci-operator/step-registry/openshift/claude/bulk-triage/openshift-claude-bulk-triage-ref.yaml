@@ -29,6 +29,22 @@ ref:
     documentation: |-
       Space-separated component filters passed to the
       bulk-triage-regressions skill.
+  - name: TRIAGE_EXCLUDE_COMPONENTS
+    default: ""
+    documentation: |-
+      Comma-separated Component Readiness components that opted out of AI
+      triage (e.g. "ovn-kubernetes, Networking / router"). Matching is the
+      same as for TRIAGE_COMPONENTS: case-insensitive, and an entry matches
+      the full component name or any " / "-separated segment of it.
+      Regressions whose own Sippy component matches are not analysed and
+      are never added to a Sippy triage record; a regression filed under
+      another component is still handled, even when its root cause belongs
+      to an opted-out component. Exclusion wins over TRIAGE_COMPONENTS.
+      The run fails before the agent starts if the ai-helpers copy in use
+      cannot enforce the list. Only the devel policy honours it (ignored
+      with a notice for TRIAGE_POLICY=ga and TRIAGE_ANALYSIS=quick). There
+      is deliberately no Gangway override: an opt-out changes only through
+      a reviewed change to the job. Empty: nobody opted out.
   - name: TRIAGE_VIEWS
     default: ""
     documentation: |-
@@ -201,6 +217,12 @@ ref:
     rendered as an HTML summary shown on the Prow job page, with the
     ai-helpers prow-agent markdown_to_html.py renderer from the image; the
     summary is skipped with a warning when the image does not provide it.
+    With TRIAGE_EXCLUDE_COMPONENTS (devel policy), the runner lists the
+    regressions in scope itself (scope.json), the ai-helpers triage script
+    refuses to add an opted-out component's regression to a triage record,
+    and the report gets an "Opted-out components" section. This is a
+    safeguard on the supported write path, not a security boundary: the
+    agent still holds the Sippy token.
     The step does not authorize reopening, transitioning, or closing JIRA
     issues.
     Release blockers and new Sippy labels/symptoms remain report
