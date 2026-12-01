@@ -18,14 +18,47 @@ ref:
   documentation: |-
     Records, while the cluster still exists, whether the guest cluster's
     Infrastructure name matches the infrastructure identifier CI used to tag
-    the job-provisioned VPC, and whether the two expected
-    kubernetes.io/cluster/<name> tags are present on that VPC.
+    the job-provisioned VPC, whether the two expected
+    kubernetes.io/cluster/<name> tags are present on that VPC, and whether the
+    subnets the cluster was created with were known at this point in the job.
 
     Conformance cases that assert on VPC tags expect the guest Infrastructure
     name tagged "owned", while CI provisioning tags the VPC with the identifier
     from ${SHARED_DIR}/infra_id as "shared". The runtime tag state is not
     retained, because the VPC is deleted during teardown, so this step must run
     before teardown to observe it at all.
+
+    The subnet evidence is local only. With ENABLE_BYOVPC=true, which
+    rosa-aws-sts-hcp-provision-nightly sets for this workflow,
+    rosa-cluster-provision builds the cluster's --subnet-ids argument from
+    ${SHARED_DIR}/public_subnet_ids and ${SHARED_DIR}/private_subnet_ids, each
+    a bracketed single-quoted list written by aws-provision-vpc-shared. Which
+    of the two it passes depends on that step's internal PRIVATE_SUBNET_ONLY,
+    turned on only by PRIVATE_LINK or PRIVATE_DEFAULT_INGRESS; neither is set
+    anywhere in this workflow, so both are passed and the cluster's subnet set
+    is their union. The step reads and validates those identifiers internally
+    and reports only whether each handoff was usable, whether the complete set
+    was therefore known, and how many unique identifiers were resolved: the
+    full count when the set is known, a lower bound otherwise. It also
+    cross-checks them against ${SHARED_DIR}/vpc_info.json, the VPC record the
+    same provisioning step writes when it completes, to report whether every
+    handed-off identifier is one of that VPC's subnets; if that record is
+    absent, not well formed, or describes a different VPC, the cross-check is
+    "unavailable". All of this is file reading: it adds no API call, no
+    credential, no mount and no permission, and it confirms what provisioning
+    recorded rather than observing live cloud state.
+
+    Scope of the result. The tag verdicts come from one describe-tags query
+    scoped to the single VPC in ${SHARED_DIR}/vpc_id and to at most the two
+    expected keys, and each key is matched together with its expected value,
+    so "absent" means that key/value pair was not on that VPC and the key may
+    still be present with a different value. It is not evidence that the VPC
+    carries no tags, and no subnet tag state is read at all. The subnet
+    evidence is about which identifiers were handed off, not about how those
+    subnets are tagged. The two kinds of evidence are gathered independently,
+    so each stays usable when the other is unavailable; only the
+    vpc_info.json cross-check additionally needs the ${SHARED_DIR}/vpc_id
+    handoff that the tag query uses.
 
     Purely observational and best-effort:
     - Always exits 0, so the conformance verdict and later cleanup steps are
@@ -45,8 +78,10 @@ ref:
       ec2:CreateTags use on this VPC does not by itself grant that action, so
       if the cluster-profile policy omits it the call is denied, both tag
       states stay "unavailable", and nothing else changes.
-    - Emits only fixed states, reporting "unavailable" (could not be
-      determined) distinctly from "absent" (determined to be missing). A
+    - Emits only fixed states plus one bounded count, reporting "unavailable"
+      (could not be determined) distinctly from "absent" (determined to be
+      missing). A handoff that is missing, empty or only partly well formed is
+      "unavailable" rather than silently treated as a smaller set. A
       response is classified only after it is accepted as exactly one complete
       JSON document whose Tags is an array of well-formed entries, so a valid
       document of an unexpected shape, or a truncated one, is "unavailable"
