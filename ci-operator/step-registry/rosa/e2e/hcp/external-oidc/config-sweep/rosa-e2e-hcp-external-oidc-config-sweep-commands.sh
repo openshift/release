@@ -13,9 +13,9 @@ trap 'CHILDREN=$(jobs -p); if test -n "${CHILDREN}"; then kill ${CHILDREN} && wa
 # finds them by bucket age — S3 exposes CreationDate, and any
 # ext-*-oidc-* bucket older than the cutoff is a leftover, because a live
 # run deletes its config within hours and never keeps it past the cutoff.
-# The age guard makes the sweep safe to run while other jobs are mid-run.
+# RESOURCE_AGE_HOURS matches the rosa-aws-cleanup workflow's shared knob.
 
-SWEEP_AGE_HOURS="${SWEEP_AGE_HOURS:-24}"
+RESOURCE_AGE_HOURS="${RESOURCE_AGE_HOURS:-24}"
 DRY_RUN="${DRY_RUN:-false}"
 
 CLOUD_PROVIDER_REGION="${REGION:-${LEASED_RESOURCE}}"
@@ -49,7 +49,7 @@ if [[ "${OCM_OK}" != "true" ]]; then
   echo "WARNING: OCM login failed; sweeping S3 buckets only, OCM records will remain"
 fi
 
-CUTOFF=$(date -u -d "-${SWEEP_AGE_HOURS} hours" +%Y-%m-%dT%H:%S:%Z)
+CUTOFF=$(date -u -d "-${RESOURCE_AGE_HOURS} hours" +%Y-%m-%dT%H:%S:%Z)
 echo "Sweeping ext-* OIDC discovery buckets older than ${CUTOFF} (dry-run: ${DRY_RUN})"
 
 # Candidate leaked buckets: the dedicated configs follow
@@ -58,7 +58,7 @@ mapfile -t CANDIDATES < <(aws s3api list-buckets --output json \
   | jq -r --arg cutoff "${CUTOFF}" \
     '.Buckets[] | select(.Name | test("^ext-[0-9a-z]+-oidc-")) | select(.CreationDate < $cutoff) | .Name')
 
-echo "Found ${#CANDIDATES[@]} candidate bucket(s) older than ${SWEEP_AGE_HOURS}h"
+echo "Found ${#CANDIDATES[@]} candidate bucket(s) older than ${RESOURCE_AGE_HOURS}h"
 SWEPT=0
 for bucket in "${CANDIDATES[@]:-}"; do
   [[ -z "${bucket}" ]] && continue

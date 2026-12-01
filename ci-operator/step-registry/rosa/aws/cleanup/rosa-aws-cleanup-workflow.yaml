@@ -7,9 +7,15 @@ workflow:
       DRY_RUN: "false"
     test:
     - ref: rosa-aws-cleanup-resources
+    # Sweep dedicated external-OIDC configs leaked by failed runs of the
+    # rosa-e2e external-oidc row (S3 discovery buckets and OCM records the
+    # best-effort provider-delete could not remove).
+    - ref: rosa-e2e-hcp-external-oidc-config-sweep
   documentation: |-
     Cleans ROSA CI-owned AWS resources older than 24 hours from the account
     supplied by the cluster profile. Stack deletion requests are asynchronous
     and non-blocking; failures are logged and retried by a future run. The
     workflow also cleans global IAM roles, policies, and ROSA-managed OIDC
-    providers that use the ROSA CI ownership conventions.
+    providers that use the ROSA CI ownership conventions, and sweeps the
+    dedicated external-OIDC configs (ext-*-oidc-* S3 buckets plus their OCM
+    records) leaked by failed rosa-e2e external-oidc runs.
