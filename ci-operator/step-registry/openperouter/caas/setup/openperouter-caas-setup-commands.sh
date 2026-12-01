@@ -74,6 +74,11 @@ fi
 ssh "${SSHOPTS[@]}" "root@${IP}" "mkdir -p /opt"
 scp "${SSHOPTS[@]}" "${CLUSTER_PROFILE_DIR}/pull-secret" "root@${IP}:${PULL_SECRET}"
 
+# TBD: The below git clone is only temporary - the correct solution will have something like this:
+# echo "### Copying OpenPERouter E2E source to remote host"
+# tar -czf - . | ssh "${SSHOPTS[@]}" "root@${IP}" \
+# "mkdir -p /root/openperouter && tar -C /root/openperouter -xzf -"
+
 echo "### Generating remote setup script with substituted variables"
 remote_setup_script="$(mktemp /tmp/openperouter-caas-setup.XXXXXX.sh)"
 remote_wait_script="$(mktemp /tmp/openperouter-caas-wait.XXXXXX.sh)"
@@ -140,9 +145,12 @@ export MASTER_VCPU="${MASTER_VCPU}"
 export WORKER_MEMORY="${WORKER_MEMORY}"
 export WORKER_DISK="${WORKER_DISK}"
 export WORKER_VCPU="${WORKER_VCPU}"
-"${REPO_DIR}/site/vmlab/lab-up.sh" \
+"${REPO_DIR}/vmlab/lab-up.sh" \
   "${REPO_DIR}/${REPO_DEPLOYMENT}/appliance/appliance.iso" \
   "${REPO_DIR}/${REPO_DEPLOYMENT}/configimage/configimage/agentconfig.noarch.iso"
+
+KUBECONFIG="${REPO_DIR}/${REPO_DEPLOYMENT}/configimage/configimage/auth/kubeconfig"
+cp "\${KUBECONFIG}" /root/kubeconfig
 REMOTE_SETUP
 
 echo "### Generating remote wait script with substituted variables"
@@ -150,7 +158,7 @@ cat << REMOTE_WAIT > "${remote_wait_script}"
 set -euo pipefail
 
 echo "  ===> Waiting for the OpenShift cluster to become available"
-export KUBECONFIG="${REPO_DIR}/${REPO_DEPLOYMENT}/configimage/configimage/auth/kubeconfig"
+export KUBECONFIG="/root/kubeconfig"
 
 deadline=\$(( SECONDS + ${VERIFY_TIMEOUT_MIN:-60} * 60 ))
 request_timeout="--request-timeout=2s"
@@ -158,14 +166,14 @@ oc="oc \${request_timeout}"
 while (( SECONDS < deadline )); do
   echo "  ===> cluster status at \$(date -u '+%Y-%m-%d %H:%M:%S UTC')   ===>"
   for cmd in \
-    "ip vrf exec red \${oc} get nodes" \
-    "ip vrf exec red \${oc} get clusterversion" \
-    "ip vrf exec red \${oc} get co"; do
+    "\${oc} get nodes" \
+    "\${oc} get clusterversion" \
+    "\${oc} get co"; do
      echo "  -- \${cmd} --"
      \${cmd} || true
   done
 
-  cluster_json="\$(ip vrf exec red \${oc} get clusterversion -o json 2>/dev/null || true)"
+  cluster_json="\$(\${oc} get clusterversion -o json 2>/dev/null || true)"
   available="\$(echo "\${cluster_json}" | jq -r '.items[0].status.conditions[] | select(.type=="Available").status' || true)"
   progressing="\$(echo "\${cluster_json}" | jq -r '.items[0].status.conditions[] | select(.type=="Progressing").status' || true)"
   echo "clusterversion: Available=\${available:-<unset>} Progressing=\${progressing:-<unset>}"
