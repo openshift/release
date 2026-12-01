@@ -40,6 +40,14 @@ TRUSTEE_CATALOG_SOURCE_IMAGE=${TRUSTEE_CATALOG_SOURCE_IMAGE:-}
 TRUSTEE_CHARTS_REPO=${TRUSTEE_CHARTS_REPO:-https://github.com/confidential-devhub/charts.git}
 TRUSTEE_CHARTS_REF=${TRUSTEE_CHARTS_REF:-main}
 
+# On disconnected clusters the mirror step copies the catalog (and the operator
+# images it references) into the local registry and records the local catalog
+# reference here. Prefer it over the upstream image so the CatalogSource pulls
+# from the mirror registry.
+if [[ -f "${SHARED_DIR}/trustee_catalog_source_image" ]]; then
+  TRUSTEE_CATALOG_SOURCE_IMAGE=$(<"${SHARED_DIR}/trustee_catalog_source_image")
+fi
+
 # Early exit if installation disabled
 if [[ "${TRUSTEE_INSTALL}" != "true" ]]; then
   echo ">>> Skipping trustee operator installation (TRUSTEE_INSTALL=${TRUSTEE_INSTALL})"
@@ -239,9 +247,10 @@ function render_trustee_operator_chart() {
   # step applies from the trustee-fbc repository. Letting the chart create it
   # would overwrite that authoritative set with its own copy, so skip it
   # whenever those mirrors are already on the cluster.
-  if [[ -f "${SHARED_DIR}/konflux-mirrors-applied" ]]; then
+  if [[ -f "${SHARED_DIR}/konflux-mirrors-applied" ]] || \
+     [[ -f "${SHARED_DIR}/trustee-catalog-mirrored" ]]; then
     helm_args+=("--set" "dev.createMirrorSets=false")
-    echo ">>> Helm parameters: dev.createMirrorSets=false (konflux mirror sets already applied)" >&2
+    echo ">>> Helm parameters: dev.createMirrorSets=false (mirror sets already applied)" >&2
   fi
 
   # Add catalog source configuration if custom image provided
@@ -367,10 +376,15 @@ function install_trustee_operator() {
 
   echo ">>> Installing Trustee operator"
 
-  # Only the dev-catalog path pulls pre-GA images that need mirroring. GA and
-  # disconnected jobs render no mirror sets and are left untouched. The marker
-  # means mirror_konflux already applied the authoritative sets and waited.
-  if [[ -n "${TRUSTEE_CATALOG_SOURCE_IMAGE}" ]] && [[ ! -f "${SHARED_DIR}/konflux-mirrors-applied" ]]; then
+  # Only the dev-catalog path pulls pre-GA images that need mirroring. GA jobs
+  # do not render mirror sets. The konflux-mirrors-applied marker means
+  # mirror_konflux already applied the authoritative sets and waited; the
+  # trustee-catalog-mirrored marker means the mirror step pushed the images to
+  # the local registry and its IDMS redirects are authoritative instead, so the
+  # chart's quay.io-pointing sets must not be applied over them.
+  if [[ -n "${TRUSTEE_CATALOG_SOURCE_IMAGE}" ]] && \
+     [[ ! -f "${SHARED_DIR}/konflux-mirrors-applied" ]] && \
+     [[ ! -f "${SHARED_DIR}/trustee-catalog-mirrored" ]]; then
     apply_trustee_mirror_sets "${charts_dir}" || return 1
   fi
 
