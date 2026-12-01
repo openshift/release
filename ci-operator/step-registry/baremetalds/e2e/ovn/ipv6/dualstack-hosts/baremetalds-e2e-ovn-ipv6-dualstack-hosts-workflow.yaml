@@ -1,0 +1,19 @@
+workflow:
+  as: baremetalds-e2e-ovn-ipv6-dualstack-hosts
+  steps:
+    env:
+      DEVSCRIPTS_CONFIG: |
+        IP_STACK=v6
+        HOST_IP_STACK=v4v6
+    pre:
+      - chain: baremetalds-ofcir-pre
+    test:
+      - ref: baremetalds-nodeip-single-stack-verify
+      - chain: baremetalds-ipi-test
+    post:
+      - chain: baremetalds-ofcir-post
+  documentation: |-
+    Like baremetalds-e2e-ovn-ipv6, but the hosts are dual-stack (HOST_IP_STACK=v4v6): every node
+    also gets an IPv4 address and an IPv4 default route, while the cluster stays IPv6 single-stack.
+    Before the common end-to-end test suite, baremetalds-nodeip-single-stack-verify checks that
+    nodeip-configuration (node-ip --single-stack) kept every node's node IPs IPv6-only.
