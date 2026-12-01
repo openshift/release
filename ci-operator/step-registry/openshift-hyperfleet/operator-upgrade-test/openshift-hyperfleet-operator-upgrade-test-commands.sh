@@ -105,9 +105,9 @@ fi
 
 # The src image carries the fixture renderer from operator main. The release
 # commit checked out below provides the suite and does not need the renderer.
-fixture_renderer="${PWD}/test/e2e/upgrade/render_fixtures.py"
-if [[ ! -f "${fixture_renderer}" ]]; then
-    echo "ERROR: the runner source is missing test/e2e/upgrade/render_fixtures.py" >&2
+fixture_renderer=./test/e2e/upgrade/cmd/render-fixtures
+if [[ ! -d "${fixture_renderer}" ]]; then
+    echo "ERROR: the operator source image is missing ${fixture_renderer}" >&2
     exit 1
 fi
 git -c safe.directory="${PWD}" rev-parse HEAD > "${evidence_dir}/fixture-renderer-commit.txt"
@@ -150,7 +150,17 @@ cp -a "${qualification_path}/." "${qualified_dir}/"
 export UPGRADE_SCENARIO="${qualified_dir}/scenario.yaml"
 export UPGRADE_POSTGRES_IMAGE="${MULTISTAGE_PARAM_OVERRIDE_POSTGRES_IMAGE}"
 export UPGRADE_RABBITMQ_IMAGE="${MULTISTAGE_PARAM_OVERRIDE_RABBITMQ_IMAGE}"
-python3 "${fixture_renderer}" "${qualified_dir}"
+# The renderer and target suite each select the toolchain from their own module.
+export GOTOOLCHAIN=auto
+export GOCACHE="${run_dir}/go-cache"
+export GOMODCACHE="${run_dir}/go-mod"
+mkdir -p "${GOCACHE}" "${GOMODCACHE}"
+go run -mod=readonly -buildvcs=false "${fixture_renderer}" "${qualified_dir}"
+rendered_fixtures="${qualified_dir}/fixtures.yaml"
+if [[ ! -f "${rendered_fixtures}" || ! -s "${rendered_fixtures}" || -L "${rendered_fixtures}" ]]; then
+    echo "ERROR: the fixture renderer must produce a nonempty regular fixtures.yaml file" >&2
+    exit 1
+fi
 rm -f "${qualified_dir}/fixtures.template.yaml"
 
 export UPGRADE_FROM_BUNDLE="${MULTISTAGE_PARAM_OVERRIDE_FROM_BUNDLE}"
@@ -163,9 +173,6 @@ if (( ${#namespace_suffix} > 12 )); then
 fi
 export UPGRADE_NAMESPACE="hf-upgrade-${namespace_suffix}"
 export ARTIFACT_DIR="${evidence_dir}"
-export GOCACHE="${run_dir}/go-cache"
-export GOMODCACHE="${run_dir}/go-mod"
-mkdir -p "${GOCACHE}" "${GOMODCACHE}"
 cat > "${evidence_dir}/inputs.json" <<JSON
 {
   "operatorCommit": "${MULTISTAGE_PARAM_OVERRIDE_OPERATOR_COMMIT}",
@@ -180,7 +187,7 @@ cat > "${evidence_dir}/inputs.json" <<JSON
   "buildID": "${BUILD_ID}"
 }
 JSON
-sha256sum "${UPGRADE_SCENARIO}" "${qualification_path}/fixtures.template.yaml" \
+sha256sum "${UPGRADE_SCENARIO}" "${qualification_path}/fixtures.template.yaml" "${rendered_fixtures}" \
     > "${evidence_dir}/qualification-sha256.txt"
 podman --version > "${evidence_dir}/podman-version.txt"
 podman info >/dev/null
@@ -197,7 +204,5 @@ fi
 # The suite cleans its installation. Hive retires the disposable claimed cluster.
 export UPGRADE_RETAIN_ON_SUCCESS=false
 cd "${operator_dir}"
-# Let the checked-out module select a newer Go toolchain when it requires one.
-export GOTOOLCHAIN=auto
 go version > "${evidence_dir}/go-version.txt"
 make test-e2e-upgrade
