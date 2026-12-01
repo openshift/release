@@ -625,7 +625,7 @@ codex_project_mcp_remove_managed() {
       | select(type == "array" and all(.[]; type == "string" and test("^[A-Za-z0-9._-]+\\z")))
       | join("\n")
     ' "${state}" 2>/dev/null); then
-        echo "ERROR: invalid managed MCP state" >&2
+        printf 'ERROR: invalid managed MCP state: "%s"\n' "${state}" >&2
         return 1
     fi
     local -a previous=()
@@ -634,25 +634,21 @@ codex_project_mcp_remove_managed() {
     fi
     # Keep the names for retries, but invalidate the success before removals.
     if ! codex_project_mcp_persist_state "${state}" "" "${previous[@]}"; then
-        echo "ERROR: failed to invalidate managed MCP state" >&2
+        printf 'ERROR: failed to invalidate managed MCP state: "%s"\n' "${state}" >&2
         return 1
     fi
     codex_project_mcp_remove_servers "remove managed" "${previous[@]}"
 }
 
 codex_project_mcp_parse_stdio() {
-    local config=$1 server=$2 command_name=$3 args_name=$4 env_name=$5
+    local config=$1 server=$2 command_name=$3 args_name=$4 env_name=$5 chrome_path=$6
     local -n command_output=${command_name}
     local -n args_output=${args_name}
     local -n env_output=${env_name}
-    local parsed kind key value complete=false rc=0 chrome_path=""
+    local parsed kind key value complete=false rc=0
     command_output=""
     args_output=()
     env_output=()
-    # Codex does not inherit CHROME_PATH for stdio MCP servers.
-    if [[ "${server}" == "playwright" ]]; then
-        chrome_path=${CHROME_PATH:-}
-    fi
     parsed=$(mktemp "${CODEX_HOME}/.trt-project-mcp-server.XXXXXX") || return 1
     if ! python3 - "${config}" "${server}" "${chrome_path}" > "${parsed}" <<'PY'
 import json
@@ -699,9 +695,9 @@ PY
 }
 
 codex_project_mcp_register_stdio() {
-    local config=$1 server=$2 command
+    local config=$1 server=$2 chrome_path=$3 command
     local -a args=() env_args=()
-    codex_project_mcp_parse_stdio "${config}" "${server}" command args env_args || return 1
+    codex_project_mcp_parse_stdio "${config}" "${server}" command args env_args "${chrome_path}" || return 1
     if ! codex mcp add "${server}" "${env_args[@]}" -- "${command}" "${args[@]}" \
         >/dev/null 2>&1; then
         echo "ERROR: failed to register stdio MCP server ${server}" >&2
@@ -720,10 +716,10 @@ codex_project_mcp_register_http() {
 }
 
 codex_project_mcp_register_server() {
-    local config=$1 server=$2 type
+    local config=$1 server=$2 chrome_path=$3 type
     type=$(codex_project_mcp_server_type "${config}" "${server}") || return 1
     case "${type}" in
-        stdio) codex_project_mcp_register_stdio "${config}" "${server}" ;;
+        stdio) codex_project_mcp_register_stdio "${config}" "${server}" "${chrome_path}" ;;
         http) codex_project_mcp_register_http "${config}" "${server}" ;;
         *)
             echo "ERROR: unsupported transport for MCP server ${server}" >&2
@@ -733,11 +729,15 @@ codex_project_mcp_register_server() {
 }
 
 codex_project_mcp_register_servers() {
-    local config=$1 server rc=0
-    shift
+    local config=$1 playwright_chrome_path=$2 server chrome_path rc=0
+    shift 2
     local -a servers=("$@")
     for server in "${servers[@]}"; do
-        codex_project_mcp_register_server "${config}" "${server}" || rc=1
+        chrome_path=""
+        if [[ "${server}" == "playwright" ]]; then
+            chrome_path=${playwright_chrome_path}
+        fi
+        codex_project_mcp_register_server "${config}" "${server}" "${chrome_path}" || rc=1
     done
     if [[ "${rc}" -ne 0 ]]; then
         codex_project_mcp_remove_servers "clean up" "${servers[@]}" || true
@@ -765,27 +765,30 @@ codex_project_mcp_persist_state() {
 _configure_codex_project_mcp() {
     local config="${WORKDIR}/.mcp.json"
     local state="${CODEX_HOME}/.trt-project-mcp-state.json"
-    local config_hash="absent" fingerprint playwright_type playwright_uses_fallback=false
+    local config_hash="absent" fingerprint playwright_type playwright_uses_fallback playwright_chrome_path=""
     local -a servers=()
     if [[ -f "${config}" ]]; then
         config_hash=$(sha256sum "${config}" | cut -d' ' -f1) || return 1
-        # The browser path only affects an allowlisted Playwright stdio server
-        # that does not set its own CHROME_PATH.
+        # Codex does not inherit CHROME_PATH for stdio servers. Resolve the
+        # Playwright fallback once for registration and its fingerprint.
         if [[ -n "${CHROME_PATH:-}" ]] && codex_project_mcp_is_allowed playwright; then
             playwright_type=$(codex_project_mcp_server_type "${config}" playwright) || return 1
             if [[ "${playwright_type}" == "stdio" ]]; then
-                playwright_uses_fallback=$(jq -r '
-                    .mcpServers.playwright | objects
+                playwright_uses_fallback=$(jq -r --arg server playwright '
+                    .mcpServers[$server] | objects
                     | (.env // {}) | objects | has("CHROME_PATH") | not
                 ' "${config}") || return 1
+                if [[ "${playwright_uses_fallback}" == true ]]; then
+                    playwright_chrome_path=${CHROME_PATH}
+                fi
             fi
         fi
     fi
     fingerprint=$(
         {
             printf '%s\0%s' "${config_hash}" "${ALLOWED_TOOLS:-}"
-            if [[ "${playwright_uses_fallback}" == true ]]; then
-                printf '\0%s' "${CHROME_PATH}"
+            if [[ -n "${playwright_chrome_path}" ]]; then
+                printf '\0%s' "${playwright_chrome_path}"
             fi
         } | sha256sum | cut -d' ' -f1
     ) || return 1
@@ -806,12 +809,12 @@ _configure_codex_project_mcp() {
     codex_project_mcp_remove_managed "${state}" || return 1
     # Record the next names before any add can leave a partial registration.
     if ! codex_project_mcp_persist_state "${state}" "" "${servers[@]}"; then
-        echo "ERROR: failed to record pending MCP servers" >&2
+        printf 'ERROR: failed to record pending MCP servers: "%s"\n' "${state}" >&2
         return 1
     fi
-    codex_project_mcp_register_servers "${config}" "${servers[@]}" || return 1
+    codex_project_mcp_register_servers "${config}" "${playwright_chrome_path}" "${servers[@]}" || return 1
     if ! codex_project_mcp_persist_state "${state}" "${fingerprint}" "${servers[@]}"; then
-        echo "ERROR: failed to persist managed MCP state" >&2
+        printf 'ERROR: failed to persist managed MCP state: "%s"\n' "${state}" >&2
         codex_project_mcp_remove_servers "clean up" "${servers[@]}" || true
         return 1
     fi
