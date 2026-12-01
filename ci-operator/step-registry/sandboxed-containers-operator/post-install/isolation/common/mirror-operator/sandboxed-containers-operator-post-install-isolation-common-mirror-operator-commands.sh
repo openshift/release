@@ -145,7 +145,14 @@ if [[ "${ENABLE_MUST_GATHER:-false}" == "true" ]]; then
     must_gather_source=$(resolve_must_gather_image "${MUST_GATHER_IMAGE}")
     must_gather_mirror="${MIRROR_REGISTRY_HOST}/extra/osc-must-gather:ci-must-gather"
     echo "Mirroring must-gather image ${must_gather_source}"
-    skopeo copy --all "docker://${must_gather_source}" "docker://${must_gather_mirror}" "${DEST_TLS_ARGS[@]}"
+    # Retry: these copies stream large blobs out of quay's CDN, which
+    # intermittently returns EOF mid-transfer. Without a retry a single drop
+    # fails the whole step, as happened in the first azure-ipi-coco-disconnected
+    # rehearsal (unexpected EOF while copying the must-gather image to ACR).
+    skopeo copy --retry-times 3 --retry-delay 10s --all \
+        "docker://${must_gather_source}" \
+        "docker://${must_gather_mirror}" \
+        "${DEST_TLS_ARGS[@]}"
     printf '%s\n' "${must_gather_source}" > "${SHARED_DIR}/must-gather-source-image"
     printf '%s\n' "${must_gather_mirror}" > "${SHARED_DIR}/must-gather-mirrored-image"
 fi
@@ -180,7 +187,7 @@ if [[ -n "${EXTRA_IMAGES}" ]]; then
         # Keep the source reference. Always copy: a tag may have moved to a new
         # build since the last run.
         echo "  Copying ${img} -> ${dest_repo}${src_ref}"
-        skopeo copy --all \
+        skopeo copy --retry-times 3 --retry-delay 10s --all \
             "docker://${img}" \
             "docker://${dest_repo}${src_ref}" \
             "${DEST_TLS_ARGS[@]}" || { echo "ERROR: failed to copy ${img}" >&2; exit 1; }
@@ -200,7 +207,7 @@ if [[ -n "${CATALOG_SOURCE_IMAGE:-}" ]]; then
     # Always copy: the tag (e.g. latest) moves to a new build, so an existing
     # tag in the mirror may be stale.
     echo "  Copying ${CATALOG_SOURCE_IMAGE} -> ${catalog_dest}:${catalog_tag}"
-    skopeo copy --all \
+    skopeo copy --retry-times 3 --retry-delay 10s --all \
         "docker://${CATALOG_SOURCE_IMAGE}" \
         "docker://${catalog_dest}:${catalog_tag}" \
         "${DEST_TLS_ARGS[@]}" || { echo "ERROR: failed to copy catalog image" >&2; exit 1; }
@@ -236,7 +243,7 @@ if [[ -n "${CATALOG_SOURCE_IMAGE:-}" ]]; then
     catalog_amd64="${catalog_amd64%%:*}@${catalog_arch_digest}"
 
     # Pull FBC image to OCI dir and extract catalog.json
-    skopeo copy "docker://${catalog_amd64}" "oci:${work_dir}/fbc-oci" "${DEST_TLS_ARGS[@]}"
+    skopeo copy --retry-times 3 --retry-delay 10s "docker://${catalog_amd64}" "oci:${work_dir}/fbc-oci" "${DEST_TLS_ARGS[@]}"
     mkdir -p "${work_dir}/fbc-extracted"
     for blob in "${work_dir}"/fbc-oci/blobs/sha256/*; do
         if file "$blob" | grep -q "gzip"; then
@@ -282,7 +289,7 @@ if [[ -n "${CATALOG_SOURCE_IMAGE:-}" ]]; then
             continue
         fi
         echo "  ${konflux_src}${img_digest} -> ${MIRROR_REGISTRY_HOST}/${dest_path}"
-        skopeo copy --all \
+        skopeo copy --retry-times 3 --retry-delay 10s --all \
             "docker://${konflux_src}${img_digest}" \
             "${dest}" \
             "${DEST_TLS_ARGS[@]}" || { echo "  WARNING: failed to copy"; continue; }
@@ -393,7 +400,7 @@ if [[ -n "${TRUSTEE_CATALOG_SOURCE_IMAGE}" ]]; then
     fi
     trustee_catalog_dest="${MIRROR_REGISTRY_HOST}/${trustee_catalog_repo#*/}${trustee_catalog_ref}"
     echo "  Copying ${trustee_catalog_src} -> docker://${trustee_catalog_dest}"
-    skopeo copy --all \
+    skopeo copy --retry-times 3 --retry-delay 10s --all \
         "docker://${trustee_catalog_src}" \
         "docker://${trustee_catalog_dest}" \
         "${DEST_TLS_ARGS[@]}" || { echo "ERROR: failed to copy trustee catalog image" >&2; exit 1; }
@@ -410,7 +417,7 @@ if [[ -n "${TRUSTEE_CATALOG_SOURCE_IMAGE}" ]]; then
         python3 -c "import sys,json; d=json.load(sys.stdin); [print(m['digest']) for m in d.get('manifests',[]) if m['platform']['architecture']=='amd64']")
     trustee_catalog_amd64="${trustee_catalog_repo}@${trustee_arch_digest}"
 
-    skopeo copy "docker://${trustee_catalog_amd64}" "oci:${work_dir}/trustee-fbc-oci" "${DEST_TLS_ARGS[@]}"
+    skopeo copy --retry-times 3 --retry-delay 10s "docker://${trustee_catalog_amd64}" "oci:${work_dir}/trustee-fbc-oci" "${DEST_TLS_ARGS[@]}"
     mkdir -p "${work_dir}/trustee-fbc-extracted"
     for blob in "${work_dir}"/trustee-fbc-oci/blobs/sha256/*; do
         if file "$blob" | grep -q "gzip"; then
@@ -454,7 +461,7 @@ if [[ -n "${TRUSTEE_CATALOG_SOURCE_IMAGE}" ]]; then
             continue
         fi
         echo "  ${konflux_src}${img_digest} -> ${MIRROR_REGISTRY_HOST}/${dest_path}"
-        skopeo copy --all \
+        skopeo copy --retry-times 3 --retry-delay 10s --all \
             "docker://${konflux_src}${img_digest}" \
             "${dest}" \
             "${DEST_TLS_ARGS[@]}" || { echo "  WARNING: failed to copy"; continue; }
