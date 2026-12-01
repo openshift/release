@@ -10,8 +10,23 @@ build_root:
     tag: rhel-9-release-golang-1.25-openshift-{{ ocp_version }}
 images:
   items:
-  - dockerfile_path: Dockerfile
+  # Containerfile.art is the ART/Doozer build file used to build the product
+  # images the quay branch jobs test. It compiles pushgateway from the
+  # `pushgateway` git submodule, which quay/quay master does not declare, so
+  # provide the same pinned source through the build context instead.
+  - dockerfile_literal: |
+      FROM src
+      RUN git clone --quiet https://github.com/prometheus/pushgateway.git /tmp/pushgateway \
+       && git -C /tmp/pushgateway checkout b131beed908c12eeb7b3f24ee470b7f76c1d9548
+    from: src
+    to: pushgateway-src
+  - dockerfile_path: Containerfile.art
     to: quay-server
+    inputs:
+      pushgateway-src:
+        paths:
+        - destination_dir: pushgateway
+          source_path: /tmp/pushgateway/.
 {% if arch != "amd64" %}
     capabilities: [arm64]
 {% endif %}
