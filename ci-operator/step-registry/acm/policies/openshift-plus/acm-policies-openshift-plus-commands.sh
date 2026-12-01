@@ -74,7 +74,7 @@ fi
 # SecuredCluster policies can target local-cluster.  In OPP single-
 # cluster test environments local-cluster is the only managed cluster,
 # and the default NotIn rule prevents the SecuredCluster CR from being
-# created — causing stackrox-opp-readiness to timeout.
+# created; causing stackrox-opp-readiness to timeout.
 sed -i '/local-cluster.*NotIn/d' \
   ../policygenerator/policy-sets/stable/openshift-plus/input/clusters-placement.yaml
 
@@ -345,11 +345,11 @@ PY
       exit 1
     fi
   else
-    printf '[%s] All policies are in the skip list — no policies to wait for\n' \
+    printf '[%s] All policies are in the skip list; no policies to wait for\n' \
       "$(date -u +%FT%TZ)"
   fi
 else
-  printf '[%s] No policies to skip — waiting for ALL policies to become Compliant…\n' \
+  printf '[%s] No policies to skip; waiting for ALL policies to become Compliant…\n' \
     "$(date -u +%FT%TZ)"
   if ! oc wait policies --all -n policies \
     --for jsonpath='{.status.compliant}'=Compliant \
