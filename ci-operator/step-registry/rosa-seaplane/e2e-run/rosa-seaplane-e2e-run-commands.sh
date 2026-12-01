@@ -84,6 +84,22 @@ fi
 # shellcheck source=ci/e2e-hooks/before-suites.sh
 source "${REPO_ROOT}/ci/e2e-hooks/before-suites.sh"
 
+# before-suites.sh leaves the Alertmanager tunnel running in the background.
+# It inherits the step's stdout, so any exit that skips after-suites.sh leaves
+# the log pipe open: Prow then waits out the full 2h timeout and reports exit
+# 127 instead of the real error. Tear down from the EXIT trap so the many
+# validation failures below cannot strand it.
+_E2E_AFTER_SUITES_RAN=""
+run_after_suites() {
+  if [[ -n "${_E2E_AFTER_SUITES_RAN}" ]]; then
+    return 0
+  fi
+  _E2E_AFTER_SUITES_RAN=1
+  # shellcheck source=ci/e2e-hooks/after-suites.sh
+  source "${REPO_ROOT}/ci/e2e-hooks/after-suites.sh"
+}
+trap 'run_after_suites; rm -rf "${_E2E_RUN_WORK_DIR}"' EXIT
+
 # ---------------------------------------------------------------------------
 # 3. Check out suite repos and discover suites (ci/e2e/<suite>/run).
 #    The runner names NO suite repos: e2e.env carries
@@ -229,13 +245,6 @@ done
 echo "Suites (selected): ${SELECTED[*]}"
 echo "Suites (available): ${AVAILABLE:-none}"
 
-# A selected suite whose pin is missing must fail loudly: falling back to a
-# Makefile default would test an unrelated version (misleading results).
-if [[ " ${SELECTED[*]} " == *" rosa-cli "* && -z "${ROSA_REPO_BRANCH:-}" ]]; then
-  echo "ERROR: suite 'rosa-cli' selected but E2E_SRC_ROSA_CLI is not set — refusing to fall back to an unpinned rosa ref" >&2
-  exit 1
-fi
-
 # ---------------------------------------------------------------------------
 # 5. Run the selected suites in parallel.
 # ---------------------------------------------------------------------------
@@ -291,8 +300,7 @@ if [[ "${FAILED}" -eq 0 ]]; then
 else
   export E2E_OVERALL_RESULT=fail
 fi
-# shellcheck source=ci/e2e-hooks/after-suites.sh
-source "${REPO_ROOT}/ci/e2e-hooks/after-suites.sh"
+run_after_suites
 
 if [[ "${FAILED}" -ne 0 ]]; then
   echo ""

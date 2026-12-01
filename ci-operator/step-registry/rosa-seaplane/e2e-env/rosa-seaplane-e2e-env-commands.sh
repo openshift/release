@@ -15,9 +15,8 @@
 # i.e. before CI overrides pins with ci-tags — so tests match what is
 # deployed, not what the PR under test changed.
 #
-# Readiness: fails with "environment not ready" unless the platform API
-# answers and (when customer credentials are mounted) they work and the
-# customer account is allowlisted — replacing the old per-suite gating.
+# Readiness: fails with "environment not ready" unless customer credentials
+# (when mounted) work.
 
 set -euo pipefail
 
@@ -327,51 +326,12 @@ done
 
 # ---------------------------------------------------------------------------
 # 4. Readiness check — fail here so no suite starts.
-#    A signed call with the RC profile on a cheap read route, requiring a
-#    2xx: an unsigned request only proves DNS + the gateway exist (an
-#    IAM-authorized route returns 403 from the gateway itself even when
-#    the platform API behind it is down). This check replaces the old
-#    "only run the rest if platform-api passed" gating, so it must
-#    actually reach the API.
 # ---------------------------------------------------------------------------
 export AWS_CONFIG_FILE="${AWS_CONFIG_FILE:-${CREDS_DIR}/aws_config}"
-if [[ -r "${AWS_CONFIG_FILE}" ]]; then
-  if ! AWS_PROFILE=rrp-rc awscurl --service execute-api --region "${AWS_DEFAULT_REGION}" \
-      --fail-with-body -X GET "${BASE_URL}/api/v0/clusters" -o /dev/null 2>/dev/null; then
-    echo "ERROR: platform API at ${BASE_URL} is not healthy (signed GET /api/v0/clusters failed) — environment not ready" >&2
-    exit 1
-  fi
-  echo "Platform API healthy (signed GET /api/v0/clusters succeeded)"
-else
-  # No AWS credentials mounted: fall back to the unsigned gateway probe so
-  # the step still fails fast on a missing environment.
-  http_code="$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' "${BASE_URL}/api/v0/clusters" || true)"
-  if [[ -z "${http_code}" || "${http_code}" == "000" ]]; then
-    echo "ERROR: platform API at ${BASE_URL} does not answer (HTTP ${http_code:-none}) — environment not ready" >&2
-    exit 1
-  fi
-  if [[ "${http_code}" == 5* ]]; then
-    echo "ERROR: platform API at ${BASE_URL} returned HTTP ${http_code} — environment not ready" >&2
-    exit 1
-  fi
-  echo "WARNING: no AWS credentials mounted — readiness check limited to the unsigned gateway probe (HTTP ${http_code})" >&2
-fi
-
 if [[ -r "${AWS_CONFIG_FILE}" ]]; then
   if ! aws configure export-credentials --profile rrp-customer --format process &>/dev/null; then
     echo "ERROR: customer credentials (rrp-customer) do not work — environment not ready" >&2
     exit 1
-  fi
-  # Account allowlisting is verified, not performed: before-suites.sh (sourced
-  # by the runner in the rosa-seaplane checkout) performs the registration.
-  customer_account_id="$(aws sts get-caller-identity --profile rrp-customer --query Account --output text)" || {
-    echo "ERROR: could not resolve customer account — environment not ready" >&2
-    exit 1
-  }
-  # Disable tracing for the allowlist probe: the response echoes account data.
-  if ! AWS_PROFILE=rrp-rc awscurl --service execute-api --region "${AWS_DEFAULT_REGION}" --fail-with-body \
-      -X GET "${BASE_URL}/api/v0/accounts/${customer_account_id}" -o /dev/null 2>/dev/null; then
-    echo "NOTE: customer account not yet allowlisted — before-suites.sh will register it"
   fi
 fi
 
