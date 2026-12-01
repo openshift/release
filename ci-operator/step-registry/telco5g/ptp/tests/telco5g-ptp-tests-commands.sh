@@ -488,14 +488,16 @@ export USE_CEPV2
 export TEST_REPO="${TEST_REPO:-https://github.com/k8snetworkplumbingwg/ptp-operator.git}"
 export TEST_BRANCH="${TEST_BRANCH:-main}"
 
-# Product under test: repo and branch for the operator being deployed
+# Product under test: repo and branch for the operator being deployed.
+# Downstream runs build and deploy the consolidated ptp-network-operator
+# monorepo; upstream runs deploy the k8snetworkplumbingwg component repos.
 if [[ "${T5CI_DEPLOY_UPSTREAM:-false}" == "true" ]]; then
   export PTP_REPO="${PTP_REPO:-https://github.com/k8snetworkplumbingwg/ptp-operator.git}"
   export PTP_UNDER_TEST_BRANCH="${PTP_UNDER_TEST_BRANCH:-main}"
   export DAEMON_REPO="${DAEMON_REPO:-https://github.com/k8snetworkplumbingwg/linuxptp-daemon.git}"
   export CEP_REPO="${CEP_REPO:-https://github.com/redhat-cne/cloud-event-proxy.git}"
 else
-  export PTP_REPO="${PTP_REPO:-https://github.com/openshift/ptp-operator.git}"
+  export PTP_REPO="${PTP_REPO:-https://github.com/openshift/ptp-network-operator.git}"
   export PTP_UNDER_TEST_BRANCH="${PTP_UNDER_TEST_BRANCH:-release-${T5CI_VERSION}}"
 fi
 export DAEMON_BRANCH="${DAEMON_BRANCH:-${PTP_UNDER_TEST_BRANCH}}"
