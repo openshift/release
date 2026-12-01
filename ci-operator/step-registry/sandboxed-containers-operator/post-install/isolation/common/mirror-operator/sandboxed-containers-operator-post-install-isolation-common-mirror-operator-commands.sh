@@ -151,18 +151,75 @@ if [[ "${ENABLE_MUST_GATHER:-false}" == "true" ]]; then
 fi
 
 EXTRA_IMAGES="${EXTRA_IMAGES_TO_MIRROR:-ghcr.io/nginxinc/nginx-unprivileged:alpine}"
+# Mirror repositories are recorded while copying so the redirect objects are
+# generated from what was actually mirrored. Tag references need an ITMS,
+# digest references (which CoCo image security policies pin) need an IDMS.
+EXTRA_TAG_MIRRORS=()
+EXTRA_DIGEST_MIRRORS=()
+# Record what each image was mirrored to, and whether its cosign signature came
+# along. Later steps need both: the sanity step to pull the mirrored copy, and
+# install-trustee-operator to decide whether the image policy can require a
+# signature for it or has to accept it unverified.
+MIRRORED_IMAGES_MAP="${SHARED_DIR}/mirrored_images"
+: > "${MIRRORED_IMAGES_MAP}"
 if [[ -n "${EXTRA_IMAGES}" ]]; then
     echo "Mirroring extra images..."
     for img in $(echo "${EXTRA_IMAGES}" | tr ',' ' '); do
-        # Keep the source tag. Always copy: the tag may have moved to a new
+        # Split the reference into repository and tag/digest.
+        if [[ "${img}" == *@* ]]; then
+            src_repo="${img%%@*}"
+            src_ref="@${img#*@}"
+            mirror_kind=digest
+        else
+            last_path="${img##*/}"
+            if [[ "${last_path}" == *:* ]]; then
+                src_repo="${img%:*}"
+                src_ref=":${img##*:}"
+            else
+                src_repo="${img}"
+                src_ref=""
+            fi
+            mirror_kind=tag
+        fi
+        dest_path="${src_repo##*/}"
+        dest_repo="${MIRROR_REGISTRY_HOST}/extra/${dest_path}"
+        # Keep the source reference. Always copy: a tag may have moved to a new
         # build since the last run.
-        dest_path=$(echo "${img}" | sed 's|.*/||')
-        dest="docker://${MIRROR_REGISTRY_HOST}/extra/${dest_path}"
-        echo "  Copying ${img} -> ${MIRROR_REGISTRY_HOST}/extra/${dest_path}"
+        echo "  Copying ${img} -> ${dest_repo}${src_ref}"
         skopeo copy --all \
             "docker://${img}" \
-            "${dest}" \
+            "docker://${dest_repo}${src_ref}" \
             "${DEST_TLS_ARGS[@]}" || { echo "ERROR: failed to copy ${img}" >&2; exit 1; }
+
+        # Mirror the cosign signature when the source carries one. A sigstore
+        # signature is a separate tag in the same repository, named after the
+        # image digest, and copying the image does not bring it along. image-rs
+        # looks for it beside the image it pulled, so it has to land in the
+        # mirrored repository too. The tag is resolved here rather than listed
+        # in the job configuration: it changes whenever the source tag is moved
+        # to a new build, and a stale one fails verification inside the guest,
+        # long after this step reported success.
+        #
+        # Most images are unsigned, so a missing signature is not an error.
+        sig_state=unsigned
+        img_digest=$(skopeo inspect --format '{{.Digest}}' "docker://${img}" 2>/dev/null || true)
+        if [[ "${img_digest}" == sha256:* ]]; then
+            sig_tag="sha256-${img_digest#sha256:}.sig"
+            if skopeo copy --retry-times 3 --retry-delay 10s --all \
+                "docker://${src_repo}:${sig_tag}" \
+                "docker://${dest_repo}:${sig_tag}" \
+                "${DEST_TLS_ARGS[@]}" >/dev/null 2>&1; then
+                echo "    mirrored cosign signature ${sig_tag}"
+                sig_state=signed
+            fi
+        fi
+        printf '%s %s %s\n' "${src_repo}" "${dest_repo}" "${sig_state}" >> "${MIRRORED_IMAGES_MAP}"
+
+        if [[ "${mirror_kind}" == "digest" ]]; then
+            EXTRA_DIGEST_MIRRORS+=("${src_repo}|${dest_repo}")
+        else
+            EXTRA_TAG_MIRRORS+=("${src_repo}|${dest_repo}")
+        fi
     done
 fi
 
@@ -348,23 +405,153 @@ else
     fi
 fi
 
-if [[ -n "${EXTRA_IMAGES}" ]]; then
+# Trustee operator catalog and images. CoCo workloads need Trustee, which is
+# not part of the OSC catalog, so it has to be mirrored separately: the catalog
+# image itself, plus the operator images the catalog references (published to
+# Konflux and listed in the trustee-fbc mirror set, since the catalog points at
+# registry.redhat.io names that are only populated for GA releases).
+TRUSTEE_CATALOG_SOURCE_IMAGE="${TRUSTEE_CATALOG_SOURCE_IMAGE:-}"
+if [[ -n "${TRUSTEE_CATALOG_SOURCE_IMAGE}" ]]; then
+    echo "Mirroring Trustee catalog ${TRUSTEE_CATALOG_SOURCE_IMAGE}..."
+
+    trustee_catalog_src="${TRUSTEE_CATALOG_SOURCE_IMAGE}"
+    if [[ "${trustee_catalog_src}" == *@* ]]; then
+        trustee_catalog_repo="${trustee_catalog_src%%@*}"
+        trustee_catalog_ref="@${trustee_catalog_src#*@}"
+    else
+        trustee_catalog_repo="${trustee_catalog_src%:*}"
+        trustee_catalog_ref=":${trustee_catalog_src##*:}"
+    fi
+    trustee_catalog_dest="${MIRROR_REGISTRY_HOST}/${trustee_catalog_repo#*/}${trustee_catalog_ref}"
+    echo "  Copying ${trustee_catalog_src} -> docker://${trustee_catalog_dest}"
+    skopeo copy --all \
+        "docker://${trustee_catalog_src}" \
+        "docker://${trustee_catalog_dest}" \
+        "${DEST_TLS_ARGS[@]}" || { echo "ERROR: failed to copy trustee catalog image" >&2; exit 1; }
+    # install-trustee-operator prefers this reference over the upstream image.
+    printf '%s\n' "${trustee_catalog_dest}" > "${SHARED_DIR}/trustee_catalog_source_image"
+
+    echo "Pre-GA Trustee mode: mirroring operator images from Konflux workspace..."
+    trustee_mirror_set="${work_dir}/trustee-mirror-set.yaml"
+    curl -fsSL "https://raw.githubusercontent.com/openshift/trustee-fbc/refs/heads/main/.tekton/images-mirror-set.yaml" \
+        -o "${trustee_mirror_set}"
+
+    echo "Extracting image references from the Trustee FBC..."
+    trustee_arch_digest=$(skopeo inspect --raw "docker://${trustee_catalog_src}" | \
+        python3 -c "import sys,json; d=json.load(sys.stdin); [print(m['digest']) for m in d.get('manifests',[]) if m['platform']['architecture']=='amd64']")
+    trustee_catalog_amd64="${trustee_catalog_repo}@${trustee_arch_digest}"
+
+    skopeo copy "docker://${trustee_catalog_amd64}" "oci:${work_dir}/trustee-fbc-oci" "${DEST_TLS_ARGS[@]}"
+    mkdir -p "${work_dir}/trustee-fbc-extracted"
+    for blob in "${work_dir}"/trustee-fbc-oci/blobs/sha256/*; do
+        if file "$blob" | grep -q "gzip"; then
+            tar -xzf "$blob" -C "${work_dir}/trustee-fbc-extracted" 2>/dev/null || true
+        fi
+    done
+
+    trustee_images=$(grep -rh '"image"' "${work_dir}/trustee-fbc-extracted/" 2>/dev/null | \
+        grep -o '"image": *"[^"]*"' | sed 's/"image": *"//;s/"//' | grep -v "image/png" | sort -u || true)
+
+    if [[ -z "${trustee_images}" ]]; then
+        echo "ERROR: Could not extract images from the Trustee FBC" >&2
+        exit 1
+    fi
+
+    echo "Images to mirror from Konflux:"
+    echo "${trustee_images}"
+
+    trustee_mirrored_count=0
+    for img in ${trustee_images}; do
+        img_repo="${img%%@*}"
+        img_digest=""
+        [[ "${img}" == *@* ]] && img_digest="@${img#*@}"
+
+        if [[ -z "${img_digest}" ]]; then
+            continue
+        fi
+
+        konflux_src=$(grep -B3 "source: ${img_repo}" "${trustee_mirror_set}" 2>/dev/null | \
+            grep -oE "quay\.io[^ \"]*" | head -1 || true)
+        if [[ -z "${konflux_src}" ]]; then
+            echo "  WARNING: No Konflux mirror for ${img_repo}, skipping"
+            continue
+        fi
+
+        dest_path="${img_repo#*/}"
+        dest="docker://${MIRROR_REGISTRY_HOST}/${dest_path}"
+        if skopeo inspect "${dest}${img_digest}" "${DEST_TLS_ARGS[@]}" &>/dev/null; then
+            echo "  ${dest_path}${img_digest} already mirrored, skipping"
+            trustee_mirrored_count=$((trustee_mirrored_count + 1))
+            continue
+        fi
+        echo "  ${konflux_src}${img_digest} -> ${MIRROR_REGISTRY_HOST}/${dest_path}"
+        skopeo copy --all \
+            "docker://${konflux_src}${img_digest}" \
+            "${dest}" \
+            "${DEST_TLS_ARGS[@]}" || { echo "  WARNING: failed to copy"; continue; }
+        trustee_mirrored_count=$((trustee_mirrored_count + 1))
+    done
+
+    if [[ "${trustee_mirrored_count}" -eq 0 ]]; then
+        echo "ERROR: no Trustee operator image was mirrored from Konflux" >&2
+        exit 1
+    fi
+
+    trustee_namespaces=$(echo "${trustee_images}" | sed 's|@.*||' | \
+        grep '^registry\.redhat\.io/' | sed 's|^registry\.redhat\.io/||' | \
+        cut -d/ -f1 | sort -u || true)
+    if [[ -n "${trustee_namespaces}" ]]; then
+        echo "Creating IDMS for Trustee operator images..."
+        {
+            echo "apiVersion: config.openshift.io/v1"
+            echo "kind: ImageDigestMirrorSet"
+            echo "metadata:"
+            echo "  name: trustee-pre-ga"
+            echo "spec:"
+            echo "  imageDigestMirrors:"
+            for ns in ${trustee_namespaces}; do
+                echo "  - mirrors:"
+                echo "    - ${MIRROR_REGISTRY_HOST}/${ns}"
+                echo "    source: registry.redhat.io/${ns}"
+            done
+        } | oc apply -f - || true
+    fi
+
+    touch "${SHARED_DIR}/trustee-catalog-mirrored"
+fi
+
+if [[ ${#EXTRA_TAG_MIRRORS[@]} -gt 0 ]]; then
     echo "Creating ITMS for extra images..."
-    cat <<EOFITMS | oc apply -f - || true
-apiVersion: config.openshift.io/v1
-kind: ImageTagMirrorSet
-metadata:
-  name: extra-images-mirror
-spec:
-  imageTagMirrors:
-$(for img in $(echo "${EXTRA_IMAGES}" | tr ',' ' '); do
-    src_repo=$(echo "${img}" | sed 's|:[^/]*$||')
-    dest_path=$(echo "${img}" | sed 's|.*/||' | sed 's|:.*||')
-    echo "  - mirrors:"
-    echo "    - ${MIRROR_REGISTRY_HOST}/extra/${dest_path}"
-    echo "    source: ${src_repo}"
-done)
-EOFITMS
+    {
+        echo "apiVersion: config.openshift.io/v1"
+        echo "kind: ImageTagMirrorSet"
+        echo "metadata:"
+        echo "  name: extra-images-mirror"
+        echo "spec:"
+        echo "  imageTagMirrors:"
+        for entry in "${EXTRA_TAG_MIRRORS[@]}"; do
+            echo "  - mirrors:"
+            echo "    - ${entry##*|}"
+            echo "    source: ${entry%%|*}"
+        done
+    } | oc apply -f - || true
+fi
+
+if [[ ${#EXTRA_DIGEST_MIRRORS[@]} -gt 0 ]]; then
+    echo "Creating IDMS for digest-pinned extra images..."
+    {
+        echo "apiVersion: config.openshift.io/v1"
+        echo "kind: ImageDigestMirrorSet"
+        echo "metadata:"
+        echo "  name: extra-images-digest-mirror"
+        echo "spec:"
+        echo "  imageDigestMirrors:"
+        for entry in "${EXTRA_DIGEST_MIRRORS[@]}"; do
+            echo "  - mirrors:"
+            echo "    - ${entry##*|}"
+            echo "    source: ${entry%%|*}"
+        done
+    } | oc apply -f - || true
 fi
 
 if [[ "${USE_ACR}" == "true" ]]; then

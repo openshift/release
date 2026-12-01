@@ -81,3 +81,22 @@ ref:
     are installed on-demand. When the Trustee install step left an initdata in
     ${SHARED_DIR}/INITDATA, it is passed to the coco workload so that its pod
     can reach Trustee.
+
+    An image the mirror step copied is pulled from the mirror registry instead,
+    rewritten from ${SHARED_DIR}/mirrored_images: the pod VM resolves the
+    reference literally, as the node's mirror redirects do not reach into it, so
+    an image named by its original registry stays unreachable on a restricted
+    network even after it has been mirrored. A job therefore names the same
+    image as its connected counterpart and the substitution happens here.
+
+    Where the mirror step published osc-mirror-pull-secret in the default
+    namespace, it is copied into the sanity namespace and linked to its default
+    service account, because the pod VM only receives image pull credentials
+    through the pod's imagePullSecrets. A connected cluster has no such secret
+    and is left alone.
+
+    Creating the namespace for that secret takes its cleanup over from the
+    runner, which removes the workload namespace only when it created it, so the
+    step deletes the namespace once the runner has returned and collected its
+    results. A connected run creates nothing here and the runner cleans up as
+    before.

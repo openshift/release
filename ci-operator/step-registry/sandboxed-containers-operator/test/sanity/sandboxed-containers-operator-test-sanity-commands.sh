@@ -106,10 +106,70 @@ if [[ ! -x "${RUNNER}" ]]; then
 fi
 
 # --- Run the sanity check -----------------------------------------------------
+# Pull a mirrored image from the mirror registry. The guest resolves the
+# reference literally - the node's mirror redirects do not reach inside the pod
+# VM - so an image named by its original registry is unreachable on a restricted
+# network even once it has been mirrored. The job configuration therefore names
+# the same image as the connected jobs, and the mirrored copy is substituted
+# here, from the map the mirror step recorded.
+if [[ -n "${TESTS_SANITY_IMAGE:-}" && -s "${SHARED_DIR}/mirrored_images" ]]; then
+    sanity_repo="${TESTS_SANITY_IMAGE%%@*}"
+    sanity_last="${sanity_repo##*/}"
+    [[ "${sanity_last}" == *:* ]] && sanity_repo="${sanity_repo%:*}"
+    # ":tag", "@sha256:..." or empty
+    sanity_ref="${TESTS_SANITY_IMAGE#"${sanity_repo}"}"
+    while read -r m_src m_dest _; do
+        if [[ "${m_src}" == "${sanity_repo}" ]]; then
+            echo "Using the mirrored copy of ${TESTS_SANITY_IMAGE}"
+            TESTS_SANITY_IMAGE="${m_dest}${sanity_ref}"
+            break
+        fi
+    done < "${SHARED_DIR}/mirrored_images"
+fi
+
 # The runner reads the workload image from its own SANITY_IMAGE env var (its
 # interface is independent of this step's TESTS_SANITY_ naming), so bridge the
 # two explicitly instead of renaming the runner's variable to match.
 export SANITY_IMAGE="${TESTS_SANITY_IMAGE:-}"
+
+# A workload image pulled from the mirror registry needs credentials inside the
+# pod VM, which only receives them through the pod's imagePullSecrets; the sanity
+# pod runs with the namespace's default service account. The mirror-operator step
+# publishes the credentials as osc-mirror-pull-secret in the default namespace
+# and links them there only, and the sanity namespace is created by the runner,
+# so copy the secret across and link it. The osc e2e suite does the same for the
+# namespaces it generates.
+#
+# The secret is copied rather than rebuilt from ${SHARED_DIR}: the credentials
+# come from the cluster profile for an ACR and from vault for a bastion-hosted
+# registry, and only the secret itself holds both cases. A connected cluster has
+# no such secret, so this is skipped there.
+#
+# Creating the namespace here takes its cleanup over from the runner, which
+# deletes the workload namespace only when it created the namespace itself: one
+# already present leaves NAMESPACE_CREATED false there and its cleanup does
+# nothing. The deletion below restores it, so a run leaves no namespace behind
+# either way.
+SANITY_NAMESPACE="${SANITY_NAMESPACE:-osc-sanity}"
+export SANITY_NAMESPACE
+sanity_ns_precreated=false
+if oc get secret osc-mirror-pull-secret -n default >/dev/null 2>&1; then
+    dockerconfig="$(mktemp /tmp/osc-mirror-dockerconfig-XXXXXX.json)"
+    # Credentials: never echoed, and removed as soon as the secret is created.
+    oc get secret osc-mirror-pull-secret -n default \
+        -o jsonpath='{.data.\.dockerconfigjson}' | base64 -d > "${dockerconfig}"
+    if ! oc get namespace "${SANITY_NAMESPACE}" >/dev/null 2>&1; then
+        oc create namespace "${SANITY_NAMESPACE}"
+        sanity_ns_precreated=true
+    fi
+    oc create secret generic osc-mirror-pull-secret \
+        --from-file=.dockerconfigjson="${dockerconfig}" \
+        --type=kubernetes.io/dockerconfigjson \
+        -n "${SANITY_NAMESPACE}" --dry-run=client -o yaml | oc apply -f -
+    rm -f "${dockerconfig}"
+    oc secrets link default osc-mirror-pull-secret --for=pull -n "${SANITY_NAMESPACE}"
+    echo "Linked osc-mirror-pull-secret to the default service account in ${SANITY_NAMESPACE}"
+fi
 
 runner_args=(--workload "${WORKLOAD}" --runtime_class "${RUNTIME_CLASS}")
 [[ -n "${TESTS_SANITY_TIMEOUT:-}" ]] && runner_args+=(--timeout "${TESTS_SANITY_TIMEOUT}")
@@ -132,6 +192,15 @@ export RESULTS_DIR
 echo "Running sanity check: workload=${WORKLOAD} runtime_class=${RUNTIME_CLASS}"
 rc=0
 "${RUNNER}" "${runner_args[@]}" || rc=$?
+
+# Delete the namespace created above, which the runner will not: it only removes
+# one it created itself. The runner has returned by now, so everything it
+# reports on - the workload pod, its description and logs - has already been
+# collected into the results directory.
+if [[ "${sanity_ns_precreated}" == "true" ]]; then
+    echo "Deleting ${SANITY_NAMESPACE} (created here for the mirror pull secret)"
+    oc delete namespace "${SANITY_NAMESPACE}" --ignore-not-found --wait --timeout=120s || true
+fi
 
 # --- Publish the results so prow indexes them ---------------------------------
 shopt -s nullglob
