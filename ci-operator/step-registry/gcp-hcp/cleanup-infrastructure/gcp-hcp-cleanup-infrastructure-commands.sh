@@ -84,6 +84,7 @@ tfc_gar_request() {
     "$@" "https://app.terraform.io/api/v2/${path}"
 }
 
+# Poll for a saved plan or terminal run status; the caller checks the outcome.
 wait_for_gar_run() {
   local token=$1 run_id=$2 phase=$3 run status
   local deadline=$((SECONDS + 180))
@@ -109,13 +110,15 @@ validate_gar_destroy_plan() {
     --arg region "${REGION}" '
       def secret_matches:
         . == $secret or . == "projects/362564225263/secrets/default-openshift-gar-quay-secret";
+      def run_grant:
+        (.secret_id | secret_matches) and .member == $member and
+          .role == "roles/secretmanager.secretAccessor" and ((.condition // []) == []);
       def regional_quay_resource:
         .project == $project and .location == $region and .repository == "gcp-hcp-quay";
       def allowed_delete:
         .mode == "managed" and .change.actions == ["delete"] and (
           if .address == $target then
-            .change.before | (.secret_id | secret_matches) and .member == $member and
-              .role == "roles/secretmanager.secretAccessor" and ((.condition // []) == [])
+            .change.before | run_grant
           elif .address == "module.region.module.gar_quay_cache[0].time_sleep.upstream_iam" then
             .change.before.triggers | (.secret_id | secret_matches) and .member == $member
           elif .address == "module.region.module.gar_quay_cache[0].google_artifact_registry_repository.cache" then
@@ -128,17 +131,59 @@ validate_gar_destroy_plan() {
               . == "projects/\($project_number)/secrets/argocd-cluster"
           else false end
         );
+      def allowed_change:
+        .change.actions == ["no-op"] or (.mode == "data" and .change.actions == ["read"]) or allowed_delete;
       (.errored != true) and ((.action_invocations // []) == []) and
       (.resource_changes | type == "array" and
         any(.[]; .address == $target and allowed_delete) and
-        all(.[]; .change.actions == ["no-op"] or (.mode == "data" and .change.actions == ["read"]) or allowed_delete))
+        all(.[]; allowed_change))
     ' >/dev/null
+}
+
+queue_gar_destroy_plan() {
+  local token=$1 workspace_name=$2 target=$3
+  local workspace_id state_run config_version payload
+
+  workspace_id=$(tfc_gar_request "${token}" "organizations/${TFC_ORGANIZATION:-hp-platform-engineering}/workspaces/${workspace_name}" |
+    jq -er 'select(.data.attributes."execution-mode" == "remote") | .data.id | select(test("^ws-[a-zA-Z0-9]+$"))') || return 1
+  # Reuse the configuration that produced this workspace's state, not a new checkout.
+  state_run=$(tfc_gar_request "${token}" "workspaces/${workspace_id}/current-state-version" |
+    jq -er '.data.relationships.run.data.id | select(test("^run-[a-zA-Z0-9]+$"))') || return 1
+  config_version=$(tfc_gar_request "${token}" "runs/${state_run}" |
+    jq -er '.data.relationships."configuration-version".data.id | select(test("^cv-[a-zA-Z0-9]+$"))') || return 1
+  payload=$(jq -cn --arg workspace "${workspace_id}" --arg config "${config_version}" --arg target "${target}" '
+    {data: {type: "runs",
+      attributes: {message: "Remove run-owned GAR Quay secret grant", "is-destroy": true, "target-addrs": [$target],
+        "save-plan": true, "auto-apply": false},
+      relationships: {workspace: {data: {type: "workspaces", id: $workspace}},
+        "configuration-version": {data: {type: "configuration-versions", id: $config}}}}}
+  ') || return 1
+  tfc_gar_request "${token}" "runs" --data "${payload}" |
+    jq -er '.data.id | select(test("^run-[a-zA-Z0-9]+$"))'
+}
+
+validate_and_apply_gar_destroy_plan() {
+  local token=$1 destroy_run=$2 target=$3 secret=$4 member=$5
+  local run
+  if ! tfc_gar_request "${token}" "runs/${destroy_run}/plan/json-output" --location --proto-redir '=https' |
+    validate_gar_destroy_plan "${target}" "${secret}" "${member}"; then
+    log "  WARNING: Could not validate a plan limited to this grant and its disposable dependencies; not applying"
+    return 1
+  fi
+
+  # Never clear state or force-unlock the workspace while this apply might be running.
+  GAR_TFC_APPLY_PENDING=true
+  tfc_gar_request "${token}" "runs/${destroy_run}/actions/apply" --request POST >/dev/null || return 1
+  run=$(wait_for_gar_run "${token}" "${destroy_run}" apply) || return 1
+  GAR_TFC_APPLY_PENDING=false
+  jq -e '.data.attributes.status == "applied"' <<<"${run}" >/dev/null || return 1
+  log "  HCP Terraform applied the destroy plan for ${member}"
 }
 
 cleanup_gar_secret_binding() {
   log "--- Deleting shared Quay secret binding through HCP Terraform ---"
 
-  local run_id member workspace_name workspace_id token state_run config_version payload run destroy_run status
+  local run_id member workspace_name token destroy_run run status
   local target='module.region.module.gar_quay_cache[0].google_secret_manager_secret_iam_member.upstream_token'
   local secret='projects/gcp-hcp-int-global/secrets/default-openshift-gar-quay-secret'
   if [[ ! "${BUILD_ID:-}" =~ ^[0-9]{16,19}$ ||
@@ -154,25 +199,9 @@ cleanup_gar_secret_binding() {
   log "  Workspace: ${workspace_name}; Secret Accessor member: ${member} on ${secret}"
 
   token=$(jq -er '.credentials["app.terraform.io"].token | strings | select(length > 0)' "${TF_CLI_CONFIG_FILE}") || return 1
-  workspace_id=$(tfc_gar_request "${token}" "organizations/${TFC_ORGANIZATION:-hp-platform-engineering}/workspaces/${workspace_name}" |
-    jq -er 'select(.data.attributes."execution-mode" == "remote") | .data.id | select(test("^ws-[a-zA-Z0-9]+$"))') || return 1
-  # Reuse the configuration that produced this workspace's state, not a new checkout.
-  state_run=$(tfc_gar_request "${token}" "workspaces/${workspace_id}/current-state-version" |
-    jq -er '.data.relationships.run.data.id | select(test("^run-[a-zA-Z0-9]+$"))') || return 1
-  config_version=$(tfc_gar_request "${token}" "runs/${state_run}" |
-    jq -er '.data.relationships."configuration-version".data.id | select(test("^cv-[a-zA-Z0-9]+$"))') || return 1
-  payload=$(jq -cn --arg workspace "${workspace_id}" --arg config "${config_version}" --arg target "${target}" '
-    {data: {type: "runs",
-      attributes: {message: "Remove run-owned GAR Quay secret grant", "is-destroy": true, "target-addrs": [$target],
-        "save-plan": true, "auto-apply": false},
-      relationships: {workspace: {data: {type: "workspaces", id: $workspace}},
-        "configuration-version": {data: {type: "configuration-versions", id: $config}}}}}
-  ') || return 1
-  destroy_run=$(tfc_gar_request "${token}" "runs" --data "${payload}" |
-    jq -er '.data.id | select(test("^run-[a-zA-Z0-9]+$"))') || return 1
+  destroy_run=$(queue_gar_destroy_plan "${token}" "${workspace_name}" "${target}") || return 1
   log "  Reviewing saved destroy plan for HCP Terraform run ${destroy_run}"
   run=$(wait_for_gar_run "${token}" "${destroy_run}" plan) || return 1
-
   status=$(jq -er '.data.attributes.status' <<<"${run}") || return 1
   if [[ "${status}" == "planned_and_finished" ]] &&
     jq -e '.data.attributes."has-changes" == false' <<<"${run}" >/dev/null; then
@@ -180,19 +209,7 @@ cleanup_gar_secret_binding() {
     return 0
   fi
   [[ "${status}" == "planned_and_saved" ]] || return 1
-  if ! tfc_gar_request "${token}" "runs/${destroy_run}/plan/json-output" --location --proto-redir '=https' |
-    validate_gar_destroy_plan "${target}" "${secret}" "${member}"; then
-    log "  WARNING: Could not validate a plan limited to this grant and its disposable dependencies; not applying"
-    return 1
-  fi
-
-  # Never clear state or force-unlock the workspace while this apply might be running.
-  GAR_TFC_APPLY_PENDING=true
-  tfc_gar_request "${token}" "runs/${destroy_run}/actions/apply" --request POST >/dev/null || return 1
-  run=$(wait_for_gar_run "${token}" "${destroy_run}" apply) || return 1
-  GAR_TFC_APPLY_PENDING=false
-  jq -e '.data.attributes.status == "applied"' <<<"${run}" >/dev/null || return 1
-  log "  HCP Terraform applied the destroy plan for ${member}"
+  validate_and_apply_gar_destroy_plan "${token}" "${destroy_run}" "${target}" "${secret}" "${member}"
 }
 
 # Helper: build kubeconfig with fresh access token using Connect Gateway
