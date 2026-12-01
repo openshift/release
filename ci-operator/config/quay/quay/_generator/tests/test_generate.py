@@ -213,7 +213,7 @@ def test_kind_settings_periodic_passes_through_resolved_cron() -> None:
 def test_kind_settings_downstream_periodic_reports_failures_to_slack() -> None:
     downstream = apply_kind_settings({"tests": [{"steps": {}}]}, _phase0_cell())
     reporter = downstream["tests"][0]["reporter_config"]
-    assert reporter["channel"] == "#team-quay-downstream-interruptions"
+    assert reporter["channel"] == "#team-quay-downstream-notifications"
     assert reporter["job_states_to_report"] == ["failure", "error"]
     assert "{{.Status.URL}}" in reporter["report_template"]
 
@@ -507,7 +507,6 @@ def test_upgrade_edge_is_derived_from_versions() -> None:
     env = config["tests"][0]["steps"]["env"]
     assert env["QUAY_UPGRADE_SOURCE_CHANNEL"] == "stable-3.16"
     assert env["QUAY_UPGRADE_TARGET_CHANNEL"] == "stable-3.18"
-    assert env["PLAYWRIGHT_N_GIT_BRANCH"] == "redhat-3.18"
     assert env["PLAYWRIGHT_N_MINUS_ONE_GIT_BRANCH"] == "redhat-3.16"
 
 
@@ -594,8 +593,13 @@ def test_redhat_318_aws_upgrade_cell() -> None:
     assert "QUAY_OPERATOR_CHANNEL" not in env
     assert env["QUAY_UPGRADE_SOURCE_CHANNEL"] == "stable-3.17"
     assert env["QUAY_UPGRADE_TARGET_CHANNEL"] == "stable-3.18"
-    assert env["PLAYWRIGHT_N_GIT_BRANCH"] == "redhat-3.18"
+    # Seed and verify run branch tips; functional runs the n image's commit label.
     assert env["PLAYWRIGHT_N_MINUS_ONE_GIT_BRANCH"] == "redhat-3.17"
+    assert env["PLAYWRIGHT_N_VERIFY_GIT_BRANCH"] == "redhat-3.18"
+    assert "PLAYWRIGHT_N_GIT_BRANCH" not in env
+    assert env["PLAYWRIGHT_REF_MODE"] == "strict"
+    # The chains default the guard to "true", which fails any phase without a branch.
+    assert env["PLAYWRIGHT_REQUIRE_EXPLICIT_REF"] == "false"
     assert env["PLAYWRIGHT_WORKERS"] == "4"
     assert env["QUAYNAMESPACE"] == "quay"
     # ART FBC env still comes from the nightly source layer.
