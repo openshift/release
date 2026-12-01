@@ -78,37 +78,6 @@ JIRA_API="${JIRA_API:-https://redhat.atlassian.net/rest/api/2}"
 # requests, so nothing is sent anywhere.
 VALE_STYLES="${VALE_STYLES:-/usr/local/share/vale/styles}"
 
-# TODO: remove before merge - test override to rehearse this job against
-# an existing lvm-operator PR. The unset forces revision data to come from
-# the GitHub API for the PR below even if prow provides SHAs for the
-# triggering PR.
-PULL_NUMBER=4133
-ZSTREAM_VERSION=4.22.1
-unset PULL_PULL_SHA PULL_BASE_SHA
-echo "test override active: PULL_NUMBER=${PULL_NUMBER} ZSTREAM_VERSION=${ZSTREAM_VERSION}"
-
-# TODO: remove after openshift-eng/edge-tooling#354 merges and the image is
-# rebuilt - fetch vale and the Red Hat styles from that unmerged PR, since
-# the CI image does not carry them yet (same test pattern as #84859 used
-# for unreleased edge-tooling changes).
-git clone --quiet --depth 1 https://github.com/openshift-eng/edge-tooling.git /tmp/edge-tooling
-git -C /tmp/edge-tooling fetch --quiet --depth 1 origin pull/354/head
-git -C /tmp/edge-tooling checkout --quiet FETCH_HEAD
-# CI pods run unprivileged: install into a writable prefix instead of the
-# default /usr/local that install_vale uses for image builds.
-# shellcheck disable=SC1091  # cloned at runtime, not present at lint time
-( export VALE_INSTALL_PREFIX=/tmp/vale-install
-  source /tmp/edge-tooling/images/install_tools.sh
-  install_vale ) \
-  || echo "WARN: vale install from edge-tooling#354 failed; grammar check will report not available"
-export PATH="/tmp/vale-install/bin:${PATH}"
-# Only redirect to the bootstrapped styles when the caller did not supply
-# their own VALE_STYLES and the bootstrap install actually provided them;
-# an explicit caller value always wins.
-if [ "${VALE_STYLES:-}" = "/usr/local/share/vale/styles" ] && [ -d /tmp/vale-install/share/vale/styles ]; then
-  export VALE_STYLES="/tmp/vale-install/share/vale/styles"
-fi
-
 FAILURES=0
 WARNINGS=0
 REQUIRED_SKIPPED=0   # required checks that could not run; fails the run
