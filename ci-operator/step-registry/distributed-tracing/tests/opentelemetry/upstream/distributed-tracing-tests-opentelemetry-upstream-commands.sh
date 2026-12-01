@@ -207,6 +207,11 @@ done
 # Also download cmctl, which the e2e-ta-collector-mtls tests use to renew certificates.
 if oc get crd certificates.cert-manager.io > /dev/null 2>&1; then
   echo "Cert-manager CRDs detected, granting the operator cert-manager RBAC and restarting."
+  for _ in $(seq 1 60); do
+    oc -n cert-manager get deployment cert-manager-webhook > /dev/null 2>&1 && break
+    sleep 5
+  done
+  oc -n cert-manager wait --for=condition=Available deployment --all --timeout=5m
   if [[ ! -x bin/cmctl ]]; then
     mkdir -p bin
     curl -fSL --retry 5 --retry-delay 2 --retry-all-errors -o /tmp/cmctl.tar.gz \
@@ -215,15 +220,16 @@ if oc get crd certificates.cert-manager.io > /dev/null 2>&1; then
     mv /tmp/cmctl bin/cmctl
     rm -f /tmp/cmctl.tar.gz
   fi
-  jq -n --arg sa "${OPERATOR_DEPLOYMENT}" --arg ns "${OPERATOR_NAMESPACE}" '{
+  sa=$(oc -n "${OPERATOR_NAMESPACE}" get deployment "${OPERATOR_DEPLOYMENT}" -o jsonpath='{.spec.template.spec.serviceAccountName}')
+  jq -n --arg sa "${sa}" --arg ns "${OPERATOR_NAMESPACE}" '{
     apiVersion: "v1",
     kind: "List",
     items: [
-      {apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRole", metadata: {name: "otel-operator-certmanager"},
+      {apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRole", metadata: {name: "opentelemetry-operator-cert-manager-permissions"},
        rules: [{apiGroups: ["cert-manager.io"], resources: ["issuers", "certificaterequests", "certificates"],
                 verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]}]},
-      {apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRoleBinding", metadata: {name: "otel-operator-certmanager"},
-       roleRef: {apiGroup: "rbac.authorization.k8s.io", kind: "ClusterRole", name: "otel-operator-certmanager"},
+      {apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRoleBinding", metadata: {name: "opentelemetry-operator-cert-manager-permissions"},
+       roleRef: {apiGroup: "rbac.authorization.k8s.io", kind: "ClusterRole", name: "opentelemetry-operator-cert-manager-permissions"},
        subjects: [{kind: "ServiceAccount", name: $sa, namespace: $ns}]}
     ]}' | oc apply -f -
   oc -n "${OPERATOR_NAMESPACE}" delete pods -l app.kubernetes.io/name=opentelemetry-operator
