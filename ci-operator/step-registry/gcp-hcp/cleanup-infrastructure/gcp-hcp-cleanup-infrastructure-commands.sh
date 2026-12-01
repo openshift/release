@@ -4,7 +4,7 @@ set -euo pipefail
 LOG="${ARTIFACT_DIR}/cleanup.log"
 log() { echo "$(date -u '+%Y-%m-%d %H:%M:%S UTC') | $*" | tee -a "${LOG}"; }
 CLEANUP_FAILED=0
-GAR_TFC_APPLY_PENDING=false
+GAR_TFC_RUN_PENDING=false
 
 # Validate required dependencies
 for cmd in jq gcloud curl; do
@@ -84,19 +84,35 @@ tfc_gar_request() {
     "$@" "https://app.terraform.io/api/v2/${path}"
 }
 
-# Poll for a saved plan or terminal run status; the caller checks the outcome.
+# Poll for a saved plan or terminal run status. In the stop phase, request
+# discard or cancel when available, but wait for a terminal status either way.
 wait_for_gar_run() {
-  local token=$1 run_id=$2 phase=$3 run status
-  local deadline=$((SECONDS + 180))
+  local token=$1 run_id=$2 phase=$3 run status action requested_action=""
+  local timeout=300
+  if [[ "${phase}" == "stop" ]]; then
+    timeout=60
+  fi
+  local deadline=$((SECONDS + timeout))
   while (( SECONDS < deadline )); do
     run=$(tfc_gar_request "${token}" "runs/${run_id}") || return 1
     status=$(jq -er '.data.attributes.status' <<<"${run}") || return 1
     case "${phase}:${status}" in
-      plan:planned_and_saved|*:planned_and_finished|apply:applied|*:errored|*:canceled|*:force_canceled|*:discarded)
+      plan:planned_and_saved|*:planned_and_finished|*:applied|*:errored|*:canceled|*:force_canceled|*:discarded|*:policy_soft_failed)
         printf '%s\n' "${run}"
         return 0
         ;;
     esac
+    if [[ "${phase}" == "stop" ]]; then
+      action=$(jq -r '.data.attributes.actions |
+        if ."is-discardable" == true then "discard"
+        elif ."is-cancelable" == true then "cancel"
+        else empty end' <<<"${run}") || return 1
+      if [[ -n "${action}" && "${action}" != "${requested_action}" ]]; then
+        log "  Requesting ${action} for HCP Terraform run ${run_id} (${status})" >&2
+        requested_action=${action}
+        tfc_gar_request "${token}" "runs/${run_id}/actions/${action}" --request POST >/dev/null || true
+      fi
+    fi
     sleep 5
   done
   return 1
@@ -162,20 +178,30 @@ queue_gar_destroy_plan() {
     jq -er '.data.id | select(test("^run-[a-zA-Z0-9]+$"))'
 }
 
-validate_and_apply_gar_destroy_plan() {
+complete_gar_destroy_run() {
   local token=$1 destroy_run=$2 target=$3 secret=$4 member=$5
-  local run
+  local run status
+  run=$(wait_for_gar_run "${token}" "${destroy_run}" plan) || return 1
+  status=$(jq -er '.data.attributes.status' <<<"${run}") || return 1
+  if [[ "${status}" != "planned_and_saved" ]]; then
+    GAR_TFC_RUN_PENDING=false
+    if [[ "${status}" == "planned_and_finished" ]] &&
+      jq -e '.data.attributes."has-changes" == false' <<<"${run}" >/dev/null; then
+      log "  No tracked GAR resources to destroy"
+      return 0
+    fi
+    return 1
+  fi
+
   if ! tfc_gar_request "${token}" "runs/${destroy_run}/plan/json-output" --location --proto-redir '=https' |
     validate_gar_destroy_plan "${target}" "${secret}" "${member}"; then
     log "  WARNING: Could not validate a plan limited to this grant and its disposable dependencies; not applying"
     return 1
   fi
 
-  # Never clear state or force-unlock the workspace while this apply might be running.
-  GAR_TFC_APPLY_PENDING=true
   tfc_gar_request "${token}" "runs/${destroy_run}/actions/apply" --request POST >/dev/null || return 1
   run=$(wait_for_gar_run "${token}" "${destroy_run}" apply) || return 1
-  GAR_TFC_APPLY_PENDING=false
+  GAR_TFC_RUN_PENDING=false
   jq -e '.data.attributes.status == "applied"' <<<"${run}" >/dev/null || return 1
   log "  HCP Terraform applied the destroy plan for ${member}"
 }
@@ -183,7 +209,7 @@ validate_and_apply_gar_destroy_plan() {
 cleanup_gar_secret_binding() {
   log "--- Deleting shared Quay secret binding through HCP Terraform ---"
 
-  local run_id member workspace_name token destroy_run run status
+  local run_id member workspace_name token destroy_run
   local target='module.region.module.gar_quay_cache[0].google_secret_manager_secret_iam_member.upstream_token'
   local secret='projects/gcp-hcp-int-global/secrets/default-openshift-gar-quay-secret'
   if [[ ! "${BUILD_ID:-}" =~ ^[0-9]{16,19}$ ||
@@ -200,16 +226,17 @@ cleanup_gar_secret_binding() {
 
   token=$(jq -er '.credentials["app.terraform.io"].token | strings | select(length > 0)' "${TF_CLI_CONFIG_FILE}") || return 1
   destroy_run=$(queue_gar_destroy_plan "${token}" "${workspace_name}" "${target}") || return 1
+  # Never clear state or force-unlock while this run may still be active.
+  GAR_TFC_RUN_PENDING=true
   log "  Reviewing saved destroy plan for HCP Terraform run ${destroy_run}"
-  run=$(wait_for_gar_run "${token}" "${destroy_run}" plan) || return 1
-  status=$(jq -er '.data.attributes.status' <<<"${run}") || return 1
-  if [[ "${status}" == "planned_and_finished" ]] &&
-    jq -e '.data.attributes."has-changes" == false' <<<"${run}" >/dev/null; then
-    log "  No tracked GAR resources to destroy"
+  if complete_gar_destroy_run "${token}" "${destroy_run}" "${target}" "${secret}" "${member}"; then
     return 0
   fi
-  [[ "${status}" == "planned_and_saved" ]] || return 1
-  validate_and_apply_gar_destroy_plan "${token}" "${destroy_run}" "${target}" "${secret}" "${member}"
+  if [[ "${GAR_TFC_RUN_PENDING}" == "true" ]] &&
+    wait_for_gar_run "${token}" "${destroy_run}" stop >/dev/null; then
+    GAR_TFC_RUN_PENDING=false
+  fi
+  return 1
 }
 
 # Helper: build kubeconfig with fresh access token using Connect Gateway
@@ -855,8 +882,8 @@ fi
 
 # Phase 6: Clear TFC workspace state
 log ""
-if [[ "${GAR_TFC_APPLY_PENDING}" == "true" ]]; then
-  log "WARNING: The GAR Terraform apply may still be running; leaving workspace state untouched"
+if [[ "${GAR_TFC_RUN_PENDING}" == "true" ]]; then
+  log "WARNING: Could not confirm the GAR Terraform run ended; leaving workspace state untouched"
 elif [[ "${folder_cleanup_succeeded}" == "true" ]]; then
   clear_tfc_workspace || CLEANUP_FAILED=1
 else
@@ -872,6 +899,6 @@ fi
 
 log "=== Cleanup complete ==="
 log "Projects and the per-run folder are now in PENDING_DELETE state (30-day soft delete)"
-if [[ "${GAR_TFC_APPLY_PENDING}" != "true" ]]; then
+if [[ "${GAR_TFC_RUN_PENDING}" != "true" ]]; then
   log "TFC workspace state has been cleared"
 fi
