@@ -1006,6 +1006,28 @@ git clone "${PTP_REPO}" -b "${PTP_UNDER_TEST_BRANCH}" ptp-operator-under-test
 
 cd ptp-operator-under-test
 
+# `make deploy` installs kustomize through hack/install_kustomize.sh on current
+# branches, which resolves the release via the unauthenticated GitHub API.
+# Shared CI egress IPs can exhaust that quota and fail the phase with "Github
+# rate-limiter failed the request." Download the version pinned by the operator
+# Makefile directly instead; the Makefile skips its installer when
+# bin/kustomize already exists. The v4 and v5 releases share the same asset
+# naming, so no module path or Go toolchain is involved. Legacy branches
+# (4.12-4.15) have no KUSTOMIZE_VERSION and install kustomize with go install in
+# their own Makefile, so leave bin/kustomize absent for them.
+kustomize_version="$(sed -n 's/^KUSTOMIZE_VERSION[[:space:]]*?=[[:space:]]*//p' Makefile | head -n1 || true)"
+case "${kustomize_version}" in
+  v4.*|v5.*) ;;
+  *) kustomize_version="" ;;
+esac
+if [[ -n "${kustomize_version}" ]]; then
+  kustomize_arch="$(uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/')"
+  mkdir -p bin
+  curl -fsSL --retry 3 \
+    "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2F${kustomize_version}/kustomize_${kustomize_version}_linux_${kustomize_arch}.tar.gz" \
+    | tar -xz -C bin kustomize
+fi
+
 # force downloading fresh images
 grep -r "imagePullPolicy: IfNotPresent" --files-with-matches | awk '{print  "sed -i -e \"s@imagePullPolicy: IfNotPresent@imagePullPolicy: Always@g\" " $1 }' | bash
 
