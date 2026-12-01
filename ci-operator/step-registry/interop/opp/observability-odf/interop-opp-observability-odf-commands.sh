@@ -30,6 +30,7 @@ _opp_cleanup() {
     echo ">>> TRACE: xtrace log saved to artifacts (exit code ${_exit_code})"
   fi
 }
+_jrc=0  # initialized here, assigned inside trap string
 trap '_opp_cleanup' EXIT
 
 echo ">>> PHASE: initialization"
@@ -144,7 +145,10 @@ _propagate_junit () {
     find "${ARTIFACT_DIR}" -name '*.xml' -exec cp {} "${SHARED_DIR}/junit/" \; 2>/dev/null || true
 }
 
-trap '_jrc=$?; set +e; WriteJunit || true; _opp_cleanup; CollectExitArtifacts; _propagate_junit; exit 0' EXIT
+# Propagate the real exit code: Main exits 1 on a genuine check failure, so
+# forcing exit 0 here masked it (the step went green while its JUnit reported
+# failures). Known-issue skips and the all-pass path still exit 0.
+trap '_jrc=$?; set +e; WriteJunit || true; _opp_cleanup; CollectExitArtifacts; _propagate_junit; exit ${_jrc}' EXIT
 
 # ---------------------------------------------------------------------------
 # Check 1: ODF Ceph RGW infrastructure ready
