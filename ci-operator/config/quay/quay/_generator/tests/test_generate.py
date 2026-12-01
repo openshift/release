@@ -605,7 +605,8 @@ def test_upgrade_stable_flavour() -> None:
             assert config["images"] == {
                 "items": [
                     {"dockerfile_path": "web/Containerfile.playwright", "to": "quay-playwright-runner"}
-                ]
+                ],
+                "skip_if_only_changed": r"^(\.agents/|\.claude/|ci-generator/|docs/|.*\.md$)",
             }
         else:
             assert "images" not in config
