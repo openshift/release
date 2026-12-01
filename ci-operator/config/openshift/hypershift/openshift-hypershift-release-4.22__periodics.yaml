@@ -16,6 +16,12 @@ base_images:
     namespace: ocp
     tag: upi-installer
 releases:
+  arm64-latest:
+    candidate:
+      architecture: arm64
+      product: ocp
+      stream: nightly
+      version: "4.22"
   initial:
     candidate:
       product: ocp
@@ -163,6 +169,20 @@ tests:
     env:
       PUBLIC_ONLY: "true"
     workflow: hypershift-aws-conformance
+- as: e2e-aws-ovn-conformance-arm64
+  capabilities:
+  - arm64
+  cron: 13 5 6,13,22,29 * *
+  steps:
+    cluster_profile: hypershift-aws
+    dependencies:
+      NODEPOOL_RELEASE_IMAGE_LATEST: release:multi-latest
+      RELEASE_IMAGE_LATEST: release:multi-latest
+    env:
+      EXTRA_ARGS: --arch=arm64
+      HYPERSHIFT_INSTANCE_TYPE: m6g.xlarge
+      PUBLIC_ONLY: "true"
+    workflow: hypershift-aws-conformance
 - as: e2e-aws-ovn-conformance-fips
   cron: 0 3 1,15 * *
   steps:
@@ -213,6 +233,16 @@ tests:
   steps:
     cluster_profile: aws-qe
     workflow: hypershift-aws-conformance-ipsec
+- as: e2e-aws-conformance-heterogeneous-arm64
+  capabilities:
+  - arm64
+  cron: 29 1 7,23 * *
+  steps:
+    cluster_profile: aws-qe
+    dependencies:
+      NODEPOOL_RELEASE_IMAGE_LATEST: release:arm64-latest
+      RELEASE_IMAGE_LATEST: release:arm64-latest
+    workflow: hypershift-aws-conformance-heterogeneous
 - as: e2e-kubevirt-metal-conformance-cilium
   capabilities:
   - intranet
@@ -318,6 +348,22 @@ tests:
       HYPERSHIFT_AZURE_MARKETPLACE_IMAGE_PUBLISHER: ""
       HYPERSHIFT_AZURE_MARKETPLACE_IMAGE_SKU: ""
       HYPERSHIFT_AZURE_MARKETPLACE_IMAGE_VERSION: ""
+    workflow: hypershift-azure-aks-conformance
+- as: e2e-azure-aks-ovn-conformance-arm64
+  capabilities:
+  - arm64
+  cron: 41 3 7,14,23,30 * *
+  steps:
+    cluster_profile: hypershift-aks
+    dependencies:
+      RELEASE_IMAGE_LATEST: release:multi-latest
+    env:
+      EXTRA_ARGS: --arch=arm64
+      HYPERSHIFT_AZURE_MARKETPLACE_IMAGE_OFFER: aro4
+      HYPERSHIFT_AZURE_MARKETPLACE_IMAGE_PUBLISHER: azureopenshift
+      HYPERSHIFT_AZURE_MARKETPLACE_IMAGE_SKU: 419-arm
+      HYPERSHIFT_AZURE_MARKETPLACE_IMAGE_VERSION: 419.6.20250523
+      HYPERSHIFT_INSTANCE_TYPE: Standard_D4ps_v5
     workflow: hypershift-azure-aks-conformance
 - as: e2e-azure-aks-ovn-conformance-fips
   cron: 0 4 * * 0

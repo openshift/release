@@ -1,0 +1,56 @@
+workflow:
+  as: hypershift-aws-conformance-heterogeneous
+  documentation: |-
+    The HyperShift AWS heterogeneous conformance workflow executes upstream
+    conformance tests against an ephemeral HostedCluster whose NodePools run on
+    arm64, hosted on a mixed-architecture management cluster.
+
+    Unlike the other AWS conformance workflows, the management cluster is not the
+    shared root cluster: it is an IPI cluster installed from the arm64 payload
+    with arm64 control plane and compute nodes, to which a single x86_64 worker
+    is then added (ipi-install-heterogeneous). The Multiarch Tuning Operator is
+    deployed on it so that workloads scheduled across the two architectures get
+    the correct image for the node they land on, which is the configuration the
+    HyperShift operator and the hosted control plane pods run under here.
+
+    On top of that management cluster the workflow creates an arm64
+    HostedCluster plus one additional arm64 NodePool, and runs the
+    openshift/origin conformance suite against the guest.
+
+    This replaces the openshift-tests-private
+    aws-ipi-ovn-arm-mixarch-mto-hypershift-arm-{mgmt,guest}-f14 jobs, which ran
+    the QE test binary against the same environment.
+  steps:
+    env:
+      # Management cluster: arm64 control plane and compute, plus one x86_64
+      # worker added after install by ipi-install-heterogeneous.
+      BASE_DOMAIN: qe.devcluster.openshift.com
+      OCP_ARCH: arm64
+      CONTROL_PLANE_INSTANCE_TYPE: m6g.xlarge
+      COMPUTE_NODE_TYPE: m6g.xlarge
+      ADDITIONAL_WORKERS: "1"
+      ADDITIONAL_WORKER_ARCHITECTURE: x86_64
+      ADDITIONAL_WORKER_VM_TYPE: m6i.xlarge
+      # Hosted cluster: arm64 NodePool created with the cluster, plus one
+      # additional arm64 NodePool from hypershift-aws-create-nodepool.
+      EXTRA_ARGS: --arch=arm64
+      HYPERSHIFT_INSTANCE_TYPE: m6g.xlarge
+      HYPERSHIFT_NODE_COUNT: "2"
+      ADDITIONAL_HYPERSHIFT_NODE_COUNT: "1"
+      # FIXME: Remove test skips when those are fixed. Each test skip must be anchored to a issue:
+      # CCM-AWS (upstream): https://issues.redhat.com/browse/OCPBUGS-74537 for upstream CCM tests not supported by Hypershift
+      # FIPS: Remove when https://github.com/openshift/origin/pull/31288 is merged and propagated to older branches.
+      # readyz test lists KAS pods across all namespaces: https://redhat.atlassian.net/browse/OCPBUGS-91633
+      IGNORE_EMPTY_TEST_SKIPS: "true"
+      TEST_SKIPS: loadbalancer NLB should be reachable with target-node-labels\|
+        loadbalancer NLB internal should be reachable with hairpinning traffic\|
+        FIPS TestFIPS\|
+        API LBs follow /readyz of kube-apiserver and stop sending requests before server shutdowns for external clients
+    pre:
+    - chain: cucushift-installer-rehearse-aws-ipi-ovn-hypershift-heterogeneous-provision
+    - ref: cucushift-hypershift-extended-enable-guest
+    test:
+    - chain: hypershift-conformance
+    post:
+    - ref: cucushift-hypershift-extended-disable-guest
+    - chain: cucushift-installer-rehearse-aws-ipi-ovn-hypershift-deprovision
