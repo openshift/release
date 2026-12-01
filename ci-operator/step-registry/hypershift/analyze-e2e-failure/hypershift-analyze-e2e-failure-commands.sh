@@ -30,7 +30,15 @@ run_claude_metered() {
   local out_file="$1"; shift
   local raw rc=0 timeout_cmd=()
   raw="$(mktemp)"
-  [ -n "${CLAUDE_TIMEOUT:-}" ] && timeout_cmd=(timeout "${CLAUDE_TIMEOUT}")
+  # Bound the run so it cannot hold the job's lease for the whole step timeout.
+  # Skip the wrapper rather than fail the step if coreutils' timeout is absent.
+  if [ -n "${CLAUDE_TIMEOUT:-}" ]; then
+    if command -v timeout >/dev/null 2>&1; then
+      timeout_cmd=(timeout "${CLAUDE_TIMEOUT}")
+    else
+      echo "WARNING: CLAUDE_TIMEOUT=${CLAUDE_TIMEOUT} set but 'timeout' not found; running unbounded" >&2
+    fi
+  fi
   "${timeout_cmd[@]}" agentic-ci run \
     --backend local \
     --harness claude-code \
@@ -75,21 +83,54 @@ fi
 
 GCSWEB_BASE="https://gcs.ci.openshift.org/gcs/test-platform-results-public"
 PROW_JOB_URL="${GCSWEB_BASE}/${GCS_BUCKET_PATH}"
-JOB_NAME_SHORT="${JOB_NAME##*-main-}"
-ARTIFACTS_BASE="${GCSWEB_BASE}/${GCS_BUCKET_PATH}/artifacts/${JOB_NAME_SHORT}"
+
+# The sidecar uploads every step of a multi-stage test under
+# <job>/<build>/artifacts/<test name>/<step name>/, where <test name> is the
+# test's `as:` value in the ci-operator config. ci-operator exports exactly that
+# string to each step pod as JOB_NAME_SAFE, so use it directly.
+#
+# Do NOT derive it from JOB_NAME. The previous `${JOB_NAME##*-main-}` only
+# produced the test name for jobs built from the main branch config; for
+# `pull-ci-openshift-hypershift-release-5.0-e2e-aws` there is no `-main-` to
+# strip, so the whole job name was used as the directory and every artifact
+# fetch below missed. gcsweb answers a nonexistent path with 200 and an empty
+# body rather than a 404, so the miss was silent: `jq -e` saw no JSON, the poll
+# ran to its ceiling, and the step reported "no finished.json" on jobs whose
+# test step had in fact finished. This affected every release-branch job and
+# every rehearse- job, which is all of them outside main.
+TEST_NAME="${JOB_NAME_SAFE:-}"
+if [[ -z "$TEST_NAME" ]]; then
+  echo "JOB_NAME_SAFE is unset, so the test step's artifact path cannot be built — skipping analysis."
+  exit 0
+fi
+ARTIFACTS_BASE="${GCSWEB_BASE}/${GCS_BUCKET_PATH}/artifacts/${TEST_NAME}"
 
 # The test step's sidecar uploads artifacts to GCS asynchronously.
 # Artifacts may not be available yet when this post-step starts,
 # so we need to poll until they appear.
-
+#
+# Keep this wait short. ci-operator wraps the whole multi-stage test in a lease
+# (pkg/steps/lease.go acquires before `pre` and releases after the last `post`
+# step), so every second spent here holds the job's cluster-profile quota slice
+# -- an AWS slice out of a pool of 30 -- and keeps it away from another job.
+#
+# The poll only needs to cover the gap between the test step's pod terminating
+# and its sidecar finishing the upload, which is seconds. The case it must not
+# pay full price for is a job that failed in `pre`: the test step never ran,
+# finished.json will never appear, and the old 600s ceiling was burned in full
+# before exiting without any analysis. That is the common case exactly when the
+# AWS pool is already exhausted, so the old value fed the contention it was
+# caught in. Nothing distinguishes "not uploaded yet" from "never ran" -- a
+# step's build-log.txt and finished.json are uploaded together when it ends,
+# and no started.json is written per step -- so the wait is simply bounded.
 # Known test step names used by workflows that include this analyzer.
 TEST_STEPS="hypershift-aws-run-e2e-nested hypershift-azure-run-e2e hypershift-azure-run-e2e-self-managed"
 
-echo "Waiting for test step artifacts in GCS..."
+echo "Waiting for test step artifacts in GCS under ${ARTIFACTS_BASE}/ ..."
 FAILURE_DETECTED=false
 FAILED_STEP=""
-MAX_WAIT=600  # 10 minutes max wait for sidecar to upload finished.json
-POLL_INTERVAL=15
+MAX_WAIT=120  # 2 minutes; the upload takes seconds, see the note above
+POLL_INTERVAL=10
 WAITED=0
 
 while [[ $WAITED -lt $MAX_WAIT ]]; do
@@ -112,7 +153,11 @@ while [[ $WAITED -lt $MAX_WAIT ]]; do
 done
 
 if [[ "$FAILURE_DETECTED" == "false" ]]; then
-  echo "Timed out waiting for test step artifacts after ${WAITED}s — skipping analysis."
+  echo "No finished.json under ${ARTIFACTS_BASE}/ for any of [${TEST_STEPS}] after ${WAITED}s — skipping analysis."
+  echo "This is expected when the job failed before the test phase (so the test step never ran),"
+  echo "and when the test step is not one this analyzer knows about."
+  echo "If the test step did run, check that it is named above and that the path printed is the"
+  echo "one holding its artifacts (JOB_NAME_SAFE=${JOB_NAME_SAFE:-<unset>})."
   exit 0
 fi
 
