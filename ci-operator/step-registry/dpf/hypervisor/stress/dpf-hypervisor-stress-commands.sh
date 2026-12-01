@@ -14,6 +14,12 @@ sed -i -E "s|^KUBECONFIG=.*$|KUBECONFIG=${KUBECONFIG}|" .env
 cat .env | grep KUBECONFIG
 echo "KUBECONFIG updated successfully"
 
+echo "=== Fetching hosted cluster kubeconfig ==="
+ENV_SH_VALIDATION_ONLY=1 source scripts/env.sh
+source scripts/utils.sh
+ensure_hosted_kubeconfig
+echo "Hosted kubeconfig ready: ${HOSTED_KUBECONFIG}"
+
 echo "=== Running DPF Stress Test ==="
 datetime_string=$(date +"%Y-%m-%d_%H-%M-%S")
 
