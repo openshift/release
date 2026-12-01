@@ -9,7 +9,7 @@ set -x
 
 # shellcheck disable=SC2154
 _opp_cleanup() {
-  _exit_code=$?
+  _exit_code="${1:-$?}"
   set +x 2>/dev/null
   # Scrub credentials before copying
   sed -i -E \
@@ -75,10 +75,12 @@ function GenerateJunit () {
         [[ "${testStatus[${t}]}" == "skipped" ]] && skipped=$((skipped + 1))
     done
 
-    cat > "${junitFile}" <<EOF
+    typeset _junit_tmp=""
+    _junit_tmp="$(mktemp "${ARTIFACT_DIR}/.junit-XXXXXX")" || _junit_tmp="${junitFile}.tmp"
+    cat > "${_junit_tmp}" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <testsuites>
-  <testsuite name="interop-tests-opp-quay-smoke" tests="${total}" failures="${failures}" errors="0" skipped="${skipped}" time="${elapsed}">
+  <testsuite name="lp-interop--OPP--quay-smoke" tests="${total}" failures="${failures}" errors="0" skipped="${skipped}" time="${elapsed}">
 EOF
 
     for t in "${allTests[@]}"; do
@@ -88,29 +90,33 @@ EOF
         escapedMsg="$(printf '%s' "${testFailureMsg[${t}]}" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g')"
 
         if [[ "${testStatus[${t}]}" == "failed" ]]; then
-            echo "    <testcase name=\"${escapedName}\" classname=\"interop-tests-opp-quay-smoke\" time=\"${testDuration[${t}]}\"><failure message=\"${escapedMsg}\"><![CDATA[${testFailureMsg[${t}]}]]></failure></testcase>" >> "${junitFile}"
+            echo "    <testcase name=\"${escapedName}\" classname=\"lp-interop--OPP--quay-smoke\" time=\"${testDuration[${t}]}\"><failure message=\"${escapedMsg}\"><![CDATA[${testFailureMsg[${t}]}]]></failure></testcase>" >> "${_junit_tmp}"
         elif [[ "${testStatus[${t}]}" == "skipped" ]]; then
-            echo "    <testcase name=\"${escapedName}\" classname=\"interop-tests-opp-quay-smoke\" time=\"${testDuration[${t}]}\"><skipped message=\"${escapedMsg}\"/></testcase>" >> "${junitFile}"
+            echo "    <testcase name=\"${escapedName}\" classname=\"lp-interop--OPP--quay-smoke\" time=\"${testDuration[${t}]}\"><skipped message=\"${escapedMsg}\"/></testcase>" >> "${_junit_tmp}"
         else
-            echo "    <testcase name=\"${escapedName}\" classname=\"interop-tests-opp-quay-smoke\" time=\"${testDuration[${t}]}\"/>" >> "${junitFile}"
+            echo "    <testcase name=\"${escapedName}\" classname=\"lp-interop--OPP--quay-smoke\" time=\"${testDuration[${t}]}\"/>" >> "${_junit_tmp}"
         fi
     done
 
-    cat >> "${junitFile}" <<'EOF'
+    cat >> "${_junit_tmp}" <<'EOF'
   </testsuite>
 </testsuites>
 EOF
-    cat "${junitFile}"
+    mv -f "${_junit_tmp}" "${junitFile}" 2>/dev/null || { cat "${_junit_tmp}" > "${junitFile}" 2>/dev/null; rm -f "${_junit_tmp}" 2>/dev/null; } || true
+    cat "${junitFile}" 2>/dev/null || true
     true
 }
 
 # shellcheck disable=SC2317
 _propagate_junit () {
-    mkdir -p "${SHARED_DIR}/junit"
-    find "${ARTIFACT_DIR}" -name '*.xml' -exec cp {} "${SHARED_DIR}/junit/" \; 2>/dev/null || true
+    [[ -n "${SHARED_DIR:-}" ]] || return 0
+    mkdir -p "${SHARED_DIR}/junit" 2>/dev/null || true
+    find "${ARTIFACT_DIR}" -maxdepth 1 -name 'junit*.xml' -print0 2>/dev/null | while IFS= read -r -d '' _xf; do
+        cp "${_xf}" "${SHARED_DIR}/junit/" 2>/dev/null || true
+    done
 }
 
-trap '_opp_cleanup; GenerateJunit; _propagate_junit' EXIT
+trap '_jrc=$?; set +e; _opp_cleanup "${_jrc}"; GenerateJunit; _propagate_junit; exit "${_jrc}"' EXIT
 
 function DiscoverQuay () {
     typeset registryJson="" discoverErr=""
@@ -642,7 +648,16 @@ function Main () {
         done
         exit 1
     fi
-    PreflightCheck || { echo "FATAL: Quay not reachable; skipping all tests" >&2; exit 1; }
+    if ! PreflightCheck; then
+        for t in "${allTests[@]}"; do
+            # Only overwrite tests that have not already been decided (still "skipped"/"Test did not run").
+            if [[ "${testStatus[${t}]}" == "skipped" ]]; then
+                RecordResult "${t}" "failed" "Quay registry endpoint not reachable (PreflightCheck failed)" 0
+            fi
+        done
+        echo "FATAL: Quay not reachable; failing all tests" >&2
+        exit 1
+    fi
     CreateTestOrg
 
     typeset -i status=0 pushPassed=0
