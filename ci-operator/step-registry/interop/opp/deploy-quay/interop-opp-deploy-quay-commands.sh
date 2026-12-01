@@ -545,9 +545,11 @@ _quay_admin_job_query_fail() {
 # the Prow log on failure, which must not gain credentials this step never
 # printed.
 _quay_admin_log() {
+  set +o pipefail
   oc logs job/create-admin-user -n "${INTEROP__OPP__QUAY__NAMESPACE}" --tail=200 2>&1 \
     | sed -E 's/("(client_secret|password|access_token|token|basic|encrypted_password)"[[:space:]]*:[[:space:]]*")[^"]*/\1REDACTED/g' \
     | head -c 65536
+  set -o pipefail
 }
 
 # _quay_admin_job_fail: a Failed Job is terminal and authoritative even when the
