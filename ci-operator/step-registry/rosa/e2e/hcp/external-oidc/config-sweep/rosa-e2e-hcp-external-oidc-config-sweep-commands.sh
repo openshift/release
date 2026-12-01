@@ -39,11 +39,13 @@ read_profile_file() {
 SSO_CLIENT_ID=$(read_profile_file "sso-client-id")
 SSO_CLIENT_SECRET=$(read_profile_file "sso-client-secret")
 ROSA_TOKEN=$(read_profile_file "ocm-token")
+# Bound the login: a degraded path to OCM must degrade the sweep to
+# bucket-only cleanup, not grind the step for the job's whole timeout.
 OCM_OK=false
 if [[ -n "${SSO_CLIENT_ID}" && -n "${SSO_CLIENT_SECRET}" ]]; then
-  rosa login --env "${OCM_LOGIN_ENV}" --client-id "${SSO_CLIENT_ID}" --client-secret "${SSO_CLIENT_SECRET}" && OCM_OK=true
+  timeout 120 rosa login --env "${OCM_LOGIN_ENV}" --client-id "${SSO_CLIENT_ID}" --client-secret "${SSO_CLIENT_SECRET}" && OCM_OK=true
 elif [[ -n "${ROSA_TOKEN}" ]]; then
-  rosa login --env "${OCM_LOGIN_ENV}" --token "${ROSA_TOKEN}" && OCM_OK=true
+  timeout 120 rosa login --env "${OCM_LOGIN_ENV}" --token "${ROSA_TOKEN}" && OCM_OK=true
 fi
 if [[ "${OCM_OK}" != "true" ]]; then
   echo "WARNING: OCM login failed; sweeping S3 buckets only, OCM records will remain"
