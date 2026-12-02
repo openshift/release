@@ -39,8 +39,10 @@ Retain UID 1001 and writable `/go` for clonerefs.
 
 An inline project image repeats system-package installation on each run.
 A published image avoids that work and follows the existing supplemental-image
-pattern. Land the image definition in a prerequisite PR and verify it is
-published before merging the consumer configuration.
+pattern. Land the image definition in prerequisite PR
+https://github.com/openshift/release/pull/89768 and verify it is published before
+merging the consumer configuration. Backfill the base ImageStreamTag to app.ci
+so the BuildConfig and ImageChange trigger can resolve it.
 
 Keep `make venv` in each PR job so its Python dependencies follow the checked-out
 source. Baking a checkout or virtualenv into the toolchain image would couple
