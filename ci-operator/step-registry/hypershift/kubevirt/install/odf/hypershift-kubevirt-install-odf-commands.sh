@@ -37,18 +37,9 @@ else
   fi
 
   ODF_CATALOG_IMAGE="quay.io/rhceph-dev/ocs-registry:latest-stable-${ODF_VERSION}"
-  ODF_QUAY_CREDENTIALS_FILE=/tmp/secrets/odf-quay-credentials/rhceph-dev
-  if [[ ! -s "${ODF_QUAY_CREDENTIALS_FILE}" ]]; then
-    echo "ERROR: ODF Quay credentials not found at ${ODF_QUAY_CREDENTIALS_FILE}"
-    exit 1
-  fi
 
   ODF_TMP_DIR=$(mktemp -d)
   trap 'rm -rf "${ODF_TMP_DIR}"' EXIT
-  echo "Merging ODF Quay credentials into cluster pull secret"
-  oc get secret/pull-secret -n openshift-config --template='{{index .data ".dockerconfigjson" | base64decode}}' > "${ODF_TMP_DIR}/pull-secret-original.json"
-  jq -e '. * input' "${ODF_TMP_DIR}/pull-secret-original.json" "${ODF_QUAY_CREDENTIALS_FILE}" > "${ODF_TMP_DIR}/pull-secret.json"
-  oc set data secret/pull-secret -n openshift-config --from-file=".dockerconfigjson=${ODF_TMP_DIR}/pull-secret.json"
 
   # Use the catalog's mappings so new repositories (such as odf5) are mirrored too.
   echo "Extracting IDMS from ${ODF_CATALOG_IMAGE}"
