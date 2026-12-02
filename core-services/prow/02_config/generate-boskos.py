@@ -99,6 +99,7 @@ CONFIG = {
         'us-west-2': 20,
     },
     'rosa-e2e-01-quota-slice': {
+        'us-east-1': 5,
         'us-west-2': 5,
         'us-east-2': 5
     },
