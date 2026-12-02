@@ -336,17 +336,17 @@ if [[ -z "$OPENSHIFT_VERSION" && -n "${VERSION_OFFSET_FROM_LATEST:-}" ]]; then
   log "Resolved version from offset ${offset}: ${OPENSHIFT_VERSION} (available Y-streams: ${y_streams[*]})"
 fi
 
-# If account-roles-create fell back to a different version, use it. This overrides
-# release:latest resolution so the cluster version matches the account roles.
+# Use the version resolved by account-roles-create so cluster provisioning uses
+# the same explicit, minimum-supported, default, or fallback version.
 if [[ -f "${SHARED_DIR}/openshift_version" ]]; then
-  FALLBACK_VERSION=$(cat "${SHARED_DIR}/openshift_version")
+  RESOLVED_VERSION=$(cat "${SHARED_DIR}/openshift_version")
   REQUESTED_MAJOR_MINOR=$(echo "${OPENSHIFT_VERSION}" | cut -d'.' -f1,2)
-  FALLBACK_MAJOR_MINOR=$(echo "${FALLBACK_VERSION}" | cut -d'.' -f1,2)
-  if [[ "${REQUESTED_MAJOR_MINOR}" =~ ^[0-9]+\.[0-9]+$ && "${REQUESTED_MAJOR_MINOR}" != "${FALLBACK_MAJOR_MINOR}" ]]; then
-    log "ERROR: Requested version ${OPENSHIFT_VERSION} but account-roles fell back to ${FALLBACK_VERSION}. Version ${OPENSHIFT_VERSION} may not be available for this cluster type."
+  RESOLVED_MAJOR_MINOR=$(echo "${RESOLVED_VERSION}" | cut -d'.' -f1,2)
+  if [[ "${REQUESTED_MAJOR_MINOR}" =~ ^[0-9]+\.[0-9]+$ && "${REQUESTED_MAJOR_MINOR}" != "${RESOLVED_MAJOR_MINOR}" ]]; then
+    log "ERROR: Requested version ${OPENSHIFT_VERSION} but account-roles resolved ${RESOLVED_VERSION}. Version ${OPENSHIFT_VERSION} may not be available for this cluster type."
     exit 1
   fi
-  OPENSHIFT_VERSION="${FALLBACK_VERSION}"
+  OPENSHIFT_VERSION="${RESOLVED_VERSION}"
   log "Using version ${OPENSHIFT_VERSION} from account-roles-create step"
 fi
 
