@@ -36,7 +36,29 @@ _xml_escape() {
 # _xml_root FILE: print the first element name of FILE ('testsuite',
 # 'mochawesome', ...), skipping the XML declaration, comments and doctype.
 _xml_root() {
-    grep -m1 -oE '<[A-Za-z][A-Za-z0-9_.:-]*' -- "$1" 2>/dev/null | sed 's/^<//' || true
+    python3 -c '
+import sys, xml.etree.ElementTree as ET
+try:
+    tag = ET.parse(sys.argv[1]).getroot().tag
+    if "}" in tag:
+        tag = tag.rsplit("}", 1)[1]
+    print(tag)
+except Exception:
+    pass
+' "$1" 2>/dev/null || true
+}
+
+# _junit_cases FILE: number of testcase elements in FILE, 0 if FILE does
+# not parse as XML. Uses the same parser as the classname rewrite.
+_junit_cases() {
+    python3 -c '
+import sys, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+    print(sum(1 for _ in root.iter("testcase")))
+except Exception:
+    print(0)
+' "$1" 2>/dev/null || true
 }
 
 # _count_cases DIR: number of test cases in the JUnit documents under DIR. A
@@ -51,7 +73,8 @@ _count_cases() {
             _root="$(_xml_root "${_f}")"
             case "${_root}" in
                 (testsuite|testsuites)
-                    _n="$(grep -c '<testcase' -- "${_f}" || true)"
+                    _n="$(_junit_cases "${_f}")"
+                    _n="${_n//[^0-9]/}"
                     [[ -n "${_n}" ]] || _n=0
                     _total+=${_n}
                     ;;

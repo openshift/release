@@ -279,7 +279,29 @@ mkdir -p "${_junitDir}" "${_triageDir}"
 # _xml_root FILE: print the first element name of FILE ('testsuite',
 # 'testsuites', ...), skipping the XML declaration, comments and doctype.
 _xml_root() {
-    grep -m1 -oE '<[A-Za-z][A-Za-z0-9_.:-]*' -- "$1" 2>/dev/null | sed 's/^<//' || true
+    python3 -c '
+import sys, xml.etree.ElementTree as ET
+try:
+    tag = ET.parse(sys.argv[1]).getroot().tag
+    if "}" in tag:
+        tag = tag.rsplit("}", 1)[1]
+    print(tag)
+except Exception:
+    pass
+' "$1" 2>/dev/null || true
+}
+
+# _junit_cases FILE: number of testcase elements in FILE, 0 if FILE does
+# not parse as XML. Uses the same parser as the classname rewrite.
+_junit_cases() {
+    python3 -c '
+import sys, xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+    print(sum(1 for _ in root.iter("testcase")))
+except Exception:
+    print(0)
+' "$1" 2>/dev/null || true
 }
 
 # _relname PATH: stable publication file name for a path under reports/.
@@ -302,11 +324,10 @@ if [[ -d "${_reportsDir}" ]]; then
             (testsuite|testsuites)
                 _out="${_junitDir}/$(_relname "$_f")"
                 cp -f -- "$_f" "${_out}"
-                _cnt=0
-                _cnt="$(grep -c '<testcase' -- "${_out}" || true)"
-                if [[ -n "${_cnt}" ]]; then
-                    _published_cases+=${_cnt}
-                fi
+                _cnt="$(_junit_cases "${_out}")"
+                _cnt="${_cnt//[^0-9]/}"
+                [[ -n "${_cnt}" ]] || _cnt=0
+                _published_cases+=${_cnt}
                 _published_junit+=1
                 ;;
             (*)
@@ -367,7 +388,7 @@ python3 <<'PYEOF' 2>/dev/null || true
 import os, pathlib, xml.etree.ElementTree as ET
 artifact_dir = os.environ.get("ARTIFACT_DIR", "/tmp/artifacts")
 candidates = []
-for base in ["reports", f"{artifact_dir}/reports"]:
+for base in ["reports", f"{artifact_dir}/reports", f"{artifact_dir}/junit"]:
     try:
         candidates.extend(pathlib.Path(base).rglob("*.xml"))
     except Exception:
