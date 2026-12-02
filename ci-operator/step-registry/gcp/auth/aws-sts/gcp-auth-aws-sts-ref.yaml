@@ -1,0 +1,19 @@
+ref:
+  as: gcp-auth-aws-sts
+  from_image:
+    namespace: ocp
+    name: "4.20"
+    tag: upi-installer
+  commands: gcp-auth-aws-sts-commands.sh
+  resources:
+    requests:
+      cpu: 10m
+      memory: 100Mi
+  documentation: |-
+    Publishes a sign-in helper for workflows using the openshift-org-gcp profile.
+    Add this ref to pre steps, then source ${SHARED_DIR}/gcp-aws-sts-login.sh
+    once in each Bash step that calls gcloud. Treat a nonzero result as a failure.
+    The helper uses the leased project and its matching Google service account,
+    and refreshes the AWS hub credentials for each gcloud invocation.
+    Consuming images need gcloud, Python 3, and AWS CLI v2. On x86_64 the helper
+    can download a pinned AWS CLI if the image lacks export-credentials.
