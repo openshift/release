@@ -46,6 +46,7 @@ if [[ "${CRIO_GCP_WIF:-false}" == true ]]; then
   cat > "${SHARED_DIR}/login_script.sh" <<'LOGIN'
 #!/bin/bash
 set -euo pipefail
+chmod 0600 "${SHARED_DIR}/vpc-sshkey"
 source "${SHARED_DIR}/crio-wif-login.sh"
 cidr=$(crio_wif_ssh_source)
 gcloud compute firewall-rules update "${NAMESPACE}-${UNIQUE_HASH}-buildhost-ingress-allow" --source-ranges="$cidr"
