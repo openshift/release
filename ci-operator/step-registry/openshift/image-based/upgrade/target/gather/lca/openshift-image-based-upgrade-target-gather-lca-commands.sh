@@ -30,6 +30,14 @@ export KUBECONFIG=${target_kubeconfig}
 # Inspect the namespace
 oc adm must-gather --image=${LCA_PULL_REF} --dest-dir=\$gather_dir
 
+# The LCA must-gather copies the node's whole /etc, private keys included. The leak filter on the
+# CI bucket then replaces the archive with a placeholder and nothing in it can be read.
+# Keep the list of files and drop the copy.
+sudo find \$gather_dir -type d -name host-etc -prune | while read -r etc_copy; do
+  sudo find "\${etc_copy}" -type f | sudo tee "\${etc_copy}-files.txt" > /dev/null
+  sudo rm -rf "\${etc_copy}"
+done
+
 echo "compressing must gather contents..."
 sudo tar cvaf must-gather-lca-${TARGET_VM_NAME}.tar.gz \$gather_dir
 EOF

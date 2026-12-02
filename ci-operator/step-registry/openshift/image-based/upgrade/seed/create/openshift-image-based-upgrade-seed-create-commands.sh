@@ -169,7 +169,9 @@ set_openshift_clients \${SEED_RELEASE_IMAGE}
 cd ${remote_workdir}/ib-orchestrate-vm
 
 # Create the seed vm
-make seed-vm-create wait-for-seed
+# openshift-install prints the kubeadmin password when the install completes. The leak filter on
+# the CI bucket then replaces this whole log with a placeholder, so mask it.
+make seed-vm-create wait-for-seed 2>&1 | sed -u -E 's/(and password: [^A-Za-z0-9]*)[A-Za-z0-9]{5}(-[A-Za-z0-9]{5}){3}/\1REDACTED/'
 
 if [[ "${CREATE_CLUSTER_ONLY}" == "true" ]]; then
   echo "CREATE_CLUSTER_ONLY was specified, exiting"
