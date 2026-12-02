@@ -196,15 +196,13 @@ echo "Preparing nodes"
 oc label nodes cluster.ocs.openshift.io/openshift-storage='' \
   --selector='node-role.kubernetes.io/worker' --overwrite
 
-echo "Wait for StorageCluster CRD to be created"
-timeout 30m bash -c '
-  until oc get crd storageclusters.ocs.openshift.io &>/dev/null; do
-    sleep 5
-  done
-'
+echo "Wait for StorageCluster CRD to be established"
+# The CRD appears only once the lazily installed ocs-operator is ready, so keep
+# retrying until the CRD exists and is Established.
+timeout 30m bash -c 'until oc wait --for=condition=Established crd/storageclusters.ocs.openshift.io 2>/dev/null; do sleep 5; done'
 
 echo "Create StorageCluster"
-cat <<EOF | oc apply -f -
+cat <<EOF > "${ODF_TMP_DIR}/storagecluster.yaml"
 kind: StorageCluster
 apiVersion: ocs.openshift.io/v1
 metadata:
@@ -246,6 +244,20 @@ spec:
           cpu: "0"
           memory: "0"
 EOF
+
+# Retry the apply in case the client-side discovery cache is stale and does not
+# list the freshly established StorageCluster CRD yet.
+for ((i=1; i <= 5; i++)); do
+  if oc apply -f "${ODF_TMP_DIR}/storagecluster.yaml"; then
+    break
+  fi
+  if (( i == 5 )); then
+    echo "ERROR: applying the StorageCluster kept failing"
+    exit 1
+  fi
+  echo "Applying the StorageCluster failed, retrying in 15 seconds (attempt $i/5 failed)"
+  sleep 15
+done
 
 echo "Wait for StorageCluster to be deployed"
 oc wait "storagecluster.ocs.openshift.io/ocs-storagecluster"  \
