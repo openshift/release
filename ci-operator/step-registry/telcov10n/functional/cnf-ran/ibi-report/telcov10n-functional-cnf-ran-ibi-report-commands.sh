@@ -10,26 +10,6 @@ cleanup() {
   exit "${rc}"
 }
 
-prepare_reporting_checkout() {
-  ECO_CI_CD_DIR=/eco-ci-cd
-  [[ -n "${ECO_CI_CD_FORK_REPO:-}" ]] || return 0
-
-  if [[ ! "${ECO_CI_CD_FORK_REVISION:-}" =~ ^[a-f0-9]{40}$ ]]; then
-    echo "A reviewed full commit SHA is required for the reporting fork." >&2
-    return 1
-  fi
-  ECO_CI_CD_DIR="${TEMP_DIR}/eco-ci-cd"
-  git clone --quiet --depth 1 --branch "${ECO_CI_CD_FORK_BRANCH:-main}" -- \
-    "${ECO_CI_CD_FORK_REPO}" "${ECO_CI_CD_DIR}"
-  if [[ "$(git -C "${ECO_CI_CD_DIR}" rev-parse HEAD)" != "${ECO_CI_CD_FORK_REVISION}" ]]; then
-    echo "The reporting fork branch changed. Review its revision before uploading." >&2
-    return 1
-  fi
-  # Keep the collections installed in the CI image when using the fork checkout.
-  export ANSIBLE_COLLECTIONS_PATH=/eco-ci-cd/collections
-  printf 'IBI reporting revision: %s\n' "${ECO_CI_CD_FORK_REVISION}"
-}
-
 prepare_inventory() {
   local side host suffix index
   mkdir -p "${TEMP_DIR}/inventory/host_vars"
@@ -64,10 +44,7 @@ configure_ansible() {
 run_report() {
   : "${TARGET_CLUSTER_NAME:?TARGET_CLUSTER_NAME is required for the shared uploader}"
   echo "Collecting IBI stage reports and uploading to Report Portal."
-  # Inventory and upload diagnostics may contain credentials; publish only
-  # the playbook's reporting-status.json and launch link.
   local status=0
-  # Environment lookups preserve exact strings without shell or JSON value escaping.
   IBI_REPORT_SHARED_DIR="$SHARED_DIR" \
   IBI_REPORT_OUTPUT_DIR="${ARTIFACT_DIR}/reportportal" \
   IBI_REPORT_WORK_DIR="${TEMP_DIR}/reports" \
@@ -116,8 +93,7 @@ main() {
     > "${ARTIFACT_DIR}/reportportal/reporting-status.json"
   TEMP_DIR=$(mktemp -d /tmp/ibi-reportportal.XXXXXX)
   trap cleanup EXIT
-  prepare_reporting_checkout
-  cd "${ECO_CI_CD_DIR}"
+  cd /eco-ci-cd
   prepare_inventory
   configure_ansible
   run_report
