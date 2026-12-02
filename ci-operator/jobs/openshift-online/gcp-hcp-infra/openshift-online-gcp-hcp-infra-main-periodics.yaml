@@ -359,6 +359,60 @@ periodics:
         valueFrom:
           fieldRef:
             fieldPath: status.podIP
+      - name: UNRESOLVED_CONFIG
+        value: |
+          # Temporary GAR cleanup rehearsal. Remove this override and the PR pin before merging.
+          build_root:
+            image_stream_tag:
+              name: gcp-hcp-infra-base
+              namespace: ci
+              tag: latest
+          images:
+            items:
+            - dockerfile_literal: FROM src
+              from: src
+              to: gcp-hcp-infra-src
+          resources:
+            '*':
+              limits:
+                memory: 4Gi
+              requests:
+                cpu: "8"
+                memory: 4Gi
+          tests:
+          - as: e2e-platform
+            steps:
+              allow_best_effort_post_steps: true
+              cluster_profile: platform-gcp
+              pre:
+              - ref: hypershift-gcp-wif-auth
+              - as: verify-rehearsal-source
+                from: gcp-hcp-infra-src
+                commands: |
+                  set -euo pipefail
+                  if ! sha=$(jq -er '
+                    select(.type == "presubmit" and .refs.org == "openshift" and .refs.repo == "release")
+                    | [.extra_refs[]?
+                       | select(.org == "openshift-online" and .repo == "gcp-hcp-infra" and .workdir == true)
+                       | .pulls[]? | select(.number == 3068) | .sha]
+                    | select(length == 1) | .[0] | strings | select(test("^[0-9a-f]{40}$"))
+                  ' <<< "${JOB_SPEC}"); then
+                    echo "ERROR: This job requires a release rehearsal with infra PR #3068 as the source" >&2
+                    exit 1
+                  fi
+                  if ! git merge-base --is-ancestor "${sha}" HEAD; then
+                    echo "ERROR: Infra PR commit ${sha} is not in the checkout" >&2
+                    exit 1
+                  fi
+                  printf '%s\n' "${sha}" > "${SHARED_DIR}/gcp-hcp-tested-sha"
+                  echo "Verified infra PR #3068 commit ${sha} in the checkout"
+                resources:
+                  requests:
+                    cpu: 10m
+                    memory: 32Mi
+              - ref: gcp-hcp-tf-provision
+              post:
+              - ref: gcp-hcp-cleanup-infrastructure
       image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
       imagePullPolicy: Always
       name: ""
