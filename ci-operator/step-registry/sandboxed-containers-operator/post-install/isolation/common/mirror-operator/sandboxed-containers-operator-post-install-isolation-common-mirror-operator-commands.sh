@@ -57,6 +57,53 @@ if test -s "${SHARED_DIR}/proxy-conf.sh"; then
     source "${SHARED_DIR}/proxy-conf.sh"
 fi
 
+# Print the Konflux repository that actually carries the requested digest, for
+# a source repository listed in a mirror set.
+#
+# A mirror set lists several Konflux repositories per source, in priority order,
+# because a given build is only pushed to some of them: the catalog's digests
+# typically live in the versioned repository (osc-caa-v1-14) and not in the
+# unversioned one that comes first. Picking the first entry blindly, as this
+# step used to, makes every copy fail with "manifest unknown".
+#
+# Args: $1 source repository, $2 digest reference (@sha256:...), $3 mirror set
+# Prints the repository, or returns 1 when no mirror carries the digest.
+function konflux_mirror_for() {
+    local source_repo="$1"
+    local digest_ref="$2"
+    local mirror_set="$3"
+    local candidate
+
+    while IFS= read -r candidate; do
+        [[ -z "${candidate}" ]] && continue
+        if skopeo inspect "docker://${candidate}${digest_ref}" "${DEST_TLS_ARGS[@]}" &>/dev/null; then
+            printf '%s\n' "${candidate}"
+            return 0
+        fi
+    done < <(awk -v src="${source_repo}" '
+        /^[[:space:]]*- mirrors:/ { inblock=1; mirrors=""; next }
+        inblock && /^[[:space:]]*- quay\.io/ {
+            line=$0
+            sub(/^[[:space:]]*- /, "", line)
+            sub(/[[:space:]]+$/, "", line)
+            mirrors = (mirrors == "" ? line : mirrors " " line)
+            next
+        }
+        inblock && /^[[:space:]]*source:/ {
+            line=$0
+            sub(/^[[:space:]]*source:[[:space:]]*/, "", line)
+            sub(/[[:space:]]+$/, "", line)
+            if (line == src) {
+                n = split(mirrors, a, " ")
+                for (i = 1; i <= n; i++) print a[i]
+            }
+            inblock=0; mirrors=""; next
+        }
+    ' "${mirror_set}" | awk '!seen[$0]++')
+
+    return 1
+}
+
 MIRROR_REGISTRY_HOST=$(head -n 1 "${SHARED_DIR}/mirror_registry_url")
 echo "MIRROR_REGISTRY_HOST: ${MIRROR_REGISTRY_HOST}"
 
@@ -272,12 +319,9 @@ if [[ -n "${CATALOG_SOURCE_IMAGE:-}" ]]; then
             continue
         fi
 
-        # Find Konflux mirror from the mirror-set yaml
-        konflux_src=$(grep -B3 "source: ${img_repo}" "${work_dir}/konflux-mirror-set.yaml" 2>/dev/null | \
-            grep -oE "quay\.io[^ \"]*" | head -1 || echo "")
-
-        if [[ -z "${konflux_src}" ]]; then
-            echo "  WARNING: No Konflux mirror for ${img_repo}, skipping"
+        # Find a Konflux mirror that carries this digest.
+        if ! konflux_src=$(konflux_mirror_for "${img_repo}" "${img_digest}" "${work_dir}/konflux-mirror-set.yaml"); then
+            echo "  WARNING: No Konflux mirror carries ${img_repo}${img_digest}, skipping"
             continue
         fi
 
@@ -446,10 +490,8 @@ if [[ -n "${TRUSTEE_CATALOG_SOURCE_IMAGE}" ]]; then
             continue
         fi
 
-        konflux_src=$(grep -B3 "source: ${img_repo}" "${trustee_mirror_set}" 2>/dev/null | \
-            grep -oE "quay\.io[^ \"]*" | head -1 || true)
-        if [[ -z "${konflux_src}" ]]; then
-            echo "  WARNING: No Konflux mirror for ${img_repo}, skipping"
+        if ! konflux_src=$(konflux_mirror_for "${img_repo}" "${img_digest}" "${trustee_mirror_set}"); then
+            echo "  WARNING: No Konflux mirror carries ${img_repo}${img_digest}, skipping"
             continue
         fi
 
