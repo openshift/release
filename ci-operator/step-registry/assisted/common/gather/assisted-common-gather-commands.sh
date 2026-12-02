@@ -100,15 +100,6 @@ cat > gather_logs.yaml <<-'EOF'
           echo "=== All containers (crictl ps -a) ==="
           $SSH sudo crictl ps -a 2>&1 || echo "(failed)"
 
-          echo "=== keepalived container logs ==="
-          KA=$($SSH sudo crictl ps -a --name keepalived -q 2>/dev/null | head -1)
-          if [ -n "$KA" ]; then
-            $SSH sudo crictl logs "$KA" 2>&1 | tail -100
-          else
-            echo "(no keepalived container found)"
-          fi
-
-          # 1. ARP diagnostics — the key missing test
           echo "=== ARP table ==="
           $SSH arp -n 2>&1 || echo "(failed)"
 
@@ -116,76 +107,36 @@ cat > gather_logs.yaml <<-'EOF'
           $SSH arping -c 3 -I ens3 192.168.127.100 2>&1 || \
           $SSH arping -c 3 -I br-ex 192.168.127.100 2>&1 || echo "(arping failed)"
 
-          # 2. ARP sysctl settings on bootstrap — could suppress ARP replies
           echo "=== ARP sysctls ==="
           $SSH sysctl net.ipv4.conf.all.arp_ignore \
             net.ipv4.conf.all.arp_filter \
             net.ipv4.conf.all.arp_announce 2>&1 || echo "(failed)"
 
-          # 3. Static pod manifests — are keepalived/haproxy even configured?
           echo "=== Static pod manifests ==="
           $SSH sudo ls -la /etc/kubernetes/manifests/ 2>&1 || echo "(failed)"
-          $SSH sudo cat /etc/kubernetes/manifests/keepalived.yaml 2>&1 || echo "(no keepalived manifest)"
-          $SSH sudo cat /etc/kubernetes/manifests/haproxy.yaml 2>&1 || echo "(no haproxy manifest)"
+          $SSH sudo head -30 /etc/kubernetes/manifests/keepalived.yaml 2>&1 || echo "(no keepalived manifest)"
+          $SSH sudo head -30 /etc/kubernetes/manifests/haproxy.yaml 2>&1 || echo "(no haproxy manifest)"
 
-          # 4. How the VIP is managed — systemd units
-          echo "=== VIP-related systemd units ==="
-          $SSH systemctl list-units --no-pager '*vip*' '*keepalived*' '*haproxy*' 2>&1 || echo "(failed)"
-          $SSH sudo journalctl --no-pager -n 50 -u vip-manager.service 2>&1 || echo "(no vip-manager)"
+          echo "=== Full boot journal ==="
+          $SSH sudo journalctl -b --no-pager 2>&1 || echo "(failed)"
 
-          # 5. Firewall rules — could block port 22623
-          echo "=== nftables rules ==="
-          $SSH sudo nft list ruleset 2>&1 | head -50 || echo "(no nft)"
+          echo "=== dmesg ==="
+          $SSH dmesg 2>&1 || echo "(failed)"
 
-          # 6. Bootstrap ignition check — was keepalived configured?
-          echo "=== Bootstrap marker files ==="
-          $SSH ls -la /opt/openshift/ 2>&1 || echo "(failed)"
-          $SSH sudo cat /etc/kubernetes/bootstrap-configs/ 2>&1 || echo "(failed)"
+          echo "=== Release image ==="
+          $SSH cat /opt/openshift/.release-image-url 2>&1 || echo "(not found)"
 
-          # 7. Disk I/O — relevant to OCPBUGS-132798 (keepalived disk thrashing)
+          echo "=== OS release ==="
+          $SSH cat /etc/os-release 2>&1 || echo "(failed)"
+
           echo "=== Disk usage ==="
           $SSH df -h 2>&1 || echo "(failed)"
-          echo "=== Recent disk I/O errors ==="
-          $SSH dmesg 2>&1 | grep -iE 'I/O error|ext4|xfs|blk_update' | tail -20 || echo "(none)"
 
-          echo "=== VIP timing: keepalived/runtimecfg journal (full) ==="
-          $SSH sudo journalctl --no-pager -u keepalived.service 2>&1 | tail -100 || echo "(no keepalived service)"
-          $SSH sudo journalctl --no-pager --grep="VIP|vip|192.168.127.100" 2>&1 | tail -50 || echo "(no VIP journal entries)"
+          echo "=== Failed systemd units ==="
+          $SSH systemctl list-units --failed --no-pager 2>&1 || echo "(failed)"
 
-          echo "=== VIP timing: baremetal-runtimecfg container logs ==="
-          RC=$($SSH sudo crictl ps -a --name baremetal-runtimecfg -q 2>/dev/null | head -1)
-          if [ -n "$RC" ]; then
-            $SSH sudo crictl logs "$RC" 2>&1 | tail -200
-          else
-            echo "(no baremetal-runtimecfg container)"
-            # Try podman (bootstrap uses podman, not CRI-O)
-            $SSH sudo podman logs \$(sudo podman ps -a --format '{% raw %}{{.ID}} {{.Names}}{% endraw %}' 2>/dev/null | grep -i runtimecfg | head -1 | awk '{print \$1}') 2>&1 | tail -200 || echo "(no podman runtimecfg either)"
-          fi
-
-          echo "=== VIP timing: ip addr history (dmesg network events) ==="
-          $SSH dmesg 2>&1 | grep -iE 'ens3|br-ex|vip|link.*up|carrier' | tail -30 || echo "(failed)"
-
-          echo "=== VIP timing: when was the VIP interface created? ==="
-          $SSH ip -d addr show label '*vip*' 2>&1 || echo "(no vip label found)"
-          $SSH sudo journalctl --no-pager -k --grep="ens3|vip" 2>&1 | tail -20 || echo "(failed)"
-
-          echo "=== installer.logs timestamps (ignition fetch attempts) ==="
-          $SSH sudo cat /var/log/installer.logs 2>&1 | grep -E 'config/master|22623|no route' | head -20 || \
-          $SSH sudo find /var/log /opt -name 'installer.logs' -exec grep -l '22623' {} \; 2>/dev/null | head -1 | xargs head -50 2>&1 || echo "(no installer.logs)"
-
-          echo "=== haproxy container logs ==="
-          HA=$($SSH sudo crictl ps -a --name haproxy -q 2>/dev/null | head -1)
-          if [ -n "$HA" ]; then
-            $SSH sudo crictl logs "$HA" 2>&1 | tail -100
-          else
-            echo "(no haproxy container found)"
-          fi
-
-          echo "=== kubelet logs (last 200 lines) ==="
-          $SSH sudo journalctl -u kubelet --no-pager -n 200 2>&1 || echo "(failed)"
-
-          echo "=== bootkube logs (last 200 lines) ==="
-          $SSH sudo journalctl -u bootkube.service --no-pager -n 200 2>&1 || echo "(no bootkube service)"
+          echo "=== rpm-ostree status ==="
+          $SSH rpm-ostree status 2>&1 || echo "(failed)"
         loop: "{{ vm_names.stdout_lines | select('match', '\\S') | list }}"
         loop_control:
           label: "{{ item }}"
