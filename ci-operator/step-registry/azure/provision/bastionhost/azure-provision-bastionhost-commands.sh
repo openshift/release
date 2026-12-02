@@ -18,6 +18,21 @@ function run_command() {
     eval "${CMD}"
 }
 
+# run_command, with the secrets named after the command elided from the echoed line. The VHD
+# copy path puts a storage account key and a read-capable SAS URL on the command line, and these
+# job logs are public -- run_command would publish both. The values are quoted inside the
+# substitution so a '?' or '/' in a SAS URL or a base64 key is matched literally rather than as
+# a glob.
+function run_command_redacted() {
+    local CMD="$1"; shift
+    local SHOWN="${CMD}" secret
+    for secret in "$@"; do
+        [[ -n "${secret}" ]] && SHOWN="${SHOWN//"${secret}"/<redacted>}"
+    done
+    echo "Running Command: ${SHOWN}"
+    eval "${CMD}"
+}
+
 function run_command_with_retries()
 {
     local try=0 cmd="$1" retries="${2:-}" ret=0 max
@@ -280,8 +295,8 @@ if [[ -z "${BASTION_BOOT_IMAGE}" ]]; then
     storage_contnainer="${bastion_name}vhd"
     vhd_name=$(basename "${bastion_source_vhd_uri}")
     status="unknown"
-    run_command "az storage container create --name ${storage_contnainer} --account-name ${sa_name} --account-key ${account_key}" &&
-    run_command "az storage blob copy start --account-name ${sa_name} --account-key ${account_key} --destination-blob ${vhd_name} --destination-container ${storage_contnainer} --source-uri '${bastion_source_vhd_uri}'" || exit 2
+    run_command_redacted "az storage container create --name ${storage_contnainer} --account-name ${sa_name} --account-key ${account_key}" "${account_key}" &&
+    run_command_redacted "az storage blob copy start --account-name ${sa_name} --account-key ${account_key} --destination-blob ${vhd_name} --destination-container ${storage_contnainer} --source-uri '${bastion_source_vhd_uri}'" "${account_key}" || exit 2
     bastion_url_expiry=$(date -u -d "10 hours" '+%Y-%m-%dT%H:%MZ')
     bastion_url=$(az storage blob generate-sas -c "${storage_contnainer}" -n "${vhd_name}" --https-only --full-uri --permissions r --expiry "${bastion_url_expiry}" --account-name "${sa_name}" --account-key "${account_key}" -o tsv)
     try=0 retries=30 interval=60
@@ -292,7 +307,11 @@ if [[ -z "${BASTION_BOOT_IMAGE}" ]]; then
         else
             cmd="az storage blob show --blob-url '${bastion_url}' -o tsv --query properties.copy.status"
         fi
-        echo "Command: $cmd"
+        # Both branches carry a secret: the azurestack one the account key, the other a
+        # read-capable SAS URL valid for 10 hours. Echo the command with those elided.
+        shown="${cmd//"${account_key}"/<redacted>}"
+        shown="${shown//"${bastion_url}"/<redacted SAS URL>}"
+        echo "Command: ${shown}"
         status=$(eval "$cmd" || echo "pending")
         echo "Status: $status"
         sleep "$interval"
