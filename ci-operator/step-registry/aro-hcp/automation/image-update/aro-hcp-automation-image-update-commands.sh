@@ -148,7 +148,7 @@ debug "azure: authentication configured successfully (credentials redacted)"
 # Render: build the tools from the refreshed checkout. A binary baked into the
 # image can predate a schema change in the checkout, which breaks materialize.
 info "image: building the updater and templatize from the checkout"
-make -C "${REPO_ROOT}/tooling/image-updater" build >&2 || error "image: failed to build the updater"
+make -C "${REPO_ROOT}/tooling/imgctl" build >&2 || error "image: failed to build the updater"
 make -C "${REPO_ROOT}/tooling/templatize" templatize >&2 || error "render: failed to build templatize"
 
 # Publication: rehearsals run read-only, so a pull request rehearsal cannot
@@ -163,8 +163,8 @@ info "image: publishing the ${BUNDLE} bundle"
 RELEASE_OUTPUT="/tmp/image-updater-release.out"
 RELEASE_ERROR="/tmp/image-updater-release.err"
 if ! (
-  cd "${REPO_ROOT}/tooling/image-updater" &&
-    ./image-updater release \
+  cd "${REPO_ROOT}/tooling/imgctl" &&
+    ./imgctl release \
       --config config.yaml \
       --bundle "${BUNDLE}" \
       --repo "${REPO_ROOT}" \
