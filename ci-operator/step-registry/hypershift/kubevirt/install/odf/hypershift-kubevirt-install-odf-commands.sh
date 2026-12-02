@@ -24,6 +24,10 @@ then
 fi
 
 ODF_CATALOG_SOURCE="${ODF_SUBSCRIPTION_SOURCE}"
+# The StorageCluster manifest is written here regardless of the catalog path
+# taken below, so create the temporary directory and its cleanup trap up front.
+ODF_TMP_DIR=$(mktemp -d)
+trap 'rm -rf "${ODF_TMP_DIR}"' EXIT
 if [[ "${ODF_USE_PRERELEASE}" != "true" ]] && oc get packagemanifest -l "catalog=${ODF_SUBSCRIPTION_SOURCE}" -n openshift-marketplace -o name 2>/dev/null | grep 'packagemanifest.packages.operators.coreos.com/odf-operator$' >/dev/null; then
   echo "odf-operator package found in ${ODF_SUBSCRIPTION_SOURCE} catalog"
   ODF_OPERATOR_CHANNEL=$(oc get packagemanifest -l "catalog=${ODF_SUBSCRIPTION_SOURCE}" -n openshift-marketplace \
@@ -37,9 +41,6 @@ else
   fi
 
   ODF_CATALOG_IMAGE="quay.io/rhceph-dev/ocs-registry:latest-stable-${ODF_VERSION}"
-
-  ODF_TMP_DIR=$(mktemp -d)
-  trap 'rm -rf "${ODF_TMP_DIR}"' EXIT
 
   # Use the catalog's mappings so new repositories (such as odf5) are mirrored too.
   echo "Extracting IDMS from ${ODF_CATALOG_IMAGE}"
