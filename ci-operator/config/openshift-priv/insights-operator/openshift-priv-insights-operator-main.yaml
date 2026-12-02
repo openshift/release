@@ -13,27 +13,30 @@ base_images:
     tag: latest
   tls-scanner-tool:
     name: "5.2"
-    namespace: ocp
+    namespace: ocp-priv
     tag: tls-scanner-tool
 build_root:
   from_repository: true
+canonical_go_repository: github.com/openshift/insights-operator
 images:
   items:
   - to: insights-operator
 promotion:
   to:
   - name: "5.2"
-    namespace: ocp
+    namespace: ocp-priv
+prowgen:
+  private: true
 releases:
   initial:
     integration:
       name: "5.2"
-      namespace: ocp
+      namespace: ocp-priv
   latest:
     integration:
       include_built_images: true
       name: "5.2"
-      namespace: ocp
+      namespace: ocp-priv
 resources:
   '*':
     requests:
@@ -63,18 +66,6 @@ tests:
     make unit
   container:
     from: src
-  secret:
-    collection: insights-operator
-    group: insights-operator-codecov-token
-    mount_path: /tmp/secret
-- as: publish-coverage
-  commands: |
-    export COVER_PROFILE=./unit_coverage.out
-    export CODECOV_TOKEN=$(cat /tmp/secret/CODECOV_TOKEN)
-    make coverage
-  container:
-    from: src
-  postsubmit: true
   secret:
     collection: insights-operator
     group: insights-operator-codecov-token
@@ -332,16 +323,6 @@ tests:
     - ref: tls-scanner-run
     workflow: ipi-aws
 - always_run: false
-  as: e2e-aws-insights-ext
-  optional: true
-  steps:
-    cluster_profile: openshift-org-aws
-    env:
-      TEST_SUITE: insights-operator/all
-    test:
-    - ref: openshift-e2e-test
-    workflow: openshift-e2e-aws
-- always_run: false
   as: e2e-metal-ipi-ovn-ipv6
   capabilities:
   - intranet
@@ -352,11 +333,10 @@ tests:
 - as: verify-deps
   steps:
     env:
-      CHECK_GOPROXY_AVAILABILITY: "true"
       CHECK_MOD_LIST: "false"
     test:
     - ref: go-verify-deps
 zz_generated_metadata:
-  branch: master
-  org: openshift
+  branch: main
+  org: openshift-priv
   repo: insights-operator
