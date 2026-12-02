@@ -1,6 +1,7 @@
 # Supplemental CI images
 
 These resources provide some supplemental images to be used in CI builds.
+- `art-build-data-validation.yaml`: Python 3.11, uv 0.9.18, Skopeo and internal CA trust for shared [OCP and LP build-data validation](../../../ci-operator/step-registry/ocp-art/validate/build-data).
 - `art-tools-build-root.yaml`: Python 3.11, uv 0.13.7 and native build dependencies for [art-tools](../../../ci-operator/config/openshift-eng/art-tools).
 - `azure`: Used by [openshift/openshift-azure](../../../ci-operator/config/openshift/openshift-azure)
 - `cincinnati-ci`: Used by [openshift/cincinnati](../../../ci-operator/config/openshift/cincinnati)

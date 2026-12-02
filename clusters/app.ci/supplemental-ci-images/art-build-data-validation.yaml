@@ -1,0 +1,50 @@
+kind: BuildConfig
+apiVersion: build.openshift.io/v1
+metadata:
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
+  namespace: ci
+  name: art-build-data-validation
+spec:
+  resources:
+    limits:
+      cpu: "2"
+      memory: 4Gi
+  successfulBuildsHistoryLimit: 1
+  failedBuildsHistoryLimit: 2
+  output:
+    pushSecret:
+      name: registry-push-credentials-ci-images-mirror
+    to:
+      kind: DockerImage
+      name: quay.io/openshift/ci:ci_art-build-data-validation_python-3.11
+  source:
+    dockerfile: |
+      FROM registry.ci.openshift.org/ocp/ubi-python-311:9
+      USER 0
+      RUN dnf install -y git gcc krb5-devel python3.11-devel skopeo && dnf clean all
+      RUN python3.11 -m pip install --no-cache-dir uv==0.9.18
+      RUN curl --fail --silent --show-error --location \
+          https://certs.corp.redhat.com/certs/Current-IT-Root-CAs.pem \
+          --output /etc/pki/ca-trust/source/anchors/IT-Root-CAs.pem && update-ca-trust
+      ENV UV_NATIVE_TLS=true REQUESTS_CA_BUNDLE=/etc/pki/tls/certs/ca-bundle.crt
+      # clonerefs creates source checkouts under /go as the image user.
+      RUN mkdir -p /go/src && chown -R 1001:0 /go && chmod -R g+rwX /go
+      USER 1001
+    type: Dockerfile
+  strategy:
+    dockerStrategy:
+      from:
+        kind: ImageStreamTag
+        name: ubi-python-311:9
+        namespace: ocp
+      imageOptimizationPolicy: SkipLayers
+    type: Docker
+  triggers:
+  - type: ConfigChange
+  - imageChange:
+      from:
+        kind: ImageStreamTag
+        name: ubi-python-311:9
+        namespace: ocp
+    type: ImageChange
