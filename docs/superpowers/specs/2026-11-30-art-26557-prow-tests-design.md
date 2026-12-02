@@ -16,8 +16,8 @@ Keep using the existing Make targets rather than duplicating their checks.
 
 ## Implementation boundaries
 
-Use the existing UBI Python 3.11 image pattern and install the native build
-dependencies and pinned uv in a project build root. Preserve existing Prow
+Use a reusable UBI Python 3.11 build-root image with the native build
+dependencies and uv 0.13.7 preinstalled. Preserve existing Prow
 pre-commit and security jobs. Give the tests a writable home and collect reports
 from ci-operator's injected `ARTIFACT_DIR` (default `/tmp/artifacts` outside CI).
 Enable reports only when `ARTIFACT_DIR` is set so local
@@ -27,3 +27,23 @@ This delivery prepares the optional presubmit and report support. Removing the
 GitHub workflow and changing branch protection remain gated on a passing Prow
 run. No Jenkins operations are involved. Jira details were unavailable because
 the CLI lacked authentication and the browser failed to load the issue.
+
+## Reusable image (approved 2026-12-02)
+
+The successful fork rehearsal spent 1m49s building the toolchain image and
+6m07s preparing source, including the large release repository. Publish the
+same toolchain as a supplemental CI image, `ci/art-tools-build-root:python-3.11`,
+using an app.ci BuildConfig. Rebuild on configuration or base-image changes;
+unit-test runs import the published image through `build_root.image_stream_tag`.
+Retain UID 1001 and writable `/go` for clonerefs.
+
+An inline project image repeats system-package installation on each run.
+A published image avoids that work and follows the existing supplemental-image
+pattern. Land the image definition in a prerequisite PR and verify it is
+published before merging the consumer configuration.
+
+Keep `make venv` in each PR job so its Python dependencies follow the checked-out
+source. Baking a checkout or virtualenv into the toolchain image would couple
+image refreshes to art-tools dependency changes; defer that additional cache.
+Retain the 2-CPU test limit and all test/lint/audit commands. The source image
+still needs to be assembled for each tested revision.
