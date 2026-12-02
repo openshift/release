@@ -135,8 +135,7 @@ validate_gar_destroy_plan() {
         require(.role == "roles/secretmanager.secretAccessor"; "target IAM role does not match"),
         require((.condition // []) == []; "target IAM grant is conditional");
       def managed_delete: .mode == "managed" and .change.actions == ["delete"];
-      def regional_quay_resource:
-        .project == $project and .location == $region and .repository == "gcp-hcp-quay";
+      def in_run_region: .project == $project and .location == $region;
       def allowed_delete:
         managed_delete and (
           if .address == $target then
@@ -144,10 +143,12 @@ validate_gar_destroy_plan() {
           elif .address == "module.region.module.gar_quay_cache[0].time_sleep.upstream_iam" then
             .change.before.triggers | (.secret_id | secret_matches) and .member == $member
           elif .address == "module.region.module.gar_quay_cache[0].google_artifact_registry_repository.cache" then
-            .change.before | .project == $project and .location == $region and .repository_id == "gcp-hcp-quay"
-          elif .address == "module.region.module.gar_quay_cache[0].google_artifact_registry_rule.deny_downloads" or
-               .address == "module.region.google_artifact_registry_repository_iam_member.config_connector_quay_policy_manager[0]" then
-            .change.before | regional_quay_resource
+            .change.before | in_run_region and .repository_id == "gcp-hcp-quay"
+          elif .address == "module.region.module.gar_quay_cache[0].google_artifact_registry_rule.deny_downloads" then
+            .change.before | in_run_region and .repository_id == "gcp-hcp-quay" and .rule_id == "deny-downloads"
+          elif .address == "module.region.google_artifact_registry_repository_iam_member.config_connector_quay_policy_manager[0]" then
+            .change.before | in_run_region and
+              .repository == "projects/\($project)/locations/\($region)/repositories/gcp-hcp-quay"
           elif .address == "module.region.google_secret_manager_secret_version.argocd_cluster" then
             .change.before.secret | . == "projects/\($project)/secrets/argocd-cluster" or
               . == "projects/\($project_number)/secrets/argocd-cluster"
