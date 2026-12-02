@@ -618,22 +618,30 @@ codex_project_mcp_remove_servers() {
 }
 
 codex_project_mcp_remove_managed() {
-    local state=$1
+    local state=$1 managed
     [[ -f "${state}" ]] || return 0
-    if ! jq -e '
-      .servers | type == "array"
-        and all(.[]; type == "string" and test("^[A-Za-z0-9._-]+$"))
-    ' "${state}" >/dev/null 2>&1; then
-        echo "ERROR: invalid managed MCP state" >&2
+    if ! managed=$(jq -ers '
+      select(length == 1) | .[0].servers
+      | select(type == "array" and all(.[]; type == "string" and test("^[A-Za-z0-9._-]+\\z")))
+      | join("\n")
+    ' "${state}" 2>/dev/null); then
+        printf 'ERROR: invalid managed MCP state: "%s"\n' "${state}" >&2
         return 1
     fi
     local -a previous=()
-    mapfile -t previous < <(jq -r '.servers[]' "${state}")
+    if [[ -n "${managed}" ]]; then
+        mapfile -t previous <<< "${managed}"
+    fi
+    # Keep the names for retries, but invalidate the success before removals.
+    if ! codex_project_mcp_persist_state "${state}" "" "${previous[@]}"; then
+        printf 'ERROR: failed to invalidate managed MCP state: "%s"\n' "${state}" >&2
+        return 1
+    fi
     codex_project_mcp_remove_servers "remove managed" "${previous[@]}"
 }
 
 codex_project_mcp_parse_stdio() {
-    local config=$1 server=$2 command_name=$3 args_name=$4 env_name=$5
+    local config=$1 server=$2 command_name=$3 args_name=$4 env_name=$5 chrome_path=$6
     local -n command_output=${command_name}
     local -n args_output=${args_name}
     local -n env_output=${env_name}
@@ -642,7 +650,7 @@ codex_project_mcp_parse_stdio() {
     args_output=()
     env_output=()
     parsed=$(mktemp "${CODEX_HOME}/.trt-project-mcp-server.XXXXXX") || return 1
-    if ! python3 - "${config}" "${server}" > "${parsed}" <<'PY'
+    if ! python3 - "${config}" "${server}" "${chrome_path}" > "${parsed}" <<'PY'
 import json
 import sys
 
@@ -656,7 +664,10 @@ def emit(kind, key, value):
 emit("command", "", server["command"])
 for value in server.get("args", []):
     emit("arg", "", value)
-for key, value in server.get("env", {}).items():
+env = server.get("env", {})
+if sys.argv[3]:
+    env.setdefault("CHROME_PATH", sys.argv[3])
+for key, value in env.items():
     emit("env", key, value)
 emit("done", "", "")
 PY
@@ -684,9 +695,9 @@ PY
 }
 
 codex_project_mcp_register_stdio() {
-    local config=$1 server=$2 command
+    local config=$1 server=$2 chrome_path=$3 command
     local -a args=() env_args=()
-    codex_project_mcp_parse_stdio "${config}" "${server}" command args env_args || return 1
+    codex_project_mcp_parse_stdio "${config}" "${server}" command args env_args "${chrome_path}" || return 1
     if ! codex mcp add "${server}" "${env_args[@]}" -- "${command}" "${args[@]}" \
         >/dev/null 2>&1; then
         echo "ERROR: failed to register stdio MCP server ${server}" >&2
@@ -705,10 +716,10 @@ codex_project_mcp_register_http() {
 }
 
 codex_project_mcp_register_server() {
-    local config=$1 server=$2 type
+    local config=$1 server=$2 chrome_path=$3 type
     type=$(codex_project_mcp_server_type "${config}" "${server}") || return 1
     case "${type}" in
-        stdio) codex_project_mcp_register_stdio "${config}" "${server}" ;;
+        stdio) codex_project_mcp_register_stdio "${config}" "${server}" "${chrome_path}" ;;
         http) codex_project_mcp_register_http "${config}" "${server}" ;;
         *)
             echo "ERROR: unsupported transport for MCP server ${server}" >&2
@@ -718,11 +729,15 @@ codex_project_mcp_register_server() {
 }
 
 codex_project_mcp_register_servers() {
-    local config=$1 server rc=0
-    shift
+    local config=$1 playwright_chrome_path=$2 server chrome_path rc=0
+    shift 2
     local -a servers=("$@")
     for server in "${servers[@]}"; do
-        codex_project_mcp_register_server "${config}" "${server}" || rc=1
+        chrome_path=""
+        if [[ "${server}" == "playwright" ]]; then
+            chrome_path=${playwright_chrome_path}
+        fi
+        codex_project_mcp_register_server "${config}" "${server}" "${chrome_path}" || rc=1
     done
     if [[ "${rc}" -ne 0 ]]; then
         codex_project_mcp_remove_servers "clean up" "${servers[@]}" || true
@@ -740,26 +755,48 @@ codex_project_mcp_persist_state() {
     fi
     state_tmp=$(mktemp "${CODEX_HOME}/.trt-project-mcp-state.XXXXXX") || return 1
     if ! jq -n --arg fingerprint "${fingerprint}" --argjson servers "${servers_json}" \
-        '{fingerprint: $fingerprint, servers: $servers}' > "${state_tmp}"; then
+        '{fingerprint: $fingerprint, servers: $servers}' > "${state_tmp}" \
+        || ! mv -T "${state_tmp}" "${state}"; then
         rm -f "${state_tmp}"
         return 1
     fi
-    mv "${state_tmp}" "${state}"
 }
 
 _configure_codex_project_mcp() {
     local config="${WORKDIR}/.mcp.json"
     local state="${CODEX_HOME}/.trt-project-mcp-state.json"
-    local config_hash="absent" fingerprint
+    local config_hash="absent" fingerprint playwright_type playwright_uses_fallback playwright_chrome_path=""
     local -a servers=()
     if [[ -f "${config}" ]]; then
         config_hash=$(sha256sum "${config}" | cut -d' ' -f1) || return 1
+        # Codex does not inherit CHROME_PATH for stdio servers. Resolve the
+        # Playwright fallback once for registration and its fingerprint.
+        if [[ -n "${CHROME_PATH:-}" ]] && codex_project_mcp_is_allowed playwright; then
+            playwright_type=$(codex_project_mcp_server_type "${config}" playwright) || return 1
+            if [[ "${playwright_type}" == "stdio" ]]; then
+                playwright_uses_fallback=$(jq -r --arg server playwright '
+                    .mcpServers[$server] | objects
+                    | (.env // {}) | objects | has("CHROME_PATH") | not
+                ' "${config}") || return 1
+                if [[ "${playwright_uses_fallback}" == true ]]; then
+                    playwright_chrome_path=${CHROME_PATH}
+                fi
+            fi
+        fi
     fi
-    fingerprint=$(printf '%s\0%s' "${config_hash}" "${ALLOWED_TOOLS:-}" | sha256sum | cut -d' ' -f1) || return 1
-    if [[ -f "${state}" ]] && jq -e --arg fingerprint "${fingerprint}" '
-      .fingerprint == $fingerprint
+    fingerprint=$(
+        {
+            printf '%s\0%s' "${config_hash}" "${ALLOWED_TOOLS:-}"
+            if [[ -n "${playwright_chrome_path}" ]]; then
+                printf '\0%s' "${playwright_chrome_path}"
+            fi
+        } | sha256sum | cut -d' ' -f1
+    ) || return 1
+    if [[ -f "${state}" ]] && jq -es --arg fingerprint "${fingerprint}" '
+      select(length == 1) | .[0]
+      | .fingerprint == $fingerprint
         and (.servers | type == "array")
-        and all(.servers[]; type == "string" and test("^[A-Za-z0-9._-]+$"))
+        and all(.servers[]; type == "string" and test("^[A-Za-z0-9._-]+\\z"))
     ' "${state}" >/dev/null 2>&1; then
         return 0
     fi
@@ -770,9 +807,14 @@ _configure_codex_project_mcp() {
     codex_project_mcp_collect_servers "${config}" servers || return 1
     # Do not register anything while a stale managed server may remain.
     codex_project_mcp_remove_managed "${state}" || return 1
-    codex_project_mcp_register_servers "${config}" "${servers[@]}" || return 1
+    # Record the next names before any add can leave a partial registration.
+    if ! codex_project_mcp_persist_state "${state}" "" "${servers[@]}"; then
+        printf 'ERROR: failed to record pending MCP servers: "%s"\n' "${state}" >&2
+        return 1
+    fi
+    codex_project_mcp_register_servers "${config}" "${playwright_chrome_path}" "${servers[@]}" || return 1
     if ! codex_project_mcp_persist_state "${state}" "${fingerprint}" "${servers[@]}"; then
-        echo "ERROR: failed to persist managed MCP state" >&2
+        printf 'ERROR: failed to persist managed MCP state: "%s"\n' "${state}" >&2
         codex_project_mcp_remove_servers "clean up" "${servers[@]}" || true
         return 1
     fi
@@ -790,6 +832,14 @@ configure_codex_project_mcp() {
     fi
     return "${rc}"
 }
+
+agentic_harness() {
+    local model harness
+    model=$(select_agent_model) || return $?
+    harness=$(select_agent_harness "${model}") || return $?
+    echo "${harness}"
+}
+
 
 agentic_ci() {
     # Installation tokens last 1h; mint a fresh one before each long child.
@@ -1227,8 +1277,8 @@ finalize_session_metrics() {
     # later phase cannot overwrite the earlier phase's cost row.
     local phase="${1:-}"
     rm -f "${SHARED_DIR}/claude-otel.jsonl" "${SHARED_DIR}/claude-session-metrics-autodl.json"
-    if [[ "${phase}" != "solve" && "${phase}" != "review" ]]; then
-        echo "Warning: finalize_session_metrics requires phase solve or review, skipping session metrics"
+    if [[ "${phase}" != "solve" && "${phase}" != "plan" && "${phase}" != "review" ]]; then
+        echo "Warning: finalize_session_metrics requires phase solve, plan, or review, skipping session metrics"
         rm -f "${SESSION_PROMPT_FILE}"
         return 0
     fi
@@ -1294,5 +1344,230 @@ finalize_session_metrics() {
 HEREDOC_EOF
 chmod +x "${SHARED_DIR}/trt-telemetry.sh"
 echo "Telemetry helper written to ${SHARED_DIR}/trt-telemetry.sh"
+
+cat > "${SHARED_DIR}/agentic-ci-common.sh" << 'HEREDOC_EOF'
+#!/bin/bash
+# Shared plumbing for TRT agent steps (solver, planner). Source after
+# trt-telemetry.sh; callers keep only their distinct prompts, issue
+# inputs, and output policies.
+#
+#   source "${SHARED_DIR}/agentic-ci-common.sh"
+
+# setup_agent_workspace [tmpdir-label]
+#   Initialises the git checkout, fork remote, setup script, copy_artifacts,
+#   and PR metadata directory. Sets globals: WORKDIR, START_BRANCH,
+#   START_COMMIT, PR_METADATA_DIR, PR_BODY_FILE, REPO_ROOT.
+setup_agent_workspace() {
+    local label="${1:-trt-agent}"
+
+    WORKDIR="${WORKDIR:-/workspace}"
+    cd "${WORKDIR}"
+    if [[ ! -d .git ]]; then
+        git init
+        git remote add origin "https://github.com/${UPSTREAM_REPO}.git"
+        git fetch origin
+        git checkout main
+    fi
+    git config user.name "openshift-trt"
+    git config user.email "openshift-trt@redhat.com"
+    git remote add fork "https://github.com/${FORK_REPO}.git" 2>/dev/null || true
+
+    if [[ "${EVAL_MODE:-}" != "true" ]]; then
+        echo "Running setup script: ${SETUP_SCRIPT}..."
+        # shellcheck source=/dev/null
+        source "${WORKDIR}/${SETUP_SCRIPT}"
+
+    fi
+    START_BRANCH=$(git branch --show-current)
+    START_COMMIT=$(git rev-parse HEAD)
+
+    mkdir -p "${WORKDIR}/artifacts"
+
+    REPO_ROOT=$(realpath "$(git rev-parse --show-toplevel)")
+    if [[ -n "${PR_METADATA_DIR:-}" ]]; then
+        mkdir -p "${PR_METADATA_DIR}"
+    else
+        PR_METADATA_DIR=$(mktemp -d "${TMPDIR:-/tmp}/${label}-pr-metadata.XXXXXX")
+    fi
+    PR_METADATA_DIR=$(realpath "${PR_METADATA_DIR}")
+    case "${PR_METADATA_DIR}/" in
+        "${REPO_ROOT}/"*)
+            echo "ERROR: PR metadata directory must be outside the target checkout."
+            exit 1
+            ;;
+    esac
+    PR_BODY_FILE="${PR_METADATA_DIR}/pr-description.md"
+    rm -f -- "${PR_BODY_FILE}"
+
+    if [[ "${EVAL_MODE:-}" != "true" ]]; then
+        copy_artifacts() {
+            echo "Copying artifacts..."
+            for artifact in "${WORKDIR}/artifacts/"*; do
+                if [[ "${artifact}" == "${WORKDIR}/artifacts/pr-description.md" ]]; then
+                    continue
+                fi
+                cp "${artifact}" "${ARTIFACT_DIR}/" 2>/dev/null || true
+            done
+            if [[ -f "${PR_BODY_FILE}" ]]; then
+                cp "${PR_BODY_FILE}" "${ARTIFACT_DIR}/pr-description.md" 2>/dev/null || true
+            fi
+            if declare -F _copy_extra_artifacts >/dev/null; then
+                _copy_extra_artifacts || true
+            fi
+            if [[ -d "${HOME}/.claude/projects" ]]; then
+                echo "Archiving Claude session logs..."
+                tar -czf "${ARTIFACT_DIR}/claude-sessions-$(date +%Y%m%d-%H%M%S).tar.gz" -C "${HOME}/.claude" projects/ 2>/dev/null || true
+            fi
+        }
+    fi
+}
+
+# setup_agent_settings
+#   Creates the CI agent settings.json (tool denials). Sets AGENT_SETTINGS.
+setup_agent_settings() {
+    local settings_dir
+    settings_dir=$(mktemp -d "${TMPDIR:-/tmp}/ci-agent.XXXXXX")
+    AGENT_SETTINGS="${settings_dir}/settings.json"
+    jq -n '{permissions: {deny: ["Task", "Workflow", "Agent", "Bash(git push *)", "Bash(git send-pack *)", "Bash(gh *)", "Read(//var/run/codex-openai-api-key/**)"]}}' > "${AGENT_SETTINGS}"
+}
+
+# run_agent_with_timeout <prompt> <timeout-secs> <nudge-prompt> [extra-args...]
+#   Invokes agentic_ci with timeout handling and a nudge continuation on
+#   timeout. Sets AGENT_EXIT.
+run_agent_with_timeout() {
+    local prompt="$1" timeout_secs="$2" nudge_prompt="$3"
+    shift 3
+
+    AGENT_EXIT=0
+    agentic_ci --timeout "${timeout_secs}" \
+        "${prompt}" \
+        --settings "${AGENT_SETTINGS}" \
+        --output-format stream-json \
+        --append-system-prompt-file "${SYSTEM_PROMPT}" \
+        "$@" \
+        || AGENT_EXIT=$?
+
+    if [[ "${AGENT_EXIT}" -eq 124 ]]; then
+        echo "Agent timed out. Nudging to wrap up..."
+        agentic_ci --timeout 600 \
+            "${nudge_prompt}" \
+            --continue \
+            --settings "${AGENT_SETTINGS}" \
+            --output-format stream-json \
+            --max-turns 10 \
+            || true
+    fi
+}
+
+# validate_agent_branch
+#   Validates the agent created a feature branch with committed changes and
+#   no uncommitted tracked files. Handles eval-mode branch renaming.
+#   Sets BRANCH_NAME.
+validate_agent_branch() {
+    BRANCH_NAME=$(git branch --show-current 2>/dev/null || echo "")
+    if [[ -z "${BRANCH_NAME}" || "${BRANCH_NAME}" == "main" || "${BRANCH_NAME}" == "master" || "${BRANCH_NAME}" == "${START_BRANCH}" ]]; then
+        echo "ERROR: Agent did not create a feature branch."
+        exit 1
+    fi
+    if git diff --quiet "${START_COMMIT}" HEAD; then
+        echo "ERROR: No committed changes to publish."
+        exit 1
+    fi
+    if ! git diff --quiet || ! git diff --cached --quiet; then
+        echo "ERROR: Uncommitted tracked changes remain. Commit the solution before publication. Git status:"
+        git status --short
+        exit 1
+    fi
+    if [[ "${EVAL_MODE:-}" == "true" ]]; then
+        local base_branch
+        base_branch=$(cat "${SHARED_DIR}/eval-base-branch" 2>/dev/null || echo "")
+        if [[ -n "${base_branch}" && "${BRANCH_NAME}" == "${base_branch}" ]]; then
+            echo "ERROR: Agent did not create a feature branch (still on base branch ${base_branch})."
+            exit 1
+        fi
+        local eval_branch="${BRANCH_NAME}-eval-$(date +%Y%m%d-%H%M%S)"
+        echo "Eval mode: renaming branch ${BRANCH_NAME} -> ${eval_branch}"
+        git branch -m "${BRANCH_NAME}" "${eval_branch}"
+        BRANCH_NAME="${eval_branch}"
+    fi
+}
+
+# publish_agent_pr <pr-title> [default-pr-body] [attribution]
+#   Pushes the branch to the fork, creates the PR, copies the PR body to
+#   SHARED_DIR. Sets PR_URL, PR_NUM.
+publish_agent_pr() {
+    local pr_title="$1"
+    local default_pr_body="${2:-}"
+    local attribution="${3:-}"
+
+    git -c push.followTags=false push --no-verify -- "https://github.com/${FORK_REPO}.git" "HEAD:refs/heads/${BRANCH_NAME}"
+    echo "Branch pushed: ${BRANCH_NAME}"
+    echo "${BRANCH_NAME}" > "${SHARED_DIR}/claude-branch"
+
+    if [[ ! -s "${PR_BODY_FILE}" ]]; then
+        echo "Warning: No PR description generated. Using default."
+        if [[ -n "${default_pr_body}" ]]; then
+            printf '%s\n' "${default_pr_body}" > "${PR_BODY_FILE}"
+        fi
+    fi
+
+    if [[ -z "${attribution}" ]]; then
+        local harness
+        harness=$(agentic_harness) || {
+            echo "ERROR: Failed to determine agentic harness"
+            exit 1
+        }
+        attribution="[Claude Code](https://claude.com/claude-code)"
+        if [[ "${harness}" == "codex" ]]; then
+            attribution="[Codex](https://openai.com/codex/)"
+        fi
+    fi
+    printf '\n---\nGenerated with %s\n\n<!-- coderabbit-review -->\n' "${attribution}" >> "${PR_BODY_FILE}"
+
+    local base_args=()
+    if [[ "${EVAL_MODE:-}" == "true" && -f "${SHARED_DIR}/eval-base-branch" ]]; then
+        base_args=(--base "$(cat "${SHARED_DIR}/eval-base-branch")")
+    fi
+
+    echo "Creating PR..."
+    PR_URL=$(gh pr create \
+        --repo "${UPSTREAM_REPO}" \
+        --head "${FORK_REPO%%/*}:${BRANCH_NAME}" \
+        "${base_args[@]}" \
+        --no-maintainer-edit \
+        --title "$(echo "${pr_title}" | head -c 250)" \
+        --body-file "${PR_BODY_FILE}" \
+        2>&1) || {
+        echo "ERROR: Failed to create PR: ${PR_URL}"
+        exit 1
+    }
+
+    echo "PR created: ${PR_URL}"
+    PR_NUM=$(echo "${PR_URL}" | grep -o '[0-9]*$')
+    echo "${PR_NUM}" > "${SHARED_DIR}/pr-number"
+
+    if [[ -s "${PR_BODY_FILE}" ]]; then
+        local shared_pr_body
+        shared_pr_body=$(realpath -m "${SHARED_DIR}/pr-description.md")
+        if [[ "$(realpath "${PR_BODY_FILE}")" != "${shared_pr_body}" ]]; then
+            cp "${PR_BODY_FILE}" "${shared_pr_body}"
+        fi
+    fi
+}
+
+# write_agent_metrics <phase> <metadata-json-args...>
+#   Writes metrics-metadata-<phase>.json from the provided jq arguments
+#   and calls finalize_session_metrics. Expects jq --arg/--argjson pairs
+#   that produce the metadata object.
+write_agent_metrics() {
+    local phase="$1"
+    shift
+    jq -n "$@" > "${SHARED_DIR}/metrics-metadata-${phase}.json"
+    echo "Metrics metadata written to ${SHARED_DIR}/metrics-metadata-${phase}.json"
+    finalize_session_metrics "${phase}"
+}
+HEREDOC_EOF
+chmod +x "${SHARED_DIR}/agentic-ci-common.sh"
+echo "Common agent helper written to ${SHARED_DIR}/agentic-ci-common.sh"
 
 echo "=== TRT Init Model Complete ==="

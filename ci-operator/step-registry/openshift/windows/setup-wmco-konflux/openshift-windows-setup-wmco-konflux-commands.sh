@@ -92,6 +92,19 @@ EOF
   while [ $elapsed -lt $timeout ]; do
     if oc get catalogsource wmco -n openshift-marketplace -o jsonpath='{.status.connectionState.lastObservedState}' | grep -q "READY"; then
       log "CatalogSource is READY"
+      # The tag above is mutable on purpose: FBC postsubmits validate the newest
+      # promoted build on the release branch. Record the digest the cluster
+      # actually pulled so a failure can be tied to the bundle that was tested.
+      local catalog_image_id
+      if catalog_image_id=$(oc get pods -n openshift-marketplace -l olm.catalogSource=wmco \
+           -o jsonpath='{.items[0].status.containerStatuses[0].imageID}' 2>/dev/null) \
+         && [ -n "${catalog_image_id}" ]; then
+        log "WMCO catalog image resolved to: ${catalog_image_id}"
+        printf '%s\n' "${catalog_image_id}" > "${ARTIFACT_DIR}/wmco_index_image_resolved.txt"
+        printf '%s\n' "${catalog_image_id#*@}" > "${SHARED_DIR}/wmco_index_image_digest"
+      else
+        log "WARNING: could not read the resolved catalog image digest; the tested build will not be recorded"
+      fi
       return 0
     fi
     sleep $interval

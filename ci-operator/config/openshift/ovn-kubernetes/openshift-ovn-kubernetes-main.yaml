@@ -25,24 +25,24 @@ images:
     to: ovn-kubernetes-microshift
 promotion:
   to:
-  - name: "5.1"
+  - name: "5.2"
     namespace: ocp
 releases:
   initial:
     integration:
-      name: "5.1"
+      name: "5.2"
       namespace: ocp
   latest:
     integration:
       include_built_images: true
-      name: "5.1"
+      name: "5.2"
       namespace: ocp
   nightly-arm64:
     candidate:
       architecture: arm64
       product: ocp
       stream: nightly
-      version: "5.1"
+      version: "5.2"
 resources:
   '*':
     requests:
@@ -192,7 +192,7 @@ tests:
       TEST_SUITE: ovn-kubernetes/conformance/parallel
     workflow: baremetalds-e2e-core-networking-dualstack-ote
 - always_run: false
-  as: e2e-metal-ipi-core-networking-dualstack-ote-tp
+  as: e2e-metal-ipi-core-networking-dualstack-ote-techpreview
   capabilities:
   - intranet
   optional: true
@@ -207,6 +207,18 @@ tests:
       TEST_SUITE: ovn-kubernetes/conformance/parallel
     workflow: baremetalds-e2e-core-networking-dualstack-ote
 - always_run: false
+  as: e2e-metal-ipi-core-networking-dualstack-ote-noflood
+  capabilities:
+  - intranet
+  optional: true
+  steps:
+    cluster_profile: equinix-ocp-metal
+    env:
+      DISABLE_UDN_ARP_NDP_FLOOD: "true"
+      EXTRA_MG_ARGS: --host-network
+      TEST_SUITE: ovn-kubernetes/conformance/parallel
+    workflow: baremetalds-e2e-core-networking-dualstack-ote
+- always_run: false
   as: e2e-metal-ipi-core-networking-dualstack-serial-ote
   capabilities:
   - intranet
@@ -217,7 +229,7 @@ tests:
       TEST_SUITE: ovn-kubernetes/conformance/serial
     workflow: baremetalds-e2e-core-networking-dualstack-ote
 - always_run: false
-  as: e2e-metal-ipi-core-networking-dualstack-serial-ote-tp
+  as: e2e-metal-ipi-corenet-dualstack-serial-ote-techpreview
   capabilities:
   - intranet
   optional: true
@@ -228,6 +240,18 @@ tests:
         IP_STACK=v4v6
         NUM_WORKERS=3
         FEATURE_SET=TechPreviewNoUpgrade
+      EXTRA_MG_ARGS: --host-network
+      TEST_SUITE: ovn-kubernetes/conformance/serial
+    workflow: baremetalds-e2e-core-networking-dualstack-ote
+- always_run: false
+  as: e2e-metal-ipi-core-networking-dualstack-serial-ote-noflood
+  capabilities:
+  - intranet
+  optional: true
+  steps:
+    cluster_profile: equinix-ocp-metal
+    env:
+      DISABLE_UDN_ARP_NDP_FLOOD: "true"
       EXTRA_MG_ARGS: --host-network
       TEST_SUITE: ovn-kubernetes/conformance/serial
     workflow: baremetalds-e2e-core-networking-dualstack-ote
@@ -267,6 +291,16 @@ tests:
       TEST_SUITE: ovn-kubernetes/conformance/serial
     workflow: openshift-e2e-aws-core-networking-bastion
 - always_run: false
+  as: e2e-aws-core-networking-serial-ote-techpreview
+  optional: true
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      EXTRA_MG_ARGS: --host-network
+      FEATURE_SET: TechPreviewNoUpgrade
+      TEST_SUITE: ovn-kubernetes/conformance/serial
+    workflow: openshift-e2e-aws-core-networking-bastion
+- always_run: false
   as: e2e-aws-core-networking-disruptive-ote
   optional: true
   steps:
@@ -283,6 +317,20 @@ tests:
     env:
       AWS_INSTALL_USE_MINIMAL_PERMISSIONS: "true"
       EXTRA_MG_ARGS: --host-network
+      PARALLEL: "1"
+      TEST_TIMEOUT: "60"
+    test:
+    - chain: openshift-e2e-test-network-qe
+    workflow: openshift-e2e-aws-ovn
+- always_run: false
+  as: e2e-aws-ovn-fdp-qe-techpreview
+  optional: true
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      AWS_INSTALL_USE_MINIMAL_PERMISSIONS: "true"
+      EXTRA_MG_ARGS: --host-network
+      FEATURE_SET: TechPreviewNoUpgrade
       PARALLEL: "1"
       TEST_TIMEOUT: "60"
     test:
@@ -348,6 +396,16 @@ tests:
     cluster_profile: openshift-org-azure
     env:
       EXTRA_MG_ARGS: --host-network
+      TEST_SUITE: ovn-kubernetes/conformance/serial
+    workflow: openshift-e2e-azure-core-networking-bastion
+- always_run: false
+  as: e2e-azure-core-networking-serial-ote-techpreview
+  optional: true
+  steps:
+    cluster_profile: openshift-org-azure
+    env:
+      EXTRA_MG_ARGS: --host-network
+      FEATURE_SET: TechPreviewNoUpgrade
       TEST_SUITE: ovn-kubernetes/conformance/serial
     workflow: openshift-e2e-azure-core-networking-bastion
 - always_run: false
@@ -425,6 +483,16 @@ tests:
     cluster_profile: openshift-org-gcp
     env:
       EXTRA_MG_ARGS: --host-network
+      TEST_SUITE: ovn-kubernetes/conformance/serial
+    workflow: openshift-e2e-gcp-core-networking-bastion
+- always_run: false
+  as: e2e-gcp-core-networking-serial-ote-techpreview
+  optional: true
+  steps:
+    cluster_profile: openshift-org-gcp
+    env:
+      EXTRA_MG_ARGS: --host-network
+      FEATURE_SET: TechPreviewNoUpgrade
       TEST_SUITE: ovn-kubernetes/conformance/serial
     workflow: openshift-e2e-gcp-core-networking-bastion
 - always_run: false
@@ -569,6 +637,33 @@ tests:
         correctly for Deployments
     workflow: baremetalds-e2e-ovn-bgp-dualstack-local-gw
 - always_run: false
+  as: e2e-metal-ipi-ovn-dualstack-no-overlay-ote-techpreview
+  capabilities:
+  - intranet
+  optional: true
+  steps:
+    cluster_profile: equinix-ocp-metal
+    env:
+      FEATURE_SET: TechPreviewNoUpgrade
+      NO_OVERLAY_BGP_TOPOLOGY: FullMesh
+      NO_OVERLAY_OUTBOUND_SNAT: Disabled
+      NO_OVERLAY_ROUTING: Unmanaged
+      TEST_SUITE: ovn-kubernetes/conformance/parallel
+    workflow: baremetalds-e2e-ovn-bgp-dualstack-sgw-no-overlay
+- always_run: false
+  as: e2e-metal-ipi-ovn-dualstack-no-overlay-lgw-ote-techpreview
+  capabilities:
+  - intranet
+  optional: true
+  steps:
+    cluster_profile: equinix-ocp-metal
+    env:
+      FEATURE_SET: TechPreviewNoUpgrade
+      NO_OVERLAY_OUTBOUND_SNAT: Enabled
+      NO_OVERLAY_ROUTING: Managed
+      TEST_SUITE: ovn-kubernetes/conformance/parallel
+    workflow: baremetalds-e2e-ovn-bgp-dualstack-lgw-no-overlay
+- always_run: false
   as: e2e-aws-ovn-hypershift
   pipeline_skip_if_only_changed: ^(docs|\.github|contrib|etc|helm)/|\.md$|^(\.gitignore|OWNERS|LICENSE|CODEOWNERS|\.coderabbit\.yml|crd-docs-config\.yaml|mkdocs\.yml|requirements\.txt)$
   steps:
@@ -601,6 +696,10 @@ tests:
     cd ../openshift
     go mod vendor
     make test || status=$?
+    cd ../test/crd-integration
+    go mod vendor
+    cd ../
+    make test-crd || status=$?
     exit $status
   container:
     from: src
@@ -721,6 +820,67 @@ tests:
     - chain: create-infra-move-ingress-monitoring-registry
     workflow: openshift-qe-udn-density-pods
 - always_run: false
+  as: udn-bgp-layer2-300-24nodes
+  optional: true
+  steps:
+    cluster_profile: aws-perfscale-qe
+    env:
+      BASE_DOMAIN: qe.devcluster.openshift.com
+      COMPUTE_NODE_REPLICAS: "24"
+      COMPUTE_NODE_TYPE: m5.4xlarge
+      CONTROL_PLANE_INSTANCE_TYPE: m6a.4xlarge
+      ITERATIONS: "300"
+      OPENSHIFT_INFRA_NODE_INSTANCE_TYPE: r5.4xlarge
+      PPROF: "true"
+      PPROF_INTERVAL: 10m
+      UDN_BGP_EXPORT_WORKER_COUNT: "200"
+      UDN_BGP_IMPORT_WORKER_COUNT: "200"
+      UDN_BGP_LAYER2: "true"
+      ZONES_COUNT: "1"
+    post:
+    - ref: openshift-qe-installer-aws-deprovision-bastion
+    - chain: ipi-aws-post
+    pre:
+    - chain: ipi-aws-pre
+    - chain: create-infra-move-ingress-monitoring-registry
+    - ref: openshift-qe-installer-aws-provision-bastion
+    test:
+    - ref: openshift-qe-bgp-setup-udn-bgp
+    - ref: openshift-qe-udn-bgp
+    workflow: openshift-qe-installer-aws
+  timeout: 14h0m0s
+- always_run: false
+  as: udn-bgp-layer2-300-48nodes
+  optional: true
+  steps:
+    cluster_profile: aws-perfscale-qe
+    env:
+      BASE_DOMAIN: qe.devcluster.openshift.com
+      COMPUTE_NODE_REPLICAS: "48"
+      COMPUTE_NODE_TYPE: m5.4xlarge
+      ITERATIONS: "300"
+      OPENSHIFT_INFRA_NODE_INSTANCE_TYPE: r5.4xlarge
+      PPROF: "true"
+      PPROF_INTERVAL: 10m
+      SIZE_VARIANT: large
+      UDN_BGP_EXPORT_WORKER_COUNT: "200"
+      UDN_BGP_IMPORT_WORKER_COUNT: "200"
+      UDN_BGP_LAYER2: "true"
+      UDN_BGP_TIMEOUT: 7h
+      ZONES_COUNT: "1"
+    post:
+    - ref: openshift-qe-installer-aws-deprovision-bastion
+    - chain: ipi-aws-post
+    pre:
+    - chain: ipi-aws-pre
+    - chain: create-infra-move-ingress-monitoring-registry
+    - ref: openshift-qe-installer-aws-provision-bastion
+    test:
+    - ref: openshift-qe-bgp-setup-udn-bgp
+    - ref: openshift-qe-udn-bgp
+    workflow: openshift-qe-installer-aws
+  timeout: 14h0m0s
+- always_run: false
   as: cudn-density-single-ns-800-24nodes
   optional: true
   steps:
@@ -827,12 +987,12 @@ tests:
       ADDITIONAL_WORKER_NODES: "117"
       BASE_DOMAIN: qe.devcluster.openshift.com
       COMPUTE_NODE_TYPE: m5.4xlarge
-      CONTROL_PLANE_INSTANCE_TYPE: m7a.16xlarge
-      EXTRA_FLAGS: --log-level=debug --qps=5 --burst=5 --incremental-step-size=100
+      CONTROL_PLANE_INSTANCE_TYPE: m7a.8xlarge
+      EXTRA_FLAGS: --log-level=debug --qps=20 --burst=20 --incremental-step-size=200
         --incremental-step-delay=20m --incremental-pattern=linear --timeout=10h --set=jobs.0.incrementalLoad.scrapeMetricsPerStep=true
         --set=jobs.0.objects.10.replicas=0
       NAMESPACES_PER_CUDN: "1"
-      OPENSHIFT_INFRA_NODE_INSTANCE_TYPE: r7a.16xlarge
+      OPENSHIFT_INFRA_NODE_INSTANCE_TYPE: r7a.8xlarge
       OVERRIDE_ITERATIONS: "1000"
       SET_ENV_BY_PLATFORM: custom
       ZONES_COUNT: "1"
@@ -966,17 +1126,7 @@ tests:
       FEATURE_SET: TechPreviewNoUpgrade
     workflow: openshift-e2e-vsphere
 - always_run: false
-  as: e2e-metal-ipi-ovn-bgp-virt-dualstack
-  capabilities:
-  - intranet
-  optional: true
-  steps:
-    cluster_profile: equinix-ocp-metal
-    env:
-      CNV_PRERELEASE_LATEST_CHANNEL: "true"
-    workflow: baremetalds-e2e-ovn-bgp-virt-dualstack
-- always_run: false
-  as: e2e-metal-core-networking-virt-nmstate-dual-serial-ote-tp
+  as: e2e-metal-corenet-virt-nmstate-dual-serial-ote-techpreview
   capabilities:
   - intranet
   optional: true
@@ -985,6 +1135,17 @@ tests:
     env:
       CNV_PRERELEASE_LATEST_CHANNEL: "true"
       FEATURE_SET: TechPreviewNoUpgrade
+      TEST_SUITE: ovn-kubernetes/conformance/serial/virtualization
+    workflow: baremetalds-e2e-ovn-bgp-virt-dualstack
+- always_run: false
+  as: e2e-metal-core-networking-virt-nmstate-dual-serial-ote
+  capabilities:
+  - intranet
+  pipeline_skip_if_only_changed: ^(docs|\.github|contrib|etc|helm)/|\.md$|^(\.gitignore|OWNERS|LICENSE|CODEOWNERS|\.coderabbit\.yml|crd-docs-config\.yaml|mkdocs\.yml|requirements\.txt)$
+  steps:
+    cluster_profile: equinix-ocp-metal
+    env:
+      CNV_PRERELEASE_LATEST_CHANNEL: "true"
       TEST_SUITE: ovn-kubernetes/conformance/serial/virtualization
     workflow: baremetalds-e2e-ovn-bgp-virt-dualstack
 - always_run: false

@@ -1,6 +1,6 @@
 base_images:
   base_rhel10:
-    name: "5.1"
+    name: "5.2"
     namespace: ocp
     tag: base-rhel10
   cli-operator-sdk:
@@ -39,20 +39,20 @@ operator:
     with: pipeline:openperouter-operator
 promotion:
   to:
-  - name: "5.1"
+  - name: "5.2"
     namespace: ocp
 prowgen:
   disable_sparse_checkout: true
 releases:
   initial:
     integration:
-      name: "5.1"
+      name: "5.2"
       namespace: ocp
   latest:
     candidate:
       product: ocp
       stream: nightly
-      version: "5.1"
+      version: "5.2"
 resources:
   '*':
     limits:
@@ -63,6 +63,7 @@ resources:
 tests:
 - as: openperouter-e2e-metal
   cluster: build05
+  skip_if_only_changed: ^operator/bundle/overlay/pin_images\.in\.yaml$|^\.konflux(?:/.*)?$|^\.tekton(?:/.*)?$
   steps:
     cluster_profile: equinix-ocp-metal
     dependencies:
@@ -81,6 +82,7 @@ tests:
     workflow: baremetalds-e2e
 - as: openperouter-grout-e2e-metal
   cluster: build05
+  skip_if_only_changed: ^operator/bundle/overlay/pin_images\.in\.yaml$|^\.konflux(?:/.*)?$|^\.tekton(?:/.*)?$
   steps:
     cluster_profile: equinix-ocp-metal
     dependencies:

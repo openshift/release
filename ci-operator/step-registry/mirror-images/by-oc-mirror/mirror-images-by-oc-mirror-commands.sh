@@ -28,22 +28,6 @@ function run_command() {
     eval "${CMD}"
 }
 
-#"oc-mirror --v2 version" return "v0.0.0-unknown" in < ocp 4.18
-#oc major version is same with the oc-mirror major version,
-#use oc version to check the oc-mirror version
-function isPreVersion() {
-  local required_ocp_version="$1"
-  local isPre version
-  #version=$(${oc_mirror_bin} version --output json | python3 -c 'import json,sys;j=json.load(sys.stdin);print(j["clientVersion"]["gitVersion"])' | cut -d '.' -f1,2)
-  version=$(oc version -o json |  python3 -c 'import json,sys;j=json.load(sys.stdin);print(j["clientVersion"]["gitVersion"])' | cut -d '.' -f1,2)
-  echo "get oc version: ${version}"
-  isPre=0
-  if [ -n "${version}" ] && [ "$(printf '%s\n' "${required_ocp_version}" "${version}" | sort --version-sort | head -n1)" = "${required_ocp_version}" ]; then
-    isPre=1
-  fi
-  return $isPre
-}
-
 function check_signed() {
     local digest algorithm hash_value response try max_retries payload="${1}"
     if [[ "${payload}" =~ "@sha256:" ]]; then
@@ -111,38 +95,47 @@ KUBECONFIG="" oc registry login --to "${combined_pull_secret_tmp}"
 ocp_full_version=$(oc adm release info --registry-config ${combined_pull_secret_tmp} ${OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE} -o jsonpath='{.metadata.version}')
 echo "Target OCP version: ${ocp_full_version}"
 
-# Detect architecture for oc-mirror download
-ARCH=$(uname -m)
-case ${ARCH} in
-    x86_64) ARCH="amd64" ;;
-    aarch64) ARCH="arm64" ;;
-esac
+if [[ "${USE_OC_MIRROR_IMAGE:-false}" == "true" ]]; then
+    oc_mirror_download_dir=$(mktemp -d)
+    KUBECONFIG='' oc image extract "${OC_MIRROR_IMAGE}" \
+        --registry-config="${combined_pull_secret_tmp}" \
+        --path="/usr/bin/oc-mirror:${oc_mirror_download_dir}" --confirm
+    chmod +x "${oc_mirror_download_dir}/oc-mirror"
+    oc_mirror_bin="${oc_mirror_download_dir}/oc-mirror"
+else
+    # Detect architecture for oc-mirror download
+    ARCH=$(uname -m)
+    case ${ARCH} in
+        x86_64) ARCH="amd64" ;;
+        aarch64) ARCH="arm64" ;;
+    esac
 
-# oc-mirror is now distributed via CGW which only publishes "latest"
-oc_mirror_version="latest"
+    # oc-mirror is now distributed via CGW which only publishes "latest"
+    oc_mirror_version="latest"
 
-# Download oc-mirror from CGW (Content Gateway)
-CGWURL="https://mirror.openshift.com/pub/cgw"
-oc_mirror_download_dir=$(mktemp -d)
-pushd "${oc_mirror_download_dir}"
-echo "Downloading oc-mirror from ${CGWURL}/oc-mirror/${oc_mirror_version}/"
-curl -fL --retry 5 --connect-timeout 30 -o oc-mirror.tar.gz \
-    "${CGWURL}/oc-mirror/${oc_mirror_version}/oc-mirror-rhel9-linux-${ARCH}.tar.gz"
+    # Download oc-mirror from CGW (Content Gateway)
+    CGWURL="https://mirror.openshift.com/pub/cgw"
+    oc_mirror_download_dir=$(mktemp -d)
+    pushd "${oc_mirror_download_dir}"
+    echo "Downloading oc-mirror from ${CGWURL}/oc-mirror/${oc_mirror_version}/"
+    curl -fL --retry 5 --connect-timeout 30 -o oc-mirror.tar.gz \
+        "${CGWURL}/oc-mirror/${oc_mirror_version}/oc-mirror-rhel9-linux-${ARCH}.tar.gz"
 
-# Verify the integrity of the downloaded tarball
-echo "Verifying oc-mirror.tar.gz integrity..."
-curl -fL --retry 5 --connect-timeout 30 -o sha256sum.txt \
-    "${CGWURL}/oc-mirror/${oc_mirror_version}/sha256sum.txt"
-grep "oc-mirror-rhel9-linux-${ARCH}.tar.gz" sha256sum.txt | sed "s/oc-mirror-rhel9-linux-${ARCH}.tar.gz/oc-mirror.tar.gz/" | sha256sum -c - || {
-    echo "ERROR: oc-mirror.tar.gz checksum verification failed"
-    exit 1
-}
-echo "Checksum verification passed"
+    # Verify the integrity of the downloaded tarball
+    echo "Verifying oc-mirror.tar.gz integrity..."
+    curl -fL --retry 5 --connect-timeout 30 -o sha256sum.txt \
+        "${CGWURL}/oc-mirror/${oc_mirror_version}/sha256sum.txt"
+    grep "oc-mirror-rhel9-linux-${ARCH}.tar.gz" sha256sum.txt | sed "s/oc-mirror-rhel9-linux-${ARCH}.tar.gz/oc-mirror.tar.gz/" | sha256sum -c - || {
+        echo "ERROR: oc-mirror.tar.gz checksum verification failed"
+        exit 1
+    }
+    echo "Checksum verification passed"
 
-tar -xzf oc-mirror.tar.gz
-chmod +x oc-mirror
-oc_mirror_bin="${oc_mirror_download_dir}/oc-mirror"
-popd
+    tar -xzf oc-mirror.tar.gz
+    chmod +x oc-mirror
+    oc_mirror_bin="${oc_mirror_download_dir}/oc-mirror"
+    popd
+fi
 
 run_command "'${oc_mirror_bin}' version --output=yaml"
 
@@ -203,8 +196,9 @@ unset REGISTRY_AUTH_PREFERENCE
 
 mirrorCmd="${oc_mirror_bin} -c ${image_set_config} docker://${target_release_image_repo} --dest-tls-verify=false --v2 --workspace file://${oc_mirror_dir}"
 
-# ref OCPBUGS-56009
-if ! isPreVersion "4.19" && ! check_signed "${OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE}" ; then
+# Latest CGW oc-mirror needs this flag for unsigned payloads regardless of the
+# oc client version (OCPBUGS-56009).
+if ! check_signed "${OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE}" ; then
     mirrorCmd="${mirrorCmd} --ignore-release-signature"
 fi
 # execute the oc-mirror command
