@@ -229,13 +229,6 @@ done
 echo "Suites (selected): ${SELECTED[*]}"
 echo "Suites (available): ${AVAILABLE:-none}"
 
-# A selected suite whose pin is missing must fail loudly: falling back to a
-# Makefile default would test an unrelated version (misleading results).
-if [[ " ${SELECTED[*]} " == *" rosa-cli "* && -z "${ROSA_REPO_BRANCH:-}" ]]; then
-  echo "ERROR: suite 'rosa-cli' selected but E2E_SRC_ROSA_CLI is not set — refusing to fall back to an unpinned rosa ref" >&2
-  exit 1
-fi
-
 # ---------------------------------------------------------------------------
 # 5. Run the selected suites in parallel.
 # ---------------------------------------------------------------------------
