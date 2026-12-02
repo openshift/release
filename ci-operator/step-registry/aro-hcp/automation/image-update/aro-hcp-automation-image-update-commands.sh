@@ -160,8 +160,8 @@ fi
 
 # Image Updater: publish this bundle as its own pull request
 info "image: publishing the ${BUNDLE} bundle"
-RELEASE_OUTPUT="/tmp/image-updater-release.out"
-RELEASE_ERROR="/tmp/image-updater-release.err"
+RELEASE_OUTPUT="/tmp/imgctl-release.out"
+RELEASE_ERROR="/tmp/imgctl-release.err"
 if ! (
   cd "${REPO_ROOT}/tooling/imgctl" &&
     ./imgctl release \
