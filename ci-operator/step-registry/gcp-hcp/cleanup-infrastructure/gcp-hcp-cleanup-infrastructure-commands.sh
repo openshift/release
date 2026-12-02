@@ -120,21 +120,27 @@ wait_for_gar_run() {
 
 validate_gar_destroy_plan() {
   local target=$1 secret=$2 member=$3
-  # Plan JSON can include sensitive values. Only emit a yes/no result.
-  jq -e --arg target "${target}" --arg secret "${secret}" --arg member "${member}" \
+  local rejections reason
+  # Plan JSON can include sensitive values, including in resource addresses.
+  # Emit only fixed rejection messages and resource type names, not jq errors.
+  if ! rejections=$(jq -rs --arg target "${target}" --arg secret "${secret}" --arg member "${member}" \
     --arg project "${REGION_PROJECT}" --arg project_number "${REGION_PROJECT_NUMBER}" \
     --arg region "${REGION}" '
+      def require($ok; $reason): if $ok then empty else $reason end;
       def secret_matches:
         . == $secret or . == "projects/362564225263/secrets/default-openshift-gar-quay-secret";
-      def run_grant:
-        (.secret_id | secret_matches) and .member == $member and
-          .role == "roles/secretmanager.secretAccessor" and ((.condition // []) == []);
+      def grant_rejections:
+        require((.secret_id | secret_matches); "target IAM secret does not match"),
+        require(.member == $member; "target IAM member does not match"),
+        require(.role == "roles/secretmanager.secretAccessor"; "target IAM role does not match"),
+        require((.condition // []) == []; "target IAM grant is conditional");
+      def managed_delete: .mode == "managed" and .change.actions == ["delete"];
       def regional_quay_resource:
         .project == $project and .location == $region and .repository == "gcp-hcp-quay";
       def allowed_delete:
-        .mode == "managed" and .change.actions == ["delete"] and (
+        managed_delete and (
           if .address == $target then
-            .change.before | run_grant
+            .change.before | isempty(grant_rejections)
           elif .address == "module.region.module.gar_quay_cache[0].time_sleep.upstream_iam" then
             .change.before.triggers | (.secret_id | secret_matches) and .member == $member
           elif .address == "module.region.module.gar_quay_cache[0].google_artifact_registry_repository.cache" then
@@ -149,11 +155,41 @@ validate_gar_destroy_plan() {
         );
       def allowed_change:
         .change.actions == ["no-op"] or (.mode == "data" and .change.actions == ["read"]) or allowed_delete;
-      (.errored != true) and ((.action_invocations // []) == []) and
-      (.resource_changes | type == "array" and
-        any(.[]; .address == $target and allowed_delete) and
-        all(.[]; allowed_change))
-    ' >/dev/null
+      def resource_type:
+        .type | if type == "string" and test("^[a-z][a-z0-9_]{0,127}$") then . else "unknown" end;
+      def change_rejections:
+        if .address == $target and managed_delete then
+          .change.before | grant_rejections
+        elif managed_delete then
+          "delete is not allowed or does not match the expected dependency (\(resource_type))"
+        else
+          "unexpected resource action (\(resource_type))"
+        end;
+      if length != 1 or (.[0] | type) != "object" then
+        "expected one JSON plan object"
+      else
+        .[0] | [
+          require(.errored != true; "Terraform marked the plan as errored"),
+          require((.action_invocations // []) == []; "plan contains Terraform action invocations"),
+          if (.resource_changes | type) == "array" then
+            .resource_changes |
+              require(any(.[]; .address == $target and managed_delete); "plan is missing the target IAM grant deletion"),
+              (.[] | select(allowed_change | not) | change_rejections)
+          else
+            "plan is missing a resource_changes array"
+          end
+        ] | unique[]
+      end
+    ' 2>/dev/null); then
+    log "  WARNING: GAR destroy plan contains invalid JSON or unexpected fields"
+    return 1
+  fi
+  if [[ -n "${rejections}" ]]; then
+    while IFS= read -r reason; do
+      log "  WARNING: GAR destroy plan rejected: ${reason}"
+    done <<< "${rejections}"
+    return 1
+  fi
 }
 
 queue_gar_destroy_plan() {
@@ -180,7 +216,7 @@ queue_gar_destroy_plan() {
 
 complete_gar_destroy_run() {
   local token=$1 destroy_run=$2 target=$3 secret=$4 member=$5
-  local run status
+  local run status plan
   run=$(wait_for_gar_run "${token}" "${destroy_run}" plan) || return 1
   status=$(jq -er '.data.attributes.status' <<<"${run}") || return 1
   if [[ "${status}" != "planned_and_saved" ]]; then
@@ -193,9 +229,12 @@ complete_gar_destroy_run() {
     return 1
   fi
 
-  if ! tfc_gar_request "${token}" "runs/${destroy_run}/plan/json-output" --location --proto-redir '=https' |
-    validate_gar_destroy_plan "${target}" "${secret}" "${member}"; then
-    log "  WARNING: Could not validate a plan limited to this grant and its disposable dependencies; not applying"
+  if ! plan=$(tfc_gar_request "${token}" "runs/${destroy_run}/plan/json-output" --location --proto-redir '=https'); then
+    log "  WARNING: Could not download the GAR destroy plan for ${destroy_run}; not applying"
+    return 1
+  fi
+  if ! validate_gar_destroy_plan "${target}" "${secret}" "${member}" <<< "${plan}"; then
+    log "  WARNING: GAR destroy plan for ${destroy_run} did not pass validation; not applying"
     return 1
   fi
 
