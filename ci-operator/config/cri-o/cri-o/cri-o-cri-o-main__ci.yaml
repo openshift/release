@@ -51,6 +51,27 @@ tests:
     cluster_profile: openshift-org-gcp
     workflow: cri-o-rhel-critest
 - always_run: false
+  as: rhel-critest-workflow-wif
+  cluster: build07
+  optional: true
+  restrict_network_access: true
+  steps:
+    cluster_profile: openshift-org-gcp
+    env:
+      CRIO_GCP_WIF: "true"
+      IMAGE_FAMILY: crio-setup
+      IMAGE_PROJECT: openshift-node-devel
+    post:
+    - ref: cri-o-gather
+    - ref: gcp-crio-wif-cleanup
+    pre:
+    - ref: gcp-crio-wif-prepare
+    - ref: gcp-crio-provision-vpc
+    - ref: gcp-crio-provision-buildhost
+    test:
+    - ref: cri-o-common-test
+    - ref: cri-o-rhel-critest-test
+- always_run: false
   as: gcp-pool-aws-sts-check
   cluster: build07
   optional: true
