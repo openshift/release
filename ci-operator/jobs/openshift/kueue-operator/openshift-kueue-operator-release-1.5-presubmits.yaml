@@ -5,7 +5,65 @@ presubmits:
     branches:
     - ^release-1\.5$
     - ^release-1\.5-
-    cluster: build06
+    cluster: build09
+    context: ci/prow/art-images
+    decorate: true
+    decoration_config: {}
+    labels:
+      capability/arm64: arm64
+      ci-operator.openshift.io/variant: art
+      ci.openshift.io/generator: prowgen
+      job-release: "4.22"
+      pj-rehearse.openshift.io/can-be-rehearsed: "true"
+    name: pull-ci-openshift-kueue-operator-release-1.5-art-images
+    rerun_command: /test art-images
+    spec:
+      containers:
+      - args:
+        - --gcs-upload-secret=/secrets/gcs/service-account.json
+        - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
+        - --report-credentials-file=/etc/report/credentials
+        - --target=[images]
+        - --variant=art
+        command:
+        - ci-operator
+        image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
+        imagePullPolicy: Always
+        name: ""
+        resources:
+          requests:
+            cpu: 10m
+        volumeMounts:
+        - mountPath: /secrets/gcs
+          name: gcs-credentials
+          readOnly: true
+        - mountPath: /secrets/manifest-tool
+          name: manifest-tool-local-pusher
+          readOnly: true
+        - mountPath: /etc/pull-secret
+          name: pull-secret
+          readOnly: true
+        - mountPath: /etc/report
+          name: result-aggregator
+          readOnly: true
+      serviceAccountName: ci-operator
+      volumes:
+      - name: manifest-tool-local-pusher
+        secret:
+          secretName: manifest-tool-local-pusher
+      - name: pull-secret
+        secret:
+          secretName: registry-pull-credentials
+      - name: result-aggregator
+        secret:
+          secretName: result-aggregator
+    trigger: (?m)^/test( | .* )art-images,?($|\s.*)
+  - agent: kubernetes
+    always_run: true
+    branches:
+    - ^release-1\.5$
+    - ^release-1\.5-
+    cluster: build11
     context: ci/prow/ci-bundle-kueue-bundle
     decorate: true
     decoration_config: {}
@@ -60,7 +118,7 @@ presubmits:
     branches:
     - ^release-1\.5$
     - ^release-1\.5-
-    cluster: build11
+    cluster: build09
     context: ci/prow/fips-image-scan-kueue-operator
     decorate: true
     decoration_config: {}
@@ -161,7 +219,7 @@ presubmits:
     branches:
     - ^release-1\.5$
     - ^release-1\.5-
-    cluster: build11
+    cluster: build09
     context: ci/prow/images
     decorate: true
     decoration_config: {}
@@ -217,7 +275,7 @@ presubmits:
     branches:
     - ^release-1\.5$
     - ^release-1\.5-
-    cluster: build11
+    cluster: build09
     context: ci/prow/lint
     decorate: true
     decoration_config: {}
@@ -281,7 +339,7 @@ presubmits:
     branches:
     - ^release-1\.5$
     - ^release-1\.5-
-    cluster: build06
+    cluster: build11
     context: ci/prow/security
     decorate: true
     decoration_config: {}
@@ -382,7 +440,7 @@ presubmits:
     branches:
     - ^release-1\.5$
     - ^release-1\.5-
-    cluster: build06
+    cluster: build11
     context: ci/prow/test
     decorate: true
     decoration_config: {}
@@ -445,7 +503,7 @@ presubmits:
     branches:
     - ^release-1\.5$
     - ^release-1\.5-
-    cluster: build11
+    cluster: build09
     context: ci/prow/test-e2e-ci-build-downstream-4-22
     decorate: true
     decoration_config: {}
@@ -547,7 +605,7 @@ presubmits:
     branches:
     - ^release-1\.5$
     - ^release-1\.5-
-    cluster: build11
+    cluster: build09
     context: ci/prow/test-e2e-ci-build-downstream-dra-cc-5-0
     decorate: true
     decoration_config: {}
@@ -650,7 +708,7 @@ presubmits:
     branches:
     - ^release-1\.5$
     - ^release-1\.5-
-    cluster: build11
+    cluster: build09
     context: ci/prow/test-e2e-ci-build-upstream-4-22
     decorate: true
     decoration_config: {}
@@ -752,7 +810,7 @@ presubmits:
     branches:
     - ^release-1\.5$
     - ^release-1\.5-
-    cluster: build11
+    cluster: build09
     context: ci/prow/test-e2e-ci-build-upstream-dra-4-22
     decorate: true
     decoration_config: {}
@@ -855,7 +913,7 @@ presubmits:
     branches:
     - ^release-1\.5$
     - ^release-1\.5-
-    cluster: build11
+    cluster: build09
     context: ci/prow/test-e2e-ci-build-upstream-dra-cc-5-0
     decorate: true
     decoration_config: {}
@@ -958,7 +1016,7 @@ presubmits:
     branches:
     - ^release-1\.5$
     - ^release-1\.5-
-    cluster: build11
+    cluster: build09
     context: ci/prow/test-e2e-downstream-4-20-disruptive
     decorate: true
     decoration_config: {}
@@ -1066,7 +1124,7 @@ presubmits:
     branches:
     - ^release-1\.5$
     - ^release-1\.5-
-    cluster: build11
+    cluster: build09
     context: ci/prow/test-e2e-downstream-4-21-disruptive
     decorate: true
     decoration_config: {}
@@ -1174,7 +1232,7 @@ presubmits:
     branches:
     - ^release-1\.5$
     - ^release-1\.5-
-    cluster: build11
+    cluster: build09
     context: ci/prow/test-e2e-dra-gpu-4-22
     decorate: true
     decoration_config: {}
@@ -1277,7 +1335,7 @@ presubmits:
     branches:
     - ^release-1\.5$
     - ^release-1\.5-
-    cluster: build06
+    cluster: build11
     context: ci/prow/test-generate
     decorate: true
     decoration_config: {}
@@ -1340,7 +1398,7 @@ presubmits:
     branches:
     - ^release-1\.5$
     - ^release-1\.5-
-    cluster: build11
+    cluster: build09
     context: ci/prow/upgrade-from-4.18-e2e-ocp-upgrade-4-18-to-4-19-kueue-1-5
     decorate: true
     decoration_config: {}
@@ -1444,7 +1502,7 @@ presubmits:
     branches:
     - ^release-1\.5$
     - ^release-1\.5-
-    cluster: build11
+    cluster: build09
     context: ci/prow/upgrade-from-4.18-e2e-operator-upgrade-4-18-kueue-1-4-to-1-5
     decorate: true
     decoration_config: {}
@@ -1548,7 +1606,7 @@ presubmits:
     branches:
     - ^release-1\.5$
     - ^release-1\.5-
-    cluster: build06
+    cluster: build11
     context: ci/prow/upgrade-from-4.18-images
     decorate: true
     decoration_config: {}
@@ -1605,7 +1663,7 @@ presubmits:
     branches:
     - ^release-1\.5$
     - ^release-1\.5-
-    cluster: build11
+    cluster: build09
     context: ci/prow/upgrade-from-4.19-e2e-ocp-upgrade-4-19-to-4-20-kueue-1-5
     decorate: true
     decoration_config: {}
@@ -1709,7 +1767,7 @@ presubmits:
     branches:
     - ^release-1\.5$
     - ^release-1\.5-
-    cluster: build11
+    cluster: build09
     context: ci/prow/upgrade-from-4.19-e2e-operator-upgrade-4-19-kueue-1-4-to-1-5
     decorate: true
     decoration_config: {}
@@ -1813,7 +1871,7 @@ presubmits:
     branches:
     - ^release-1\.5$
     - ^release-1\.5-
-    cluster: build06
+    cluster: build11
     context: ci/prow/upgrade-from-4.19-images
     decorate: true
     decoration_config: {}
@@ -1870,7 +1928,7 @@ presubmits:
     branches:
     - ^release-1\.5$
     - ^release-1\.5-
-    cluster: build11
+    cluster: build09
     context: ci/prow/upgrade-from-4.20-e2e-ocp-upgrade-4-20-to-4-21-kueue-1-5
     decorate: true
     decoration_config: {}
@@ -1974,7 +2032,7 @@ presubmits:
     branches:
     - ^release-1\.5$
     - ^release-1\.5-
-    cluster: build11
+    cluster: build09
     context: ci/prow/upgrade-from-4.20-e2e-operator-upgrade-4-20-kueue-1-4-to-1-5
     decorate: true
     decoration_config: {}
@@ -2078,7 +2136,7 @@ presubmits:
     branches:
     - ^release-1\.5$
     - ^release-1\.5-
-    cluster: build06
+    cluster: build11
     context: ci/prow/upgrade-from-4.20-images
     decorate: true
     decoration_config: {}
@@ -2135,7 +2193,7 @@ presubmits:
     branches:
     - ^release-1\.5$
     - ^release-1\.5-
-    cluster: build11
+    cluster: build09
     context: ci/prow/upgrade-from-4.21-e2e-ocp-upgrade-4-21-to-4-22-kueue-1-5
     decorate: true
     decoration_config: {}
@@ -2239,7 +2297,7 @@ presubmits:
     branches:
     - ^release-1\.5$
     - ^release-1\.5-
-    cluster: build11
+    cluster: build09
     context: ci/prow/upgrade-from-4.21-e2e-operator-upgrade-4-21-kueue-1-4-to-1-5
     decorate: true
     decoration_config: {}
@@ -2343,7 +2401,7 @@ presubmits:
     branches:
     - ^release-1\.5$
     - ^release-1\.5-
-    cluster: build06
+    cluster: build11
     context: ci/prow/upgrade-from-4.21-images
     decorate: true
     decoration_config: {}
@@ -2400,7 +2458,7 @@ presubmits:
     branches:
     - ^release-1\.5$
     - ^release-1\.5-
-    cluster: build11
+    cluster: build09
     context: ci/prow/upgrade-from-4.22-e2e-ocp-upgrade-4-22-to-5-0-kueue-1-5
     decorate: true
     decoration_config: {}
@@ -2504,7 +2562,7 @@ presubmits:
     branches:
     - ^release-1\.5$
     - ^release-1\.5-
-    cluster: build11
+    cluster: build09
     context: ci/prow/upgrade-from-4.22-e2e-operator-upgrade-4-22-kueue-1-4-to-1-5
     decorate: true
     decoration_config: {}
@@ -2608,7 +2666,7 @@ presubmits:
     branches:
     - ^release-1\.5$
     - ^release-1\.5-
-    cluster: build06
+    cluster: build11
     context: ci/prow/upgrade-from-4.22-images
     decorate: true
     decoration_config: {}
@@ -2665,7 +2723,7 @@ presubmits:
     branches:
     - ^release-1\.5$
     - ^release-1\.5-
-    cluster: build11
+    cluster: build09
     context: ci/prow/upgrade-from-5.0-e2e-operator-upgrade-5-0-kueue-1-4-to-1-5
     decorate: true
     decoration_config: {}
@@ -2769,7 +2827,7 @@ presubmits:
     branches:
     - ^release-1\.5$
     - ^release-1\.5-
-    cluster: build06
+    cluster: build11
     context: ci/prow/upgrade-from-5.0-images
     decorate: true
     decoration_config: {}

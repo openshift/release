@@ -16,6 +16,15 @@ fi
 
 export KUBECONFIG=${SHARED_DIR}/kubeconfig
 
+# INTEROP-9616: explicit missing-kubeconfig handling. When the shared
+# kubeconfig is absent or empty (for example after an evicted earlier
+# phase) there is provably nothing to clean up through it; exit cleanly
+# right away instead of burning the API-retry loop on every oc call.
+if [[ ! -s "${KUBECONFIG}" ]]; then
+    echo "WARNING: ${KUBECONFIG} absent or empty; no cluster to clean up, exiting 0" >&2
+    exit 0
+fi
+
 # Wait for the cluster API server to become reachable.
 # This is a best-effort cleanup step (no errexit), so exit 0 if
 # the API never comes back — we cannot clean up a cluster we
@@ -60,3 +69,31 @@ export CLOUD_PROVIDERS
 ./execute_clc_interop_commands.sh || :
 
 cp -r reports $ARTIFACT_DIR/
+
+# Rewrite JUnit classname to step name (INTEROP-9729): preserve name and suite
+python3 <<'PYEOF' 2>/dev/null || true
+import os, pathlib, xml.etree.ElementTree as ET
+artifact_dir = os.environ.get("ARTIFACT_DIR", "/tmp/artifacts")
+candidates = []
+for base in ["reports", f"{artifact_dir}/reports"]:
+    try:
+        candidates.extend(pathlib.Path(base).rglob("*.xml"))
+    except Exception:
+        continue
+seen = set()
+for jf in candidates:
+    if str(jf) in seen:
+        continue
+    seen.add(str(jf))
+    try:
+        tree = ET.parse(str(jf))
+        root = tree.getroot()
+        changed = 0
+        for tc in root.iter("testcase"):
+            tc.set("classname", "acm-tests-clc-destroy")
+            changed += 1
+        if changed:
+            tree.write(str(jf), encoding="utf-8", xml_declaration=True)
+    except Exception:
+        continue
+PYEOF

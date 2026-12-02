@@ -19,6 +19,7 @@ images:
   items:
   - dockerfile_path: web/Containerfile.playwright
     to: quay-playwright-runner
+  skip_if_only_changed: ^(\.agents/|\.claude/|ci-generator/|docs/|.*\.md$)
 releases:
   arm64-latest:
     candidate:
@@ -42,6 +43,12 @@ resources:
 tests:
 - as: aws-s3-nightly
   cron: '@weekly'
+  reporter_config:
+    channel: "#team-quay-downstream-notifications"
+    job_states_to_report:
+    - failure
+    - error
+    report_template: ":red_circle: *{{.Spec.Job}}* run {{.Status.BuildID}} ended *{{.Status.State}}*: {{.Status.URL}} <@U0AKNPBBVT7>"
   steps:
     cluster_profile: aws-quay-qe
     dependencies:

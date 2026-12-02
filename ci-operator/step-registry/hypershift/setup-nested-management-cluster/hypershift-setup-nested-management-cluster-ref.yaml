@@ -16,11 +16,14 @@ ref:
     documentation: Optional role suffix used to create distinct management clusters and save role-specific kubeconfigs.
   - name: HYPERSHIFT_ZONES
     default: us-east-1a,us-east-1b,us-east-1c
-    documentation: The zones where to create NodePools
+    documentation: The zones where to create NodePools. Ignored when the lease comes from a cluster profile set (see
+      HYPERSHIFT_GUEST_INFRA_OCP_ACCOUNT).
   - name: HYPERSHIFT_GUEST_INFRA_OCP_ACCOUNT
     default: 'false'
     documentation: Whether to use the generic CI account or the HyperShift OSD account for the guest clusters infra. For the
-      infra created for the clusters. E.g. For cluster-bot we use the generic CI account
+      infra created for the clusters. E.g. For cluster-bot we use the generic CI account. When the lease comes from a cluster
+      profile set such as openshift-org-aws, the cluster is created in the leased region under the leased account's base
+      domain, with all its nodes in the region's first available zone and a per-cluster service account issuer.
   - name: HYPERSHIFT_BASE_DOMAIN
     default: ''
     documentation: The cluster's FQDN will be a subdomain of the base domain.
@@ -30,6 +33,19 @@ ref:
   - name: CLOUD_PROVIDER
     default: AWS
     documentation: The cloud provider to use for the management cluster
+  - name: HYPERSHIFT_MGMT_ADDITIONAL_TRUST_BUNDLE
+    default: ''
+    documentation: |-
+      Optional file name in SHARED_DIR with a PEM CA bundle. When set, the AWS management cluster is created with
+      that bundle as spec.additionalTrustBundle, so that its nodes trust the CA, and as
+      spec.configuration.image.additionalTrustedCA, so that its image.config.openshift.io/cluster trusts it and a
+      HyperShift operator installed afterwards hands it to every control plane operator (for example the e2e v2
+      mirror registry CA written by hypershift-mirror-registry-ca-generate). The step waits (up to 5 minutes) until the
+      management cluster's image.config references the bundle. The bundle is stored in a per-job ConfigMap
+      "<cluster name>-additional-trust-bundle" instead of the CLI's fixed "user-ca-bundle", because the namespace is
+      shared by concurrent jobs; see the commands script. Set the same value on
+      hypershift-destroy-nested-management-cluster so that the ConfigMap is deleted. Empty (the default) leaves the
+      management cluster unchanged.
   - name: HYPERSHIFT_AZURE_MARKETPLACE_IMAGE_PUBLISHER
     default: azureopenshift
     documentation: The Azure Marketplace image publisher for Azure management clusters

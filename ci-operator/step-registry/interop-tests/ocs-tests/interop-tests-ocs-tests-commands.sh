@@ -91,7 +91,7 @@ if [ "${MAP_TESTS}" = "true" ]; then
         mkdir -p /tmp/bin
         printf "%s\n" "#!/bin/sh" "exit 1" > /tmp/bin/yq && chmod +x /tmp/bin/yq
         PATH="/tmp/bin:${PATH}"
-        LP_IO__ET_PPP__NEW_TS_NAME="${DR__RP__CR_COMP_NAME}--%s" \
+        LP_IO__ET_PPP__NEW_TS_NAME="${LP_QE__CR__TS_NAME__PFX__ODF:+${LP_QE__CR__TS_NAME__PFX__ODF}--}%s" \
             ExitTrap--PostProcessPrep junit--odf__interop-tests__ocs-tests__interop-tests-ocs-tests.xml
     ' EXIT
 else
@@ -195,6 +195,31 @@ run-ci --color=yes -o cache_dir=/tmp tests/ -m 'acceptance and not ui' -k '' \
   --junit-xml    "${CLUSTER_PATH}/junit.xml"         \
   ${EXTRA_ARGS} \
   || /bin/true
+
+# Rewrite JUnit classname to step name (INTEROP-9729): preserve name and suite
+python3 <<'PYEOF' 2>/dev/null || true
+import os, pathlib, xml.etree.ElementTree as ET
+artifact_dir = os.environ.get("ARTIFACT_DIR", "/tmp/artifacts")
+candidates = []
+candidates.extend(pathlib.Path(f"{artifact_dir}/ocs-tests").glob("junit*.xml"))
+candidates.extend(pathlib.Path(f"{artifact_dir}/ocs-tests").glob("junit-*.xml"))
+seen = set()
+for jf in candidates:
+    if str(jf) in seen:
+        continue
+    seen.add(str(jf))
+    try:
+        tree = ET.parse(str(jf))
+        root = tree.getroot()
+        changed = 0
+        for tc in root.iter("testcase"):
+            tc.set("classname", "interop-tests-ocs-tests")
+            changed += 1
+        if changed:
+            tree.write(str(jf), encoding="utf-8", xml_declaration=True)
+    except Exception:
+        continue
+PYEOF
 
 FINISH_TIME=$(date "+%s")
 DIFF_TIME=$((FINISH_TIME-START_TIME))

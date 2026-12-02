@@ -13,6 +13,13 @@ ref:
     3. Waits for cluster to become ready
     4. Validates DPF operator deployment
     5. Copies kubeconfig back to CI environment
+
+    Deployment runs once independently of the monitoring SSH connection.
+    CI reconnects to read logs and the saved exit status for up to 3 hours,
+    subject to this step's overall timeout. A lost connection does not
+    restart deployment or imply that the remote make command failed.
+    If CI is cancelled or times out, remote deployment can continue; inspect
+    its exit-status file before starting another deployment.
     
     The deployment includes:
     - OpenShift cluster creation via Assisted Installer
@@ -25,7 +32,7 @@ ref:
     - private-key: SSH key for hypervisor
     - remote-host: IP address of the hypervisor bastion host
 
-    Expected duration: 4-6 hours depending on cluster size
+    Recent successful DOCA4/DOCA8 deployments took 1h55m-2h36m; timeout budget: 3 hours.
   env:
   - default: "all"
     documentation: |-
@@ -58,4 +65,4 @@ ref:
       cpu: 500m
       memory: 1Gi
   grace_period: 2m0s
-  timeout: 5h0m0s
+  timeout: 3h0m0s

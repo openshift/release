@@ -13,9 +13,18 @@ ref:
     documentation: The environment for rosa login. The supported values are [production, staging, integration].
   - name: READY_WAIT_TIMEOUT
     default: "10m"
-    documentation: The environment variable to timeout for waiting before all nodes are ready.
+    documentation: Maximum time to wait for the requested infra nodes to become Ready.
   - name: MP_REPLICAS
     default: "0"
-    documentation: Number of Infra nodes to provision.
+    documentation: Expected number of ROSA infra nodes; ARO HCP reads its count from SHARED_DIR/aro-hcp-infra-replicas.
+  - name: OC_MAX_RETRIES
+    default: "5"
+    documentation: Maximum number of retries for transient OpenShift API failures.
+  - name: OC_RETRY_WAIT
+    default: "10"
+    documentation: Seconds to wait between retries of OpenShift API calls.
   documentation: |-
-    Add extra machinepool to ROSA Hypershift cluster for Infra nodes.
+    Wait for hosted-control-plane infra nodes and move Prometheus and ingress
+    onto them. The platform is read from the guest Infrastructure resource;
+    Azure uses the ARO guest kubeconfig and recorded ARO node-pool count,
+    while AWS uses the existing ROSA flow.

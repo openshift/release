@@ -7,6 +7,7 @@ images:
   items:
   - dockerfile_path: web/Containerfile.playwright
     to: quay-playwright-runner
+  skip_if_only_changed: ^(\.agents/|\.claude/|ci-generator/|docs/|.*\.md$)
 releases:
   latest:
     candidate:
@@ -24,6 +25,13 @@ resources:
 tests:
 - as: azure-blob-nightly
   cron: '@daily'
+  reporter_config:
+    channel: '#team-quay-downstream-notifications'
+    job_states_to_report:
+    - failure
+    - error
+    report_template: ':red_circle: *{{.Spec.Job}}* run {{.Status.BuildID}} ended *{{.Status.State}}*:
+      {{.Status.URL}} <@U0AKNPBBVT7>'
   steps:
     cluster_profile: azure-quay-qe
     env:
@@ -75,6 +83,13 @@ tests:
     workflow: ipi-azure
 - as: azure-blob-postgres-nightly
   cron: '@weekly'
+  reporter_config:
+    channel: '#team-quay-downstream-notifications'
+    job_states_to_report:
+    - failure
+    - error
+    report_template: ':red_circle: *{{.Spec.Job}}* run {{.Status.BuildID}} ended *{{.Status.State}}*:
+      {{.Status.URL}} <@U0AKNPBBVT7>'
   steps:
     cluster_profile: azure-quay-qe
     env:

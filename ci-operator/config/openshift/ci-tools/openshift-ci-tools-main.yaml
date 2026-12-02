@@ -330,6 +330,16 @@ images:
     to: prow-job-dispatcher
   - additional_architectures:
     - arm64
+    context_dir: images/prow-job-runner/
+    from: os
+    inputs:
+      bin:
+        paths:
+        - destination_dir: .
+          source_path: /go/bin/prow-job-runner
+    to: prow-job-runner
+  - additional_architectures:
+    - arm64
     context_dir: images/auto-testgrid-generator/
     from: os
     inputs:
@@ -750,13 +760,6 @@ images:
     to: multi-arch-builder-controller
   - dockerfile_path: .devcontainer/Dockerfile
     to: ci-tools-devcontainer
-  reporter_config:
-    channel: '#ops-testplatform'
-    job_states_to_report:
-    - failure
-    - error
-    report_template: ':failed: Job *{{.Spec.Job}}* ended with *{{.Status.State}}*.
-      <{{.Status.URL}}|View logs> [ops_color=orange ops_category=ci_platform]'
 promotion:
   to:
   - namespace: ci
@@ -922,8 +925,7 @@ tests:
     from: src
   node_architecture: arm64
 - as: frontend-checks
-  commands: make cmd/pod-scaler/frontend/dist/dummy cmd/repo-init/frontend/dist/dummy
-    verify-frontend-format frontend-checks
+  commands: make cmd/pod-scaler/frontend/dist/dummy verify-frontend-format frontend-checks
   container:
     from: bin
   node_architecture: arm64

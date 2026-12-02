@@ -1,4 +1,8 @@
 base_images:
+  cloud-event-proxy:
+    name: "5.1"
+    namespace: ocp
+    tag: cep
   kube-rbac-proxy:
     name: "5.1"
     namespace: ocp
@@ -33,6 +37,8 @@ operator:
   bundles:
   - dockerfile_path: bundleci.Dockerfile
   substitutions:
+  - pullspec: quay.io/openshift/origin-cloud-event-proxy:.*
+    with: pipeline:cloud-event-proxy
   - pullspec: quay.io/openshift/origin-kube-rbac-proxy:.*
     with: pipeline:kube-rbac-proxy
   - pullspec: quay.io/openshift/origin-ptp-operator:.*
@@ -41,11 +47,9 @@ operator:
     with: pipeline:linuxptp-daemon
 promotion:
   to:
-  - disabled: true
-    name: ptp-5.1
+  - name: ptp-5.1
     namespace: origin
-  - disabled: true
-    name: "5.1"
+  - name: "5.1"
     namespace: ocp
 releases:
   initial:
@@ -248,6 +252,7 @@ tests:
 - as: verify-deps
   steps:
     env:
+      CHECK_GOPROXY_AVAILABILITY: "true"
       CHECK_MOD_LIST: "false"
     test:
     - ref: go-verify-deps
