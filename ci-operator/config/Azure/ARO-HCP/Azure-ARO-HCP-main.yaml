@@ -183,8 +183,25 @@ resources:
     requests:
       cpu: "8"
       memory: 12Gi
+  go-builder-readiness:
+    requests:
+      cpu: 100m
+      memory: 128Mi
 test_binary_build_commands: make test-compile
 tests:
+- as: go-builder-readiness
+  commands: |
+    set -euo pipefail
+    version=$(GOTOOLCHAIN=local GOWORK=off go version | awk '{print $3}')
+    if [[ ! "$version" =~ ^go1\.[0-9]+\.[0-9]+$ ]]; then
+      printf 'Expected a stable Go 1.x.y toolchain, got %q\n' "$version" >&2
+      exit 1
+    fi
+    printf 'ARO_HCP_PROW_GO_VERSION=%s\n' "$version"
+  container:
+    clone: false
+    from: root
+  cron: 50 2 * * *
 - as: test-unit
   capabilities:
   - arm64
