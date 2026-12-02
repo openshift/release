@@ -52,3 +52,9 @@ ssh "${SSHOPTS[@]}" $ssh_host_ip "${remote_workdir}/gather_target_lca.sh"
 
 echo "Pulling must gather data from the host..."
 scp "${SSHOPTS[@]}" $ssh_host_ip:$remote_workdir/must-gather-lca-${TARGET_VM_NAME}.tar.gz ${ARTIFACT_DIR}
+
+# The leak filter on the CI bucket replaces a whole file when anything in it matches a secret
+# pattern. Unpack the archive so that a match costs one file instead of the whole must-gather.
+tar -xzf "${ARTIFACT_DIR}/must-gather-lca-${TARGET_VM_NAME}.tar.gz" -C "${ARTIFACT_DIR}"
+chmod -R u+rwX,go+rX "${ARTIFACT_DIR}/must-gather-lca-${TARGET_VM_NAME}"
+rm -f "${ARTIFACT_DIR}/must-gather-lca-${TARGET_VM_NAME}.tar.gz"
