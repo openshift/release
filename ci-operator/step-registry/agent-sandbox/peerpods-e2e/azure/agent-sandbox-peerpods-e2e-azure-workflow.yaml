@@ -9,13 +9,16 @@ workflow:
       RUNTIMECLASS: "kata-remote"
       WORKLOAD_TO_TEST: "peer-pods"
       COMPUTE_NODE_REPLICAS: "2"
+      SANDBOX_DEFAULT_TIMEOUT: "480s"
     pre:
     - chain: sandboxed-containers-operator-ipi-azure-pre
     - ref: sandboxed-containers-operator-peerpods-param-cm
     - ref: sandboxed-containers-operator-env-cm
     - ref: sandboxed-containers-operator-install-osc-operator
+    - ref: sandboxed-containers-operator-update-kata-rpm
     - ref: agent-sandbox-install-operator
     test:
+    - ref: sandboxed-containers-operator-test-sanity
     - ref: agent-sandbox-e2e-test
     post:
     - ref: sandboxed-containers-operator-gather-must-gather
