@@ -52,7 +52,7 @@ else
 
   # Use the catalog's mappings so new repositories (such as odf5) are mirrored too.
   echo "Extracting IDMS from ${ODF_CATALOG_IMAGE}"
-  oc image extract "${ODF_CATALOG_IMAGE}" --registry-config="${ODF_TMP_DIR}/pull-secret.json" --path "/idms.yaml:${ODF_TMP_DIR}" --confirm
+  oc image extract "${ODF_CATALOG_IMAGE}" --path "/idms.yaml:${ODF_TMP_DIR}" --confirm
   oc apply -f "${ODF_TMP_DIR}/idms.yaml"
   # Wait for the new IDMS rollout to start before checking for completion.
   echo "Waiting for machine-config pools to start updating"
