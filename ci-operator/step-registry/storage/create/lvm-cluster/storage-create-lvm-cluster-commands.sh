@@ -19,12 +19,6 @@ then
 	set -x
 fi
 
-if test -f "${SHARED_DIR}/packet-conf.sh"
-then
-	# shellcheck disable=SC1091
-	source "${SHARED_DIR}/packet-conf.sh"
-fi
-
 LVM_CLUSTER_MANIFEST="${SHARED_DIR}/lvm-cluster.yaml"
 
 # Use the same namespace as the operator installation, or auto-detect if not set
