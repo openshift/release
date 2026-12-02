@@ -1,6 +1,7 @@
 # Supplemental CI images
 
 These resources provide some supplemental images to be used in CI builds.
+- `art-tools-build-root.yaml`: Python 3.11, uv 0.13.7 and native build dependencies for [art-tools](../../../ci-operator/config/openshift-eng/art-tools).
 - `azure`: Used by [openshift/openshift-azure](../../../ci-operator/config/openshift/openshift-azure)
 - `cincinnati-ci`: Used by [openshift/cincinnati](../../../ci-operator/config/openshift/cincinnati)
 - `cli-jq.yaml`: Used by [openshift/kubernetes](../../ci-operator/config/openshift/kubernetes)
