@@ -29,37 +29,17 @@ resources:
       memory: 200Mi
 tests:
 - as: python-lint
-  commands: |
-    export HOME=/tmp
-    python3.12 -m pip install --user --no-cache-dir ruff==0.17.2
-    python3.12 -m ruff check --select E9,F --ignore F401,F541 --exclude venv .github/scripts mcp/prow-analyzer scripts
+  commands: scripts/python-validation.sh lint
   container:
     clone: true
     from: python-312
-  run_if_changed: ^(?:(?:\.github/scripts|mcp/prow-analyzer)/(?:.*/)?(?:.*\.py|requirements\.txt)|scripts/.*\.py)$
+  run_if_changed: ^(?:\.github/|mcp/|scripts/|pyproject\.toml$|requirements-validation\.txt$)
 - as: python-unit-test
-  commands: |
-    export HOME=/tmp
-    python3.12 -m pip install --user --no-cache-dir \
-      pytest==8.4.2 \
-      -r .github/scripts/ci_failure_summarizer/requirements.txt \
-      -r .github/scripts/dpf_dashboard/requirements.txt \
-      -r .github/scripts/gpu_operator_dashboard/requirements.txt \
-      -r .github/scripts/gpu_operator_versions/requirements.txt \
-      -r .github/scripts/microshift_dashboard/requirements.txt \
-      -r mcp/prow-analyzer/requirements.txt
-    export PYTHONPATH="${PWD}/.github/scripts:${PWD}/mcp/prow-analyzer:${PWD}/scripts/nno"
-    python3.12 -m pytest \
-      --ignore=mcp/prow-analyzer/test_server.py \
-      .github/scripts/gpu_operator_dashboard/tests \
-      .github/scripts/gpu_operator_versions \
-      .github/scripts/nno_pair_report \
-      mcp/prow-analyzer \
-      scripts/nno
+  commands: scripts/python-validation.sh unit-test
   container:
     clone: true
     from: python-312
-  run_if_changed: ^(?:(?:\.github/scripts|mcp/prow-analyzer)/(?:.*/)?(?:.*\.py|requirements\.txt)|scripts/.*\.py)$
+  run_if_changed: ^(?:\.github/|mcp/|scripts/|pyproject\.toml$|requirements-validation\.txt$)
 - as: lint
   commands: ./scripts/golangci-lint.sh
   container:
