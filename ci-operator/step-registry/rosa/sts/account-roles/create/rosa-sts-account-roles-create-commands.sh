@@ -54,12 +54,25 @@ fi
 
 # Resolve the OpenShift version for account roles
 VERSION_SWITCH=""
+MINIMUM_VERSION_SELECTED="false"
 
 # Get the X.Y from the release payload pullspec if we're using the one from CI
 if [[ "$OPENSHIFT_VERSION" == "release:latest" ]]; then
   if [[ -n "${ORIGINAL_RELEASE_IMAGE_LATEST:-}" ]]; then
     OPENSHIFT_VERSION=$(echo "$ORIGINAL_RELEASE_IMAGE_LATEST" | sed -E 's/.*:([0-9]+\.[0-9]+).*/\1/')
   fi
+fi
+
+# Use the exact minimum supported version selected by the discovery step.
+# Explicit OPENSHIFT_VERSION values continue to take precedence.
+if [[ -z "$OPENSHIFT_VERSION" && -f "${SHARED_DIR}/minimum-openshift-version" ]]; then
+  OPENSHIFT_VERSION="$(<"${SHARED_DIR}/minimum-openshift-version")"
+  if [[ ! "${OPENSHIFT_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "ERROR: Discovered OpenShift version '${OPENSHIFT_VERSION}' is not an X.Y.Z version"
+    exit 1
+  fi
+  MINIMUM_VERSION_SELECTED="true"
+  echo "Preserving minimum discovered version ${OPENSHIFT_VERSION} for downstream cluster provisioning"
 fi
 
 if [[ -z "$OPENSHIFT_VERSION" ]]; then
@@ -86,14 +99,18 @@ if [[ -z "$OPENSHIFT_VERSION" ]]; then
 fi
 
 set_version_switch() {
-  if [[ -n "$OPENSHIFT_VERSION" ]]; then
+  # Keep the existing X.Y handoff for explicit and default version selection.
+  # Only the minimum-version discovery flow requires an exact X.Y.Z version.
+  if [[ -n "$OPENSHIFT_VERSION" && "$MINIMUM_VERSION_SELECTED" != "true" ]]; then
     OPENSHIFT_VERSION=$(echo "${OPENSHIFT_VERSION}" | cut -d '.' -f 1,2)
   fi
 
   if [[ "$HOSTED_CP" == "true" ]]; then
-    # Hosted control plane managed policies are not versioned by the
-    # OpenShift release. Passing --version makes older ROSA CLIs query the
-    # classic version list and reject HCP-only releases such as 5.0.
+    # HCP account-role creation always uses the latest managed-policy documents;
+    # selecting an OpenShift version does not pin the policy documents to that
+    # release. OPENSHIFT_VERSION is only handed to cluster provisioning.
+    # Passing --version also makes older ROSA CLIs query the classic version list
+    # and reject HCP-only releases such as 5.0.
     VERSION_SWITCH="--channel-group ${CHANNEL_GROUP}"
   elif [[ -n "$OPENSHIFT_VERSION" ]]; then
     VERSION_SWITCH="--version ${OPENSHIFT_VERSION} --channel-group ${CHANNEL_GROUP}"
