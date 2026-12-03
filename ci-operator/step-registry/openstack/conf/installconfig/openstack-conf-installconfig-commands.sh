@@ -10,6 +10,8 @@ CLUSTER_NAME="$(<"${SHARED_DIR}/CLUSTER_NAME")"
 OPENSTACK_EXTERNAL_NETWORK="${OPENSTACK_EXTERNAL_NETWORK:-$(<"${SHARED_DIR}/OPENSTACK_EXTERNAL_NETWORK")}"
 OPENSTACK_CONTROLPLANE_FLAVOR="${OPENSTACK_CONTROLPLANE_FLAVOR:-$(<"${SHARED_DIR}/OPENSTACK_CONTROLPLANE_FLAVOR")}"
 OPENSTACK_COMPUTE_FLAVOR="${OPENSTACK_COMPUTE_FLAVOR:-$(<"${SHARED_DIR}/OPENSTACK_COMPUTE_FLAVOR")}"
+OPENSTACK_CONTROLPLANE_VOLUME_TYPE="${OPENSTACK_CONTROLPLANE_VOLUME_TYPE:-$(<"${SHARED_DIR}/OPENSTACK_CONTROLPLANE_VOLUME_TYPE")}"
+OPENSTACK_COMPUTE_VOLUME_TYPE="${OPENSTACK_COMPUTE_VOLUME_TYPE:-$(<"${SHARED_DIR}/OPENSTACK_COMPUTE_VOLUME_TYPE")}"
 WORKER_REPLICAS="${WORKER_REPLICAS:-3}"
 
 API_IP=$(<"${SHARED_DIR}/API_IP")
@@ -136,6 +138,23 @@ case "$CONFIG_TYPE" in
 		exit 1
 		;;
 esac
+
+# Use jq arguments so volume-type names are treated as strings, not expressions.
+if [[ -n "${OPENSTACK_CONTROLPLANE_VOLUME_TYPE}" ]]; then
+	# shellcheck disable=SC2016 # $type is a jq variable.
+	yq --yaml-output --in-place --arg type "${OPENSTACK_CONTROLPLANE_VOLUME_TYPE}" '
+		.controlPlane.platform.openstack.rootVolume.type = $type
+		| .controlPlane.platform.openstack.rootVolume.size = 30
+	' "$INSTALL_CONFIG"
+fi
+
+if [[ -n "${OPENSTACK_COMPUTE_VOLUME_TYPE}" ]]; then
+	# shellcheck disable=SC2016 # $type is a jq variable.
+	yq --yaml-output --in-place --arg type "${OPENSTACK_COMPUTE_VOLUME_TYPE}" '
+		.compute[0].platform.openstack.rootVolume.type = $type
+		| .compute[0].platform.openstack.rootVolume.size = 30
+	' "$INSTALL_CONFIG"
+fi
 
 if [[ ${ADDITIONAL_WORKERS_NETWORKS:-} != "" ]]; then
 	declare -a networks
