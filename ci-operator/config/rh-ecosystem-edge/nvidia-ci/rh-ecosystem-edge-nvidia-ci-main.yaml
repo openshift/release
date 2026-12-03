@@ -3,6 +3,10 @@ base_images:
     name: golangci-lint
     namespace: ci
     tag: v1.54.2
+  python-312:
+    name: ubi-python-312
+    namespace: ocp
+    tag: "9"
 build_root:
   image_stream_tag:
     name: release
@@ -24,6 +28,38 @@ resources:
       cpu: 100m
       memory: 200Mi
 tests:
+- as: python-lint
+  commands: |
+    export HOME=/tmp
+    python3.12 -m pip install --user --no-cache-dir ruff==0.17.2
+    python3.12 -m ruff check --select E9,F --ignore F401,F541 --exclude venv .github/scripts mcp/prow-analyzer scripts
+  container:
+    clone: true
+    from: python-312
+  run_if_changed: ^(?:\.github/scripts/.*(?:\.py|/requirements\.txt)|mcp/prow-analyzer/.*(?:\.py|/requirements\.txt)|scripts/.*\.py)$
+- as: python-unit-test
+  commands: |
+    export HOME=/tmp
+    python3.12 -m pip install --user --no-cache-dir \
+      pytest==8.4.2 \
+      -r .github/scripts/ci_failure_summarizer/requirements.txt \
+      -r .github/scripts/dpf_dashboard/requirements.txt \
+      -r .github/scripts/gpu_operator_dashboard/requirements.txt \
+      -r .github/scripts/gpu_operator_versions/requirements.txt \
+      -r .github/scripts/microshift_dashboard/requirements.txt \
+      -r mcp/prow-analyzer/requirements.txt
+    export PYTHONPATH="${PWD}/.github/scripts:${PWD}/mcp/prow-analyzer:${PWD}/scripts/nno"
+    python3.12 -m pytest \
+      --ignore=mcp/prow-analyzer/test_server.py \
+      .github/scripts/gpu_operator_dashboard/tests \
+      .github/scripts/gpu_operator_versions \
+      .github/scripts/nno_pair_report \
+      mcp/prow-analyzer \
+      scripts/nno
+  container:
+    clone: true
+    from: python-312
+  run_if_changed: ^(?:\.github/scripts/.*(?:\.py|/requirements\.txt)|mcp/prow-analyzer/.*(?:\.py|/requirements\.txt)|scripts/.*\.py)$
 - as: lint
   commands: ./scripts/golangci-lint.sh
   container:
