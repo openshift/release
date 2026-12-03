@@ -51,10 +51,15 @@ if [[ ! "${cluster_name}" =~ ^e2e-hc-[0-9a-f]{6}$ ]] ||
   exit 1
 fi
 
+# gcphcpctl iam create --cluster-name derives the infra ID from the cluster
+# name, truncated at the contract's maximumInfraIDLength, plus a random 4-hex
+# suffix: a tighter or looser catalog bound yields e2e-hc-<hex>{4} or
+# e2e-hc-<truncated-name-segment>-<hex>{4}. Accept the whole family so a
+# catalog bound change cannot invalidate a recorded ID.
 infra_id=""
 if [[ -s "${SHARED_DIR}/hosted-cluster-infra-id" ]]; then
   infra_id="$(<"${SHARED_DIR}/hosted-cluster-infra-id")"
-  if [[ ! "${infra_id}" =~ ^e2e-hc-[0-9a-f]{4}$ ]]; then
+  if [[ ! "${infra_id}" =~ ^e2e-hc(-[0-9a-f]{1,6})?-[0-9a-f]{4}$ ]]; then
     echo "ERROR: fallback cleanup infra ID is invalid" >&2
     exit 1
   fi
@@ -194,7 +199,7 @@ if lookup_cluster; then
   cluster_present=true
   observed_infra_id="$(jq -r '.spec.infraID // empty' "${tmp_dir}/cluster.json" 2>/dev/null || true)"
   if [[ -n "${observed_infra_id}" ]]; then
-    if [[ ! "${observed_infra_id}" =~ ^e2e-hc-[0-9a-f]{4}$ ]] ||
+    if [[ ! "${observed_infra_id}" =~ ^e2e-hc(-[0-9a-f]{1,6})?-[0-9a-f]{4}$ ]] ||
        [[ -n "${infra_id}" && "${infra_id}" != "${observed_infra_id}" ]]; then
       echo "ERROR: test cluster infra ID does not match its cleanup metadata" >&2
       exit 1
@@ -225,7 +230,7 @@ fi
 if [[ -z "${infra_id}" && "${gcloud_ready}" == true ]]; then
   if list_worker_instances; then
     recovered_infra="$(jq -r '[.[].infra] | unique | if length == 1 then .[0] else empty end' "${tmp_dir}/workers.json")"
-    if [[ "${recovered_infra}" =~ ^e2e-hc-[0-9a-f]{4}$ ]]; then
+    if [[ "${recovered_infra}" =~ ^e2e-hc(-[0-9a-f]{1,6})?-[0-9a-f]{4}$ ]]; then
       infra_id="${recovered_infra}"
       echo "Recovered test infra ID from worker identity"
     fi
