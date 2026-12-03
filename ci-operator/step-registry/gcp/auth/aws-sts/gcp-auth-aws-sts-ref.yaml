@@ -9,11 +9,13 @@ ref:
     requests:
       cpu: 10m
       memory: 100Mi
+  env:
+  - name: GCP_WIF_PROVIDER
+    default: ""
+    documentation: Full Google workload identity provider resource name for the AWS hub.
   documentation: |-
-    Publishes a sign-in helper for workflows using the openshift-org-gcp profile.
-    Add this ref to pre steps, then source ${SHARED_DIR}/gcp-aws-sts-login.sh
-    once in each Bash step that calls gcloud. Treat a nonzero result as a failure.
-    The helper uses the leased project and its matching Google service account,
-    and refreshes the AWS hub credentials for each gcloud invocation.
-    Consuming images need gcloud, Python 3, and AWS CLI v2. On x86_64 the helper
-    can download a pinned AWS CLI if the image lacks export-credentials.
+    Source ${SHARED_DIR}/gcp-aws-sts-login.sh in each Bash step that runs gcloud.
+    With a provider and AWS STS mounts, the helper uses the leased project's
+    service account and requires gcloud, jq, and AWS CLI v2 with export-credentials.
+    Otherwise it uses the profile's gce.json. Set GCP_REQUIRE_WIF=true before
+    sourcing to reject static credentials. Treat a nonzero return as a failure.

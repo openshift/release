@@ -1,80 +1,42 @@
 #!/bin/bash
 set -euo pipefail
 
-# Each consuming pod exchanges its own projected token. The shared script
-# contains configuration only and can be sourced by multiple workflow steps.
+printf '%s\n' "${GCP_WIF_PROVIDER:-}" > "${SHARED_DIR}/gcp-wif-provider"
 cat > "${SHARED_DIR}/gcp-aws-sts-login.sh" <<'LOGIN'
-case "${CLUSTER_PROFILE_NAME:?}" in
-  gcp)
-    GOOGLE_PROJECT_ID=openshift-gce-devel-ci
-    service_account=do-not-delete-ci-provisioner
-    ;;
-  gcp-openshift-gce-devel-ci-2)
-    GOOGLE_PROJECT_ID=openshift-gce-devel-ci-2
-    service_account=ci-provisioner-2
-    ;;
-  gcp-3)
-    GOOGLE_PROJECT_ID=openshift-gce-devel-ci-3
-    service_account=ci-provisioner
-    ;;
-  *)
-    echo "AWS-backed GCP sign-in is unavailable for this cluster profile" >&2
+GOOGLE_PROJECT_ID=$(<"${CLUSTER_PROFILE_DIR}/openshift_gcp_project") || return 1
+[[ -n "$GOOGLE_PROJECT_ID" ]] || { echo "Missing GCP project in cluster profile." >&2; return 1; }
+export GOOGLE_PROJECT_ID CLOUDSDK_CORE_PROJECT="$GOOGLE_PROJECT_ID"
+provider=$(<"${SHARED_DIR}/gcp-wif-provider") || return 1
+key_file="${CLUSTER_PROFILE_DIR}/gce.json"
+aws_config=/var/run/secrets/aws/config/config
+aws_token=/var/run/secrets/aws/sts-token/token
+if [[ -z "$provider" || ( ! -e "$aws_config" && ! -e "$aws_token" && ! -e "${CLUSTER_PROFILE_DIR}/hub_role_arn" && ! -e "${CLUSTER_PROFILE_DIR}/target_role_arn" ) ]]; then
+  if [[ "${GCP_REQUIRE_WIF:-false}" == true ]]; then
+    echo "This job requires an AWS-backed GCP profile and WIF provider." >&2
     return 1
-    ;;
-esac
-if [[ "$GOOGLE_PROJECT_ID" != "$(<"${CLUSTER_PROFILE_DIR:?}/openshift_gcp_project")" ]]; then
-  echo "Leased GCP profile and project do not match." >&2
-  return 1
+  fi
+  [[ -s "$key_file" ]] || { echo "Missing static GCP credentials." >&2; return 1; }
+  export CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE="$key_file"
+  return 0
 fi
-export GOOGLE_PROJECT_ID
-export CLOUDSDK_CORE_PROJECT="$GOOGLE_PROJECT_ID"
+[[ -s "$aws_config" && -s "$aws_token" ]] || { echo "Incomplete AWS STS mounts." >&2; return 1; }
+service_account=$(jq -er '.client_email | strings | select(length > 0)' "$key_file") || return 1
 CLOUDSDK_CONFIG=$(mktemp -d) || return 1
-export CLOUDSDK_CONFIG
-export AWS_CONFIG_FILE=/var/run/secrets/aws/config/config
-export AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true
-export AWS_REGION=us-east-1 AWS_DEFAULT_REGION=us-east-1 AWS_PAGER=""
-[[ -s "$AWS_CONFIG_FILE" && -s /var/run/secrets/aws/sts-token/token ]] || { echo "AWS STS mounts are missing" >&2; return 1; }
-unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_SECURITY_TOKEN
-unset AWS_ROLE_ARN AWS_WEB_IDENTITY_TOKEN_FILE GOOGLE_APPLICATION_CREDENTIALS
-unset CLOUDSDK_AUTH_ACCESS_TOKEN CLOUDSDK_AUTH_ACCESS_TOKEN_FILE CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE
-gcp_auth_dir=$(mktemp -d) || return 1
-aws_cli=$(command -v aws || true)
-if [[ -z "$aws_cli" ]] || ! "$aws_cli" configure export-credentials help >/dev/null 2>&1; then
-  [[ "$(uname -m)" == x86_64 ]] || { echo "Install AWS CLI v2 in this step image" >&2; return 1; }
-  curl -fsSL --retry 3 https://awscli.amazonaws.com/awscli-exe-linux-x86_64-2.32.0.zip -o "$gcp_auth_dir/cli.zip" || return 1
-  echo "2e57ed5587de3789d39841c0f309134ccc13a215af597c7739f7102deca30dad  $gcp_auth_dir/cli.zip" | sha256sum -c - || return 1
-  python3 -m zipfile -e "$gcp_auth_dir/cli.zip" "$gcp_auth_dir" || return 1
-  aws_cli="$gcp_auth_dir/aws/dist/aws"
-  chmod +x "$aws_cli" || return 1
-fi
-export GCP_AWS_STS_AWS="$aws_cli"
-caller=$("$GCP_AWS_STS_AWS" sts get-caller-identity --profile hub --query Arn --output text) || return 1
-[[ "$caller" == arn:aws:sts::320297955214:assumed-role/ci-step-runner-hub/* ]] || { echo "AWS STS profile did not resolve to the CI hub role" >&2; return 1; }
-gcloud iam workload-identity-pools create-cred-config \
-  projects/263120870185/locations/global/workloadIdentityPools/ci-aws-pilot/providers/aws-ci-hub \
-  --aws --service-account="${service_account}@${GOOGLE_PROJECT_ID}.iam.gserviceaccount.com" \
-  --output-file="$CLOUDSDK_CONFIG/gcp-wif.json" || return 1
-export CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE="$CLOUDSDK_CONFIG/gcp-wif.json"
-# Obtain fresh hub credentials per gcloud invocation without putting secrets
-# in shell traces, process arguments, or the shared step directory.
-GCP_AWS_STS_GCLOUD=$(command -v gcloud) || return 1
-export GCP_AWS_STS_GCLOUD
-mkdir "$gcp_auth_dir/bin" || return 1
-cat > "$gcp_auth_dir/bin/gcloud" <<'PY' || return 1
-#!/usr/bin/env python3
-import json
-import os
-import subprocess
-import sys
+export CLOUDSDK_CONFIG AWS_CONFIG_FILE="$aws_config"
+export AWS_REGION="${AWS_REGION:-us-east-1}"
+command gcloud iam workload-identity-pools create-cred-config "$provider" \
+  --aws --service-account="$service_account" --output-file="$CLOUDSDK_CONFIG/wif.json" || return 1
+export CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE="$CLOUDSDK_CONFIG/wif.json"
 
-creds = json.loads(subprocess.check_output([
-    os.environ["GCP_AWS_STS_AWS"], "configure", "export-credentials", "--profile", "hub",
-]))
-os.environ.update(AWS_ACCESS_KEY_ID=creds["AccessKeyId"],
-                  AWS_SECRET_ACCESS_KEY=creds["SecretAccessKey"],
-                  AWS_SESSION_TOKEN=creds["SessionToken"])
-os.execv(os.environ["GCP_AWS_STS_GCLOUD"], ["gcloud", *sys.argv[1:]])
-PY
-chmod +x "$gcp_auth_dir/bin/gcloud" || return 1
-export PATH="$gcp_auth_dir/bin:$PATH"
+# Google reads AWS credentials from the environment. Get current hub credentials
+# for each command so later commands can still run after the first session expires.
+gcloud() (
+  set +x
+  local credentials assignment
+  credentials=$(aws configure export-credentials --profile hub --format env-no-export) || return 1
+  while IFS= read -r assignment; do
+    export "$assignment" || return 1
+  done <<< "$credentials"
+  command gcloud "$@"
+)
 LOGIN
