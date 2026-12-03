@@ -9,8 +9,6 @@ mkdir -p "${WORKDIR}"
 CLAUDE_HOME="/home/claude/.claude"
 mkdir -p "${CLAUDE_HOME}"
 
-MCP_JIRA_LOG="${WORKDIR}/mcp-jira.log"
-
 # The procedure to copy reports and session logs to artifacts, executed at exit
 atexit_handler() {
     if [[ -d "${WORKDIR:-}" ]]; then
@@ -113,24 +111,6 @@ load_secrets() {
     fi
 }
 
-wait_for_mcp_status() {
-    local -r service="$1"
-    local -r status="$2"
-    local -r timeout="${3:-120}"  # seconds
-    local -r interval="${4:-5}"   # seconds
-
-    local -r attempts=$((timeout / interval))
-    for ((i=0; i<attempts; i++)); do
-        if claude mcp list | grep "^${service}:" | grep -q "${status}"; then
-            return 0
-        fi
-        sleep "${interval}"
-    done
-
-    echo "ERROR: MCP service '${service}' did not reach status '${status}' after ${timeout} seconds."
-    return 1
-}
-
 configure_claude() {
     # Disable command tracing to prevent leaking credentials in logs
     # and restore it after the function is executed
@@ -154,8 +134,7 @@ configure_claude() {
       "Write(//tmp/**)",
       "Bash(bash plugins/*/scripts/*)",
       "Bash(python3 plugins/*/scripts/*)",
-      "Skill(microshift-ci:*)",
-      "mcp__jira__*"
+      "Skill(microshift-ci:*)"
     ]
   }
 }
@@ -163,25 +142,6 @@ EOF
     echo "Claude permissions configured."
     cat "${CLAUDE_HOME}/settings.json"
 
-    # Configure JIRA MCP, redirecting stderr to the JIRA MCP log file.
-    # Set MCP_VERBOSE=true to enable verbose logging.
-    if [[ -n "${JIRA_API_TOKEN:-}" ]] && [[ -n "${JIRA_USERNAME:-}" ]]; then
-        echo "Configuring JIRA MCP..."
-        claude mcp add \
-            -e JIRA_URL="${JIRA_URL}" \
-            -e JIRA_API_TOKEN="${JIRA_API_TOKEN}" \
-            -e JIRA_USERNAME="${JIRA_USERNAME}" \
-            -e MCP_VERBOSE=true \
-            --scope user \
-            --transport stdio \
-            jira -- bash -c "uvx mcp-atlassian@0.21.0 2>>${MCP_JIRA_LOG}"
-
-        echo "Waiting for JIRA MCP to become available..."
-        wait_for_mcp_status "jira" "Connected"
-        echo "JIRA MCP is available."
-    else
-        echo "WARNING: Jira API token or username not available. Jira MCP will not be available."
-    fi
 }
 
 #
