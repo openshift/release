@@ -114,7 +114,7 @@ if [[ -n "${TEST_OCP_CSI_DRIVER_MANIFEST}" ]] && [[ -e "${SHARED_DIR}/${TEST_OCP
     export TEST_OCP_CSI_DRIVER_FILES=${SHARED_DIR}/${TEST_OCP_CSI_DRIVER_MANIFEST}
 fi
 
-trap 'CHILDREN=$(jobs -p); if test -n "${CHILDREN}"; then kill ${CHILDREN} && wait; fi' TERM
+trap 'CHILDREN=$(jobs -p); if test -n "${CHILDREN}"; then kill ${CHILDREN} && wait; fi; exit 143' TERM
 
 mkdir -p "${HOME}"
 
@@ -725,8 +725,12 @@ upgrade-rt)
     upgrade_rt
     ;;
 suite-conformance)
-    suite
-    TEST_LIMIT_START_TIME="$(date +%s)" TEST_SUITE=openshift/conformance/parallel suite
+    suite_rc=0
+    suite || suite_rc=$?
+    conformance_rc=0
+    TEST_LIMIT_START_TIME="$(date +%s)" TEST_SUITE=openshift/conformance/parallel suite || conformance_rc=$?
+    if [[ "${suite_rc}" -ne 0 ]]; then exit "${suite_rc}"; fi
+    if [[ "${conformance_rc}" -ne 0 ]]; then exit "${conformance_rc}"; fi
     ;;
 suite)
     TEST_LIMIT_START_TIME="$(date +%s)" suite
