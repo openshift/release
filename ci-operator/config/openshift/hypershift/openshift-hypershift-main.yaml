@@ -116,6 +116,11 @@ releases:
       product: ocp
       stream: ci
       version: "5.0"
+  latest-51:
+    candidate:
+      product: ocp
+      stream: ci
+      version: "5.1"
   latest-421:
     candidate:
       product: ocp
@@ -923,6 +928,17 @@ tests:
               helmValues:
                 controlPlaneOperatorImage: IMAGE_REPO:IMAGE_TAG
     workflow: rosa-seaplane-ephemeral-e2e
+- as: e2e-aws-y-stream-skew
+  optional: true
+  steps:
+    cluster_profile: hypershift-aws
+    dependencies:
+      OCP_IMAGE_LATEST: release:latest
+      OCP_IMAGE_N1: release:latest-51
+      OCP_IMAGE_PREVIOUS: release:latest-50
+    env:
+      CI_TESTS_RUN: ^TestYStreamSkew$
+    workflow: hypershift-aws-e2e-nested
 zz_generated_metadata:
   branch: main
   org: openshift

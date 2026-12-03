@@ -105,6 +105,62 @@ fi
 
 export EVENTUALLY_VERBOSE="false"
 
+# ========================================================================
+# TEMPORARY OVERRIDE: Test PR #10478 before merge
+# This can be removed after openshift/hypershift PR #10478 is merged
+# ========================================================================
+if [[ "${CI_TESTS_RUN}" == "^TestYStreamSkew$" ]]; then
+  echo "=== [OVERRIDE] Building test binary from openshift/hypershift PR #10478 ==="
+
+  # Use a fixed, writable directory in /tmp
+  OVERRIDE_DIR="/tmp/hypershift-pr-10478"
+  rm -rf "${OVERRIDE_DIR}"
+  mkdir -p "${OVERRIDE_DIR}"
+
+  git clone --depth=1 https://github.com/openshift/hypershift.git "${OVERRIDE_DIR}"
+  cd "${OVERRIDE_DIR}"
+
+  # Fetch and checkout PR #10478
+  git fetch --depth=1 origin pull/10478/head:pr-10478
+  git checkout pr-10478
+
+  # Verify test file exists in source
+  echo "Verifying test file exists in checked-out PR..."
+  if [[ ! -f test/e2e/y_stream_skew_test.go ]]; then
+    echo "❌ ERROR: test/e2e/y_stream_skew_test.go not found in PR #10478"
+    exit 1
+  fi
+  grep -q "func TestYStreamSkew" test/e2e/y_stream_skew_test.go || {
+    echo "❌ ERROR: TestYStreamSkew function not found in source file"
+    exit 1
+  }
+  echo "✅ Test source file verified"
+
+  # Build the test binary
+  echo "Building bin/test-e2e from PR #10478..."
+  if ! make e2e; then
+    echo "make e2e failed, trying direct go test -c..."
+    go test -c -tags e2e -o bin/test-e2e ./test/e2e || {
+      echo "❌ ERROR: Failed to compile test binary"
+      exit 1
+    }
+  fi
+
+  if [[ ! -f bin/test-e2e ]]; then
+    echo "❌ ERROR: bin/test-e2e was not created"
+    exit 1
+  fi
+  chmod +x bin/test-e2e
+  echo "✅ Binary compilation successful: $(ls -lh bin/test-e2e | awk '{print $5}')"
+
+  # Prepend our new bin to PATH
+  export PATH="${OVERRIDE_DIR}/bin:${PATH}"
+
+  # STAY in ${OVERRIDE_DIR} so relative calls to "bin/test-e2e" and "hack/ci-test-e2e.sh" work
+  echo "=== [OVERRIDE] Completed. Working directory set to: $(pwd) ==="
+  echo "Active test-e2e binary: $(which test-e2e || echo 'bin/test-e2e (relative)')"
+fi
+
 hack/ci-test-e2e.sh -test.v \
   -test.run=${CI_TESTS_RUN:-''} \
   -test.parallel=20 \
