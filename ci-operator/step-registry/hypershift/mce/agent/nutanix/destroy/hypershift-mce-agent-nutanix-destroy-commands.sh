@@ -17,6 +17,7 @@ lease_resource=${NUTANIX_QUOTA_SLICE}
 
 if [[ ! -s "$context_file" ]]; then
   if [[ -s "$SHARED_DIR/nutanix_worker_names" || -s "$SHARED_DIR/nutanix_image_name" ||
+        -e "$SHARED_DIR/nutanix_worker_create_started" ||
         -s "$SHARED_DIR/nutanix_infraenv_name" || -s "$SHARED_DIR/nutanix_worker_macs.json" ||
         -s "$SHARED_DIR/nutanix_ingress_tunnel_state.json" ]]; then
     echo "Nutanix resources may exist but the private Nutanix context is unavailable; cleanup cannot be verified for $lease_resource."
@@ -29,6 +30,7 @@ fi
 source "$context_file"
 if [[ ! -s "$SHARED_DIR/cluster-name" ]]; then
   if [[ -s "$SHARED_DIR/nutanix_worker_macs.json" || -s "$SHARED_DIR/nutanix_worker_names" ||
+        -e "$SHARED_DIR/nutanix_worker_create_started" ||
         -s "$SHARED_DIR/nutanix_infraenv_name" ]]; then
     echo "Nutanix resources may exist but the HostedCluster name is unavailable."
     exit 1
@@ -156,11 +158,10 @@ if [[ -s "$SHARED_DIR/nutanix_agent_namespace" || -s "$SHARED_DIR/nutanix_infrae
   fi
 fi
 
-[[ -f "$SHARED_DIR/vm_uuids.txt" ]] || : > "$SHARED_DIR/vm_uuids.txt"
-[[ -f "$SHARED_DIR/image_uuid.txt" ]] || : > "$SHARED_DIR/image_uuid.txt"
+vm_uuids_file="$SHARED_DIR/vm_uuids.txt"
+image_uuid_file="$SHARED_DIR/image_uuid.txt"
 
-# Prism v3 list responses are paginated. Check every page before deciding that
-# a run-owned resource was never created after a lost provisioning response.
+# Prism v3 list responses are paginated. Check every page for exact-name matches.
 find_prism_uuid_by_name() {
   local endpoint=$1 kind=$2 name=$3 offset=0 page_size=500 response total count page_matches uuid
   local -a matches=()
@@ -192,34 +193,146 @@ find_prism_uuid_by_name() {
   fi
 }
 
-recorded_vm_count=$(awk '/^[0-9a-fA-F-]{36}$/ { count++ } END { print count + 0 }' "$SHARED_DIR/vm_uuids.txt")
-expected_vm_count=0
-if [[ -s "$SHARED_DIR/nutanix_worker_names" ]]; then
-  expected_vm_count=$(awk 'NF { count++ } END { print count + 0 }' "$SHARED_DIR/nutanix_worker_names")
-fi
-if (( recorded_vm_count < expected_vm_count )); then
-  while IFS= read -r vm_name; do
-    [[ -n "$vm_name" ]] || continue
-    uuid=$(find_prism_uuid_by_name vms vm "$vm_name") || exit 1
-    if [[ -n "$uuid" ]] && ! grep -Fxq "$uuid" "$SHARED_DIR/vm_uuids.txt"; then
-      printf '%s\n' "$uuid" >> "$SHARED_DIR/vm_uuids.txt"
+find_owned_worker_uuid() {
+  local vm_name=$1 uuid expected_mac vm_json
+  uuid=$(find_prism_uuid_by_name vms vm "$vm_name") || return 1
+  [[ -n "$uuid" ]] || return 0
+
+  if [[ ! -s "$worker_macs_file" || -z "${SUBNET_UUID:-}" ]] ||
+     ! expected_mac=$(jq -er --arg name "$vm_name" '.[] | select(.name == $name) | .mac' "$worker_macs_file"); then
+    echo "No MAC reservation or subnet is available to verify ownership of VM $vm_name." >&2
+    return 1
+  fi
+  vm_json=$(curl --silent --show-error --fail --insecure --max-time 30 \
+    --user "$NUTANIX_USERNAME:$NUTANIX_PASSWORD" "$NUTANIX_PC_URL/api/nutanix/v3/vms/$uuid") || return 1
+  if ! jq -e --arg name "$vm_name" --arg mac "$expected_mac" --arg subnet "$SUBNET_UUID" '
+    .spec.name == $name and any(.spec.resources.nic_list[]?;
+      .subnet_reference.uuid == $subnet and (.mac_address // "" | ascii_downcase) == $mac)
+  ' <<<"$vm_json" >/dev/null; then
+    echo "VM $vm_name does not match the reserved MAC on the worker subnet." >&2
+    return 1
+  fi
+  printf '%s\n' "$uuid"
+}
+
+record_vm_uuid() {
+  local uuid=$1
+  if [[ -f "$vm_uuids_file" ]] && grep -Fxq "$uuid" "$vm_uuids_file"; then return 0; fi
+  if [[ -s "$vm_uuids_file" && -n "$(tail -c 1 "$vm_uuids_file")" ]]; then
+    printf '\n' >> "$vm_uuids_file"
+  fi
+  printf '%s\n' "$uuid" >> "$vm_uuids_file"
+}
+
+wait_for_worker_create() {
+  local task=$1 response status deadline=$((SECONDS + 360))
+  while (( SECONDS < deadline )); do
+    if response=$(curl --silent --show-error --fail --insecure --max-time 15 \
+      --user "$NUTANIX_USERNAME:$NUTANIX_PASSWORD" \
+      "$NUTANIX_PC_URL/api/nutanix/v3/tasks/$task"); then
+      status=$(jq -r '.status // empty' <<< "$response") || return 1
+      case "$status" in
+        SUCCEEDED|FAILED|ABORTED|CANCELLED|CANCELED) return 0 ;;
+      esac
     fi
-  done < "$SHARED_DIR/nutanix_worker_names"
+    sleep 10
+  done
+  return 1
+}
+
+worker_cleanup_incomplete=false
+unaccounted_workers=false
+if [[ -e "$SHARED_DIR/nutanix_worker_create_started" ]]; then
+  if [[ ! -s "$worker_names_file" ]]; then
+    echo "No worker names were recorded after provisioning started; cleanup cannot be verified."
+    exit 1
+  fi
+  while IFS= read -r vm_name || [[ -n "$vm_name" ]]; do
+    [[ -n "$vm_name" ]] || continue
+    if [[ ! "$vm_name" =~ ^$CLUSTER_NAME-worker-[0-9]+$ ]]; then
+      echo "A recorded worker name is invalid; refusing VM cleanup."
+      exit 1
+    fi
+    record="$SHARED_DIR/nutanix_worker_create-$vm_name.json"
+    # The submitter creates this file before calling Prism. No file means it
+    # never attempted to create this worker.
+    [[ -e "$record" ]] || continue
+    if uuid=$(jq -er '.recoveredVmUUID | strings | select(test("^[0-9a-fA-F-]{36}$"))' "$record" 2>/dev/null); then
+      record_vm_uuid "$uuid"
+      continue
+    fi
+    if create_ids=$(jq -er '
+      [.taskUUID, .vmUUID] |
+      select(all(.[]; type == "string" and test("^[0-9a-fA-F-]{36}$"))) | @tsv
+    ' "$record" 2>/dev/null); then
+      IFS=$'\t' read -r task_uuid uuid <<< "$create_ids"
+      if wait_for_worker_create "$task_uuid"; then
+        # Use the VM UUID from Prism's response even if the list has not
+        # caught up. A failed create can also leave a partially created VM.
+        record_vm_uuid "$uuid"
+        continue
+      fi
+    elif uuid=$(find_owned_worker_uuid "$vm_name") && [[ -n "$uuid" ]]; then
+      # Keep the verified UUID tied to this worker across cleanup retries,
+      # including after the VM has disappeared from the Prism inventory.
+      jq -n --arg uuid "$uuid" '{recoveredVmUUID: $uuid}' > "$record.tmp"
+      mv "$record.tmp" "$record"
+      record_vm_uuid "$uuid"
+      continue
+    fi
+    echo "The Prism create outcome for $vm_name is unknown."
+    worker_cleanup_incomplete=true
+  done < "$worker_names_file"
+elif [[ -s "$worker_names_file" ]]; then
+  # Check the InfraEnv reservations even if the workers step lost all its state.
+  recorded_vm_count=0
+  if [[ -s "$vm_uuids_file" ]]; then
+    recorded_vm_count=$(awk 'NF && !seen[$0]++ { count++ } END { print count + 0 }' "$vm_uuids_file")
+  fi
+  expected_vm_count=$(awk 'NF { count++ } END { print count + 0 }' "$worker_names_file")
+  if (( recorded_vm_count < expected_vm_count )); then
+    while IFS= read -r vm_name || [[ -n "$vm_name" ]]; do
+      [[ -n "$vm_name" ]] || continue
+      if ! uuid=$(find_owned_worker_uuid "$vm_name"); then
+        worker_cleanup_incomplete=true
+      elif [[ -n "$uuid" ]]; then
+        record_vm_uuid "$uuid"
+      fi
+    done < "$worker_names_file"
+    if [[ ! -s "$vm_uuids_file" ]] ||
+       (( $(awk 'NF && !seen[$0]++ { count++ } END { print count + 0 }' "$vm_uuids_file") < expected_vm_count )); then
+      unaccounted_workers=true
+    fi
+  fi
+elif [[ -e "$vm_uuids_file" || -e "$image_uuid_file" ]]; then
+  echo "No worker names are available to recover Prism create requests."
+  worker_cleanup_incomplete=true
 fi
 
-if [[ -s "$SHARED_DIR/nutanix_image_name" && ! "$(cat "$SHARED_DIR/image_uuid.txt")" =~ ^[0-9a-fA-F-]{36}$ ]]; then
+if [[ -s "$image_name_file" ]] &&
+   [[ ! -s "$image_uuid_file" || ! "$(<"$image_uuid_file")" =~ ^[0-9a-fA-F-]{36}$ ]]; then
   image_name=$(cat "$SHARED_DIR/nutanix_image_name")
   uuid=$(find_prism_uuid_by_name images image "$image_name") || exit 1
   if [[ -n "$uuid" ]]; then
-    printf '%s\n' "$uuid" > "$SHARED_DIR/image_uuid.txt"
+    printf '%s\n' "$uuid" > "$image_uuid_file"
   fi
 fi
 
-mkdir -p "$ARTIFACT_DIR"
-cp "$SHARED_DIR/vm_uuids.txt" "$ARTIFACT_DIR/nutanix-vm-uuids.txt"
-cp "$SHARED_DIR/image_uuid.txt" "$ARTIFACT_DIR/nutanix-image-uuid.txt"
+# Workers boot from the discovery image. If it exists or the workers step
+# saved UUID files, a missing VM in the listing leaves its create unverified.
+if [[ "$unaccounted_workers" == true && ( -e "$vm_uuids_file" || -e "$image_uuid_file" ) ]]; then
+  worker_cleanup_incomplete=true
+fi
 
-if [[ -s "$SHARED_DIR/vm_uuids.txt" || -s "$SHARED_DIR/image_uuid.txt" ]]; then
+mkdir -p "$ARTIFACT_DIR"
+vm_uuids_artifact="$ARTIFACT_DIR/nutanix-vm-uuids.txt"
+image_uuid_artifact="$ARTIFACT_DIR/nutanix-image-uuid.txt"
+: > "$vm_uuids_artifact"
+: > "$image_uuid_artifact"
+if [[ -f "$vm_uuids_file" ]]; then cp "$vm_uuids_file" "$vm_uuids_artifact"; fi
+if [[ -f "$image_uuid_file" ]]; then cp "$image_uuid_file" "$image_uuid_artifact"; fi
+
+if [[ -s "$vm_uuids_artifact" || -s "$image_uuid_artifact" ]]; then
   if [[ -n "${AGENT_QE_INFRA_ANSIBLE_DIR:-}" ]]; then
     ANSIBLE_FILES_DIR=${AGENT_QE_INFRA_ANSIBLE_DIR}
   else
@@ -229,8 +342,11 @@ if [[ -s "$SHARED_DIR/vm_uuids.txt" || -s "$SHARED_DIR/image_uuid.txt" ]]; then
     echo "Cannot delete recorded Nutanix UUIDs without the agent-qe-infra extra ref."
     exit 1
   fi
-  cleanup_vars=$(jq -Rs --arg image_uuid "$(cat "$SHARED_DIR/image_uuid.txt")" \
-    '{vm_uuids: split("\n") | map(select(length > 0)), image_uuid: $image_uuid}' "$SHARED_DIR/vm_uuids.txt")
+  cleanup_vars=$(jq -Rs --arg image_uuid "$(<"$image_uuid_artifact")" '
+    {vm_uuids: split("\n") | map(select(length > 0)), image_uuid: $image_uuid} |
+    if all(.vm_uuids[]; test("^[0-9a-fA-F-]{36}$")) and (.image_uuid | test("^([0-9a-fA-F-]{36})?$"))
+    then . else error("Invalid Nutanix UUID in cleanup state") end
+  ' "$vm_uuids_artifact")
   WORK_DIR=/tmp/hcp-agent-nutanix
   mkdir -p "$WORK_DIR"
   cleanup_playbook=/tmp/hcp-agent-nutanix-cleanup.yml
@@ -253,22 +369,25 @@ if [[ -s "$SHARED_DIR/vm_uuids.txt" || -s "$SHARED_DIR/image_uuid.txt" ]]; then
         vm_uuid: "{{ item }}"
         state: absent
       loop: "{{ vm_uuids }}"
-      register: vm_deletions
       ignore_errors: true
+      tags: workers
     - name: Delete recorded discovery image
       nutanix.ncp.ntnx_images:
         image_uuid: "{{ image_uuid }}"
         state: absent
         wait: true
       when: image_uuid | length > 0
-      register: image_deletion
       ignore_errors: true
+      tags: image
 EOF
+fi
+
+run_prism_cleanup() {
   ANSIBLE_COLLECTIONS_PATH="/output/.ansible/collections:/usr/share/ansible/collections${ANSIBLE_COLLECTIONS_PATH:+:$ANSIBLE_COLLECTIONS_PATH}" \
     HOME="$WORK_DIR" ANSIBLE_LOCAL_TEMP=/tmp ANSIBLE_REMOTE_TEMP=/tmp \
     ANSIBLE_ROLES_PATH="$ANSIBLE_FILES_DIR/roles" \
-    ansible-playbook -i localhost, --extra-vars "$cleanup_vars" "$cleanup_playbook"
-fi
+    ansible-playbook -i localhost, --extra-vars "$cleanup_vars" --tags "$1" "$cleanup_playbook"
+}
 
 function wait_for_uuid_absent() {
   local endpoint=$1
@@ -285,17 +404,24 @@ function wait_for_uuid_absent() {
   return 1
 }
 
-while IFS= read -r uuid; do
+if [[ -s "$vm_uuids_artifact" ]]; then run_prism_cleanup workers; fi
+while IFS= read -r uuid || [[ -n "$uuid" ]]; do
   [[ -n "$uuid" ]] || continue
-  if [[ ! "$uuid" =~ ^[0-9a-fA-F-]{36}$ ]] || ! wait_for_uuid_absent vms "$uuid"; then
+  if ! wait_for_uuid_absent vms "$uuid"; then
     echo "Nutanix VM UUID $uuid is still present or its deletion could not be verified for lease $lease_resource."
     exit 1
   fi
-done < "$SHARED_DIR/vm_uuids.txt"
+done < "$vm_uuids_artifact"
 
-if [[ -s "$SHARED_DIR/image_uuid.txt" ]]; then
-  image_uuid=$(cat "$SHARED_DIR/image_uuid.txt")
-  if [[ ! "$image_uuid" =~ ^[0-9a-fA-F-]{36}$ ]] || ! wait_for_uuid_absent images "$image_uuid"; then
+if [[ "$worker_cleanup_incomplete" == true ]]; then
+  echo "Worker cleanup is incomplete; retaining the discovery image and state for lease $lease_resource."
+  exit 1
+fi
+
+if [[ -s "$image_uuid_artifact" ]]; then
+  image_uuid=$(<"$image_uuid_artifact")
+  run_prism_cleanup image
+  if ! wait_for_uuid_absent images "$image_uuid"; then
     echo "Nutanix image UUID $image_uuid is still present or its deletion could not be verified for lease $lease_resource."
     exit 1
   fi
