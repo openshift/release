@@ -1,0 +1,39 @@
+workflow:
+  as: hypershift-azure-performance-test-v2
+  documentation: |-
+    Measures NodePool scale-up and scale-down for a dedicated self-managed
+    Azure guest in UK South. The v2 test step writes the scaling metrics.
+    The legacy workflow continues to collect lifecycle measurements.
+  steps:
+    allow_best_effort_post_steps: false
+    pre:
+    - ref: ipi-install-rbac
+    - ref: hypershift-setup-nested-management-cluster-azure-v2
+    - ref: hypershift-azure-setup-private-link-v2
+    - ref: hypershift-install-azure-v2
+    - ref: hypershift-write-test-plan
+    - chain: hypershift-azure-create-selfmanaged-guests
+    test:
+    - chain: hypershift-azure-run-e2e-v2-selfmanaged
+    post:
+    - chain: hypershift-azure-dump-selfmanaged-guests
+    - chain: hypershift-azure-destroy-selfmanaged-guests
+    - ref: hypershift-dump-management-cluster-azure-v2
+    - ref: hypershift-dump-extra
+    - ref: hypershift-destroy-nested-management-cluster-azure-v2
+    env:
+      CLOUD_PROVIDER: "Azure"
+      AZURE_SELF_MANAGED: "true"
+      HYPERSHIFT_PLATFORM: "azure"
+      HYPERSHIFT_AZURE_LOCATION: "uksouth"
+      HYPERSHIFT_BASE_DOMAIN: "hcp-sm-azure.azure.devcluster.openshift.com"
+      HYPERSHIFT_EXTERNAL_DNS_DOMAIN: "sm-azure-root-ci.hcp-sm-azure.azure.devcluster.openshift.com"
+      HYPERSHIFT_NODE_COUNT: "1"
+      TEST_PLAN: |
+        name: azure-performance
+        platform: azure
+        testMatrix:
+          parallel:
+          - name: azure-performance
+            variant: perf
+            labelFilter: azure-performance
