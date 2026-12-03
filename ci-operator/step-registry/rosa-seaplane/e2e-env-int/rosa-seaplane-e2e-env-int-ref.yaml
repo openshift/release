@@ -1,0 +1,57 @@
+ref:
+  as: rosa-seaplane-e2e-env-int
+  from_image:
+    namespace: ci
+    name: rosa-regional-platform-ci
+    tag: latest
+  commands: rosa-seaplane-e2e-env-int-commands.sh
+  grace_period: 5m
+  timeout: 600s
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  credentials:
+  - collection: cluster-secrets-rosa-regional-platform-int
+    group: integration-creds
+    mount_path: /var/run/rosa-credentials
+  env:
+  - name: AWS_CONFIG_FILE
+    default: "/var/run/rosa-credentials/aws_config"
+    documentation: |-
+      Path to the AWS CLI config file with named profiles from the mounted
+      credential secret.
+  - name: AWS_REGION
+    default: "us-east-1"
+    documentation: |-
+      AWS region of the environment. Exported to e2e.env as
+      AWS_DEFAULT_REGION.
+  - name: ROSA_REGIONAL_PLATFORM_REF
+    default: ""
+    documentation: |-
+      Git ref of openshift-online/rosa-seaplane used to resolve suite pins
+      for the standing environment. Set it to the deployed commit SHA to pin
+      resolution explicitly. When unset, the rosa-seaplane-resolve-platform-sha
+      step's SHARED_DIR/rosa-seaplane-sha is used (branch HEAD). A full
+      40-char commit SHA is required when set.
+  - name: E2E_ENVIRONMENT
+    default: "integration"
+    documentation: |-
+      Restrict pin resolution to this rendered environment directory.
+  - name: E2E_REGION
+    default: ""
+    documentation: |-
+      Restrict pin resolution to this rendered region directory
+      (e.g. "us-east-1"). Used together with E2E_ENVIRONMENT.
+  - name: OCP_IMAGE
+    default: ""
+    documentation: |-
+      OCP release-image pullspec for suites that create HCP clusters.
+      When empty, the image resolved by rosa-seaplane-resolve-ocp-image
+      (SHARED_DIR/ocp-image) is used if present.
+  documentation: |-
+    Standing-integration variant of rosa-seaplane-e2e-env: resolves the
+    standing integration environment (credentials and endpoints from the
+    integration-creds secret group) and the pinned suite commits into
+    e2e.env. See rosa-seaplane-e2e-env for the full contract; the commands
+    are shared (symlinked) with it.

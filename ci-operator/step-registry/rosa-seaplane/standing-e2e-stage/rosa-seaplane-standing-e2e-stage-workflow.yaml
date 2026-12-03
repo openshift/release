@@ -1,0 +1,34 @@
+workflow:
+  as: rosa-seaplane-standing-e2e-stage
+  steps:
+    pre:
+    - ref: rosa-seaplane-resolve-platform-sha
+    - ref: rosa-seaplane-e2e-env-stage
+    test:
+    - ref: rosa-seaplane-e2e-run-stage
+  documentation: |-
+    Runs the new parallel e2e flow against the standing stage environment:
+    rosa-seaplane-resolve-platform-sha resolves the rosa-seaplane branch
+    HEAD for pin resolution (set ROSA_REGIONAL_PLATFORM_REF to a full SHA
+    to pin exactly), rosa-seaplane-e2e-env-stage resolves the stage
+    environment and the pinned suite commits into e2e.env
+    (readiness-gated), then rosa-seaplane-e2e-run-stage runs the selected
+    suites in parallel via their ci/e2e/<suite>/run entry points, with
+    per-suite artifacts, timeouts and the platform hooks.
+
+    No provisioning or teardown: the environment is standing and shared.
+    Suites create their test resources with bare names, so do not run this
+    workflow concurrently with the legacy stage e2e job on the same
+    environment.
+
+    Usage from a CI config:
+      tests:
+      - as: nightly-stage-v2
+        cron: 0 8 * * *
+        steps:
+          workflow: rosa-seaplane-standing-e2e-stage
+
+    E2E_SUITES selects suites (default: all registered); E2E_SUITE_ENV
+    passes KEY=VALUE overrides through to the suites; E2E_SUITE_TIMEOUT
+    bounds each suite. See the rosa-seaplane e2e documentation for the
+    full contract.
