@@ -6,22 +6,30 @@ resources:
       cpu: 1000m
       memory: 4Gi
 tests:
-- as: common-test
-  commands: GOOPTS="-p=1" make common-build common-test
+- as: vendor
+  commands: go mod vendor && make unused && git diff --exit-code
   container:
     from: src
-- as: frontend-test
+- as: test
   commands: |
     nodejs_version=v24.15.0
-    nodejs="node-${nodejs_version}-linux-x64"
+    nodejs_platform=linux-x64
+    nodejs="node-${nodejs_version}-${nodejs_platform}"
+
     cd /tmp
     curl -LO "https://nodejs.org/download/release/${nodejs_version}/${nodejs}.tar.gz"
     tar xf "${nodejs}.tar.gz"
-    export PATH="/tmp/${nodejs}/bin:${PATH}"
+
+    export NODEJS_HOME="/tmp/${nodejs}"
+    export PATH=$PATH:$NODEJS_HOME/bin
+
+    HOME=/tmp npm install yarn
+    export PATH=$PATH:/tmp/node_modules/.bin
     cd -
-    export npm_config_cache=/tmp/.npm
-    export ELM_HOME=/tmp/.elm
-    make -C ui/app test
+
+    export npm_config_cache="/tmp/.npm"
+    export ELM_HOME="/tmp/.elm"
+    make build && make test
   container:
     from: src
 zz_generated_metadata:

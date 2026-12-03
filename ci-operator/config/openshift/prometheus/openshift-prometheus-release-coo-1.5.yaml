@@ -6,23 +6,44 @@ resources:
       cpu: 1000m
       memory: 4Gi
 tests:
-- as: common-test
-  commands: GO_ONLY=1 GOOPTS="-tags=builtinassets -p=1" make test
+- as: vendor
+  commands: |
+    VENDOR_MODE="mod"
+    if [[ -f "go.work" ]]; then
+      echo "Detected go workspace; using \"go work vendor\"."
+      VENDOR_MODE="work"
+    fi
+    echo "Running: go ${VENDOR_MODE} vendor"
+    go "${VENDOR_MODE}" vendor && make unused && git diff --exit-code
   container:
     from: src
-- as: frontend-test
+- as: common-test
+  commands: GOOPTS="-tags=builtinassets -p=1" make common-test
+  container:
+    from: src
+- as: react-app-test
   commands: |
     nodejs_version=v22.15.0
-    nodejs="node-${nodejs_version}-linux-x64"
+    nodejs_platform=linux-x64
+    nodejs="node-${nodejs_version}-${nodejs_platform}"
+
     cd /tmp
     curl -LO "https://nodejs.org/download/release/${nodejs_version}/${nodejs}.tar.gz"
     tar xf "${nodejs}.tar.gz"
-    export PATH="/tmp/${nodejs}/bin:${PATH}"
-    HOME=/tmp npm install pnpm@latest-11
-    export PATH="/tmp/node_modules/.bin:${PATH}"
+
+    export NODEJS_HOME="/tmp/${nodejs}"
+    export PATH=$PATH:$NODEJS_HOME/bin
+
+    HOME=/tmp npm install yarn pnpm@latest-11
+    export PATH=$PATH:/tmp/node_modules/.bin
     cd -
-    export npm_config_cache=/tmp/.npm
-    make ui-install ui-build-module ui-test
+
+    echo "NodeJS version: $(node -v)"
+    echo "npm version: $(npm -v)"
+    echo "pnpm version: $(pnpm -v)"
+
+    export npm_config_cache="/tmp/.npm"
+    make ui-install ui-lint ui-build-module ui-test
   container:
     from: src
 zz_generated_metadata:
