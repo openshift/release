@@ -46,6 +46,8 @@ prepare_run() {
   install -m 600 /var/group_variables/common/all/ansible_ssh_private_key "${TEMP_DIR}/ssh-key"
   export ANSIBLE_PRIVATE_KEY_FILE="${TEMP_DIR}/ssh-key"
   export ANSIBLE_HOST_KEY_CHECKING=False
+  # Tasks delegated to localhost also need writable module staging in Prow.
+  export ANSIBLE_REMOTE_TEMP=/tmp
 
   printf '%s\n' "${WORK_DIR}/report" > "${SHARED_DIR}/ibi-rp-ibi-dir"
   printf '%s\n' "${WORK_DIR}/junit" > "${SHARED_DIR}/ibi-deploymenttypes-report-dir"
