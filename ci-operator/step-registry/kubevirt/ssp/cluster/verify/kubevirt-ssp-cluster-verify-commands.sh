@@ -6,11 +6,12 @@ umask 077
 
 fail() { echo "$1" >&2; exit 1; }
 : "${SHARED_DIR:?}" "${ARTIFACT_DIR:?}"
-# 1. Use the kubeconfig downloaded by provision, plus its expected identity.
+# 1. Read the cluster access handoff when available. The installer status API
+# alone cannot supply either this file or the expected cluster identity.
 # All oc calls below now contact the target cluster, not the build-farm cluster.
 export KUBECONFIG="${SHARED_DIR}/kubeconfig"
 expected="${SHARED_DIR}/cluster-api-expected.json"
-[[ -s $KUBECONFIG && -s $expected ]] || fail "Provisioning handoff is missing"
+[[ -s $KUBECONFIG && -s $expected ]] || fail "Missing kubeconfig or expected cluster identity for verification"
 budget=${CLUSTER_API_VERIFY_SECONDS:-900}
 if [[ ! $budget =~ ^[1-9][0-9]*$ ]] || (( budget > 900 )); then
   fail "Invalid verification budget"
@@ -30,6 +31,49 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+# Parsing is local. Reject executable credential plugins, external files, proxies
+# and disabled TLS before making any request with the returned credentials.
+if ! oc config view --kubeconfig="$KUBECONFIG" --raw -o json > "$tmp/config.json" 2>/dev/null; then
+  fail "Invalid kubeconfig in cluster access handoff"
+fi
+# Keep each rule separate so a failure tells us what needs correcting.
+# Only the fixed message is public; jq errors may contain private input data.
+check_config() {
+  local message=$1 filter=$2
+  jq -e "$filter" "$tmp/config.json" >/dev/null 2>&1 || fail "$message"
+}
+
+# Structure: one unambiguous context pointing to the supplied cluster and user.
+check_config "Kubeconfig must contain exactly one cluster" '.clusters | length == 1'
+check_config "Kubeconfig must contain exactly one context" '.contexts | length == 1'
+check_config "Kubeconfig must contain exactly one user" '.users | length == 1'
+check_config "Kubeconfig current context does not match" '.["current-context"] == .contexts[0].name'
+check_config "Kubeconfig context references a different cluster" '.contexts[0].context.cluster == .clusters[0].name'
+check_config "Kubeconfig context references a different user" '.contexts[0].context.user == .users[0].name'
+
+# Connection: HTTPS with embedded CA data and no proxy or external CA file.
+check_config "Kubeconfig endpoint must use HTTPS" '.clusters[0].cluster.server | startswith("https://")'
+check_config "Kubeconfig must embed CA data" '.clusters[0].cluster["certificate-authority-data"] | type == "string" and length > 0'
+check_config "Kubeconfig must not disable TLS verification" '.clusters[0].cluster["insecure-skip-tls-verify"] != true'
+for field in certificate-authority proxy-url; do
+  check_config "Kubeconfig must not use $field" \
+    ".clusters[0].cluster | has(\"$field\") | not"
+done
+
+# Credentials: never execute a plugin or read a file named by the API response.
+for field in exec auth-provider tokenFile client-certificate client-key; do
+  check_config "Kubeconfig must not use $field" \
+    ".users[0].user | has(\"$field\") | not"
+done
+# Either an embedded token OR an embedded certificate/key pair is accepted.
+if ! jq -e '.users[0].user.token | type == "string" and length > 0' \
+  "$tmp/config.json" >/dev/null 2>&1; then
+  check_config "Kubeconfig needs a token or embedded client certificate" \
+    '.users[0].user["client-certificate-data"] | type == "string" and length > 0'
+  check_config "Kubeconfig client certificate needs an embedded key" \
+    '.users[0].user["client-key-data"] | type == "string" and length > 0'
+fi
 
 # Readiness failures are retryable. Remember a fixed, non-sensitive explanation
 # for the deadline message; never include node names or raw API responses.
