@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the proposed API client with fixture API/oc commands; no cluster access.
-
-TODO(API handoff): Align these simulated responses with the delivered API contract.
-Passing fixtures proves client behavior against this proposal, not API compatibility.
-"""
+"""Run the Prow scripts with fixture API/oc commands. No cluster access."""
 import json
 import os
 from pathlib import Path
@@ -20,8 +16,8 @@ VERSION = '4.19.12'
 RELEASE = 'example.test/release@sha256:' + 'a' * 64
 CLUSTER_ID = '00000000-0000-0000-0000-000000000001'
 
-# The shim models response loss, API states and cluster reads. It deliberately
-# emits private errors on failure to test that the scripts suppress raw stderr.
+# Model the three HTTP replies used by the client: initial status, rebuild
+# acknowledgement and subsequent status. Unexpected arguments fail the test.
 SHIM = r'''#!/usr/bin/env python3
 import json, os, pathlib, sys
 p = pathlib.Path(os.environ['FIXTURE'])
@@ -31,49 +27,52 @@ with (p/'calls').open('a') as f:
     f.write(json.dumps([pathlib.Path(sys.argv[0]).name, *a]) + '\n')
 def value(flag): return a[a.index(flag)+1]
 def emit(obj): print(json.dumps(obj))
-slot = 'libvirt-s390x-virt-0-0'
 version = '4.19.12'
 release = 'example.test/release@sha256:' + 'a'*64
 cid = '00000000-0000-0000-0000-000000000001'
 if pathlib.Path(sys.argv[0]).name == 'curl':
-    url, method = a[-1], value('--request')
-    body, code = {}, '200'
+    method = value('--request')
+    assert value('--proto') == '=https' and '--tlsv1.2' in a
+    assert a[0] == '-q' and not {'-k','--insecure','--location','--retry'}.intersection(a)
+    assert pathlib.Path(value('--cacert')).read_text() == 'fixture CA'
+    headers = [a[i+1] for i, arg in enumerate(a) if arg in ('--header', '-H')]
+    assert headers == ['Accept: application/json']
+    assert all('TEST-SECRET' not in arg for arg in a)
+    assert not any(arg.startswith('--data') for arg in a)
+    old = '2026-11-20T15:15:58+00:00'
+    new = '2026-12-02T15:15:58+00:00'
+    code = '200'
     if method == 'POST':
+        assert a[-1] == 'https://private-api.example.test/rebuild'
         (p/'posted').touch()
-        if scenario == 'lost-response':
-            print('PRIVATE-ERROR token=TEST-SECRET', file=sys.stderr)
-            sys.exit(28)
-        body = dict(slot=slot, state='running', generation='new', build_id='build1')
-        code = '202'
-        if scenario == 'post-conflict': code='409'
-        if scenario == 'stale-accepted': body['generation']='old'
-    elif 'kubeconfig?' in url:
-        body = json.loads((p/'kubeconfig').read_text())
-        if scenario == 'stale-kubeconfig': code='409'
-        if scenario == 'executable-config': body['users'][0]['user']['exec']={'command':'private-command'}
-        if scenario == 'insecure-config': body['clusters'][0]['cluster']['insecure-skip-tls-verify']=True
-    elif '/builds/' in url:
-        if scenario in ('transient-get', 'unavailable-get'):
-            if scenario == 'unavailable-get' or not (p/'retried').exists(): code='503'
-            (p/'retried').touch()
-        if scenario == 'transient-transport' and not (p/'retried').exists():
-            (p/'retried').touch()
-            print('PRIVATE-ERROR', file=sys.stderr)
-            sys.exit(28)
-        body = dict(slot=slot,state='ready',generation='new',build_id='build1',openshift_version=version,release_image=release)
-        if scenario == 'build-failed': body['state']='failed'; body['error']='PRIVATE-ERROR'
-        if scenario == 'build-running': body['state']='running'
-        if scenario == 'wrong-generation': body['generation']='other'
-        if scenario == 'wrong-version': body['openshift_version']='4.19.99'
-        if scenario == 'mutable-release': body['release_image']='example.test/release:latest'
+        if scenario == 'lost-response': sys.exit(28)
+        body, code = {'state':'STARTED'}, '202'
+        if scenario == 'conflict': body, code = {'state':'RUNNING'}, '409'
     else:
-        body = dict(slot=slot,state='ready',generation='new' if (p/'posted').exists() else 'old',build_id='build1',openshift_version=version,release_image=release,cluster_id=cid if (p/'posted').exists() else '00000000-0000-0000-0000-000000000002')
-        if scenario == 'empty-slot' and not (p/'posted').exists(): body.update(state='empty',generation=None,cluster_id=None)
-        if scenario == 'reused-identity': body['cluster_id']=cid
-        if scenario == 'slot-busy': body['state']='building'
-        if scenario == 'wrong-slot': body['slot']='other'
-        if scenario == 'missing-cluster-id': body.pop('cluster_id')
-    if scenario == 'redirect': code='302'
+        assert method == 'GET' and a[-1] == 'https://private-api.example.test/status'
+        state, start, phase = 'READY', old, 'complete'
+        if (p/'posted').exists():
+            if not (p/'observed').exists():
+                state, start, phase = 'REBUILDING', new, 'finalize'
+                (p/'observed').touch()
+            else:
+                state, start, phase = 'READY', new, 'complete'
+            if scenario == 'stale': state, start, phase = 'READY', old, 'complete'
+            if scenario == 'early-ready' and state == 'READY' and not (p/'finalizing').exists():
+                phase = 'finalize'
+                (p/'finalizing').touch()
+            if scenario == 'invalid-phase' and state == 'READY': phase = 'bootstrap'
+            if scenario == 'changed' and state == 'READY': start = '2026-12-03T00:00:00+00:00'
+            if scenario == 'failed': state = 'ERROR'
+        elif scenario == 'first': state, start, phase = 'NONE', '', ''
+        elif scenario == 'busy': state, phase = 'REBUILDING', 'bootstrap'
+        elif scenario == 'needs-recovery': state = 'ERROR'
+        elif scenario == 'unauthorized': code = '401'
+        elif scenario == 'redirect': code = '302'
+        elif scenario == 'transient' and not (p/'retried').exists():
+            (p/'retried').touch()
+            code = '503'
+        body = dict(state=state, phase=phase, startedTimestamp=start, latestTimestamp=start)
     pathlib.Path(value('--output')).write_text(json.dumps(body))
     print(code, end='')
 else:
@@ -104,7 +103,7 @@ class ProvisioningTests(unittest.TestCase):
             p = self.root/'bin'/name
             p.write_text(SHIM)
             p.chmod(0o755)
-        for name, val in dict(url='https://private-api.example.test', token='TEST-SECRET', slots=SLOT).items():
+        for name, val in dict(url='https://private-api.example.test', slot=SLOT, **{'ca.crt':'fixture CA'}).items():
             (self.root/'credentials'/name).write_text(val)
         config = {'apiVersion':'v1','kind':'Config','current-context':'test',
                   'clusters':[{'name':'cluster','cluster':{'server':'https://private-cluster.example.test','certificate-authority-data':'Y2E='}}],
@@ -115,8 +114,8 @@ class ProvisioningTests(unittest.TestCase):
                         SHARED_DIR=str(self.root/'shared'), ARTIFACT_DIR=str(self.root/'artifacts'),
                         CLUSTER_API_CREDENTIALS_DIR=str(self.root/'credentials'),
                         CLUSTER_TYPE='libvirt-s390x-vpn-virt', LEASED_RESOURCE=SLOT, PROW_JOB_ID='test-job-1',
-                        CLUSTER_API_OPENSHIFT_VERSION=VERSION, CLUSTER_API_REBUILD_ENABLED='true',
-                        CLUSTER_API_TIMEOUT_SECONDS='9000', CLUSTER_API_VERIFY_SECONDS='1')
+                        CLUSTER_API_ACTION='rebuild', CLUSTER_API_POLL_SECONDS='1',
+                        CLUSTER_API_TIMEOUT_SECONDS='9000', CLUSTER_API_VERIFY_SECONDS='10')
 
     # Run the real provision/verify script and check its console output and public
     # artifacts for leaked fixture secrets. Private shared files are checked separately.
@@ -132,18 +131,52 @@ class ProvisioningTests(unittest.TestCase):
         p = self.root/'calls'
         return [json.loads(line) for line in p.read_text().splitlines()] if p.exists() else []
 
-    # Success case: rebuild once, fetch the new generation, protect the kubeconfig,
-    # then independently verify the live-cluster responses simulated by fake oc.
-    def test_successful_provision_and_independent_verification(self):
-        result = self.run_step('provision')
+    def post_count(self):
+        return sum('POST' in call for call in self.calls())
+
+    def test_read_only_rehearsal_without_token(self):
+        result = self.run_step('provision', CLUSTER_API_ACTION='status')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((self.root/'shared/kubeconfig').stat().st_mode & 0o777, 0o600)
-        calls = self.calls()
-        self.assertEqual(sum('POST' in c for c in calls), 1)
-        self.assertTrue(any('?generation=new' in c[-1] for c in calls))
-        self.assertFalse(any('--location' in c or '--retry' in c for c in calls))
-        result = self.run_step('verify')
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.calls()), 1)
+        self.assertEqual(self.post_count(), 0)
+
+    def test_lease_is_bound_to_one_endpoint(self):
+        result = self.run_step('provision', LEASED_RESOURCE='other')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.calls(), [])
+
+    def test_disabled_target_and_invalid_transport_never_call_api(self):
+        self.assertNotEqual(self.run_step('provision', CLUSTER_API_ACTION='disabled').returncode, 0)
+        (self.root/'credentials/url').write_text('http://private-api.example.test')
+        self.assertNotEqual(self.run_step('provision').returncode, 0)
+        self.assertEqual(self.calls(), [])
+
+    def test_installer_lifecycle(self):
+        for scenario in ('normal', 'first', 'transient', 'early-ready'):
+            with self.subTest(scenario=scenario):
+                self.setUp()
+                result = self.run_step('provision', SCENARIO=scenario)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.post_count(), 1)
+                self.assertEqual(json.loads((self.root/'artifacts/provisioning-summary.json').read_text())['outcome'], 'installer_complete')
+                self.assertFalse((self.root/'shared/kubeconfig').exists())
+
+    def test_failures_do_not_rebuild_twice(self):
+        for scenario, posts in [('unauthorized',0), ('redirect',0), ('busy',0), ('needs-recovery',0),
+                                ('conflict',1), ('lost-response',1), ('stale',1), ('failed',1),
+                                ('changed',1), ('invalid-phase',1)]:
+            with self.subTest(scenario=scenario):
+                self.setUp()
+                result = self.run_step('provision', SCENARIO=scenario)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.post_count(), posts)
+
+    def prepare_verification_handoff(self):
+        # The delivered API cannot supply cluster access yet. Exercise the
+        # live verification script independently with a synthetic private handoff.
+        (self.root/'shared/kubeconfig').write_bytes((self.root/'kubeconfig').read_bytes())
+        expected = dict(cluster_id=CLUSTER_ID, openshift_version=VERSION, release_image=RELEASE)
+        (self.root/'shared/cluster-api-expected.json').write_text(json.dumps(expected))
 
     def test_embedded_client_certificate_is_accepted_without_token(self):
         # Certificate authentication is an alternative to a token, not an extra
@@ -154,7 +187,8 @@ class ProvisioningTests(unittest.TestCase):
             'client-certificate-data': 'Y2VydA==', 'client-key-data': 'a2V5',
         }
         path.write_text(json.dumps(config))
-        self.assertEqual(self.run_step('provision').returncode, 0)
+        self.prepare_verification_handoff()
+        self.assertEqual(self.run_step('verify').returncode, 0)
 
     def test_kubeconfig_rejections_explain_the_failed_rule(self):
         # Each case starts with a valid kubeconfig and breaks one rule. The
@@ -176,39 +210,14 @@ class ProvisioningTests(unittest.TestCase):
                 target = config['clusters'][0]['cluster'] if section == 'cluster' else config['users'][0]['user']
                 target[field] = value
                 path.write_text(json.dumps(config))
-                result = self.run_step('provision')
+                self.prepare_verification_handoff()
+                result = self.run_step('verify')
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
-                self.assertFalse((self.root/'shared/kubeconfig').exists())
-
-    def test_disabled_and_invalid_inputs_never_call_api(self):
-        for change in ({'CLUSTER_API_REBUILD_ENABLED':'false'}, {'LEASED_RESOURCE':'other'},
-                       {'CLUSTER_API_OPENSHIFT_VERSION':''}, {'CLUSTER_TYPE':'other'}):
-            with self.subTest(change=change):
-                self.assertNotEqual(self.run_step('provision', **change).returncode, 0)
-                self.assertEqual(self.calls(), [])
-
-    def test_transient_read_failure_retries_without_another_rebuild(self):
-        for scenario in ('transient-get', 'transient-transport'):
-            with self.subTest(scenario=scenario):
-                # Each case uses a separate fixture/operation.
-                self.setUp()
-                result = self.run_step('provision', SCENARIO=scenario)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(sum('POST' in c for c in self.calls()), 1)
-                self.assertEqual(sum('/v1/builds/' in c[-1] for c in self.calls()), 2)
-
-    def test_empty_slot_installation(self):
-        result = self.run_step('provision', SCENARIO='empty-slot')
-        self.assertEqual(result.returncode, 0, result.stderr)
-
-    def test_unconfirmed_slot_is_not_rebuilt(self):
-        (self.root/'credentials/slots').write_text('another-slot')
-        self.assertNotEqual(self.run_step('provision').returncode, 0)
-        self.assertEqual(self.calls(), [])
+                self.assertFalse(any('clusterversion' in call for call in self.calls()))
 
     def test_wrong_cluster_and_unhealthy_nodes_or_operators_fail(self):
-        self.assertEqual(self.run_step('provision').returncode, 0)
+        self.prepare_verification_handoff()
         cases = [('wrong-cluster', 'different cluster identity'),
                  ('wrong-arch', 'Some nodes are not s390x'),
                  ('degraded', 'Some cluster operators are degraded')]
@@ -218,30 +227,6 @@ class ProvisioningTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
 
-    def test_prior_handoff_is_not_overwritten(self):
-        (self.root/'shared/kubeconfig').write_text('original')
-        self.assertNotEqual(self.run_step('provision').returncode, 0)
-        self.assertEqual(self.calls(), [])
-        self.assertEqual((self.root/'shared/kubeconfig').read_text(), 'original')
-
-
-# Generate one test per failure scenario below. None may publish a kubeconfig;
-# early failures must send no POST, and failures after submission must not retry it.
-def scenario_test(scenario, no_post=False):
-    def test(self):
-        result = self.run_step('provision', SCENARIO=scenario, CLUSTER_API_TIMEOUT_SECONDS='10' if scenario == 'build-running' else '9000')
-        self.assertNotEqual(result.returncode, 0)
-        self.assertFalse((self.root/'shared/kubeconfig').exists())
-        posts = sum('POST' in c for c in self.calls())
-        self.assertEqual(posts, 0 if no_post else 1)
-    return test
-
-
-# Register these generated cases with unittest so each failure has its own name.
-for scenario in ('slot-busy', 'wrong-slot', 'redirect', 'post-conflict', 'lost-response', 'stale-accepted',
-                 'build-failed', 'build-running', 'unavailable-get', 'wrong-generation', 'wrong-version', 'mutable-release',
-                 'missing-cluster-id', 'reused-identity', 'stale-kubeconfig', 'executable-config', 'insecure-config'):
-    setattr(ProvisioningTests, 'test_'+scenario.replace('-', '_'), scenario_test(scenario, scenario in ('slot-busy', 'wrong-slot', 'redirect', 'missing-cluster-id')))
 
 if __name__ == '__main__':
     unittest.main()

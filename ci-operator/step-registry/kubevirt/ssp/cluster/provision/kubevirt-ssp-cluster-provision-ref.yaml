@@ -9,15 +9,12 @@ ref:
     group: cluster-api
     mount_path: /var/run/cluster-api
   env:
-  - name: CLUSTER_API_REBUILD_ENABLED
-    default: "false"
-    documentation: Enable only after confirming the API contract and dedicated rebuild targets. The operation replaces the leased cluster.
-  - name: CLUSTER_API_OPENSHIFT_VERSION
-    default: ""
-    documentation: Exact approved OpenShift version; no default release is selected.
+  - name: CLUSTER_API_ACTION
+    default: "disabled"
+    documentation: Select status for a read-only HTTPS request or rebuild for one installation on the confirmed leased target. Keep the full functional target disabled until cluster access is available.
   - name: CLUSTER_API_TIMEOUT_SECONDS
     default: "9000"
-    documentation: Overall API provisioning budget, allowing a two-hour server deadline plus polling and handoff.
+    documentation: Maximum client time for API requests and installer polling.
   - name: CLUSTER_API_POLL_SECONDS
     default: "30"
     documentation: Interval between build status requests.
@@ -26,7 +23,6 @@ ref:
       cpu: 100m
       memory: 200Mi
   documentation: |-
-    Provision the exclusively leased HA slot through the infrastructure API and
-    retrieve a generation-specific kubeconfig. Implements the proposed v1 contract
-    documented in README.md, not Kubernetes Cluster API. Disabled until the service
-    contract, credentials and server-side exclusion/recovery behavior are confirmed.
+    Read installer status over HTTPS using the mounted CA certificate.
+    Rebuild mode submits one request to the API bound to this lease and waits for
+    a new installation to finish. Cluster credentials require a separate handoff.
