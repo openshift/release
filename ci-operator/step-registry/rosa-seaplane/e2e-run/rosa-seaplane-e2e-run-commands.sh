@@ -36,7 +36,14 @@ if [[ -r "${SOURCE_ENV}" ]]; then
   CLONE_REF="${PINNED_SHA}"
 else
   REPOSITORY_URL="https://github.com/openshift-online/rosa-seaplane.git"
-  CLONE_REF="${ROSA_REGIONAL_PLATFORM_REF:-main}"
+  # Reuse the commit the env step resolved for the pins (written to
+  # rosa-seaplane-sha) so the hooks and the pins cannot land on different
+  # commits when main moves between the two steps.
+  if [[ -r "${SHARED_DIR}/rosa-seaplane-sha" ]]; then
+    CLONE_REF="$(cat "${SHARED_DIR}/rosa-seaplane-sha")"
+  else
+    CLONE_REF="${ROSA_REGIONAL_PLATFORM_REF:-main}"
+  fi
   echo "WARNING: no pinned rosa-seaplane commit — cloning at ref ${CLONE_REF}" >&2
 fi
 
