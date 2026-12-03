@@ -92,14 +92,6 @@ atexit_handler() {
             "${WORKDIR}/" "${ARTIFACT_DIR}/"
     fi
 
-    # Archive the full Claude session directory (including subagent logs) for debugging.
-    if [[ -d "${CLAUDE_HOME}/projects" ]]; then
-        echo "Archiving Claude session logs..."
-        if tar -czf "${ARTIFACT_DIR}/claude-sessions-$(date +%Y%m%d-%H%M%S).tar.gz" -C "${CLAUDE_HOME}" projects/ 2>/dev/null; then
-            touch "${SHARED_DIR}/claude-session-available"
-        fi
-    fi
-
     # Check if the HTML report was produced
     if ls "${WORKDIR}"/*.html &>/dev/null; then
         touch "${SHARED_DIR}/claude-report-available"
