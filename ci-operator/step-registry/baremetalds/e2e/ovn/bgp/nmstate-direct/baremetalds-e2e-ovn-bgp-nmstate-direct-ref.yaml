@@ -1,0 +1,56 @@
+ref:
+  as: baremetalds-e2e-ovn-bgp-nmstate-direct
+  from: cli
+  commands: baremetalds-e2e-ovn-bgp-nmstate-direct-commands.sh
+  timeout: 50m0s
+  grace_period: 2m0s
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  documentation: |-
+    Deploys kubernetes-nmstate directly from pinned openshift/kubernetes-nmstate
+    sources without an OLM catalog: no CatalogSource, Subscription, OperatorGroup
+    or ClusterServiceVersion is created. The step only deploys onto a cluster
+    without NMState and fails before changing the cluster when an nmstate-operator
+    Deployment, the NMState CRD, the openshift-nmstate namespace, or an OLM
+    Subscription or ClusterServiceVersion for kubernetes-nmstate-operator exists.
+
+    All inputs are pinned in the commands script as one tuple:
+    - Source: openshift/kubernetes-nmstate commit
+      e45cc7a233e0f67fd0e5b0cf8f6996fbe280828e (main).
+    - Chart: the output of charts/kubernetes-nmstate at that commit, rendered with
+      helm v3.16.2 using the downstream handler.imageEnvVar=HANDLER_IMAGE and
+      embedded verbatim. It provides the openshift-nmstate Namespace, the operator
+      ServiceAccount, ClusterRole, ClusterRoleBinding and Deployment, and the
+      NMState instance named "nmstate".
+    - CRD: deploy/crds/nmstate.io_nmstates.yaml, which the chart's crds/ symlink
+      points to. It is downloaded from raw.githubusercontent.com at the pinned
+      commit and must match its pinned sha256. The CRD is too large to embed and
+      is applied server-side.
+    - Images: digest pullspecs on quay-proxy.ci.openshift.org/openshift/ci. The
+      operator and handler images were built from the pinned commit and promoted
+      by the same branch-ci-openshift-kubernetes-nmstate-main-images run
+      (build 2128249950616686592). The console plugin image, which the operator
+      deploys on OpenShift, comes from branch-ci-openshift-nmstate-console-plugin-main-images
+      (build 2128236985553260544, openshift/nmstate-console-plugin main@65ef0a68).
+      Once a later promotion moves the ocp_5.2 tags, these digests stay pullable
+      only through the registry's *_prune_* backup tags, which
+      hack/qci_registry_pruner.py deletes after its TTL (60 days by default).
+      Refresh the whole tuple before then; with expired digests the step fails
+      at the operator rollout.
+
+    The step applies the CRD and waits for it to be established, applies the
+    operator manifests and waits for the operator to roll out, then creates the
+    NMState instance and waits for the nmstate-handler DaemonSet and the
+    nmstate-webhook Deployment to roll out, for the instance to become Available
+    and for every handler pod's NodeNetworkState to report the node state. Each
+    wait has its own bound and all of them share an overall deadline; idempotent
+    API calls are retried a few times. Finally every workload in openshift-nmstate
+    must reference the pinned digests and the running containers must report the
+    pinned image IDs. The rendered manifests, provenance and final state are
+    saved under the nmstate-direct artifact directory.
+
+    Jobs use this step by overriding their workflow's pre phase in place of
+    deploy-konflux-operator, so changes to that workflow's pre phase must be
+    mirrored in those jobs.
