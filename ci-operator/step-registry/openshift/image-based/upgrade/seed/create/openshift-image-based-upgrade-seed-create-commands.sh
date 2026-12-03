@@ -191,6 +191,12 @@ echo "Waiting 5 minutes for seed creation to finish"
 # This results in a timeout on the job even though the process may finish successfully
 sleep 5m
 until oc --kubeconfig ${seed_kubeconfig} wait --timeout 5m seedgenerator seedimage --for=condition=SeedGenCompleted=true; do \
+  seedgen_conditions=\$(oc --kubeconfig ${seed_kubeconfig} get seedgenerator seedimage -o jsonpath='{range .status.conditions[*]}{.type}={.status} reason={.reason} message={.message}{"\n"}{end}' 2>/dev/null || true); \
+  echo "\${seedgen_conditions}"; \
+  if echo "\${seedgen_conditions}" | grep -q '^SeedGenCompleted=False reason=Failed'; then \
+    echo "Seed generation failed, not waiting any longer"; \
+    exit 1; \
+  fi; \
   echo "Cluster unavailable. Waiting 5 minutes and then trying again..."; \
   sleep 1m; \
 done;
