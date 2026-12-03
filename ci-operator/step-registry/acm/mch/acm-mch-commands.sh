@@ -3,7 +3,41 @@ set -o nounset
 set -o errexit
 set -o pipefail
 
-export KUBECONFIG=${SHARED_DIR}/kubeconfig
+: "${KUBECONFIG:?The test cluster kubeconfig must be provided by ci-operator}"
+
+# Cluster-pool jobs receive a cluster-admin kubeconfig from ci-operator.  Do
+# not replace it with SHARED_DIR/kubeconfig: for custom cluster-pool
+# workflows that file can contain the build pod's service-account kubeconfig.
+# ACM installation needs cluster-wide access (including CRDs and the MCH
+# pull-secret), so fall back to the cluster-claim kubeadmin credentials when
+# the supplied kubeconfig is not privileged enough.
+acm_admin_kubeconfig=""
+cleanup_acm_admin_kubeconfig() {
+  if [[ -n "${acm_admin_kubeconfig}" ]]; then
+    rm -f "${acm_admin_kubeconfig}"
+  fi
+}
+
+if [[ "$(oc auth can-i get clusteroperators.config.openshift.io 2>/dev/null || true)" != "yes" ]]; then
+  if [[ -z "${KUBEADMIN_PASSWORD_FILE:-}" || ! -r "${KUBEADMIN_PASSWORD_FILE}" ]]; then
+    echo "The supplied kubeconfig is not cluster-admin and no kubeadmin password is available" >&2
+    exit 1
+  fi
+
+  api_server="$(oc whoami --show-server)"
+  acm_admin_kubeconfig="$(mktemp -t acm-mch-kubeconfig.XXXXXX)"
+  # Do not echo or trace the kubeadmin password.
+  oc login \
+    --server="${api_server}" \
+    --username=kubeadmin \
+    --password="$(<"${KUBEADMIN_PASSWORD_FILE}")" \
+    --insecure-skip-tls-verify=true \
+    --kubeconfig="${acm_admin_kubeconfig}" \
+    >/dev/null 2>&1
+  export KUBECONFIG="${acm_admin_kubeconfig}"
+fi
+
+echo "ACM setup identity: $(oc whoami)"
 
 if [[ -s "${SHARED_DIR}/proxy-conf.sh" ]]; then
     source "${SHARED_DIR}/proxy-conf.sh"
@@ -75,6 +109,7 @@ cleanup_pull_secret() {
   if [[ "${mch_pull_secret_is_temporary}" == true && -n "${mch_pull_secret_file}" ]]; then
     rm -f "${mch_pull_secret_file}"
   fi
+  cleanup_acm_admin_kubeconfig
 }
 trap cleanup_pull_secret EXIT
 
