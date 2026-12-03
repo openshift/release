@@ -2,12 +2,16 @@
 set -euo pipefail
 set -x
 
+# LVMS CI Doctor: analyzes lvm-operator periodic jobs and pull requests.
+#
+# CI_DOCTOR_HARNESS and CI_DOCTOR_MODEL select the analyzer runtime.
+# CI_DOCTOR_PARALLELISM limits concurrent analyzer sessions.
+
 # Set global variables
-WORKDIR="/tmp/lvm-operator-ci-claude-workdir.$(date +%y%m%d)"
+WORKDIR="/tmp/lvm-operator-ci-doctor-workdir.$(date +%y%m%d)"
 mkdir -p "${WORKDIR}"
 
 CLAUDE_HOME="/home/claude/.claude"
-mkdir -p "${CLAUDE_HOME}"
 
 github_app_token() {
     local -r jwt="$1"
@@ -94,7 +98,7 @@ atexit_handler() {
 
     # Check if the HTML report was produced
     if ls "${WORKDIR}"/*.html &>/dev/null; then
-        touch "${SHARED_DIR}/claude-report-available"
+        touch "${SHARED_DIR}/ci-doctor-report-available"
         echo "Analysis complete"
     else
         echo "ERROR: No HTML report was generated"
@@ -104,6 +108,8 @@ atexit_handler() {
 
 configure_claude() {
     echo "Configuring Claude..."
+
+    mkdir -p "${CLAUDE_HOME}"
 
     # Create an empty configuration file
     if [ ! -f "${CLAUDE_HOME}/.claude.json" ]; then
@@ -128,19 +134,82 @@ EOF
     cat "${CLAUDE_HOME}/settings.json"
 }
 
+configure_opencode() {
+    echo "Configuring OpenCode..."
+
+    export GOOGLE_VERTEX_PROJECT="${ANTHROPIC_VERTEX_PROJECT_ID}"
+    export GOOGLE_VERTEX_LOCATION="${CLOUD_ML_REGION}"
+
+    # Prow's runtime user cannot write to the image's /home/claude.
+    local runtime_dir
+    runtime_dir="$(mktemp -d /tmp/ci-doctor-opencode.XXXXXX)"
+    export XDG_CONFIG_HOME="${runtime_dir}/config"
+    export XDG_DATA_HOME="${runtime_dir}/data"
+    export XDG_CACHE_HOME="${runtime_dir}/cache"
+    export XDG_STATE_HOME="${runtime_dir}/state"
+    mkdir -p "${XDG_CONFIG_HOME}" "${XDG_DATA_HOME}" \
+        "${XDG_CACHE_HOME}" "${XDG_STATE_HOME}"
+}
+
+configure_harness() {
+    # Disable command tracing to prevent leaking credentials in logs
+    # and restore it after the function is executed
+    trap 'set -x' RETURN
+    set +x
+
+    echo "Configuring the '${CI_DOCTOR_HARNESS}' harness..."
+
+    case "${CI_DOCTOR_HARNESS}" in
+        opencode|claude)
+            ;;
+        *)
+            echo "ERROR: Unsupported CI_DOCTOR_HARNESS '${CI_DOCTOR_HARNESS}' (expected 'opencode' or 'claude')" >&2
+            return 1
+            ;;
+    esac
+
+    if ! command -v "${CI_DOCTOR_HARNESS}" &>/dev/null; then
+        echo "ERROR: The '${CI_DOCTOR_HARNESS}' executable was not found on PATH" >&2
+        return 1
+    fi
+
+    # The Google service account mounted at GOOGLE_APPLICATION_CREDENTIALS
+    # provides Vertex AI access for both harnesses through Application
+    # Default Credentials. Only verify its presence; never print its contents.
+    if [[ ! -r "${GOOGLE_APPLICATION_CREDENTIALS}" ]]; then
+        echo "ERROR: Google credentials not readable at ${GOOGLE_APPLICATION_CREDENTIALS}" >&2
+        return 1
+    fi
+
+    case "${CI_DOCTOR_HARNESS}" in
+        opencode)
+            configure_opencode
+            ;;
+        claude)
+            configure_claude
+            ;;
+    esac
+}
+
 #
 # Main
 #
-echo "Starting LVMS Claude CI Doctor"
+if [[ -z "${CI_DOCTOR_HARNESS:-}" || -z "${CI_DOCTOR_MODEL:-}" || -z "${CI_DOCTOR_PARALLELISM:-}" ]]; then
+    echo "ERROR: CI_DOCTOR_HARNESS, CI_DOCTOR_MODEL, and CI_DOCTOR_PARALLELISM must be set" >&2
+    exit 1
+fi
+
+echo "Starting LVMS CI Doctor (harness: ${CI_DOCTOR_HARNESS}, model: ${CI_DOCTOR_MODEL})"
 
 # Ensure reports and session logs are copied to artifacts
 trap atexit_handler EXIT TERM INT
 
 load_secrets
-configure_claude
+configure_harness
 
 # Use the edge-tooling source pre-installed in the image
 SRC_DIR="${EDGE_TOOLING_DIR}"
+
 PLUGIN_DIR="${SRC_DIR}/plugins/lvms-ci"
 cd "${SRC_DIR}"
 
@@ -149,6 +218,8 @@ echo "Running CI doctor pipeline..."
 python3 "${PLUGIN_DIR}/scripts/run-doctor.py" \
     --releases "${RELEASE_VERSIONS}" \
     --workdir "${WORKDIR}" \
-    --model "${CLAUDE_MODEL}" \
+    --harness "${CI_DOCTOR_HARNESS}" \
+    --model "${CI_DOCTOR_MODEL}" \
+    --parallel "${CI_DOCTOR_PARALLELISM}" \
     --pull-requests
 echo "CI doctor pipeline completed"
