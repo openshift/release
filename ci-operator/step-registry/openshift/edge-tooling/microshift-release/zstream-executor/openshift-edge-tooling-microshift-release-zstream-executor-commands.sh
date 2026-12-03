@@ -20,7 +20,12 @@ atexit_handler() {
         cp -f "${STATE_FILE}" "${ARTIFACT_DIR}/state.json" || true
     fi
 }
-trap atexit_handler EXIT TERM INT
+trap atexit_handler EXIT
+# Stop the shell on termination signals with their conventional exit
+# statuses (130 = 128+SIGINT, 143 = 128+SIGTERM); the EXIT trap still
+# runs, so artifacts are copied.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # Rehearsals (pj-rehearse) set PULL_NUMBER: run without --execute and
 # without webhooks so a rehearsal cannot mutate anything external or
@@ -34,11 +39,12 @@ fi
 # --- Load secrets (xtrace off so credentials are not logged) ---
 set +x
 
-# Jira credentials for tracking-ticket discovery (same secret group as
-# the microshift-ci-doctor job)
+# Jira credentials for tracking-ticket discovery
 if [[ -f "${JIRA_USERNAME_PATH}" ]] && [[ -f "${JIRA_API_TOKEN_PATH}" ]]; then
-    export JIRA_USERNAME="$(<"${JIRA_USERNAME_PATH}")"
-    export JIRA_API_TOKEN="$(<"${JIRA_API_TOKEN_PATH}")"
+    JIRA_USERNAME="$(<"${JIRA_USERNAME_PATH}")"
+    export JIRA_USERNAME
+    JIRA_API_TOKEN="$(<"${JIRA_API_TOKEN_PATH}")"
+    export JIRA_API_TOKEN
     echo "Jira credentials loaded."
 else
     echo "ERROR: Jira credentials not found at ${JIRA_USERNAME_PATH} / ${JIRA_API_TOKEN_PATH}."
@@ -48,8 +54,10 @@ fi
 # AWS credentials for the S3 build cache and results buckets (the same
 # keys the MicroShift e2e bare-metal jobs use for the build cache)
 if [[ -f "${AWS_ACCESS_KEY_ID_PATH}" ]] && [[ -f "${AWS_SECRET_ACCESS_KEY_PATH}" ]]; then
-    export AWS_ACCESS_KEY_ID="$(<"${AWS_ACCESS_KEY_ID_PATH}")"
-    export AWS_SECRET_ACCESS_KEY="$(<"${AWS_SECRET_ACCESS_KEY_PATH}")"
+    AWS_ACCESS_KEY_ID="$(<"${AWS_ACCESS_KEY_ID_PATH}")"
+    export AWS_ACCESS_KEY_ID
+    AWS_SECRET_ACCESS_KEY="$(<"${AWS_SECRET_ACCESS_KEY_PATH}")"
+    export AWS_SECRET_ACCESS_KEY
     export AWS_REGION="${AWS_REGION:-us-west-2}"
     echo "AWS credentials loaded."
 else
@@ -57,7 +65,6 @@ else
 fi
 
 # GitHub App token for gh operations on openshift/microshift
-# (same flow as openshift-edge-tooling-microshift-ci-doctor-commands.sh)
 if [[ -f "${GITHUB_APP_ID_PATH}" ]] && [[ -f "${GITHUB_KEY_PATH}" ]]; then
     GITHUB_APP_JWT="$(gh-token generate \
         --app-id "$(<"${GITHUB_APP_ID_PATH}")" \
@@ -86,7 +93,8 @@ fi
 
 # Slack webhooks (periodics only; rehearsals stay silent)
 if [[ -z "${PULL_NUMBER:-}" ]] && [[ -f "${SLACK_WEBHOOK_FILE}" ]]; then
-    export SLACK_WEBHOOK_URL="$(<"${SLACK_WEBHOOK_FILE}")"
+    SLACK_WEBHOOK_URL="$(<"${SLACK_WEBHOOK_FILE}")"
+    export SLACK_WEBHOOK_URL
     export SLACK_WEBHOOK_URL_NOTIFICATIONS="${SLACK_WEBHOOK_URL}"
     echo "Slack webhooks loaded."
 else
@@ -95,15 +103,14 @@ fi
 
 set -x
 
-# Use the edge-tooling source pre-installed in the image. The image
-# strips .git; re-init so the wrappers' "git rev-parse --show-toplevel"
-# REPOROOT discovery (check_artifacts.sh, run_ci-testing.sh, git_ops)
-# works.
-SRC_DIR="${EDGE_TOOLING_DIR}"
-if [[ ! -d "${SRC_DIR}/.git" ]]; then
-    git init -q "${SRC_DIR}"
-fi
-cd "${SRC_DIR}/plugins/microshift-release/scripts"
+# REHEARSAL ONLY - revert before merge. The edge-tooling-ai-helpers
+# image is built from main and does not yet contain the executor PR's
+# code; clone the PR branch and run from it instead so the rehearsal
+# exercises the new code.
+git clone --depth 1 \
+    https://github.com/kasturinarra/edge-tooling.git \
+    --branch microshift-zstream-executor /tmp/edge-tooling-pr
+cd /tmp/edge-tooling-pr/plugins/microshift-release/scripts
 
 # Run the executor. Non-zero exit (e.g. Jira discovery failure) fails
 # the job, which the Prow Slack reporter surfaces to the channel. The
@@ -112,7 +119,8 @@ cd "${SRC_DIR}/plugins/microshift-release/scripts"
 # Saturday-to-Monday discovery window.
 python3 zstream_executor.py run \
     ${EXECUTE_FLAG} \
+    --since 2026-11-27 \
     --state-file "${STATE_FILE}" \
-    --ci-poll-interval 300 \
-    --ci-timeout 7200 \
+    --ci-poll-interval 1200 \
+    --ci-timeout 14400 \
     --json | tee "${ARTIFACT_DIR}/executor-summary.json"
