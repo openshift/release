@@ -24,6 +24,10 @@ then
 fi
 
 ODF_CATALOG_SOURCE="${ODF_SUBSCRIPTION_SOURCE}"
+# The StorageCluster manifest is written here regardless of the catalog path
+# taken below, so create the temporary directory and its cleanup trap up front.
+ODF_TMP_DIR=$(mktemp -d)
+trap 'rm -rf "${ODF_TMP_DIR}"' EXIT
 if [[ "${ODF_USE_PRERELEASE}" != "true" ]] && oc get packagemanifest -l "catalog=${ODF_SUBSCRIPTION_SOURCE}" -n openshift-marketplace -o name 2>/dev/null | grep 'packagemanifest.packages.operators.coreos.com/odf-operator$' >/dev/null; then
   echo "odf-operator package found in ${ODF_SUBSCRIPTION_SOURCE} catalog"
   ODF_OPERATOR_CHANNEL=$(oc get packagemanifest -l "catalog=${ODF_SUBSCRIPTION_SOURCE}" -n openshift-marketplace \
@@ -37,22 +41,10 @@ else
   fi
 
   ODF_CATALOG_IMAGE="quay.io/rhceph-dev/ocs-registry:latest-stable-${ODF_VERSION}"
-  ODF_QUAY_CREDENTIALS_FILE=/tmp/secrets/odf-quay-credentials/rhceph-dev
-  if [[ ! -s "${ODF_QUAY_CREDENTIALS_FILE}" ]]; then
-    echo "ERROR: ODF Quay credentials not found at ${ODF_QUAY_CREDENTIALS_FILE}"
-    exit 1
-  fi
-
-  ODF_TMP_DIR=$(mktemp -d)
-  trap 'rm -rf "${ODF_TMP_DIR}"' EXIT
-  echo "Merging ODF Quay credentials into cluster pull secret"
-  oc get secret/pull-secret -n openshift-config --template='{{index .data ".dockerconfigjson" | base64decode}}' > "${ODF_TMP_DIR}/pull-secret-original.json"
-  jq -e '. * input' "${ODF_TMP_DIR}/pull-secret-original.json" "${ODF_QUAY_CREDENTIALS_FILE}" > "${ODF_TMP_DIR}/pull-secret.json"
-  oc set data secret/pull-secret -n openshift-config --from-file=".dockerconfigjson=${ODF_TMP_DIR}/pull-secret.json"
 
   # Use the catalog's mappings so new repositories (such as odf5) are mirrored too.
   echo "Extracting IDMS from ${ODF_CATALOG_IMAGE}"
-  oc image extract "${ODF_CATALOG_IMAGE}" --registry-config="${ODF_TMP_DIR}/pull-secret.json" --path "/idms.yaml:${ODF_TMP_DIR}" --confirm
+  oc image extract "${ODF_CATALOG_IMAGE}" --path "/idms.yaml:${ODF_TMP_DIR}" --confirm
   oc apply -f "${ODF_TMP_DIR}/idms.yaml"
   # Wait for the new IDMS rollout to start before checking for completion.
   echo "Waiting for machine-config pools to start updating"
@@ -205,15 +197,13 @@ echo "Preparing nodes"
 oc label nodes cluster.ocs.openshift.io/openshift-storage='' \
   --selector='node-role.kubernetes.io/worker' --overwrite
 
-echo "Wait for StorageCluster CRD to be created"
-timeout 30m bash -c '
-  until oc get crd storageclusters.ocs.openshift.io &>/dev/null; do
-    sleep 5
-  done
-'
+echo "Wait for StorageCluster CRD to be established"
+# The CRD appears only once the lazily installed ocs-operator is ready, so keep
+# retrying until the CRD exists and is Established.
+timeout 30m bash -c 'until oc wait --for=condition=Established crd/storageclusters.ocs.openshift.io 2>/dev/null; do sleep 5; done'
 
 echo "Create StorageCluster"
-cat <<EOF | oc apply -f -
+cat <<EOF > "${ODF_TMP_DIR}/storagecluster.yaml"
 kind: StorageCluster
 apiVersion: ocs.openshift.io/v1
 metadata:
@@ -255,6 +245,20 @@ spec:
           cpu: "0"
           memory: "0"
 EOF
+
+# Retry the apply in case the client-side discovery cache is stale and does not
+# list the freshly established StorageCluster CRD yet.
+for ((i=1; i <= 5; i++)); do
+  if oc apply -f "${ODF_TMP_DIR}/storagecluster.yaml"; then
+    break
+  fi
+  if (( i == 5 )); then
+    echo "ERROR: applying the StorageCluster kept failing"
+    exit 1
+  fi
+  echo "Applying the StorageCluster failed, retrying in 15 seconds (attempt $i/5 failed)"
+  sleep 15
+done
 
 echo "Wait for StorageCluster to be deployed"
 oc wait "storagecluster.ocs.openshift.io/ocs-storagecluster"  \

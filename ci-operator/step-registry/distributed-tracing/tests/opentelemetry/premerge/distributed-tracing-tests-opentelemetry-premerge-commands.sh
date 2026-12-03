@@ -45,7 +45,7 @@ WEBHOOK_DEPLOYMENT="opentelemetry-operator-webhook"
 # TLS profile, which rolls out a MachineConfig update that disrupts any test running next to it, so it runs last.
 FULL_SUITE="tests/e2e tests/e2e-autoscale tests/e2e-crd-validations tests/e2e-openshift tests/e2e-instrumentation
 tests/e2e-pdb tests/e2e-otel tests/e2e-multi-instrumentation tests/e2e-targetallocator-cr tests/e2e-targetallocator
-tests/e2e-prometheuscr tests/e2e-sidecar tests/e2e-metadata-filters tests/e2e-openshift-tls-profile"
+tests/e2e-ta-collector-mtls tests/e2e-prometheuscr tests/e2e-sidecar tests/e2e-metadata-filters tests/e2e-openshift-tls-profile"
 METADATA_FILTERS_DIR="tests/e2e-metadata-filters"
 TLS_PROFILE_DIR="tests/e2e-openshift-tls-profile"
 
@@ -164,6 +164,57 @@ for deployment in "${OPERATOR_DEPLOYMENT}" "${WEBHOOK_DEPLOYMENT}"; do
     exit 1
   fi
 done
+
+# If cert-manager CRDs are installed (from install-operators), grant the operator cert-manager RBAC and restart it
+# so it detects cert-manager at startup. The operator checks for cert-manager CRDs only once, at startup.
+# Also download cmctl, which the e2e-ta-collector-mtls tests use to renew certificates.
+if oc get crd certificates.cert-manager.io > /dev/null 2>&1; then
+  echo "Cert-manager CRDs detected, granting the operator cert-manager RBAC and restarting."
+  for _ in $(seq 1 60); do
+    oc -n cert-manager get deployment cert-manager-webhook > /dev/null 2>&1 && break
+    sleep 5
+  done
+  oc -n cert-manager wait --for=condition=Available deployment --all --timeout=5m
+  if [[ ! -x bin/cmctl ]]; then
+    mkdir -p bin
+    curl -fSL --retry 5 --retry-delay 2 --retry-all-errors -o /tmp/cmctl.tar.gz \
+      https://github.com/jetstack/cert-manager/releases/download/v1.10.0/cmctl-linux-amd64.tar.gz
+    tar xzf /tmp/cmctl.tar.gz -C /tmp cmctl
+    mv /tmp/cmctl bin/cmctl
+    rm -f /tmp/cmctl.tar.gz
+  fi
+  sa=$(oc -n "${OPERATOR_NAMESPACE}" get deployment "${OPERATOR_DEPLOYMENT}" -o jsonpath='{.spec.template.spec.serviceAccountName}')
+  jq -n --arg sa "${sa}" --arg ns "${OPERATOR_NAMESPACE}" '{
+    apiVersion: "v1",
+    kind: "List",
+    items: [
+      {apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRole", metadata: {name: "opentelemetry-operator-cert-manager-permissions"},
+       rules: [{apiGroups: ["cert-manager.io"], resources: ["issuers", "certificaterequests", "certificates"],
+                verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]}]},
+      {apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRoleBinding", metadata: {name: "opentelemetry-operator-cert-manager-permissions"},
+       roleRef: {apiGroup: "rbac.authorization.k8s.io", kind: "ClusterRole", name: "opentelemetry-operator-cert-manager-permissions"},
+       subjects: [{kind: "ServiceAccount", name: $sa, namespace: $ns}]}
+    ]}' | oc apply -f -
+  oc -n "${OPERATOR_NAMESPACE}" delete pods -l app.kubernetes.io/name=opentelemetry-operator
+  for operator_deployment in "${OPERATOR_DEPLOYMENT}" "${WEBHOOK_DEPLOYMENT}"; do
+    pod_selector=$(oc -n "${OPERATOR_NAMESPACE}" get deployment "${operator_deployment}" -o json |
+      jq -r '.spec.selector.matchLabels | to_entries | map("\(.key)=\(.value)") | join(",")')
+    deadline=$((SECONDS + 300))
+    pods_ready=false
+    while (( SECONDS < deadline )); do
+      if oc -n "${OPERATOR_NAMESPACE}" wait --for=condition=Ready pod -l "${pod_selector}" --timeout=10s 2>/dev/null; then
+        pods_ready=true
+        break
+      fi
+      sleep 5
+    done
+    if [[ "${pods_ready}" != "true" ]]; then
+      echo "ERROR: the replacement pods of ${operator_deployment} did not become ready after cert-manager RBAC grant."
+      exit 1
+    fi
+    oc -n "${OPERATOR_NAMESPACE}" rollout status "deployment/${operator_deployment}" --timeout=300s
+  done
+fi
 
 # Sets environment variables on the operator: set_operator_env NAME=VALUE [NAME=VALUE ...]
 # The product CSV (bundle/art.yaml) sets the RELATED_IMAGE_* variables on the manager and on the webhook deployment,
