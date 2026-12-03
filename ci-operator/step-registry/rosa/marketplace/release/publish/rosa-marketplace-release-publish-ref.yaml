@@ -1,21 +1,40 @@
 ref:
   as: rosa-marketplace-release-publish
-  from: rosa-aws-cli
+  from: bin
   grace_period: 1m
   commands: rosa-marketplace-release-publish-commands.sh
   resources:
     requests:
-      cpu: 10m
-      memory: 100Mi
+      cpu: 100m
+      memory: 512Mi
   env:
   - name: MARKETPLACE_ENVIRONMENT
     default: staging
     documentation: Marketplace environment. This step intentionally permits staging only.
   - name: MARKETPLACE_DRY_RUN
     default: "true"
-    documentation: Must be true. This step only logs a preview and never invokes the generator.
+    documentation: True rehearses the pinned generator without AWS writes. False publishes to staging only when the version and AMI are approved.
+  - name: MARKETPLACE_RHCOS_VERSION
+    default: ""
+    documentation: Optional full RHCOS version used to pin the staging AMI; required for live publication.
+  - name: MARKETPLACE_EXPECTED_OCP_VERSION
+    default: ""
+    documentation: Optional in dry-run; required as an explicit approval for live staging publication.
+  - name: MARKETPLACE_EXPECTED_AMI_ID
+    default: ""
+    documentation: Expected AMI ID. Optional in dry-run; required as an explicit approval for live staging publication and checked by product readback.
+  credentials:
+  - collection: rosa-marketplace-release-generator
+    group: rosa-marketplace-stage
+    mount_path: /etc/rosa-marketplace-stage
   documentation: |-
     Reads the missing ROSA y-stream produced by rosa-marketplace-release-detect
-    and logs a staging-only preview. It never invokes the generator or accesses
-    AWS, refuses production and live publication, and treats detector wait
-    states as successful no-ops.
+    and invokes the generator with mounted staging credentials. The generator
+    selects a RHCOS AMI. Publication requires an
+    approved OCP version, RHCOS version, and AMI ID. In an unpinned OCP 5.x
+    dry-run, preflight selects the candidate RHCOS version and AMI from AWS.
+    The step checks that the
+    generator's read-only selection matches the approved AMI and requires the
+    separate staging preflight approval before a pinned rehearsal or publication.
+    A successful publication writes a result for the separate postflight readback.
+    The recurring monitor stays in dry-run mode. Detector wait states are no-ops.

@@ -1,5 +1,6 @@
 #!/bin/bash
 
+set +x
 set -euo pipefail
 
 readonly RELEASE_CONTROLLER_API="${RELEASE_CONTROLLER_API:-https://amd64.ocp.releases.ci.openshift.org}"
@@ -8,15 +9,12 @@ readonly RELEASE_CONTROLLER_RETRY_DELAY_SECONDS="${RELEASE_CONTROLLER_RETRY_DELA
 readonly RELEASE_CONTROLLER_MAX_RETRY_DELAY_SECONDS="${RELEASE_CONTROLLER_MAX_RETRY_DELAY_SECONDS:-30}"
 readonly RELEASE_CONTROLLER_MAX_RESPONSE_BYTES="${RELEASE_CONTROLLER_MAX_RESPONSE_BYTES:-10485760}"
 readonly OCM_RESULT_SIZE=1
+readonly OCM_LOGIN_TIMEOUT_SECONDS="${OCM_LOGIN_TIMEOUT_SECONDS:-30}"
 readonly OCM_REQUEST_TIMEOUT_SECONDS="${OCM_REQUEST_TIMEOUT_SECONDS:-30}"
 readonly OCM_RETRIES="${OCM_RETRIES:-3}"
 readonly OCM_RETRY_DELAY_SECONDS="${OCM_RETRY_DELAY_SECONDS:-2}"
 readonly OCM_LOGIN_ENV="${OCM_LOGIN_ENV:-production}"
 readonly ROSA_CREDENTIALS_DIR="${ROSA_CREDENTIALS_DIR:-/etc/rosa-credentials}"
-readonly CURL_BIN="${CURL_BIN:-curl}"
-readonly OCM_BIN="${OCM_BIN:-ocm}"
-readonly PYTHON_BIN="${PYTHON_BIN:-python3}"
-readonly SLEEP_BIN="${SLEEP_BIN:-sleep}"
 readonly SHARED_DIR="${SHARED_DIR:-/tmp}"
 
 readonly STATE_FILE="${SHARED_DIR}/rosa-marketplace-release-state"
@@ -67,6 +65,7 @@ validate_settings() {
   [[ "${RELEASE_CONTROLLER_MAX_RETRY_DELAY_SECONDS}" =~ ^[1-9][0-9]*$ ]] || fail "RELEASE_CONTROLLER_MAX_RETRY_DELAY_SECONDS must be a positive integer"
   [[ "${RELEASE_CONTROLLER_MAX_RESPONSE_BYTES}" =~ ^[1-9][0-9]*$ ]] || fail "RELEASE_CONTROLLER_MAX_RESPONSE_BYTES must be a positive integer"
   [[ "${OCM_REQUEST_TIMEOUT_SECONDS}" =~ ^[1-9][0-9]*$ ]] || fail "OCM_REQUEST_TIMEOUT_SECONDS must be a positive integer"
+  [[ "${OCM_LOGIN_TIMEOUT_SECONDS}" =~ ^[1-9][0-9]*$ ]] || fail "OCM_LOGIN_TIMEOUT_SECONDS must be a positive integer"
   [[ "${OCM_RETRIES}" =~ ^[1-9][0-9]*$ ]] || fail "OCM_RETRIES must be a positive integer"
   [[ "${OCM_RETRY_DELAY_SECONDS}" =~ ^[0-9]+$ ]] || fail "OCM_RETRY_DELAY_SECONDS must be a non-negative integer"
   (( RELEASE_CONTROLLER_RETRY_DELAY_SECONDS <= RELEASE_CONTROLLER_MAX_RETRY_DELAY_SECONDS )) \
@@ -80,36 +79,41 @@ validate_settings() {
   esac
 
   mkdir -p "${SHARED_DIR}"
-  require_command "${CURL_BIN}"
+  require_command curl
   require_command mktemp
-  require_command "${OCM_BIN}"
-  require_command "${PYTHON_BIN}"
+  require_command ocm
+  require_command jq
+  require_command timeout
+  require_command sort
+  require_command awk
   require_command rm
-  require_command "${SLEEP_BIN}"
+  require_command sleep
 }
 
 login_ocm() {
-  local client_id=""
-  local client_secret=""
-  local offline_token=""
+  local login_rc
 
-  [[ -f "${ROSA_CREDENTIALS_DIR}/sso-client-id" ]] \
-    && client_id=$(<"${ROSA_CREDENTIALS_DIR}/sso-client-id")
-  [[ -f "${ROSA_CREDENTIALS_DIR}/sso-client-secret" ]] \
-    && client_secret=$(<"${ROSA_CREDENTIALS_DIR}/sso-client-secret")
-  [[ -f "${ROSA_CREDENTIALS_DIR}/ocm-token" ]] \
-    && offline_token=$(<"${ROSA_CREDENTIALS_DIR}/ocm-token")
-
-  if [[ -n "${client_id}" && -n "${client_secret}" ]]; then
+  if [[ -s "${ROSA_CREDENTIALS_DIR}/sso-client-id" \
+     && -s "${ROSA_CREDENTIALS_DIR}/sso-client-secret" ]]; then
     log "Logging into OCM ${OCM_LOGIN_ENV} with SSO credentials"
-    "${OCM_BIN}" login --url "${OCM_LOGIN_ENV}" \
-      --client-id "${client_id}" --client-secret "${client_secret}"
-  elif [[ -n "${offline_token}" ]]; then
+    timeout "${OCM_LOGIN_TIMEOUT_SECONDS}s" ocm login --url "${OCM_LOGIN_ENV}" \
+      --client-id "$(<"${ROSA_CREDENTIALS_DIR}/sso-client-id")" \
+      --client-secret "$(<"${ROSA_CREDENTIALS_DIR}/sso-client-secret")" \
+      >/dev/null 2>&1 && { log "OCM login completed"; return 0; }
+    login_rc=$?
+  elif [[ -s "${ROSA_CREDENTIALS_DIR}/ocm-token" ]]; then
     log "Logging into OCM ${OCM_LOGIN_ENV} with an offline token"
-    "${OCM_BIN}" login --url "${OCM_LOGIN_ENV}" --token "${offline_token}"
+    timeout "${OCM_LOGIN_TIMEOUT_SECONDS}s" ocm login --url "${OCM_LOGIN_ENV}" \
+      --token "$(<"${ROSA_CREDENTIALS_DIR}/ocm-token")" \
+      >/dev/null 2>&1 && { log "OCM login completed"; return 0; }
+    login_rc=$?
   else
     fail "no OCM credentials found in ${ROSA_CREDENTIALS_DIR}"
   fi
+  if (( login_rc == 124 )); then
+    fail "OCM login timed out after ${OCM_LOGIN_TIMEOUT_SECONDS} seconds"
+  fi
+  fail "OCM login failed (exit code ${login_rc})"
 }
 
 http_get() {
@@ -123,7 +127,7 @@ http_get() {
   local retry_delay="${RELEASE_CONTROLLER_RETRY_DELAY_SECONDS}"
 
   while (( attempt <= RELEASE_CONTROLLER_RETRIES )); do
-    if http_code=$("${CURL_BIN}" \
+    if http_code=$(curl \
       --silent \
       --show-error \
       --proto '=https' \
@@ -159,7 +163,7 @@ http_get() {
 
     log "${request_name} request failed (attempt ${attempt}/${RELEASE_CONTROLLER_RETRIES}); retrying"
     if (( retry_delay > 0 )); then
-      "${SLEEP_BIN}" "${retry_delay}"
+      sleep "${retry_delay}"
       retry_delay=$((retry_delay * 2))
       if (( retry_delay > RELEASE_CONTROLLER_MAX_RETRY_DELAY_SECONDS )); then
         retry_delay="${RELEASE_CONTROLLER_MAX_RETRY_DELAY_SECONDS}"
@@ -173,73 +177,37 @@ http_get() {
 discover_accepted_nightly_streams() {
   local accepted_file="$1"
 
-  "${PYTHON_BIN}" - "${accepted_file}" <<'PYTHON'
-import json
-import re
-import sys
-
-try:
-    with open(sys.argv[1], "r", encoding="utf-8") as source:
-        accepted = json.load(source)
-except (OSError, ValueError):
-    sys.exit(2)
-
-if not isinstance(accepted, dict):
-    sys.exit(2)
-
-nightly_pattern = re.compile(r"^(\d+)\.(\d+)\.0-0\.nightly$")
-versions = set()
-for stream, payloads in accepted.items():
-    match = nightly_pattern.fullmatch(stream)
-    if not match:
-        continue
-    if not isinstance(payloads, list) or any(not isinstance(item, str) for item in payloads):
-        sys.exit(2)
-    if payloads:
-        versions.add((int(match.group(1)), int(match.group(2))))
-
-for major, minor in sorted(versions, reverse=True):
-    print("{}.{}".format(major, minor))
-PYTHON
+  jq -r '
+    if type != "object" then error("invalid accepted response") else
+      to_entries[] | select(.key | test("^[0-9]+\\.[0-9]+\\.0-0\\.nightly$")) |
+      if (.value | type) != "array" or any(.value[]; type != "string") then
+        error("invalid accepted payloads")
+      elif (.value | length) > 0 then
+        .key | capture("^(?<major>[0-9]+)\\.(?<minor>[0-9]+)\\.") |
+        "\(.major | tonumber)\t\(.minor | tonumber)"
+      else empty end
+    end
+  ' "${accepted_file}" | sort -u | sort -k1,1nr -k2,2nr | awk '{print $1 "." $2}'
 }
 
-# Confirm that OCM's filtered response belongs to the requested X.Y.
 ocm_version_exists() {
   local response_file="$1"
   local ocp_version="$2"
+  local result
 
-  "${PYTHON_BIN}" - "${response_file}" "${ocp_version}" <<'PYTHON'
-import json
-import sys
-
-def invalid(reason):
-    print("invalid OCM version response: {}".format(reason), file=sys.stderr)
-    sys.exit(2)
-
-try:
-    with open(sys.argv[1], "r", encoding="utf-8") as source:
-        response = json.load(source)
-except (OSError, ValueError):
-    invalid("unreadable JSON")
-
-if not isinstance(response, dict) or not isinstance(response.get("items"), list):
-    invalid("missing items list")
-if type(response.get("total")) is not int or response["total"] < 0:
-    invalid("invalid total")
-items = response["items"]
-if response["total"] == 0:
-    if items:
-        invalid("items present with zero total")
-    sys.exit(1)
-if not items or len(items) > response["total"]:
-    invalid("total and items disagree")
-for item in items:
-    if not isinstance(item, dict):
-        invalid("invalid item")
-    raw_id = item.get("raw_id")
-    if not isinstance(raw_id, str) or not raw_id.startswith(sys.argv[2] + "."):
-        invalid("item does not match requested X.Y")
-PYTHON
+  result=$(jq -er --arg ocp "${ocp_version}" '
+    if type != "object" or (.items | type) != "array" or
+       (.total | type) != "number" or (.total | floor) != .total or .total < 0 then
+      error("invalid OCM response")
+    elif .total == 0 then
+      if (.items | length) == 0 then "missing" else error("items with zero total") end
+    elif (.items | length) == 0 or (.items | length) > .total or
+         any(.items[]; type != "object" or (.raw_id | type) != "string" or
+             (.raw_id | startswith($ocp + ".") | not)) then
+      error("invalid OCM version item")
+    else "exists" end
+  ' "${response_file}") || return 2
+  [[ "${result}" == "exists" ]]
 }
 
 ocm_get_version() {
@@ -250,26 +218,11 @@ ocm_get_version() {
   local response_size
 
   while (( attempt <= OCM_RETRIES )); do
-    if "${PYTHON_BIN}" - "${OCM_BIN}" "${ocp_version}" "${OCM_RESULT_SIZE}" "${OCM_REQUEST_TIMEOUT_SECONDS}" \
-      > "${destination}" <<'PYTHON'
-import subprocess
-import sys
-
-command = [
-    sys.argv[1], "get", "/api/clusters_mgmt/v1/versions",
-    "--parameter", "search=rosa_enabled = 'true' AND raw_id like '{}.%'".format(sys.argv[2]),
-    "--parameter", "page=1",
-    "--parameter", "size={}".format(sys.argv[3]),
-]
-try:
-    result = subprocess.run(
-        command, stdout=sys.stdout.buffer, stderr=subprocess.DEVNULL,
-        timeout=int(sys.argv[4]), check=False,
-    )
-except subprocess.TimeoutExpired:
-    sys.exit(124)
-sys.exit(result.returncode)
-PYTHON
+    if timeout "${OCM_REQUEST_TIMEOUT_SECONDS}s" ocm get \
+      /api/clusters_mgmt/v1/versions \
+      --parameter "search=rosa_enabled = 'true' AND raw_id like '${ocp_version}.%'" \
+      --parameter "page=1" --parameter "size=${OCM_RESULT_SIZE}" \
+      > "${destination}" 2>/dev/null
     then
       response_size=$(wc -c < "${destination}")
       (( response_size <= RELEASE_CONTROLLER_MAX_RESPONSE_BYTES )) \
@@ -281,7 +234,7 @@ PYTHON
     fi
     log "OCM version ${ocp_version} request failed (attempt ${attempt}/${OCM_RETRIES}); retrying"
     if (( retry_delay > 0 )); then
-      "${SLEEP_BIN}" "${retry_delay}"
+      sleep "${retry_delay}"
       retry_delay=$((retry_delay * 2))
     fi
     attempt=$((attempt + 1))
@@ -294,7 +247,6 @@ main() {
   local ocp_version=""
   local newest_missing=""
   local lookup_rc=0
-  local -a missing=()
 
   validate_settings
   rm -f -- "${STATE_FILE}" "${OCP_VERSION_FILE}"
@@ -315,6 +267,7 @@ main() {
 
   login_ocm
   while IFS= read -r ocp_version; do
+    log "Checking ROSA-enabled OCM version ${ocp_version}"
     ocm_get_version "${ocp_version}" "${WORK_DIR}/rosa/${ocp_version}.json"
     if ocm_version_exists "${WORK_DIR}/rosa/${ocp_version}.json" "${ocp_version}"; then
       continue
@@ -322,14 +275,12 @@ main() {
       lookup_rc=$?
     fi
     (( lookup_rc == 1 )) || fail "invalid OCM version response for ${ocp_version}"
-    missing+=("${ocp_version}")
-    if [[ -z "${newest_missing}" ]]; then
-      newest_missing="${ocp_version}"
-    fi
+    newest_missing="${ocp_version}"
+    break
   done <<< "${accepted_versions}"
 
   if [[ -n "${newest_missing}" ]]; then
-    log "Accepted OCP nightly X.Y without a ROSA-enabled OCM version: ${missing[*]}"
+    log "Accepted OCP nightly X.Y without a ROSA-enabled OCM version: ${newest_missing}"
     write_value "${newest_missing}" "${OCP_VERSION_FILE}"
     write_value "ready" "${STATE_FILE}"
     log "Detected newest missing OCP X.Y: ${newest_missing}"

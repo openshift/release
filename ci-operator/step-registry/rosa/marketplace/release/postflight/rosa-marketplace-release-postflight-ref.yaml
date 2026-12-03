@@ -1,0 +1,26 @@
+ref:
+  as: rosa-marketplace-release-postflight
+  from: rosa-aws-cli
+  grace_period: 1m
+  commands: rosa-marketplace-release-postflight-commands.sh
+  resources:
+    requests:
+      cpu: 100m
+      memory: 100Mi
+  env:
+  - name: MARKETPLACE_DRY_RUN
+    default: "true"
+    documentation: True skips readback because no publication occurred.
+  - name: MARKETPLACE_EXPECTED_OCP_VERSION
+    default: ""
+    documentation: Optional in dry-run; required as an explicit approval for live staging publication readback.
+  - name: MARKETPLACE_EXPECTED_AMI_ID
+    default: ""
+    documentation: Optional in dry-run; required as an explicit approval for live staging publication readback.
+  credentials:
+  - collection: rosa-marketplace-release-generator
+    group: rosa-marketplace-stage
+    mount_path: /etc/rosa-marketplace-stage
+  documentation: |-
+    Uses the AWS CLI image to confirm that a live staging publication is
+    visible in Marketplace. Dry-run exits without an AWS call.

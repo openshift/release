@@ -1,0 +1,34 @@
+ref:
+  as: rosa-marketplace-release-preflight
+  from: rosa-aws-cli
+  grace_period: 1m
+  commands: rosa-marketplace-release-preflight-commands.sh
+  resources:
+    requests:
+      cpu: 100m
+      memory: 100Mi
+  env:
+  - name: MARKETPLACE_ENVIRONMENT
+    default: staging
+    documentation: Marketplace environment; staging only.
+  - name: MARKETPLACE_DRY_RUN
+    default: "true"
+    documentation: True performs read-only checks; false prepares an approved staging publication.
+  - name: MARKETPLACE_EXPECTED_OCP_VERSION
+    default: ""
+    documentation: Optional in dry-run; required as an explicit approval for live staging publication.
+  - name: MARKETPLACE_RHCOS_VERSION
+    default: ""
+    documentation: Optional in dry-run; required with an approved AMI and as an explicit approval for live staging publication.
+  - name: MARKETPLACE_EXPECTED_AMI_ID
+    default: ""
+    documentation: Optional in dry-run; required as an explicit approval for live staging publication.
+  credentials:
+  - collection: rosa-marketplace-release-generator
+    group: rosa-marketplace-stage
+    mount_path: /etc/rosa-marketplace-stage
+  documentation: |-
+    Uses the AWS CLI image to check the staging identity and Marketplace product
+    vacancy. For an unpinned OCP 5.x dry-run, selects one latest available x86_64
+    RHCOS AMI from the staging account and hands it to the publisher. With an
+    approved pinned candidate, validates the AMI and writes an approval handoff.
