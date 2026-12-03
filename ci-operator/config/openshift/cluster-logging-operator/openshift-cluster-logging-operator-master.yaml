@@ -200,6 +200,64 @@ tests:
     - ref: install-operators
     - ref: openshift-observability-logging-e2e-tests
     workflow: generic-claim
+- always_run: false
+  as: benchmark-regression
+  cluster_claim:
+    architecture: amd64
+    cloud: aws
+    labels:
+      region: us-east-2
+    owner: obs-logging
+    product: ocp
+    timeout: 1h0m0s
+    version: "4.22"
+  optional: true
+  steps:
+    test:
+    - as: test
+      cli: latest
+      commands: make test-benchmark-regression
+      dependencies:
+      - env: IMAGE_LOGGING_VECTOR
+        name: pipeline:logging-vector
+      from: pipeline:cluster-logging-operator-e2e
+      resources:
+        requests:
+          cpu: 100m
+      timeout: 3h0m0s
+    workflow: generic-claim
+- always_run: false
+  as: benchmark-regenerate
+  cluster_claim:
+    architecture: amd64
+    cloud: aws
+    labels:
+      region: us-east-2
+    owner: obs-logging
+    product: ocp
+    timeout: 1h0m0s
+    version: "4.22"
+  optional: true
+  steps:
+    test:
+    - as: test
+      cli: latest
+      commands: |
+        set -o errexit -o nounset -o pipefail
+        make test-benchmark
+        BENCHMARK_REGENERATE_BASELINE=true make test-benchmark-regression
+        mkdir -p "${ARTIFACT_DIR}/benchmark"
+        cp test/benchmark/baseline/viaq-v1.json "${ARTIFACT_DIR}/benchmark/viaq-v1.json"
+      dependencies:
+      - env: IMAGE_LOGGING_VECTOR
+        name: pipeline:logging-vector
+      from: pipeline:cluster-logging-operator-e2e
+      resources:
+        requests:
+          cpu: 100m
+      timeout: 6h0m0s
+    workflow: generic-claim
+  timeout: 7h0m0s
 zz_generated_metadata:
   branch: master
   org: openshift
