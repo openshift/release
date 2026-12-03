@@ -207,8 +207,20 @@ trap atexit_handler EXIT TERM INT
 load_secrets
 configure_harness
 
-# Use the edge-tooling source pre-installed in the image
-SRC_DIR="${EDGE_TOOLING_DIR}"
+# --- TEMPORARY SOURCE OVERRIDE -------------------------------------------------
+# The AI harness support (plugins/shared/scripts/doctor_harness.py and the
+# --harness/--model/--parallel options of run-doctor.py) is not in the
+# edge-tooling main branch baked into the CI image yet. Until it merges
+# upstream and the edge-tooling-ai-helpers image is rebuilt, check out the
+# latest feature branch sources and run the doctor from that checkout
+# instead of the source pre-installed in the image. Revert this block together
+# with the temporary source-override commit once the image carries the
+# harness support.
+SRC_DIR="$(mktemp -d /tmp/edge-tooling-ci-doctor-src.XXXXXX)"
+git clone --depth 1 --single-branch --branch ci-doctor-opencode-harness-support \
+    https://github.com/ggiguash/edge-tooling "${SRC_DIR}"
+echo "Using edge-tooling source revision: $(git -C "${SRC_DIR}" rev-parse HEAD)"
+# -------------------------------------------------------------------------------
 
 PLUGIN_DIR="${SRC_DIR}/plugins/lvms-ci"
 cd "${SRC_DIR}"
