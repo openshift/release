@@ -1,0 +1,38 @@
+workflow:
+  as: rh-ecosystem-edge-kmm-ci-hub-spoke
+  steps:
+    pre:
+    - ref: rh-ecosystem-edge-kmm-ci-hub-spoke-managed-clusterpool-checkout
+    test:
+    - chain: cucushift-installer-check-cluster-health
+    - ref: install-operators
+    - ref: acm-mch
+    - ref: rh-ecosystem-edge-kmm-ci-hub-spoke-import-managed-cluster
+    - ref: rh-ecosystem-edge-kmm-ci-qe-configure-stage-registry
+    - ref: rh-ecosystem-edge-kmm-ci-hub-spoke-qe-install-hub
+    - ref: rh-ecosystem-edge-kmm-ci-hub-spoke-configure-managed-registry
+      env:
+      - name: KMM_USE_MANAGED_CLUSTER_KUBECONFIG
+        default: "true"
+    - ref: rh-ecosystem-edge-kmm-ci-hub-spoke-qe-install-managed
+      env:
+      - name: KMM_USE_MANAGED_CLUSTER_KUBECONFIG
+        default: "true"
+      - name: KMM_MANAGED
+        default: "true"
+    - ref: rh-ecosystem-edge-kmm-ci-qe-preflight
+    - ref: rh-ecosystem-edge-kmm-ci-qe-tests
+    post:
+    - ref: rh-ecosystem-edge-kmm-ci-hub-spoke-managed-clusterpool-checkin
+  documentation: |-
+    Runs KMM Hub/Spoke QE against two independent OpenShift clusters.
+
+    The Hub is claimed by ci-operator from the versioned KMM Hive pool. The
+    workflow then claims a second cluster from the same KMM Hive pool through
+    the Hosted Management cluster-pool API, imports that existing cluster into
+    ACM, and uses it as the separate spoke. KMM-Hub is installed on the Hub,
+    KMM is installed on the spoke with KMM_MANAGED=1, and eco-gotests receives
+    the spoke kubeconfig from the pool claim.
+
+    This workflow deliberately does not use the single-cluster
+    local-cluster/in-cluster KMM workflow.
