@@ -874,6 +874,15 @@ restore_default_catalogs() {
     if [[ "$DEFAULT_CATALOGS_DISABLED" != true ]]; then
         return 0
     fi
+    # In a disconnected cluster the default OperatorHub sources cannot reach their
+    # registries. Re-enabling them recreates broken catalog pods whose grpc endpoints
+    # are unreachable, which makes OLM fail subscription resolution
+    # (ErrorPreventedResolution) for operators installed afterwards, such as MCE. Keep
+    # the default sources disabled in disconnected mode.
+    if [[ "${DISCONNECTED:-false}" == "true" ]]; then
+        log "INFO" "Disconnected cluster: leaving default catalog sources disabled"
+        return 0
+    fi
     log "INFO" "Restoring default catalogs..."
     if oc patch operatorhub cluster -p '{"spec": {"disableAllDefaultSources": false}}' --type=merge; then
         log "SUCCESS" "Default catalogs restored"
