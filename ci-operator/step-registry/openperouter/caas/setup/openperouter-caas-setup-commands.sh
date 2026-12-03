@@ -157,7 +157,7 @@ export MASTER_VCPU="${MASTER_VCPU}"
 export WORKER_MEMORY="${WORKER_MEMORY}"
 export WORKER_DISK="${WORKER_DISK}"
 export WORKER_VCPU="${WORKER_VCPU}"
-"${REPO_DIR}/openshift/ci/vmlab/lab-up.sh" \
+bash -x "${REPO_DIR}/openshift/ci/vmlab/lab-up.sh" \
   "${WORKDIR}/appliance/appliance.iso" \
   "${WORKDIR}/configimage/agentconfig.noarch.iso"
 
