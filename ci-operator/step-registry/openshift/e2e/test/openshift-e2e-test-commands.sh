@@ -114,7 +114,7 @@ if [[ -n "${TEST_OCP_CSI_DRIVER_MANIFEST}" ]] && [[ -e "${SHARED_DIR}/${TEST_OCP
     export TEST_OCP_CSI_DRIVER_FILES=${SHARED_DIR}/${TEST_OCP_CSI_DRIVER_MANIFEST}
 fi
 
-trap 'CHILDREN=$(jobs -p); if test -n "${CHILDREN}"; then kill ${CHILDREN} && wait; fi' TERM
+trap 'CHILDREN=$(jobs -p); if test -n "${CHILDREN}"; then kill ${CHILDREN} && wait; fi; exit 143' TERM
 
 mkdir -p "${HOME}"
 
@@ -505,10 +505,12 @@ function suite() {
     set -x &&
     openshift-tests run "${TEST_SUITE}" ${TEST_ARGS:-} \
         --provider "${TEST_PROVIDER}" \
-        -o "${ARTIFACT_DIR}/e2e.log" \
+        -o "${ARTIFACT_DIR}/${TEST_LOG_NAME:-e2e.log}" \
         --junit-dir "${ARTIFACT_DIR}/junit" &
-    wait "$!" &&
+    local suite_rc=0
+    wait "$!" || suite_rc=$?
     set +x
+    return "${suite_rc}"
 }
 
 function wait_for_ipsec_full_mode() {
@@ -725,8 +727,14 @@ upgrade-rt)
     upgrade_rt
     ;;
 suite-conformance)
-    suite
-    TEST_LIMIT_START_TIME="$(date +%s)" TEST_SUITE=openshift/conformance/parallel suite
+    suite_rc=0
+    # Keep the disruptive suite log separate so the following conformance run
+    # (which writes e2e.log) does not overwrite its diagnostics.
+    TEST_LOG_NAME="e2e-disruptive.log" suite || suite_rc=$?
+    conformance_rc=0
+    TEST_LIMIT_START_TIME="$(date +%s)" TEST_SUITE=openshift/conformance/parallel suite || conformance_rc=$?
+    if [[ "${suite_rc}" -ne 0 ]]; then exit "${suite_rc}"; fi
+    if [[ "${conformance_rc}" -ne 0 ]]; then exit "${conformance_rc}"; fi
     ;;
 suite)
     TEST_LIMIT_START_TIME="$(date +%s)" suite
