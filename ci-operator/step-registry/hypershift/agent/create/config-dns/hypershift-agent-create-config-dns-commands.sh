@@ -49,7 +49,8 @@ set +x
 IP_STACK="${1}"
 HOSTEDCLUSTER_NAME="${2}"
 INGRESS_VIP="${3}"
-BASEDOMAIN="${4}"
+# SSH can omit the empty trailing argument when no override is configured.
+BASEDOMAIN="${4:-}"
 
 WORKER_IPS=$(oc get node -lnode-role.kubernetes.io/worker="" -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
 WORKER_IPV4=""
