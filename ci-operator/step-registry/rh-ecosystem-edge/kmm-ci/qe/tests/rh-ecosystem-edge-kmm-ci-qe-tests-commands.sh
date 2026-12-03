@@ -9,6 +9,19 @@ export ECO_TEST_VERBOSE="${ECO_TEST_VERBOSE:-true}"
 export ECO_HWACCEL_KMM_DEVICE_PLUGIN_IMAGE="${ECO_HWACCEL_KMM_DEVICE_PLUGIN_IMAGE:-quay.io/cvultur/device-plugin:latest-%s}"
 export ECO_HWACCEL_KMM_REGISTRY="${ECO_HWACCEL_KMM_REGISTRY:-quay.io/ocp-edge-qe}"
 
+# The KMM Hive-pool Hub/Spoke workflow writes these files to SHARED_DIR. Keep
+# the existing single-cluster jobs unchanged while allowing the same test step
+# to discover the real, separate spoke cluster.
+if [[ -z "${ECO_HWACCEL_KMM_SPOKE_KUBECONFIG:-}" && \
+  -r "${SHARED_DIR}/managed-cluster-kubeconfig" ]]; then
+  export ECO_HWACCEL_KMM_SPOKE_KUBECONFIG="${SHARED_DIR}/managed-cluster-kubeconfig"
+fi
+if [[ -z "${ECO_HWACCEL_KMM_SPOKE_CLUSTER_NAME:-}" && \
+  -r "${SHARED_DIR}/managed-cluster-name" ]]; then
+  spoke_cluster_name="$(<"${SHARED_DIR}/managed-cluster-name")"
+  export ECO_HWACCEL_KMM_SPOKE_CLUSTER_NAME="${spoke_cluster_name}"
+fi
+
 if [[ -z "${ECO_HWACCEL_KMM_PULL_SECRET:-}" ]]; then
   pull_secret_file="${ECO_HWACCEL_KMM_PULL_SECRET_FILE:-/var/run/secrets/kmm-quay-push/kmm-pull-secret}"
   if [[ ! -r "${pull_secret_file}" ]]; then

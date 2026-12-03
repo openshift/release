@@ -64,8 +64,55 @@ function show_multiclusterhub_related_objects {
   done
 }
 
-# create image pull secret for MCH
-oc create secret generic ${IMAGE_PULL_SECRET} -n ${MCH_NAMESPACE} --from-file=.dockerconfigjson=$CLUSTER_PROFILE_DIR/pull-secret --type=kubernetes.io/dockerconfigjson
+# Create the image pull secret for MCH when the target credentials allow it.
+# Some Hive cluster claims intentionally give the CI service account limited
+# namespace permissions and do not allow Secret creation in the MCH namespace.
+# In that case, MCH uses the cluster-wide pull secret instead.
+mch_pull_secret_file=""
+mch_pull_secret_is_temporary=false
+ci_pull_secret_file=/var/run/secrets/ci-pull-credentials/.dockerconfigjson
+cleanup_pull_secret() {
+  if [[ "${mch_pull_secret_is_temporary}" == true && -n "${mch_pull_secret_file}" ]]; then
+    rm -f "${mch_pull_secret_file}"
+  fi
+}
+trap cleanup_pull_secret EXIT
+
+if [[ -n "${IMAGE_PULL_SECRET}" ]]; then
+  if oc auth can-i create secrets -n "${MCH_NAMESPACE}" >/dev/null 2>&1; then
+    if [[ -n "${CLUSTER_PROFILE_DIR:-}" && -r "${CLUSTER_PROFILE_DIR}/pull-secret" ]]; then
+      mch_pull_secret_file="${CLUSTER_PROFILE_DIR}/pull-secret"
+    elif [[ -r "${ci_pull_secret_file}" ]]; then
+      mch_pull_secret_file="${ci_pull_secret_file}"
+    else
+      mch_pull_secret_file="$(mktemp -t acm-mch-pull-secret.XXXXXX)"
+      mch_pull_secret_is_temporary=true
+      oc -n openshift-config get secret/pull-secret \
+        -o jsonpath='{.data.\.dockerconfigjson}' \
+        | base64 --decode > "${mch_pull_secret_file}"
+    fi
+
+    if [[ ! -s "${mch_pull_secret_file}" ]]; then
+      echo "Unable to obtain a pull secret for the MultiClusterHub" >&2
+      exit 1
+    fi
+
+    oc create secret generic "${IMAGE_PULL_SECRET}" \
+      -n "${MCH_NAMESPACE}" \
+      --from-file=.dockerconfigjson="${mch_pull_secret_file}" \
+      --type=kubernetes.io/dockerconfigjson
+  else
+    echo "Cannot create ${IMAGE_PULL_SECRET} in ${MCH_NAMESPACE}; using the cluster-wide pull secret"
+    IMAGE_PULL_SECRET=""
+  fi
+else
+  echo "No explicit MCH image pull secret requested; using the cluster-wide pull secret"
+fi
+
+image_pull_secret_spec=""
+if [[ -n "${IMAGE_PULL_SECRET}" ]]; then
+  image_pull_secret_spec="  imagePullSecret: ${IMAGE_PULL_SECRET}"
+fi
 
 annotations="annotations: {}"
 if [ -n "${MCH_CATALOG_ANNOTATION}" ];then
@@ -111,6 +158,27 @@ if [ -n "${MCH_CATALOG_ANNOTATION}" ];then
   echo "Selecting '${MCH_CATALOG_ANNOTATION}' catalog for the '${operator_name}' packagemanifest"
 fi
 
+# The ACM CSV can report Succeeded before the MultiClusterHub API is
+# discoverable. The job identity cannot read cluster-scoped CRDs directly, so
+# use API discovery (the same mechanism oc apply uses) instead of `oc get crd`.
+# This avoids treating an RBAC denial as a missing CRD while still preventing
+# the apply from racing OLM's CRD registration.
+mch_crd="multiclusterhubs.operator.open-cluster-management.io"
+mch_crd_deadline=$((SECONDS + MCH_CRD_WAIT_TIMEOUT_SECONDS))
+echo "Waiting for ${mch_crd} to be discoverable"
+while ! oc api-resources --api-group=operator.open-cluster-management.io --no-headers 2>/dev/null | awk '$1 == "multiclusterhubs" { found=1 } END { exit !found }'; do
+  if (( SECONDS >= mch_crd_deadline )); then
+    echo "Timed out waiting for ${mch_crd} to be discoverable" >&2
+    echo "Available operator.open-cluster-management.io resources:" >&2
+    oc api-resources --api-group=operator.open-cluster-management.io >&2 || true
+    show_multiclusterhub_related_objects
+    dump_multiclusterhub_pod_logs
+    exit 1
+  fi
+  sleep 5
+done
+echo "${mch_crd} is discoverable"
+
 echo "Apply multiclusterhub"
 # apply MultiClusterHub crd
 oc apply -f - <<EOF
@@ -122,7 +190,7 @@ metadata:
   ${annotations}
 spec:
   availabilityConfig: ${MCH_AVAILABILITY_CONFIG}
-  imagePullSecret: ${IMAGE_PULL_SECRET}
+${image_pull_secret_spec}
 EOF
 
 {

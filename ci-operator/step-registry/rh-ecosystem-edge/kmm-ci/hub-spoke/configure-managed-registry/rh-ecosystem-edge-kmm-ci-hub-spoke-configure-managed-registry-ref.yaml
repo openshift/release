@@ -1,0 +1,35 @@
+ref:
+  as: rh-ecosystem-edge-kmm-ci-hub-spoke-configure-managed-registry
+  from_image:
+    namespace: ocp
+    name: cli-jq
+    tag: latest
+  cli: latest
+  commands: rh-ecosystem-edge-kmm-ci-hub-spoke-configure-managed-registry-commands.sh
+  credentials:
+  - mount_path: /var/run/secrets/ci-pull-credentials
+    bundle: ci-pull-credentials
+    namespace: ci
+  grace_period: 10m
+  timeout: 10m
+  env:
+  - name: KMM_STAGE_REGISTRY
+    default: registry.stage.redhat.io
+    documentation: Staging registry hostname containing the KMM operand images.
+  - name: KMM_IMAGE_MIRROR_NAME
+    default: kmm-stage-registry
+    documentation: Name of the ImageDigestMirrorSet or ImageContentSourcePolicy.
+  - name: KMM_STAGE_CA_CONFIGMAP_NAME
+    default: kmm-stage-registry-ca
+    documentation: Name of the ConfigMap containing the staging registry CA.
+  - name: KMM_USE_MANAGED_CLUSTER_KUBECONFIG
+    default: "false"
+    documentation: |-
+      When true, configure the managed spoke kubeconfig written by
+      the KMM Hive cluster-pool Hub/Spoke workflow instead of the Hub kubeconfig.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 100Mi
+  documentation: |-
+    Configures the managed spoke to pull KMM images from the staging registry.
