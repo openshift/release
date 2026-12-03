@@ -30,12 +30,18 @@ export KUBECONFIG=${target_kubeconfig}
 # Inspect the namespace
 oc adm must-gather --image=${LCA_PULL_REF} --dest-dir=\$gather_dir
 
-# The LCA must-gather copies the node's whole /etc, private keys included. The leak filter on the
-# CI bucket then replaces the archive with a placeholder and nothing in it can be read.
-# Keep the list of files and drop the copy.
+# The LCA must-gather copies the node's whole /etc, private keys included. Drop the files that
+# hold keys, tokens, pull secrets or password hashes, and keep a list of what was dropped.
+# Symlinks go too: their targets mean something else in the CI pod.
 sudo find \$gather_dir -type d -name host-etc -prune | while read -r etc_copy; do
-  sudo find "\${etc_copy}" -type f | sudo tee "\${etc_copy}-files.txt" > /dev/null
-  sudo rm -rf "\${etc_copy}"
+  sudo find "\${etc_copy}" -type l -delete
+  {
+    sudo find "\${etc_copy}" -type f \( -path '*/secrets/*' -o -name 'shadow*' -o -name 'gshadow*' \)
+    sudo grep -rlE -e 'PRIVATE KEY-----' -e 'client-key-data' -e 'eyJhbGciOi' -e '"auths?" *:' "\${etc_copy}" || true
+  } | sort -u | sudo tee "\${etc_copy}-removed-files.txt" > /dev/null
+  sudo cat "\${etc_copy}-removed-files.txt" | while read -r secret_file; do
+    sudo rm -f "\${secret_file}"
+  done
 done
 
 echo "compressing must gather contents..."
