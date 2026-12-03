@@ -1,0 +1,34 @@
+ref:
+  as: openshift-image-based-install-published-seed
+  grace_period: 10m
+  commands: openshift-image-based-install-published-seed-commands.sh
+  from_image:
+    name: release
+    namespace: openshift
+    tag: rhel-9-release-golang-1.21-openshift-4.16
+  resources:
+    requests:
+      cpu: 10m
+      memory: 100Mi
+  env:
+  - name: SEED_IMAGE
+    default: quay.io/openshift-kni/image-based-seeds
+    documentation: The repo the published seed image is pulled from. The pull secret on the host needs read access to it.
+  - name: SEED_IMAGE_TAG
+    documentation: |-
+      The tag of the published seed to install from. The seedgen jobs keep one floating tag per release and IP stack,
+      for example '4.22', '4.22-v4v6' and '4.22-v6v4'.
+  - name: SEED_MAX_AGE_DAYS
+    default: "7"
+    documentation: Fail when the published seed is older than this many days, so that a broken seedgen job does not go unnoticed. 0 turns the check off.
+  - name: OCP_BASE_VERSION
+    documentation: The OCP minor version the seed was built from. The oc and kubectl clients on the host are taken from the newest payload of this version.
+  - name: OCP_BASE_IMAGE_SOURCE
+    default: release
+    documentation: Where the payload for the clients is looked up. The only options here are 'release' and 'ci'
+  documentation: |-
+    Prepare an image-based install from a seed image that a seedgen job already published, instead of building a seed in this job.
+
+    This replaces the openshift-image-based-upgrade-seed-create step in workflows that only consume a seed. It reads the seed's
+    OCP version from the image label, installs matching oc and kubectl clients on the EC2 host and writes
+    ${SHARED_DIR}/seed_version and ${SHARED_DIR}/seed_tag for the openshift-image-based-install step.
