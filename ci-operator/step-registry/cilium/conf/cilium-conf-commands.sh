@@ -94,6 +94,34 @@ spec:
     - kube-apiserver
 EOF
 
+# Workaround for https://redhat.atlassian.net/browse/OCPBUGS-150762
+# AAQ's NetworkPolicy selects kube-apiserver pods by label, but Cilium
+# identifies the host-networked API server through its kube-apiserver entity.
+# The KubeVirt install step applies this after creating openshift-cnv.
+cat > "${SHARED_DIR}/cilium-network-policy-aaq-allow-kube-apiserver.yaml" <<EOF
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: aaq-allow-kube-apiserver
+  namespace: openshift-cnv
+spec:
+  endpointSelector:
+    matchExpressions:
+    - key: aaq.kubevirt.io
+      operator: Exists
+  enableDefaultDeny:
+    egress: false
+  egress:
+  - toEntities:
+    - kube-apiserver
+    toPorts:
+    - ports:
+      - port: "443"
+        protocol: TCP
+      - port: "6443"
+        protocol: TCP
+EOF
+
 # Workaround for ACM-48279: Allow infrastructure-operator to access kube-apiserver
 # Keep this out of manifest_* so it is not applied before MCE creates its namespace.
 cat > "${SHARED_DIR}/cilium-network-policy-infrastructure-operator-allow-kube-apiserver.yaml" <<EOF

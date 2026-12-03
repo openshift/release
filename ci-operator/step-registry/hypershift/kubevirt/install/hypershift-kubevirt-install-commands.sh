@@ -219,6 +219,11 @@ metadata:
   name: openshift-cnv
 EOF
 
+CILIUM_AAQ_POLICY="${SHARED_DIR}/cilium-network-policy-aaq-allow-kube-apiserver.yaml"
+if [[ -f "${CILIUM_AAQ_POLICY}" ]]; then
+  oc apply -f "${CILIUM_AAQ_POLICY}"
+fi
+
 oc apply -f - <<EOF
 apiVersion: operators.coreos.com/v1
 kind: OperatorGroup
