@@ -326,7 +326,7 @@ class BackportStateTests(unittest.TestCase):
             self.state([robot_reply("new pull request created: #2")], [target_pr(state="closed")])
 
     def test_failure_responses_fail(self):
-        for message in ('#1 failed to apply on top of branch "release-4.23": CONFLICT',
+        for message in ('#1 failed to apply on top of branch "release-4.23": disk full',
                         'cannot checkout `release-4.23`', 'new pull request could not be created',
                         'only org members may request cherry picks', 'failed to push cherry-picked changes'):
             with self.subTest(message=message), self.assertRaises(ValueError):
@@ -335,29 +335,113 @@ class BackportStateTests(unittest.TestCase):
     def test_unrelated_or_old_failure_does_not_block(self):
         other = robot_reply('failed to apply on top of branch "release-4.22"',
                             request_comment(comment_id=99))
-        old = robot_reply('failed to apply on top of branch "release-4.23"')
+        old = robot_reply('#1 failed to apply on top of branch "release-4.23": CONFLICT')
         old["created_at"] = "2026-12-05T00:00:00Z"
         human = robot_reply("new pull request created: #2")
         human["user"]["login"] = "human"
         self.assertEqual(self.state([other, old, human]), "waiting")
 
     def test_success_or_open_retry_supersedes_old_failure(self):
-        comments = [robot_reply('failed to apply on top of branch "release-4.23"'),
+        comments = [robot_reply('#1 failed to apply on top of branch "release-4.23": CONFLICT'),
                     robot_reply("new pull request created: #2")]
         self.assertEqual(self.state(comments, [target_pr(merged=True, state="closed")]), "merged")
         self.assertEqual(self.state(comments, [target_pr()]), "waiting")
 
     def test_later_manual_retry_can_resolve_failure(self):
         retry = robot_reply("new pull request created: #2", request_comment(comment_id=200, author="human"))
-        comments = [robot_reply('failed to apply on top of branch "release-4.23"'), retry]
+        comments = [robot_reply('#1 failed to apply on top of branch "release-4.23": CONFLICT'), retry]
         self.assertEqual(self.state(comments, [target_pr(merged=True, state="closed")]), "merged")
-        with self.assertRaises(ValueError):
-            self.state(comments, [target_pr(merged=True, state="closed", target="release-4.22")])
+        self.assertEqual(self.state(comments, [target_pr(merged=True, state="closed", target="release-4.22")]),
+                         "needs-manual")
+
+    def test_conflict_without_reference_needs_manual_backport(self):
+        self.assertEqual(self.state([robot_reply('#1 failed to apply on top of branch "release-4.23": CONFLICT')]),
+                         "needs-manual")
+
+    def test_manual_reference_waits_rechecks_closed_and_advances_only_after_merge(self):
+        comments = [robot_reply('#1 failed to apply on top of branch "release-4.23": CONFLICT'),
+                    request_comment(author="maintainer", body="/backport-pr #456")]
+        for state, merged in (("open", False), ("closed", False), ("open", False), ("closed", True)):
+            pr = target_pr(merged=merged, state=state)
+            pr["user"]["login"] = "human"
+            pr["body"] = "Manual conflict resolution"
+            with self.subTest(state=state, merged=merged):
+                if state == "closed" and not merged:
+                    with self.assertRaisesRegex(ValueError, "closed without merge"):
+                        self.state(comments, [{"permission": "write"}, pr])
+                else:
+                    self.assertEqual(self.state(comments, [{"permission": "write"}, pr]),
+                                     "merged" if merged else "waiting")
+
+    def test_automatic_closed_backport_still_fails_despite_manual_reference(self):
+        comments = [robot_reply("new pull request created: #2"),
+                    request_comment(author="maintainer", body="/backport-pr #456")]
+        with self.assertRaisesRegex(ValueError, "closed without merging"):
+            self.state(comments, [target_pr(state="closed")])
 
     def test_backport_identity_is_validated(self):
         for pr in (target_pr(target="other"), target_pr(original=10)):
             with self.subTest(pr=pr), self.assertRaisesRegex(ValueError, "Unexpected backport"):
                 self.state([robot_reply("new pull request created: #2")], [pr])
+
+
+class ManualReferenceTests(unittest.TestCase):
+    def state(self, comments, responses):
+        with patch.object(backport, "github", side_effect=responses) as api:
+            result = backport.manual_backport_state(REPOSITORY, 1, TARGET, "token", comments)
+        return result, api
+
+    def test_only_exact_comment_is_accepted(self):
+        comments = [request_comment(body=body) for body in (
+            "> /backport-pr #456", "Example: /backport-pr #456", "```\n/backport-pr #456\n```",
+            "/backport-pr #0", "/backport-pr #456\n/backport-pr #789", "/backport-pr https://example.com/456",
+            backport.manual_notice(REPOSITORY, TARGET))]
+        result, api = self.state(comments, [])
+        self.assertIsNone(result)
+        api.assert_not_called()
+
+    def test_unauthorized_reference_is_ignored(self):
+        for permission in ("read", "none"):
+            with self.subTest(permission=permission):
+                result, api = self.state([request_comment(author="reader", body="/backport-pr #456")],
+                                         [{"permission": permission}])
+                self.assertIsNone(result)
+                api.assert_called_once_with(f"/repos/{REPOSITORY}/collaborators/reader/permission", "token")
+
+    def test_latest_authorized_reference_wins(self):
+        comments = [request_comment(author="maintainer", body="/backport-pr #2", comment_id=101),
+                    request_comment(author="maintainer", body="/backport-pr #456", comment_id=102),
+                    request_comment(author="reader", body="/backport-pr #999", comment_id=103)]
+        result, api = self.state(comments, [{"permission": "read"}, {"permission": "admin"}, target_pr()])
+        self.assertEqual(result, "waiting")
+        self.assertEqual(api.call_args_list[-1], call(f"/repos/{REPOSITORY}/pulls/456", "token"))
+
+    def test_wrong_target_repository_or_self_reference_fails(self):
+        wrong_repo = target_pr()
+        wrong_repo["base"]["repo"]["full_name"] = "other/repo"
+        for number, pr in ((456, target_pr(target=SOURCE)), (456, wrong_repo), (1, target_pr())):
+            with self.subTest(number=number, pr=pr), self.assertRaisesRegex(ValueError, "must be a different PR"):
+                self.state([request_comment(author="maintainer", body=f"/backport-pr #{number}")],
+                           [{"permission": "write"}, pr])
+
+    def test_permission_lookup_error_does_not_bypass_authorization(self):
+        error = http_error(403)
+        self.addCleanup(error.close)
+        with self.assertRaises(HTTPError):
+            self.state([request_comment(author="maintainer", body="/backport-pr #456")], [error])
+
+    def test_notice_is_posted_once_and_contains_the_format(self):
+        comments = []
+        with patch.object(backport, "pages", side_effect=lambda *_args: iter(comments)), \
+                patch.object(backport, "github") as api:
+            backport.request_manual_backport(REPOSITORY, 1, TARGET, "token")
+            body = api.call_args.args[2]["body"]
+            self.assertIn("```text\n/backport-pr #456\n```", body)
+            self.assertIn("this original PR", body)
+            self.assertIn(TARGET, body)
+            comments.append(request_comment(body=body))
+            backport.request_manual_backport(REPOSITORY, 1, TARGET, "token")
+        api.assert_called_once()
 
 
 class ScanTests(unittest.TestCase):
@@ -369,6 +453,7 @@ class ScanTests(unittest.TestCase):
         self.state = contexts.enter_context(patch.object(backport, "backport_state", return_value="merged"))
         self.eligible = contexts.enter_context(patch.object(backport, "eligible", return_value=True))
         self.post = contexts.enter_context(patch.object(backport, "request_backport"))
+        self.notice = contexts.enter_context(patch.object(backport, "request_manual_backport"))
         self.output = contexts.enter_context(contextlib.redirect_stdout(io.StringIO()))
 
     @staticmethod
@@ -409,6 +494,22 @@ class ScanTests(unittest.TestCase):
         self.run_scan()
         self.eligible.assert_not_called()
         self.post.assert_not_called()
+
+    def test_conflict_posts_notice_and_does_not_advance(self):
+        self.previous.return_value = (1, request_comment())
+        self.state.return_value = "needs-manual"
+        self.run_scan()
+        self.notice.assert_called_once_with(REPOSITORY, 1, TARGET, "token")
+        self.eligible.assert_not_called()
+        self.post.assert_not_called()
+
+    def test_conflict_dry_run_does_not_post_notice(self):
+        self.previous.return_value = (1, request_comment())
+        self.state.return_value = "needs-manual"
+        self.run_scan(dry_run=True)
+        self.notice.assert_not_called()
+        self.post.assert_not_called()
+        self.assertIn("/backport-pr #456", self.output.getvalue())
 
     def test_failed_reference_stops_job(self):
         self.previous.return_value = (1, request_comment())

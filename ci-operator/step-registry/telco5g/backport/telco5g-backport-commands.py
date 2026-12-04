@@ -12,7 +12,7 @@ import socket
 import time
 import urllib.error
 import urllib.request
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 
 def wait_for_retry(request, reason, attempt, delay):
@@ -145,13 +145,41 @@ def latest_request(repository, target, token, candidates, cutoff):
     return None
 
 
+def manual_backport_state(repository, number, target, token, comments):
+    # A new authorized comment replaces an earlier reference. The command must
+    # be the whole comment, so examples, quotes and our own notice are ignored.
+    for comment in sorted(comments, key=lambda item: (timestamp(item["created_at"]), item["id"]), reverse=True):
+        match = re.fullmatch(r"/backport-pr #([1-9][0-9]*)", (comment.get("body") or "").strip())
+        if not match:
+            continue
+        author = comment["user"]["login"]
+        permission = github(f"/repos/{repository}/collaborators/{quote(author, safe='')}/permission", token)
+        # GitHub maps maintain/custom roles to their legacy base permission.
+        if permission.get("permission") not in ("write", "admin"):
+            print(f"Ignoring manual backport reference from {author}: repository write access required.")
+            continue
+        manual_number = int(match[1])
+        pr = github(f"/repos/{repository}/pulls/{manual_number}", token)
+        if (manual_number == number or pr["base"]["ref"] != target
+                or pr["base"]["repo"]["full_name"] != repository):
+            raise ValueError(f"Manual PR #{manual_number} must be a different PR in {repository} targeting {target}")
+        print(f"Monitoring manual backport https://github.com/{repository}/pull/{manual_number}")
+        if pr["merged"]:
+            return "merged"
+        if pr["state"] == "closed":
+            raise ValueError(f"Manual backport #{manual_number} is closed without merge; reopen it to continue")
+        return "waiting"
+    return None
+
+
 def backport_state(repository, number, target, token, request):
-    comments = pages(f"/repos/{repository}/issues/{number}/comments", token)
+    comments = [comment for comment in pages(f"/repos/{repository}/issues/{number}/comments", token)
+                if timestamp(comment["created_at"]) >= timestamp(request["created_at"])]
     linked = {}
     failed = False
+    conflict = False
     for comment in comments:
-        if (comment["user"]["login"] != "openshift-cherrypick-robot"
-                or timestamp(comment["created_at"]) < timestamp(request["created_at"])):
+        if comment["user"]["login"] != "openshift-cherrypick-robot":
             continue
         body = comment.get("body") or ""
         # Attribute failures to this exact request. A later manual retry may
@@ -166,11 +194,15 @@ def backport_state(repository, number, target, token, request):
         for match in (created, existing):
             if match:
                 linked[int(match[1])] = linked.get(int(match[1]), False) or responding
-        failed = failed or responding and any(message in response for message in (
-            "failed to apply on top of branch", "cannot checkout", "cannot decide how to push",
+        apply_failure = f'#{number} failed to apply on top of branch "{target}"' in response
+        apply_conflict = apply_failure and bool(re.search(r"CONFLICT|Patch failed at|patch failed:", response))
+        conflict = conflict or responding and apply_conflict
+        other_failure = any(message in response for message in (
+            "cannot checkout", "cannot decide how to push",
             "failed to push cherry-picked changes", "new pull request could not be created",
             "org members may request cherry picks", "cannot cherry-pick",
         ))
+        failed = failed or responding and (other_failure or apply_failure and not apply_conflict)
     states = []
     for backport_number in sorted(linked):
         pr = github(f"/repos/{repository}/pulls/{backport_number}", token)
@@ -189,6 +221,8 @@ def backport_state(repository, number, target, token, request):
         return "waiting"
     if "closed" in states or failed:
         raise ValueError(f"Backport of PR #{number} to {target} failed or was closed without merging")
+    if conflict:
+        return manual_backport_state(repository, number, target, token, comments) or "needs-manual"
     return "waiting"
 
 
@@ -201,16 +235,40 @@ def eligible(repository, number, token, excluded):
     return bool(paths) and not all(any(pattern.search(path) for pattern in excluded) for path in paths)
 
 
+def ensure_comment(path, token, body, matches):
+    def existing_comment():
+        return next((comment for comment in pages(path, token) if matches(comment)), None)
+
+    # Recheck before posting and before retrying an ambiguous POST failure.
+    if existing_comment() is None:
+        github(path, token, {"body": body}, recover=existing_comment)
+
+
 def request_backport(repository, number, target, token):
-    path = f"/repos/{repository}/issues/{number}/comments"
-
-    def existing_request():
-        return next((comment for comment in pages(path, token) if is_request(comment, target)), None)
-
-    # Recheck immediately before posting as well as before any POST retry.
-    if existing_request() is None:
-        github(path, token, {"body": f"/cherry-pick {target}"}, recover=existing_request)
+    ensure_comment(f"/repos/{repository}/issues/{number}/comments", token,
+                   f"/cherry-pick {target}", lambda comment: is_request(comment, target))
     print(f"Requested cherry-pick of {repository}#{number} to {target}.")
+
+
+def manual_notice(repository, target):
+    return (
+        f"The automatic cherry-pick to `{target}` encountered conflicts.\n\n"
+        f"Please create a manual backport PR in `{repository}` targeting `{target}`, "
+        "then add a new comment on **this original PR** containing exactly:\n\n"
+        "```text\n/backport-pr #456\n```\n\n"
+        "Replace `456` with the manual PR number. The comment must be posted by someone "
+        "with write, maintain or admin access to this repository.\n\n"
+        "The hourly job will monitor that PR and resume only after it is merged. "
+        "Do not close it without merging: that fails the job, which will keep checking it "
+        "while the original PR remains within the seven-day scan window."
+    )
+
+
+def request_manual_backport(repository, number, target, token):
+    body = manual_notice(repository, target)
+    ensure_comment(f"/repos/{repository}/issues/{number}/comments", token, body,
+                   lambda comment: comment["user"]["login"] == "openshift-ci-robot"
+                   and comment.get("body") == body)
 
 
 @dataclass
@@ -231,7 +289,15 @@ def scan(config, token, cutoff, now):
     previous = latest_request(repository, target, token, candidates, cutoff)
     if previous:
         number, request = previous
-        if backport_state(repository, number, target, token, request) == "waiting":
+        state = backport_state(repository, number, target, token, request)
+        if state == "needs-manual":
+            if config.dry_run:
+                print(f"Would request a manual backport on {repository}#{number}:\n{manual_notice(repository, target)}")
+            else:
+                request_manual_backport(repository, number, target, token)
+            print(f"WAIT: PR #{number} needs a manual backport reference: /backport-pr #NUMBER")
+            return
+        if state == "waiting":
             print(f"WAIT: PR #{number} is awaiting the cherrypicker or its backport merge.")
             return
         position = next(merge_order(pr) for pr in candidates if pr["number"] == number)
