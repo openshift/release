@@ -22,9 +22,20 @@ build_root:
     tag: rhel-9-release-golang-1.25-openshift-4.22
 images:
   items:
+  - dockerfile_literal: |
+      FROM src
+      RUN git clone --quiet https://github.com/prometheus/pushgateway.git /tmp/pushgateway \
+       && git -C /tmp/pushgateway checkout b131beed908c12eeb7b3f24ee470b7f76c1d9548
+    from: src
+    to: pushgateway-src
   - capabilities:
     - arm64
-    dockerfile_path: Dockerfile
+    dockerfile_path: Containerfile.art
+    inputs:
+      pushgateway-src:
+        paths:
+        - destination_dir: pushgateway
+          source_path: /tmp/pushgateway/.
     to: quay-server
   - dockerfile_path: web/Containerfile.playwright
     to: quay-playwright-runner
