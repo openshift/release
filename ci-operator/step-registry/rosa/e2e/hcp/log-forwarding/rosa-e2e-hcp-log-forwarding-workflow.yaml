@@ -1,0 +1,90 @@
+workflow:
+  as: rosa-e2e-hcp-log-forwarding
+  steps:
+    env:
+      CHANNEL_GROUP: stable
+      HOSTED_CP: "true"
+      REPLICAS: "3"
+      # Scoped to the rosa-e2e Feature:LogForwarding specs: both customer-plane
+      # specs (forwarder configuration via OCM, audit-marker delivery to the
+      # CloudWatch destination) carry Area:CustomerFeatures. Env on the workflow
+      # step list is silently dropped by the registry resolver for ref steps;
+      # only this map overrides the validate-customer ref's default filter. The
+      # workflow env map applies to every step declaring the parameter, so
+      # LABEL_FILTER would leak into the platform step (whose filter falls back
+      # to LABEL_FILTER); pin the platform plane to its own selection.
+      LABEL_FILTER: "Feature:LogForwarding && Area:CustomerFeatures"
+      PLATFORM_LABEL_FILTER: "Feature:LogForwarding && Area:ManagementPlane"
+    pre:
+    - ref: aws-provision-vpc-shared
+    - ref: aws-provision-tags-for-byo-vpc-ocm-pre
+    - chain: rosa-sts-oidc-config-create
+    - chain: rosa-cluster-provision
+    # Publish the SHARED_DIR provisioner-to-validator contract (cluster-id,
+    # kubeconfig, cluster-metadata.json, ROSAENG-67580) after the rosa-CLI head
+    # has provisioned the cluster.
+    - ref: rosa-e2e-rosa-cli-publish-contract
+    - ref: aws-provision-tags-for-byo-vpc
+    - ref: rosa-cluster-wait-ready-hosted-cp
+    - ref: rosa-cluster-wait-ready-nodes
+    # Configure control-plane log forwarding (ROSAENG-76366): CloudWatch log
+    # group + CustomerLogDistribution IAM role + rosa create log-forwarder
+    # (all supported log groups), recording feature_flags.log_forwarding in
+    # cluster-metadata.json so the validation specs self-select via
+    # FEATURE_LOG_FORWARDING. Must run after
+    # rosa-e2e-rosa-cli-publish-contract, which rebuilds
+    # cluster-metadata.json and would drop the field.
+    - ref: rosa-conf-log-forwarding
+    # Platform-plane access: bp-kubeconfig / mc-kubeconfig / sc-kubeconfig via
+    # backplane (ROSAENG-67580).
+    - ref: rosa-backplane-login
+    test:
+    # Each plane runs only its own Feature:LogForwarding specs: the customer
+    # step validates the forwarder configuration via the OCM API and the
+    # audit-marker delivery to CloudWatch (the destination is derived from the
+    # forwarder's own configuration; the audit record shape is asserted
+    # strictly, confirmed on staging); the platform step validates the
+    # forwarder status with every forwarded log group resolved. The SRE Splunk
+    # spec skips until a CI-readable destination exists (ROSA-678 Phase 3).
+    - ref: rosa-e2e-validate-customer
+    - ref: rosa-e2e-validate-platform
+    post:
+    # Delete the log forwarder while the cluster still exists (it is
+    # cluster-scoped OCM config), plus the IAM role and log group the standard
+    # deprovision chain does not know about.
+    - ref: rosa-conf-log-forwarding-cleanup
+      best_effort: true
+    - chain: rosa-cluster-deprovision
+      best_effort: true
+    - chain: rosa-sts-oidc-config-delete
+      best_effort: true
+    - ref: rosa-e2e-cleanup-vpc
+      best_effort: true
+    - ref: aws-deprovision-stacks
+      best_effort: true
+  documentation: |-
+    The log-forwarding row of the ROSAENG-308 provision x validate matrix
+    (ROSAENG-76366): the rosa-CLI head provisions a standard HCP cluster, the
+    rosa-conf-log-forwarding step enables control-plane (audit) log forwarding
+    — a Red Hat-managed forwarder outside the cluster, configured through OCM
+    with `rosa create log-forwarder` — to a CloudWatch log group in the CI AWS
+    account (CustomerLogDistribution IAM role trusting the central log
+    distribution role), selecting every supported log group (api,
+    authentication, controller manager, scheduler, autoscaling), and the
+    shared, provisioner-agnostic validation tail runs the Feature:LogForwarding
+    specs.
+
+    This is NOT ClusterLogForwarder on the guest cluster, which only covers
+    workload logs: control-plane audit records are carried by the "api" log
+    group. The customer plane validates the forwarder configuration via the
+    OCM API and proves delivery end-to-end (a uniquely named marker namespace
+    whose audit records must arrive in the CloudWatch log group, with the
+    audit record shape asserted); the platform plane validates the forwarder
+    status with every forwarded log group resolved. The SRE Splunk destination
+    spec skips until a CI-readable destination exists (ROSA-678 Phase 3 /
+    SREP-3483).
+
+    The platform plane requires corp-network reachability: run this workflow
+    only where backplane is reachable (capabilities: [intranet],
+    restrict_network_access: false, network-access-rehearsals-ok label for
+    rehearsals).

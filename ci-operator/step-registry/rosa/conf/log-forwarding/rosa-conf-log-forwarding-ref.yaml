@@ -1,0 +1,65 @@
+ref:
+  as: rosa-conf-log-forwarding
+  from: rosa-aws-cli
+  grace_period: 10m
+  commands: rosa-conf-log-forwarding-commands.sh
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  env:
+  - name: OCM_LOGIN_ENV
+    default: "staging"
+    documentation: The OCM environment to log into for rosa CLI calls. Supported values are [production, staging, integration].
+  - name: REGION
+    default: ""
+    documentation: AWS region fallback when cluster-metadata.json does not carry one.
+  - name: CENTRAL_LOG_DISTRIBUTION_ROLE_ARN
+    default: "arn:aws:iam::319165777666:role/ROSA-CentralLogDistributionRole-64e32671"
+    documentation: |-
+      The Red Hat central log distribution role the CustomerLogDistribution IAM role must
+      trust. The default is the staging role (Red Hat staging account 319165777666); a
+      production-env variant must override it with the production role
+      (arn:aws:iam::859037107838:role/ROSA-CentralLogDistributionRole-241c1a86).
+  - name: LOG_FORWARDER_GROUPS
+    default: "api,authentication,controller manager,scheduler,autoscaling"
+    documentation: |-
+      Comma-separated control-plane log groups to forward. Defaults to every supported
+      group so the validation specs cover each forwarded type, not only the audit-bearing
+      "api" group.
+  documentation: |-
+    Configures control-plane (audit) log forwarding on a ROSA HCP cluster
+    (ROSAENG-76366): a Red Hat-managed forwarder outside the cluster, enabled
+    via `rosa create log-forwarder`, shipping to a CloudWatch log group in the
+    CI AWS account. This is NOT ClusterLogForwarder on the guest cluster (that
+    is the workload-log path only).
+
+    The step creates, in the account of the cluster profile's AWS credentials:
+
+    - a CloudWatch log group (rosa-e2e-cplogs-<cluster-id suffix>)
+    - an IAM role named CustomerLogDistribution-<cluster-id suffix> that trusts
+      the central log distribution role (CENTRAL_LOG_DISTRIBUTION_ROLE_ARN),
+      with the CloudWatch write policy from the product documentation attached
+      (logs:CreateLogStream/PutLogEvents on the group, logs:Describe*)
+
+    and then creates the forwarder on the cluster selecting the
+    LOG_FORWARDER_GROUPS groups. An existing forwarder targeting a different
+    destination or selecting different groups is an error (the marker specs
+    would search a log group nothing is written to, and the per-group specs
+    would validate nothing); nothing is created before that check passes.
+
+    On success the step records feature_flags.log_forwarding=true in the
+    provisioner-to-validator SHARED_DIR contract (${SHARED_DIR}/cluster-metadata.json,
+    ROSAENG-67580) so the Feature:LogForwarding specs self-select via
+    FEATURE_LOG_FORWARDING. The delivery spec derives the CloudWatch destination
+    from the forwarder's own configuration via the OCM API, so no destination
+    is recorded. The field is additive; heads that do not run this step are
+    unaffected. The step must run AFTER rosa-e2e-rosa-cli-publish-contract,
+    which rebuilds cluster-metadata.json.
+
+    Requires ${SHARED_DIR}/cluster-id, cluster-metadata.json (for the region)
+    and OCM credentials in the cluster profile (SSO client credentials
+    preferred, ocm-token fallback) for the rosa/ocm login. Cleanup is
+    rosa-conf-log-forwarding-cleanup: the forwarder is cluster-scoped OCM
+    config that must be deleted while the cluster still exists, and the role
+    and log group are not known to the standard deprovision chain.
