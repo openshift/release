@@ -141,6 +141,9 @@ def validate_yaml_structure(file_path, data):
             'alwaysRun': 'always_run',
             'skipReport': 'skip_report',
         }
+        # ci-operator test definitions use a singular boolean postsubmit field.
+        if 'ci-operator/config/' in file_path and isinstance(data.get('postsubmit'), bool):
+            common_typos.pop('postsubmit')
 
         for key in data.keys():
             if key in common_typos:
