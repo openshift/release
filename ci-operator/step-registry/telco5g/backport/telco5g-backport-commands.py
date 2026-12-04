@@ -173,18 +173,23 @@ def manual_backport_state(repository, number, target, token, comments):
 
 
 def backport_state(repository, number, target, token, request):
-    comments = [comment for comment in pages(f"/repos/{repository}/issues/{number}/comments", token)
-                if timestamp(comment["created_at"]) >= timestamp(request["created_at"])]
+    comments = list(pages(f"/repos/{repository}/issues/{number}/comments", token))
+    requests = [request] + [comment for comment in comments if is_request(comment, target)]
+    request_urls = {comment["html_url"] for comment in requests}
+    first_request = min(timestamp(comment["created_at"]) for comment in requests)
+    comments = [comment for comment in comments if timestamp(comment["created_at"]) >= first_request]
     linked = {}
     failed = False
     conflict = False
+    responded = False
     for comment in comments:
         if comment["user"]["login"] != "openshift-cherrypick-robot":
             continue
         body = comment.get("body") or ""
-        # Attribute failures to this exact request. A later manual retry may
-        # also resolve it, but its generated PR must match the source and target.
-        responding = f"({request['html_url']})" in body
+        # Replies to any attempt count, including a delayed reply to an older
+        # request after a timeout retry. Other branches never acknowledge it.
+        responding = any(f"({url})" in body for url in request_urls)
+        responded = responded or responding
         response = body.split("<details>", 1)[0]
         created = re.search(r"new pull request created: #(\d+)\b", response)
         existing = re.search(
@@ -223,7 +228,7 @@ def backport_state(repository, number, target, token, request):
         raise ValueError(f"Backport of PR #{number} to {target} failed or was closed without merging")
     if conflict:
         return manual_backport_state(repository, number, target, token, comments) or "needs-manual"
-    return "waiting"
+    return "waiting" if responded else "unanswered"
 
 
 def eligible(repository, number, token, excluded):
@@ -248,6 +253,19 @@ def request_backport(repository, number, target, token):
     ensure_comment(f"/repos/{repository}/issues/{number}/comments", token,
                    f"/cherry-pick {target}", lambda comment: is_request(comment, target))
     print(f"Requested cherry-pick of {repository}#{number} to {target}.")
+
+
+def retry_backport(repository, number, target, token, request):
+    # A reply may arrive while this run is reading other API pages.
+    if backport_state(repository, number, target, token, request) != "unanswered":
+        print(f"WAIT: PR #{number} received a response; not repeating the command.")
+        return
+    # Ignore the old request when deduplicating this deliberate retry. A newer
+    # request also recovers a successful POST whose response was lost.
+    ensure_comment(f"/repos/{repository}/issues/{number}/comments", token,
+                   f"/cherry-pick {target}", lambda comment: is_request(comment, target)
+                   and comment["id"] > request["id"])
+    print(f"Repeated cherry-pick request for {repository}#{number}: no reply for three hours.")
 
 
 def manual_notice(repository, target):
@@ -290,6 +308,15 @@ def scan(config, token, cutoff, now):
     if previous:
         number, request = previous
         state = backport_state(repository, number, target, token, request)
+        if state == "unanswered":
+            if now - timestamp(request["created_at"]) >= timedelta(hours=3):
+                if config.dry_run:
+                    print(f"Would repeat /cherry-pick {target} on {repository}#{number}: no reply for three hours.")
+                else:
+                    retry_backport(repository, number, target, token, request)
+            else:
+                print(f"WAIT: PR #{number} has no reply; three hours have not elapsed since the last request.")
+            return
         if state == "needs-manual":
             if config.dry_run:
                 print(f"Would request a manual backport on {repository}#{number}:\n{manual_notice(repository, target)}")
