@@ -3,12 +3,10 @@ set -euxo pipefail
 shopt -s inherit_errexit
 
 # Source ExitTrap library for JUnit XML post-processing
-eval "$(
-    typeset -a _fURL=()
-    type -t wget 1>/dev/null && _fURL=(wget -nv -O-) || _fURL=(curl -fsSL)
-    "${_fURL[@]}" \
-        https://raw.githubusercontent.com/RedHatQE/OpenShift-LP-QE--Tools/refs/heads/main/libs/bash/ci-operator/interop/common/ExitTrap--PostProcessPrep.sh
-)"
+typeset -a _fURL=()
+type -t wget 1>/dev/null && _fURL=(wget -nv -O-) || _fURL=(curl -fsSL)
+_exit_trap_lib="$("${_fURL[@]}" https://raw.githubusercontent.com/RedHatQE/OpenShift-LP-QE--Tools/be37e2f29a26c03f10dbcf27447f59db1df717bb/libs/bash/ci-operator/interop/common/ExitTrap--PostProcessPrep.sh)" || { echo "ERROR: failed to fetch ExitTrap--PostProcessPrep lib" >&2; exit 1; }
+eval "${_exit_trap_lib}"
 BIN_DIR="$(mktemp -d)"
 trap 'ExitTrap--PostProcessPrep junit--acm-policy-all.xml; rm -rf "${BIN_DIR}"' EXIT
 
