@@ -121,10 +121,6 @@ if [[ -s "${META}" ]]; then
     CLUSTER_TOPOLOGY=$(jq -r '.topology // empty' "${META}")
     [[ -n "${CLUSTER_TOPOLOGY}" ]] && export CLUSTER_TOPOLOGY
   fi
-  # Control-plane log forwarding destination (rosa-conf-log-forwarding): the
-  # delivery spec queries CloudWatch for the marker's audit records in it.
-  LOG_FORWARDER_LOG_GROUP=$(jq -r '.log_forwarder_log_group // empty' "${META}")
-  [[ -n "${LOG_FORWARDER_LOG_GROUP}" ]] && export LOG_FORWARDER_LOG_GROUP
   log "Loaded feature flags from cluster-metadata.json (topology=${CLUSTER_TOPOLOGY:-unset})"
 else
   log "WARNING: ${META} not found; running without contract-driven feature selection"
