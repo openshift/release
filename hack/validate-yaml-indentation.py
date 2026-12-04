@@ -115,13 +115,15 @@ def validate_yaml_syntax(file_path):
     return errors, data
 
 
-def validate_yaml_structure(file_path, data):
+def validate_yaml_structure(file_path, data, *, ci_operator_config=False, ci_operator_test=False):
     """
     Validate basic YAML structure and common field/value issues.
 
     Args:
         file_path: Path to the YAML file
         data: Parsed YAML data
+        ci_operator_config: Whether this mapping is the root of a ci-operator config
+        ci_operator_test: Whether this mapping is a direct entry in its tests list
 
     Returns:
         List of error messages
@@ -142,7 +144,7 @@ def validate_yaml_structure(file_path, data):
             'skipReport': 'skip_report',
         }
         # ci-operator test definitions use a singular boolean postsubmit field.
-        if 'ci-operator/config/' in file_path and isinstance(data.get('postsubmit'), bool):
+        if ci_operator_test and isinstance(data.get('postsubmit'), bool):
             common_typos.pop('postsubmit')
 
         for key in data.keys():
@@ -174,7 +176,10 @@ def validate_yaml_structure(file_path, data):
             elif isinstance(value, list):
                 for i, item in enumerate(value):
                     if isinstance(item, dict):
-                        nested_errors = validate_yaml_structure(f"{file_path} (list item {i})", item)
+                        nested_errors = validate_yaml_structure(
+                            f"{file_path} (list item {i})", item,
+                            ci_operator_test=ci_operator_config and key == 'tests',
+                        )
                         errors.extend(nested_errors)
 
     return errors
@@ -524,7 +529,11 @@ def validate_single_file(yaml_file, args):
 
         # If syntax is valid, check structure
         if not syntax_errors and parsed_data is not None:
-            structure_errors = validate_yaml_structure(yaml_file, parsed_data)
+            config_dir = Path(__file__).resolve().parents[1] / 'ci-operator' / 'config'
+            structure_errors = validate_yaml_structure(
+                yaml_file, parsed_data,
+                ci_operator_config=Path(yaml_file).resolve().is_relative_to(config_dir),
+            )
             file_errors.extend(structure_errors)
 
     # Validate indentation
