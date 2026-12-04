@@ -76,8 +76,19 @@ rosa login --seaplane-url="${SEAPLANE_URL}"
 # ---------------------------------------------------------------------------
 # 4. Run the profile-driven lifecycle. LabelFilter is intentionally left
 #    unset so `make e2e_test` auto-detects Seaplane mode.
+#
+# The test code resolves WORKSPACE/TEST_PROFILE_DIR relative to its own
+# package directory when unset, not the repo root, so both must be passed
+# explicitly as absolute paths pointing at WORK_DIR. Its default output dir
+# also falls back to SHARED_DIR; override that to a scratch directory so the
+# suite's own cluster-config/resources.json/etc. do not land in
+# ci-operator's real SHARED_DIR alongside the files other steps read.
 # ---------------------------------------------------------------------------
+ROSA_TEST_OUTPUT_DIR="$(mktemp -d)"
 echo "Running make e2e_test (TEST_PROFILE=${TEST_PROFILE:-<default>})..."
+WORKSPACE="${WORK_DIR}" \
+TEST_PROFILE_DIR="${WORK_DIR}/tests/ci/data/profiles" \
+SHARED_DIR="${ROSA_TEST_OUTPUT_DIR}" \
 make -C "${WORK_DIR}" e2e_test \
   TEST_PROFILE="${TEST_PROFILE}" \
   CLUSTER_TIMEOUT="${CLUSTER_TIMEOUT}" \
