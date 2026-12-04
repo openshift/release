@@ -157,7 +157,10 @@ if not env_dirs:
 def dig(data, dotted):
     cur = data
     for part in dotted.split("."):
-        cur = cur[part]
+        if isinstance(cur, list):
+            cur = cur[int(part)]
+        else:
+            cur = cur[part]
     return cur
 
 
