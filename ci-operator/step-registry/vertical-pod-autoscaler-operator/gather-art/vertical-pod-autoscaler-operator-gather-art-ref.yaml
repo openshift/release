@@ -1,0 +1,25 @@
+ref:
+  as: vertical-pod-autoscaler-operator-gather-art
+  cli: latest
+  from_image:
+    namespace: ocp
+    name: cli-jq
+    tag: latest
+  commands: vertical-pod-autoscaler-operator-gather-art-commands.sh
+  timeout: 15m
+  grace_period: 1m
+  credentials:
+  - collection: openshift-qe
+    group: mirror-registry
+    mount_path: /var/run/vault/mirror-registry
+  resources:
+    requests:
+      cpu: 100m
+      memory: 300Mi
+  documentation: |-
+    Collects VPA ART build identities and diagnostics before cluster teardown.
+    tested-images.json joins the requested and resolved FBC, installed bundle and
+    CSV, test source commits, and per-component pod image references and imageIDs.
+    Image build labels are read from the same digests in registry.stage.redhat.io.
+    Missing identities are recorded explicitly and fail the gather step, so a
+    successful job cannot silently omit which build it tested.
