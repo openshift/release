@@ -3,29 +3,46 @@ ref:
   from: upi-installer
   commands: ipi-aws-describe-commands.sh
   best_effort: true
-  timeout: 5m
+  timeout: 10m
+  grace_period: 30s
   resources:
     requests:
       cpu: 100m
-      memory: 100Mi
+      memory: 200Mi
   documentation: |-
-    Post-install step that queries AWS for all cluster resources and writes a comprehensive
-    inventory to artifacts for debugging and documentation purposes.
+    Post-install best-effort step that inventories the AWS resources created by the cluster
+    (tagged kubernetes.io/cluster/${INFRA_ID}=owned) and writes them to artifacts for debugging
+    cluster configuration and investigating test failures.
 
-    This step queries AWS EC2, ELB, and other services to gather information about:
-    - EC2 Instances (with nested virtualization details)
-    - EBS Volumes
-    - VPCs and Subnets
-    - Security Groups
-    - Load Balancers (Classic and Application/Network)
-    - Route Tables
-    - Internet Gateways
-    - NAT Gateways
+    Discovery uses the Resource Groups Tagging API for regional resources and a partition-aware
+    global query (us-east-1 / us-gov-west-1 / cn-northwest-1) for IAM instance profiles and Route53
+    zones. Resource types the Tagging API does not return are discovered natively and ownership is
+    verified by tag: IAM roles via list-roles + list-role-tags (restricted to roles whose name
+    contains ${INFRA_ID} - as the installer names them - to bound the per-role tag lookups), Classic
+    ELBs via elb:DescribeTags. Most detail queries re-filter by the ownership tag to avoid stale IDs.
+
+    Covers: EC2 instances, EBS volumes, network interfaces; VPCs, subnets, security groups, route
+    tables, internet/NAT gateways, elastic IPs, VPC endpoints, network ACLs, DHCP option sets, VPC
+    peering connections; load balancers (classic/ALB/NLB) and target groups; S3 buckets, KMS keys;
+    IAM roles and instance profiles; Route53 hosted zones.
 
     Outputs:
-    - ${ARTIFACT_DIR}/aws-cluster-describe.json - Full JSON inventory with public IPs redacted
-    - ${ARTIFACT_DIR}/aws-cluster-describe.log - Human-readable summary of all resources
-    - ${SHARED_DIR}/aws-cluster-describe.json - Copy of JSON for use by subsequent steps
+    - ${ARTIFACT_DIR}/aws-cluster-describe.json - full JSON inventory (sensitive data redacted)
+    - ${ARTIFACT_DIR}/aws-cluster-describe.log  - resource-count summary
+    - ${SHARED_DIR}/aws-cluster-describe.json   - copy for later steps (subject to the ~1MB SHARED_DIR limit)
 
-    This step is marked as best_effort and will not fail the test if AWS queries fail.
-    It is primarily useful for debugging cluster configuration and verifying resource creation.
+    Because Prow artifacts are public, the JSON redacts account IDs (in ARNs, owner/requester fields,
+    and logged AWS error messages), public IPv4/IPv6 addresses assigned to resources (and the public
+    DNS names that embed them, e.g. EC2/ENI PublicDnsName), and sensitive policy documents (IAM trust
+    policies and VPC endpoint policies). As a safeguard against newly added fields, a final pass also
+    redacts account IDs embedded in any ARN; if that pass cannot complete, the detailed JSON is
+    withheld rather than published. Public endpoint hostnames that carry no IP or account ID (e.g.
+    load balancer DNS names) and the CIDRs configured in security-group and network-ACL rules are
+    kept for debugging.
+
+    best_effort: handled AWS query failures (tag discovery and individual describe calls) log a
+    warning and continue, yielding partial collections. A regional tag-discovery failure leaves the
+    affected ARN-based collections (target groups, KMS keys, S3 buckets) incomplete, and a global
+    tag-discovery failure leaves Route53 zones and IAM instance profiles incomplete; IAM role
+    discovery runs separately and is unaffected by either. Partial artifacts
+    are not guaranteed if the step times out or the artifact write itself fails.
