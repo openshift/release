@@ -16,9 +16,17 @@ images:
     to: gcp-hcp-infra-src
   - context_dir: test
     dockerfile_path: Dockerfile.e2e
+    inputs:
+      hi-go-1-27:
+        as:
+        - registry.access.redhat.com/hi/go:1.27
     to: gcp-hcp-e2e-tests
   - context_dir: test
     dockerfile_path: Dockerfile.firestore
+    inputs:
+      hi-go-1-27:
+        as:
+        - registry.access.redhat.com/hi/go:1.27
     to: gcp-hcp-firestore-tests
 promotion:
   to:
@@ -132,6 +140,13 @@ tests:
   container:
     clone: true
     from: hi-go-1-27
+- as: argocd-controller-permissions
+  commands: GOFLAGS= GOCACHE=/tmp/go-cache GOPATH=/tmp/go go -C tests/argocd-controller-permissions
+    test ./... -v
+  container:
+    clone: true
+    from: hi-go-1-27
+  run_if_changed: ^tests/argocd-controller-permissions/
 - always_run: false
   as: e2e-platform
   cron: 0 2,14 * * 1-5

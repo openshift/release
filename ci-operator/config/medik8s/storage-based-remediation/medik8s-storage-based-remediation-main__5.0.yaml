@@ -68,22 +68,6 @@ images:
         as:
         - system-tests-builder
     to: source-upgrade-test-runner
-  - dockerfile_literal: |
-      FROM system-tests-builder AS go-builder
-      FROM docker.io/mikefarah/yq:4.53.2 AS yq
-      FROM nested-podman
-      USER 0
-      RUN dnf install -y git make skopeo jq findutils tar gzip && dnf clean all
-      COPY --from=go-builder /opt/app-root/src/go /opt/app-root/src/go
-      COPY --from=yq /usr/bin/yq /usr/local/bin/yq
-      ENV GOROOT=/opt/app-root/src/go
-      ENV PATH=/opt/app-root/src/go/bin:$PATH
-    from: nested-podman
-    inputs:
-      system-tests-builder:
-        as:
-        - system-tests-builder
-    to: fbc-upgrade-test-runner
 prowgen:
   enable_secrets_store_csi_driver: true
 releases:
@@ -116,10 +100,10 @@ tests:
       ECO_IS_DOWNSTREAM: "false"
       ECO_TEST_FEATURES: sbr-operator
       ECO_TEST_LABELS: '!tier:upgrade && !tier:upgrade-operator && !tier:fresh-install
-        && !tier:upgrade-cluster && !tier:interop'
+        && !tier:upgrade-cluster && !tier:interop && !tier:preview'
       ECO_TEST_VERBOSE: "true"
       ODF_OPERATOR_CHANNEL: stable-5.0
-      ODF_VERSION_MAJOR_MINOR: "5.0"
+      ODF_VERSION_MAJOR_MINOR: 5.0.0
       SOURCE_OPERATOR: sbr
       TEST_NAME: e2e-system-tests-sbr-pr-aws-odf
       TEST_STEPS: e2e-test
@@ -172,6 +156,79 @@ tests:
           memory: 4Gi
     workflow: ipi-aws
 - always_run: false
+  as: e2e-system-tests-sbr-pr-aws-odf-block-per-node
+  capabilities:
+  - nested-podman
+  - intranet
+  optional: true
+  skip_branches:
+  - ^main$
+  skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
+      COMPUTE_NODE_TYPE: m5.4xlarge
+      ECO_IS_DOWNSTREAM: "false"
+      ECO_TEST_FEATURES: sbr-operator
+      ECO_TEST_LABELS: feature:block-per-node && tier:preview
+      ECO_TEST_VERBOSE: "true"
+      ODF_CATALOG_IMAGE: quay.io/rhceph-dev/ocs-registry:latest-stable-5.0.0
+      ODF_OPERATOR_CHANNEL: stable-5.0
+      ODF_VERSION_MAJOR_MINOR: "5.0"
+      SOURCE_OPERATOR: sbr
+      TEST_NAME: e2e-system-tests-sbr-pr-aws-odf-block-per-node
+      TEST_STEPS: e2e-test
+    post:
+    - ref: medik8s-analyze-e2e-failure
+    - chain: ipi-aws-post
+    test:
+    - ref: medik8s-source-build-and-install
+    - ref: medik8s-deploy-odf-dev-catalog
+    - ref: medik8s-sbr-nfs-dynamic-provisioner
+    - as: e2e-test
+      cli: latest
+      commands: |
+        set -o errexit -o nounset -o pipefail
+
+        : "${ARTIFACT_DIR:?ci-operator must provide ARTIFACT_DIR}"
+        exec > >(tee "$ARTIFACT_DIR/e2e-test.log") 2>&1
+
+        export GOPATH=/tmp/sbr-go
+        export GOMODCACHE="$GOPATH/pkg/mod"
+        export GOCACHE=/tmp/sbr-go-build-cache
+        mkdir -p "$GOMODCACHE" "$GOCACHE"
+
+        if [[ -f "${SHARED_DIR}/workload_image" ]]; then
+          export WORKLOAD_IMAGE=$(cat "${SHARED_DIR}/workload_image")
+        else
+          # medik8s-lib (part of medik8s-setup) normally writes this; this job skips that chain.
+          export WORKLOAD_IMAGE=registry.access.redhat.com/ubi9/ubi-minimal:latest
+        fi
+
+        echo '==> Clone openshift/rhwa-system-tests main'
+        git clone --depth=1 --branch main \
+          https://github.com/openshift/rhwa-system-tests.git /tmp/system-tests
+        git -C /tmp/system-tests show --no-patch --format=fuller HEAD
+        git -C /tmp/system-tests rev-parse HEAD > "$ARTIFACT_DIR/system-tests-commit.txt"
+
+        export ECO_REPORTS_DUMP_DIR="${ARTIFACT_DIR}/reports"
+        mkdir -p "$ECO_REPORTS_DUMP_DIR"
+
+        echo '==> Run system-tests (sbr-operator block-per-node preview)'
+        make -C /tmp/system-tests run-tests
+      env:
+      - name: ECO_TEST_FEATURES
+      - name: ECO_TEST_LABELS
+      - name: ECO_TEST_VERBOSE
+      - name: ECO_IS_DOWNSTREAM
+      from: pr-test-runner
+      resources:
+        requests:
+          cpu: "2"
+          memory: 4Gi
+    workflow: ipi-aws
+- always_run: false
   as: e2e-system-tests-sbr-upstream-pr-upgrade
   capabilities:
   - nested-podman
@@ -193,29 +250,6 @@ tests:
     - ref: send-results-to-reportportal
     test:
     - ref: medik8s-source-upgrade
-    workflow: ipi-aws
-- always_run: false
-  as: e2e-system-tests-sbr-fbc-upgrade
-  cron: 30 7 * * *
-  optional: true
-  presubmit: true
-  skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$
-  steps:
-    cluster_profile: openshift-org-aws
-    env:
-      BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
-      ECO_DUMP_FAILED_TESTS: "true"
-      FBC_CANDIDATE_IMAGE: registry.redhat.io/workload-availability/storage-based-remediation-rhel9-operator@sha256:f926781dee775939ae43899eb92e3a2e26c8cca6833b6f525cf4cd950f8f8680
-      FBC_CANDIDATE_MIRROR: quay.io/redhat-user-workloads/rhwa-tenant/storage-based-remediation/sbr-operator-5-8
-      FBC_OPERATOR: sbr
-      TEST_NAME: e2e-system-tests-sbr-fbc-upgrade
-      TEST_STEPS: medik8s-fbc-upgrade
-    post:
-    - ref: medik8s-analyze-e2e-failure
-    - chain: ipi-aws-post
-    - ref: send-results-to-reportportal
-    test:
-    - ref: medik8s-fbc-upgrade
     workflow: ipi-aws
 zz_generated_metadata:
   branch: main

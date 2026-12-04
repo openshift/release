@@ -34,6 +34,26 @@ resources:
       cpu: 100m
       memory: 200Mi
 tests:
+- as: rosa-hcp-minimum-supported-version-prod
+  cron: 0 1 * * 1
+  steps:
+    allow_best_effort_post_steps: true
+    cluster_profile: rosa-e2e-01
+    env:
+      CHANNEL_GROUP: eus
+      CLUSTER_SECTOR: canary
+      ENABLE_BILLING_ACCOUNT: "yes"
+      HOSTED_CP: "true"
+      LABEL_FILTER: Platform:HCP && !Access:MC
+      OCM_LOGIN_ENV: production
+      REGION: us-east-1
+      REPLICAS: "3"
+    pre:
+    - ref: rosa-cluster-discover-minimum-version
+    - chain: rosa-aws-sts-hcp-provision
+    - ref: rosa-cluster-wait-ready-nodes
+    workflow: rosa-e2e-hcp
+  timeout: 4h0m0s
 - as: rosa-hcp-e2e-aws-vpc-cni-staging
   capabilities:
   - intranet
@@ -66,6 +86,54 @@ tests:
       OCM_LOGIN_ENV: staging
       REGION: us-west-2
     workflow: rosa-e2e-hcp-kms
+- as: rosa-hcp-autoscaling-e2e-staging
+  capabilities:
+  - intranet
+  cron: 0 16 * * 3
+  restrict_network_access: false
+  steps:
+    allow_best_effort_post_steps: true
+    cluster_profile: rosa-e2e-01
+    env:
+      CHANNEL_GROUP: stable
+      CLUSTER_SECTOR: rosa-e2e
+      ENABLE_BILLING_ACCOUNT: "yes"
+      HOSTED_CP: "true"
+      OCM_LOGIN_ENV: staging
+      REGION: us-west-2
+    workflow: rosa-e2e-hcp-autoscaling
+- as: rosa-hcp-shared-vpc-e2e-staging
+  capabilities:
+  - intranet
+  cron: 0 16 * * 4
+  restrict_network_access: false
+  steps:
+    allow_best_effort_post_steps: true
+    cluster_profile: rosa-e2e-01
+    env:
+      CHANNEL_GROUP: stable
+      CLUSTER_SECTOR: rosa-e2e
+      ENABLE_BILLING_ACCOUNT: "yes"
+      HOSTED_CP: "true"
+      OCM_LOGIN_ENV: staging
+      REGION: us-west-2
+    workflow: rosa-e2e-hcp-shared-vpc
+- as: rosa-hcp-zero-egress-e2e-staging
+  capabilities:
+  - intranet
+  cron: 0 16 * * 5
+  restrict_network_access: false
+  steps:
+    allow_best_effort_post_steps: true
+    cluster_profile: rosa-e2e-01
+    env:
+      CHANNEL_GROUP: stable
+      CLUSTER_SECTOR: rosa-e2e
+      ENABLE_BILLING_ACCOUNT: "yes"
+      HOSTED_CP: "true"
+      OCM_LOGIN_ENV: staging
+      REGION: us-west-2
+    workflow: rosa-e2e-hcp-zero-egress
 - as: rosa-hcp-external-oidc-e2e-staging
   capabilities:
   - intranet
@@ -201,13 +269,13 @@ tests:
       REGION: us-west-2
       REPLICAS: "3"
     workflow: rosa-e2e-hcp
-- as: rosa-hcp-e2e-staging-candidate-5-0
+- as: rosa-hcp-e2e-staging-stable-5-0
   cron: 30 4 * * *
   steps:
     allow_best_effort_post_steps: true
     cluster_profile: rosa-e2e-01
     env:
-      CHANNEL_GROUP: candidate
+      CHANNEL_GROUP: stable
       CLUSTER_SECTOR: rosa-e2e
       ENABLE_BILLING_ACCOUNT: "yes"
       HOSTED_CP: "true"
@@ -265,13 +333,13 @@ tests:
       REGION: us-east-2
       REPLICAS: "3"
     workflow: rosa-e2e-hcp
-- as: rosa-hcp-e2e-integration-candidate-5-0
+- as: rosa-hcp-e2e-integration-stable-5-0
   cron: 30 9 * * *
   steps:
     allow_best_effort_post_steps: true
     cluster_profile: rosa-e2e-01
     env:
-      CHANNEL_GROUP: candidate
+      CHANNEL_GROUP: stable
       CLUSTER_SECTOR: rosa-e2e
       ENABLE_BILLING_ACCOUNT: "yes"
       HOSTED_CP: "true"
@@ -341,13 +409,13 @@ tests:
       REPLICAS: "2"
       STS: "true"
     workflow: rosa-e2e-classic
-- as: rosa-classic-sts-e2e-staging-candidate-5-0
+- as: rosa-classic-sts-e2e-staging-stable-5-0
   cron: 30 7 * * *
   steps:
     allow_best_effort_post_steps: true
     cluster_profile: rosa-e2e-01
     env:
-      CHANNEL_GROUP: candidate
+      CHANNEL_GROUP: stable
       CLUSTER_TOPOLOGY: classic
       HOSTED_CP: "false"
       LABEL_FILTER: Platform:Classic && !Access:MC

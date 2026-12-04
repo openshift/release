@@ -1,0 +1,25 @@
+ref:
+  as: rosa-cluster-discover-minimum-version
+  from: rosa-aws-cli
+  commands: rosa-cluster-discover-minimum-version-commands.sh
+  timeout: 15m0s
+  grace_period: 1m0s
+  resources:
+    requests:
+      cpu: 100m
+      memory: 100Mi
+  env:
+  - name: OCM_LOGIN_ENV
+    default: production
+    documentation: ROSA environment whose supported version catalog is queried.
+  - name: CHANNEL_GROUP
+    default: stable
+    documentation: ROSA version channel whose supported versions are considered. Supported values are stable and eus.
+  - name: HOSTED_CP
+    default: "true"
+    documentation: Minimum-version discovery currently supports ROSA HCP only.
+  documentation: |-
+    Finds the oldest exact OCP version currently supported for new ROSA HCP
+    installations in the requested channel group. The step writes it to
+    SHARED_DIR/minimum-openshift-version. The ROSA account-role step consumes
+    it and passes its resolved version to cluster provisioning.

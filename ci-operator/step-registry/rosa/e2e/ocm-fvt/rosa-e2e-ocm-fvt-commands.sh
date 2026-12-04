@@ -14,6 +14,12 @@ if [[ -z "${OCM_FVT_JOB_NAME:-}" ]]; then
   exit 1
 fi
 
+ocm_fvt_helpers="${SHARED_DIR}/ocm-fvt-artifacts.py"
+if [[ ! -f "${ocm_fvt_helpers}" || -L "${ocm_fvt_helpers}" ]]; then
+  echo "ERROR: ocm-fvt artifact helpers were not prepared" >&2
+  exit 1
+fi
+
 JOB_LINK="https://prow.ci.openshift.org/view/gs/test-platform-results-public/"
 if [[ -n "${PULL_NUMBER:-}" ]]; then
   JOB_LINK="${JOB_LINK}pr-logs/pull/openshift_release/${PULL_NUMBER}/${JOB_NAME}/${BUILD_ID}"
@@ -287,7 +293,12 @@ if [[ "${OCM_FVT_GCP_CREDS:-false}" == "true" ]]; then
   )
 fi
 
-ocm_fvt_output="${ARTIFACT_DIR}/ocm-fvt-results"
+if ! ocm_fvt_workdir="$(python3 "${ocm_fvt_helpers}" stage "${ARTIFACT_DIR}" 2>/dev/null
+)"; then
+  echo "ERROR: failed to prepare private ocm-fvt artifact staging" >&2
+  exit 1
+fi
+ocm_fvt_output="${ocm_fvt_workdir}/output"
 mkdir -p "${ocm_fvt_output}"
 chmod 1777 "${ocm_fvt_output}"
 podman_args+=("-v" "${ocm_fvt_output}:/ocm-backend-tests/output:z")
@@ -371,30 +382,102 @@ if [[ "${OCM_FVT_SERVICE:-}" == "osdfm" ]]; then
 fi
 
 echo "=== ocmci image digest ==="
-podman pull \
-  --authfile /usr/local/cs-qe-credentials/.dockerconfigjson \
-  quay.io/redhat-services-prod/rosa-tenant/rosa-backend-tests/rosa-backend-tests:latest
 [[ $- == *x* ]] && WAS_TRACING_DIGEST=true || WAS_TRACING_DIGEST=false
 set +x
-image_digest="$(podman inspect \
-  --format '{{index .RepoDigests 0}}' \
-  quay.io/redhat-services-prod/rosa-tenant/rosa-backend-tests/rosa-backend-tests:latest 2>/dev/null)" || image_digest=""
-image_digest="${image_digest##*@}"
-if [[ "${image_digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-  printf '%s\n' "${image_digest}"
-  (
-    umask 022
-    python3 - "${ARTIFACT_DIR}/ocm-fvt-image-digest.txt" "${image_digest}" <<'PY'
+runner_repository=quay.io/redhat-services-prod/rosa-tenant/rosa-backend-tests/rosa-backend-tests
+runner_image_id="$(podman pull --quiet \
+  --authfile /usr/local/cs-qe-credentials/.dockerconfigjson \
+  "${runner_repository}:latest")"
+if [[ ! "${runner_image_id}" =~ ^(sha256:)?[0-9a-f]{64}$ ]]; then
+  echo "ERROR: pulled runner image ID is unavailable; refusing unbound execution"
+  exit 1
+fi
+runner_image_id="sha256:${runner_image_id#sha256:}"
+image_inspection="$(timeout 10s podman inspect --type image \
+  --format '{"image_id":{{json .ID}},"manifest_digest":{{json .Digest}},"repo_digests":{{json .RepoDigests}},"revision":{{json (index .Config.Labels "org.opencontainers.image.revision")}},"source":{{json (index .Config.Labels "org.opencontainers.image.source")}}}' \
+  "${runner_image_id}" 2>/dev/null | head -c 16385)" || image_inspection=""
+(
+  umask 022
+  timeout 10s python3 - "${ARTIFACT_DIR}" "${runner_image_id}" "${runner_repository}" 3<<<"${image_inspection}" <<'PY'
+import json
 import os
+import re
 import sys
 
-with os.fdopen(os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644), "w") as artifact:
-    artifact.write(sys.argv[2] + "\n")
+directory, image_id, repository = sys.argv[1:]
+report = {
+    "executed_image_id": image_id,
+    "inspection_status": "unknown_unavailable",
+    "digest": "unknown",
+    "digest_status": "unknown_unavailable",
+    "org.opencontainers.image.revision": "unknown",
+    "revision_status": "unknown_unavailable",
+    "org.opencontainers.image.source": "unknown",
+    "source_status": "unknown_unavailable",
+    "label_semantics": "image_metadata_not_executable_attestation",
+}
+try:
+    with os.fdopen(3, "rb") as inspection:
+        raw = inspection.read(16386)
+    if len(raw) > 16384:
+        report["inspection_status"] = "unknown_response_limit"
+    elif raw.strip():
+        data = json.loads(raw.decode("utf-8"))
+        inspected_id = data.get("image_id", "")
+        if isinstance(inspected_id, str) and re.fullmatch(r"(?:sha256:)?[0-9a-f]{64}", inspected_id):
+            inspected_id = "sha256:" + inspected_id[-64:]
+        if inspected_id != image_id:
+            report["inspection_status"] = "unknown_identity_mismatch"
+        else:
+            report["inspection_status"] = "observed"
+            digests = data.get("repo_digests")
+            matches = {value[len(repository) + 1:] for value in digests
+                       if isinstance(value, str) and re.fullmatch(
+                           re.escape(repository) + r"@sha256:[0-9a-f]{64}", value)} if isinstance(digests, list) else set()
+            manifest_digest = data.get("manifest_digest")
+            if isinstance(manifest_digest, str) and manifest_digest in matches:
+                matches = {manifest_digest}
+            report["digest_status"] = "observed" if len(matches) == 1 else "unknown_missing_invalid_or_ambiguous"
+            if len(matches) == 1:
+                report["digest"] = matches.pop()
+                report["immutable_ref"] = repository + "@" + report["digest"]
+            revision = data.get("revision")
+            report["revision_status"] = "unknown_missing_or_invalid"
+            if isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{40}", revision):
+                report["org.opencontainers.image.revision"] = revision
+                report["revision_status"] = "observed"
+            source = data.get("source")
+            report["source_status"] = "unknown_missing_or_unapproved"
+            if source in ("https://github.com/openshift-online/rosa-backend-tests",
+                          "https://github.com/openshift-online/rosa-backend-tests.git"):
+                report["org.opencontainers.image.source"] = source
+                report["source_status"] = "observed"
+except (ValueError, TypeError, AttributeError):
+    report["inspection_status"] = "unknown_invalid_response"
+
+
+def persist(name, contents):
+    try:
+        descriptor = os.open(os.path.join(directory, name),
+                             os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+        with os.fdopen(descriptor, "w") as artifact:
+            artifact.write(contents + "\n")
+    except OSError:
+        return False
+    return True
+
+
+if not persist("ocm-fvt-runner-provenance.json", json.dumps(report, sort_keys=True)):
+    print("WARNING: failed to persist ocm-fvt runner provenance")
+if report["digest_status"] == "observed":
+    print(report["digest"])
+    if not persist("ocm-fvt-image-digest.txt", report["digest"]):
+        print("WARNING: failed to persist ocmci image digest")
+else:
+    print("WARNING: failed to get ocmci image digest")
 PY
-  ) 2>/dev/null || echo "WARNING: failed to persist ocmci image digest"
-else
-  echo "WARNING: failed to get ocmci image digest"
-fi
+) 2>/dev/null || echo "WARNING: failed to collect ocm-fvt runner provenance"
+unset image_inspection
 $WAS_TRACING_DIGEST && set -x
 echo "=========================="
 
@@ -404,95 +487,29 @@ exit_code=0
 [[ $- == *x* ]] && WAS_TRACING_RUN=true || WAS_TRACING_RUN=false
 set +x
 podman run \
+  --pull=never \
   "${podman_args[@]}" \
   "${aao_kubeconfig_env[@]}" \
   "${dr_aws_creds_env[@]}" \
   "${zero_egress_env[@]}" \
-  quay.io/redhat-services-prod/rosa-tenant/rosa-backend-tests/rosa-backend-tests:latest \
+  "${runner_image_id}" \
   ocmtest "${ocmtest_args[@]}" || exit_code=$?
 trap 'cleanup_ocm_fvt || true; exit "${exit_code}"' EXIT
 (echo "${exit_code}" > "${SHARED_DIR}/ocm-fvt-exit-code") 2>/dev/null || true
 
 (
   umask 022
-  python3 - "${ocm_fvt_output}" "${ARTIFACT_DIR}/ocm-fvt-artifact-metadata.json" <<'PY'
-import itertools
-import json
-import os
-import re
-import stat
-import sys
-
-directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-phase_report = re.compile(
-    r"(pre-env-validation|pre-vpc-cleaner|pre-cluster-creation|post-clean)_[0-9]{6}\.(xml|json)"
-)
-
-
-def metadata(parent, name):
-    try:
-        info = os.stat(name, dir_fd=parent, follow_symlinks=False)
-        return {
-            "type": stat.S_IFMT(info.st_mode),
-            "mode": format(stat.S_IMODE(info.st_mode), "04o"),
-            "uid": info.st_uid,
-            "gid": info.st_gid,
-        }
-    except OSError as error:
-        return {"errno": error.errno}
-
-
-def collect(parent, name, result_directory=False):
-    result = metadata(parent, name)
-    if result.get("type") != stat.S_IFDIR:
-        return result
-    try:
-        descriptor = os.open(name, directory_flags, dir_fd=parent)
-    except OSError as error:
-        result["errno"] = error.errno
-        return result
-    try:
-        children = []
-        result["reports" if result_directory else "results"] = children
-        with os.scandir(descriptor) as entries:
-            for index, entry in enumerate(itertools.islice(entries, 129)):
-                if index == 128 or len(children) == (32 if result_directory else 16):
-                    result["truncated"] = True
-                    break
-                if result_directory:
-                    match = phase_report.fullmatch(entry.name)
-                    if entry.name == "report.xml":
-                        label = "merged-xml"
-                    elif match:
-                        label = "-".join(match.groups())
-                    else:
-                        continue
-                    child = metadata(descriptor, entry.name)
-                else:
-                    if not entry.name.startswith("test-result-"):
-                        continue
-                    label = "result-" + str(len(children) + 1)
-                    child = collect(descriptor, entry.name, result_directory=True)
-                children.append(dict(child, label=label))
-    except OSError as error:
-        result["errno"] = error.errno
-    finally:
-        os.close(descriptor)
-    return result
-
-
-groups = os.getgroups()
-with os.fdopen(os.open(sys.argv[2], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644), "w") as artifact:
-    json.dump({
-        "collector": {
-            "euid": os.geteuid(), "egid": os.getegid(),
-            "groups": groups[:32], "groups_truncated": len(groups) > 32,
-        },
-        "output": collect(None, sys.argv[1]),
-    }, artifact)
-    artifact.write("\n")
-PY
+  python3 "${ocm_fvt_helpers}" metadata "${ocm_fvt_output}" "${ARTIFACT_DIR}/ocm-fvt-artifact-metadata.json"
 ) 2>/dev/null || echo "WARNING: failed to collect ocm-fvt artifact metadata"
+
+# Safe failure summary, built from the private per-phase Ginkgo reports before
+# anything is published, so which cases failed survives the post-upload scanner
+# replacing a report with a notice. It reads only report metadata and emits
+# fixed categories and bounded numbers; best effort, never the step's status.
+(
+  umask 022
+  python3 "${ocm_fvt_helpers}" summary "${ocm_fvt_output}" "${ARTIFACT_DIR}/ocm-fvt-failure-summary.json"
+) 2>/dev/null || echo "WARNING: failed to summarize ocm-fvt failures"
 $WAS_TRACING_RUN && set -x
 
 # Copy merged report.xml (skip per-phase duplicates).
@@ -625,6 +642,11 @@ if [[ "${OCM_FVT_DEFER_CLEAN:-false}" == "true" ]]; then
   else
     echo "WARNING: ocm-fvt output dir missing (${ocm_fvt_output}); deferred clean may no-op"
   fi
+fi
+
+if ! python3 "${ocm_fvt_helpers}" publish "${ocm_fvt_output}" "${ARTIFACT_DIR}" 2>/dev/null
+then
+  echo "WARNING: failed to publish ocm-fvt artifacts; raw output remains private"
 fi
 
 exit "${exit_code}"

@@ -37,11 +37,11 @@ images:
       src:
         as:
         - src
+    optional: true
     to: rebase-cryptoscan-src
 promotion:
   to:
-  - disabled: true
-    excluded_images:
+  - excluded_images:
     - microshift-test-rpm
     - rebase-cryptoscan-src
     name: "5.1"
@@ -91,6 +91,7 @@ tests:
 - as: verify-deps
   steps:
     env:
+      CHECK_GOPROXY_AVAILABILITY: "true"
       CHECK_MOD_LIST: "false"
     test:
     - ref: go-verify-deps
@@ -98,7 +99,7 @@ tests:
   commands: RPM_INFO=true make rpm srpm
   container:
     from: microshift-test-rpm
-  run_if_changed: ^(rpm/.*|packaging/.*|Makefile)$
+  run_if_changed: ^(packaging/.*|Makefile)$
 - as: security
   optional: true
   steps:
@@ -301,7 +302,7 @@ tests:
     workflow: openshift-microshift-e2e-bare-metal-tests
 - always_run: false
   as: e2e-aws-tests-release
-  pipeline_run_if_changed: ^(test/scenarios-bootc/releases/.*|test/scenarios/releases/.*)$
+  pipeline_run_if_changed: ^(test/scenarios/releases/.*)$
   steps:
     cluster_profile: openshift-org-aws
     env:
@@ -312,7 +313,7 @@ tests:
     workflow: openshift-microshift-e2e-metal-tests
 - always_run: false
   as: e2e-aws-tests-release-arm
-  pipeline_run_if_changed: ^(test/scenarios-bootc/releases/.*|test/scenarios/releases/.*)$
+  pipeline_run_if_changed: ^(test/scenarios/releases/.*)$
   steps:
     cluster_profile: openshift-org-aws
     env:
@@ -323,7 +324,7 @@ tests:
     workflow: openshift-microshift-e2e-metal-tests
 - always_run: false
   as: e2e-aws-tests-bootc-release-el9
-  pipeline_run_if_changed: ^(test/scenarios-bootc/releases/.*|test/scenarios/releases/.*)$
+  pipeline_run_if_changed: ^(test/scenarios-bootc/el9/releases/.*)$
   steps:
     cluster_profile: openshift-org-aws
     env:
@@ -334,7 +335,7 @@ tests:
     workflow: openshift-microshift-e2e-metal-tests
 - always_run: false
   as: e2e-aws-tests-bootc-release-el10
-  pipeline_run_if_changed: ^(test/scenarios-bootc/releases/.*|test/scenarios/releases/.*)$
+  pipeline_run_if_changed: ^(test/scenarios-bootc/el10/releases/.*)$
   steps:
     cluster_profile: openshift-org-aws
     env:
@@ -345,7 +346,7 @@ tests:
     workflow: openshift-microshift-e2e-metal-tests
 - always_run: false
   as: e2e-aws-tests-bootc-release-arm-el9
-  pipeline_run_if_changed: ^(test/scenarios-bootc/releases/.*|test/scenarios/releases/.*)$
+  pipeline_run_if_changed: ^(test/scenarios-bootc/el9/releases/.*)$
   steps:
     cluster_profile: openshift-org-aws
     env:
@@ -356,7 +357,7 @@ tests:
     workflow: openshift-microshift-e2e-metal-tests
 - always_run: false
   as: e2e-aws-tests-bootc-release-arm-el10
-  pipeline_run_if_changed: ^(test/scenarios-bootc/releases/.*|test/scenarios/releases/.*)$
+  pipeline_run_if_changed: ^(test/scenarios-bootc/el10/releases/.*)$
   steps:
     cluster_profile: openshift-org-aws
     env:

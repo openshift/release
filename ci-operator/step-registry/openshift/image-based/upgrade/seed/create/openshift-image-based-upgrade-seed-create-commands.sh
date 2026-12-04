@@ -100,7 +100,7 @@ fi
 # - Other jobs: leave CI_LCA_GIT_* empty; ib-orchestrate-vm uses defaults.
 CI_LCA_GIT_REF=""
 CI_LCA_GIT_PULL=""
-if [[ "${REPO_OWNER}/${REPO_NAME}" == "openshift-kni/lifecycle-agent" ]]; then
+if [[ "${REPO_OWNER:-}/${REPO_NAME:-}" == "openshift-kni/lifecycle-agent" ]]; then
   CI_LCA_GIT_REF="${PULL_PULL_SHA:-}"
   CI_LCA_GIT_PULL="${PULL_NUMBER:-}"
   LCA_GIT_BRANCH="${PULL_BASE_REF:-${LCA_GIT_BRANCH:-}}"
@@ -191,6 +191,12 @@ echo "Waiting 5 minutes for seed creation to finish"
 # This results in a timeout on the job even though the process may finish successfully
 sleep 5m
 until oc --kubeconfig ${seed_kubeconfig} wait --timeout 5m seedgenerator seedimage --for=condition=SeedGenCompleted=true; do \
+  seedgen_conditions=\$(oc --kubeconfig ${seed_kubeconfig} get seedgenerator seedimage -o jsonpath='{range .status.conditions[*]}{.type}={.status} reason={.reason} message={.message}{"\n"}{end}' 2>/dev/null || true); \
+  echo "\${seedgen_conditions}"; \
+  if echo "\${seedgen_conditions}" | grep -q '^SeedGenCompleted=False reason=Failed'; then \
+    echo "Seed generation failed, not waiting any longer"; \
+    exit 1; \
+  fi; \
   echo "Cluster unavailable. Waiting 5 minutes and then trying again..."; \
   sleep 1m; \
 done;

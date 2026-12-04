@@ -4,11 +4,11 @@ base_images:
     namespace: openshift
     tag: stream10
   metallb-frr:
-    name: "4.22"
+    name: "5.1"
     namespace: ocp
     tag: metallb-frr
   prometheus-node-exporter:
-    name: "4.22"
+    name: "5.1"
     namespace: ocp
     tag: prometheus-node-exporter
   ubi-python:
@@ -24,12 +24,12 @@ images:
     to: ansible-test-runner
 promotion:
   to:
-  - name: "5.1"
+  - name: "5.2"
     namespace: ocp
 releases:
   latest:
     integration:
-      name: "5.1"
+      name: "5.2"
       namespace: ocp
 resources:
   '*':
@@ -51,13 +51,30 @@ tests:
       EC2_AMI: ami-0da467f007dfebd6b
       EC2_INSTANCE_TYPE: m6i.xlarge
       EC2_REGION: us-west-2
+      EGA_ENTRYPOINT: entrypoint_e2e.sh
       REGION: us-west-2
     post:
     - ref: aws-deprovision-stacks
     pre:
     - chain: openshift-image-based-infra-aws-ec2
     test:
-    - ref: openshift-evpn-gateway-appliance-e2e
+    - ref: openshift-evpn-gateway-appliance-test
+- as: molecule
+  skip_if_only_changed: ^plans/|\.md$|^LICENSE$|(^|/)OWNERS$
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      EC2_AMI: ami-0da467f007dfebd6b
+      EC2_INSTANCE_TYPE: m6i.xlarge
+      EC2_REGION: us-west-2
+      EGA_ENTRYPOINT: entrypoint_molecule.sh
+      REGION: us-west-2
+    post:
+    - ref: aws-deprovision-stacks
+    pre:
+    - chain: openshift-image-based-infra-aws-ec2
+    test:
+    - ref: openshift-evpn-gateway-appliance-test
 zz_generated_metadata:
   branch: main
   org: openshift

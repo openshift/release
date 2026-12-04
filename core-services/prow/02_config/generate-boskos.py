@@ -99,6 +99,7 @@ CONFIG = {
         'us-west-2': 20,
     },
     'rosa-e2e-01-quota-slice': {
+        'us-east-1': 5,
         'us-west-2': 5,
         'us-east-2': 5
     },
@@ -183,7 +184,7 @@ CONFIG = {
         'eu-west-1': 10
     },
     'aws-pipelines-performance-quota-slice': {
-        'eu-west-1': 10
+        'eu-west-1': 20
     },
     'aws-rhdh-performance-quota-slice': {
         'eu-west-1': 10
@@ -366,8 +367,6 @@ CONFIG = {
     'aro-hcp-stg-shard1-slot': {},
     'aro-hcp-dev-infrastructure-identities': {},
     # END ARO-HCP E2E SLOT TYPES
-    'aro-hcp-msi-mock-cs-sp-dev': {},
-    'aro-hcp-arm-helper-sp-dev': {},
     'equinix-ocp-metal-quota-slice': {
         'default': 140,
     },
@@ -442,6 +441,13 @@ CONFIG = {
     # vpn-oz keeps oz-1-0..oz-1-3; this profile adds vpn-ipv6-0-0 as new capacity.
     'libvirt-s390x-vpn-ipv6-quota-slice': {
         'libvirt-s390x-vpn-ipv6-0-0': 1
+    },
+    # Orange zone (OZ) VPN homogeneous amd64 (x-xx): masters + compute on xkvmocp08.
+    # Sibling of hetero libvirt-s390x-vpn-amd64 (z-zx), which uses xkvmocp08 as day-2 only.
+    # Capacity 2: host can fit ~3 full clusters; leave headroom while sharing with z-zx day-2.
+    'libvirt-amd64-vpn-quota-slice': {
+        'libvirt-amd64-vpn-0-0': 1,
+        'libvirt-amd64-vpn-0-1': 1
     },
     'libvirt-s390x-vpn-quota-slice': {},
     'libvirt-s390x-vpn-oz-quota-slice': {},
@@ -552,6 +558,7 @@ CONFIG = {
     'powervs-sno-quota-slice': {
         'dal14': 2,
     },
+    'powervs-ops-quota-slice': {},
     'powervs-multi-1-quota-slice': {
         'lon04': 2,
     },
@@ -684,6 +691,12 @@ CONFIG = {
         'westus2': 10,
         'centralus': 10
     },
+    'aws-ecoeng-nvidia-quota-slice': {
+        'us-east-1': 5,
+        'us-east-2': 5,
+        'us-west-1': 5,
+        'us-west-2': 5,
+    },
     'aws-edge-infra-quota-slice': {
         'us-east-1': 5,
         'us-east-2': 5,
@@ -709,7 +722,8 @@ CONFIG = {
         'us-west-2': 25,
     },
     'odf-ibmcloud-quota-slice': {
-        'us-east': 25,
+        'us-east': 12,
+        'us-south': 12,
     },
     'aws-ip-pools-us-east-1': {
         'default': 256,
@@ -801,6 +815,9 @@ CONFIG['libvirt-s390x-vpn-hcp-quota-slice']['libvirt-s390x-oz-3-3'] = 1
 # IPv6 on OZ lnxocp12 (LPAR12): new 5th concurrent lease (vpn-oz keeps oz-1-0..oz-1-3).
 # GSM: libvirt-s390x-vpn-ipv6-0-0 hostname/IPs on lnxocp12.
 
+# Homogeneous amd64 (x-xx) on OZ xkvmocp08: full CP+compute (not day-2 of z-zx).
+# GSM: libvirt-amd64-vpn-0-0 / 0-1 hostname/IPs on xkvmocp08. Bastion: sshd-10 / libvirt-10-xo.
+
 # Orange zone (OZ) kubevirt06 (0) + kubevirt07 (1), 1 HA + 1 SNO lease each
 for i in range(2):
     CONFIG['libvirt-s390x-vpn-virt-quota-slice']['libvirt-s390x-virt-{}-0'.format(i)] = 1
@@ -878,6 +895,9 @@ for i in range(2):
 for i in range(4):
     CONFIG['powervs-10-quota-slice']['dal14-powervs-10-quota-slice-{}'.format(i)] = 1
 
+for i in range(2):
+    CONFIG['powervs-ops-quota-slice']['lon06-powervs-ops-quota-slice-{}'.format(i)] = 1
+
 for i in range(300):
     CONFIG['aro-hcp-test-msi-containers-dev']['aro-hcp-test-msi-containers-dev-{}'.format(i)] = 1
 for i in range(150):
@@ -937,10 +957,6 @@ for i in range(1):
 for i in range(112):
     CONFIG['aro-hcp-dev-infrastructure-identities']['aro-hcp-dev-infrastructure-identities-{i:0>2}'.format(i=i)] = 1
 # END ARO-HCP E2E SLOT RESOURCES
-for i in range(50):
-    CONFIG['aro-hcp-msi-mock-cs-sp-dev']['aro-hcp-msi-mock-cs-sp-dev-{}'.format(i)] = 1
-for i in range(100):
-    CONFIG['aro-hcp-arm-helper-sp-dev']['aro-hcp-arm-helper-sp-dev-{}'.format(i)] = 1
 
 CLUSTER_PROFILE_SETS_CONFIG = {
     'openshift-org-aws': {

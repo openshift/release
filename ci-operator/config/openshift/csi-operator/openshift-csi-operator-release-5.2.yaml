@@ -122,7 +122,8 @@ operator:
     with: pipeline:proxy-operand
 promotion:
   to:
-  - name: "5.2"
+  - disabled: true
+    name: "5.2"
     namespace: ocp
 releases:
   initial:
@@ -217,6 +218,24 @@ tests:
       SCANNER_MEMORY: 1Gi
       TLS_GROUPS: SecP384r1MLKEM1024
     test:
+    - ref: tls-groups-configure
+    - ref: tls-scanner-run
+    workflow: openshift-e2e-aws-csi
+- always_run: false
+  as: tls-groups-scanner-aws-ebs-fips
+  optional: true
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      EXPECTED_GROUPS: secp521r1
+      EXPECTED_GROUPS_MODE: exact
+      FIPS_ENABLED: "true"
+      SCAN_NAMESPACE: openshift-cluster-csi-drivers
+      SCANNER_CPU: "1"
+      SCANNER_MEMORY: 1Gi
+      TLS_GROUPS: secp521r1
+    test:
+    - ref: fips-check
     - ref: tls-groups-configure
     - ref: tls-scanner-run
     workflow: openshift-e2e-aws-csi
@@ -338,6 +357,7 @@ tests:
       OO_INDEX: ci-index-aws-efs-csi-driver-operator-bundle
     env:
       OO_CHANNEL: stable
+      SKIP_QE_APP_REGISTRY: "true"
       TEST_SCENARIOS: \[CSI-Driver\]|\[AWS-EFS-CSI\]|\[AWS-EFS-CSI-Driver-Operator\]
     workflow: openshift-e2e-aws-csi-efs-fips-sts-extended
 - always_run: false
@@ -351,6 +371,7 @@ tests:
     env:
       EFS_ENABLE_SINGLE_ZONE: "true"
       OO_CHANNEL: stable
+      SKIP_QE_APP_REGISTRY: "true"
       TEST_SCENARIOS: \[CSI-Driver\]|\[AWS-EFS-CSI\]|\[AWS-EFS-CSI-Driver-Operator\]
       ZONES_COUNT: "1"
     workflow: openshift-e2e-aws-csi-efs-fips-sts-extended
@@ -656,6 +677,8 @@ tests:
     workflow: openshift-e2e-gcp-manual-oidc-workload-identity-persistent-disk
 - as: verify-deps
   steps:
+    env:
+      CHECK_GOPROXY_AVAILABILITY: "true"
     test:
     - ref: go-verify-deps
 - as: security

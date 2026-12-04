@@ -197,7 +197,7 @@ tests:
       TEST_SUITE: openshift/conformance/serial
     workflow: hypershift-aws-conformance
 - as: e2e-aws-ovn-conformance-serial-techpreview-nested
-  cron: 0 4 1 12 *
+  cron: 0 6 * * *
   steps:
     cluster_profile: hypershift-aws
     env:
@@ -212,10 +212,13 @@ tests:
       TEST_SUITE: openshift/conformance/serial
     workflow: hypershift-aws-conformance-nested
 - as: e2e-aws-ovn-conformance
+  capabilities:
+  - arm64
   cron: 0 2 * * *
   steps:
-    cluster_profile: hypershift-aws
+    cluster_profile: openshift-org-aws
     env:
+      HYPERSHIFT_GUEST_INFRA_OCP_ACCOUNT: "true"
       PUBLIC_ONLY: "true"
     workflow: hypershift-aws-conformance
 - as: e2e-aws-ovn-conformance-fips
@@ -303,6 +306,11 @@ tests:
   steps:
     cluster_profile: aws-qe
     workflow: hypershift-aws-conformance-ipsec
+- as: e2e-aws-conformance-private
+  cron: 53 8 2,9,16,25 * *
+  steps:
+    cluster_profile: aws-qe
+    workflow: hypershift-aws-conformance-private
 - as: e2e-aws-conformance-calico
   minimum_interval: 168h
   steps:
@@ -389,7 +397,6 @@ tests:
       OCP_IMAGE_N1: release:n1minor
     env:
       ENABLE_HYPERSHIFT_CERT_ROTATION_SCALE: "true"
-      HYPERSHIFT_AZURE_LOCATION: centralus
     workflow: hypershift-azure-e2e-v2-self-managed
 - as: e2e-aks-managed-hsm
   cron: 0 7 * * *

@@ -1,6 +1,6 @@
 periodics:
 - agent: kubernetes
-  cluster: build07
+  cluster: build08
   cron: '*/30 * * * *'
   decorate: true
   decoration_config:
@@ -101,7 +101,7 @@ periodics:
       secret:
         secretName: result-aggregator
 - agent: kubernetes
-  cluster: build07
+  cluster: build08
   cron: '*/30 * * * *'
   decorate: true
   decoration_config:
@@ -221,7 +221,7 @@ periodics:
     ci-operator.openshift.io/cloud: packet-edge
     ci-operator.openshift.io/cloud-cluster-profile: packet-assisted
     ci.openshift.io/generator: prowgen
-    job-release: "5.0"
+    job-release: "5.1"
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
   name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-4-16-periodic
   spec:
@@ -327,7 +327,7 @@ periodics:
     ci-operator.openshift.io/cloud: packet-edge
     ci-operator.openshift.io/cloud-cluster-profile: packet-assisted
     ci.openshift.io/generator: prowgen
-    job-release: "5.0"
+    job-release: "5.1"
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
   name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-4-17-periodic
   spec:
@@ -433,7 +433,7 @@ periodics:
     ci-operator.openshift.io/cloud: packet-edge
     ci-operator.openshift.io/cloud-cluster-profile: packet-assisted
     ci.openshift.io/generator: prowgen
-    job-release: "5.0"
+    job-release: "5.1"
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
   name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-4-18-periodic
   spec:
@@ -539,7 +539,7 @@ periodics:
     ci-operator.openshift.io/cloud: packet-edge
     ci-operator.openshift.io/cloud-cluster-profile: packet-assisted
     ci.openshift.io/generator: prowgen
-    job-release: "5.0"
+    job-release: "5.1"
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
   name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-4-19-periodic
   spec:
@@ -555,6 +555,112 @@ periodics:
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
       - --target=e2e-metal-assisted-4-19-periodic
+      command:
+      - ci-operator
+      env:
+      - name: HTTP_SERVER_IP
+        valueFrom:
+          fieldRef:
+            fieldPath: status.podIP
+      image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
+      imagePullPolicy: Always
+      name: ""
+      ports:
+      - containerPort: 8080
+        name: http
+      resources:
+        requests:
+          cpu: 10m
+      volumeMounts:
+      - mountPath: /etc/boskos
+        name: boskos
+        readOnly: true
+      - mountPath: /secrets/ci-pull-credentials
+        name: ci-pull-credentials
+        readOnly: true
+      - mountPath: /secrets/gcs
+        name: gcs-credentials
+        readOnly: true
+      - mountPath: /etc/gsm-config
+        name: gsm-config
+        readOnly: true
+      - mountPath: /etc/gsm-credentials
+        name: gsm-sa-key
+        readOnly: true
+      - mountPath: /secrets/manifest-tool
+        name: manifest-tool-local-pusher
+        readOnly: true
+      - mountPath: /etc/pull-secret
+        name: pull-secret
+        readOnly: true
+      - mountPath: /etc/report
+        name: result-aggregator
+        readOnly: true
+    serviceAccountName: ci-operator
+    volumes:
+    - name: boskos
+      secret:
+        items:
+        - key: credentials
+          path: credentials
+        secretName: boskos-credentials
+    - name: ci-pull-credentials
+      secret:
+        secretName: ci-pull-credentials
+    - configMap:
+        name: gsm-config
+      name: gsm-config
+    - csi:
+        driver: secrets-store.csi.k8s.io
+        readOnly: true
+        volumeAttributes:
+          secretProviderClass: ci-operator-sa-key-spc
+      name: gsm-sa-key
+    - name: manifest-tool-local-pusher
+      secret:
+        secretName: manifest-tool-local-pusher
+    - name: pull-secret
+      secret:
+        secretName: registry-pull-credentials
+    - name: result-aggregator
+      secret:
+        secretName: result-aggregator
+- agent: kubernetes
+  cluster: build07
+  cron: 30 04 * * 1,4
+  decorate: true
+  decoration_config:
+    sparse_checkout_files:
+    - .ci-operator.yaml
+    - Dockerfile.assisted-test-infra
+  extra_refs:
+  - base_ref: master
+    org: openshift
+    repo: assisted-test-infra
+    sparse_checkout_files:
+    - .ci-operator.yaml
+    - Dockerfile.assisted-test-infra
+  labels:
+    capability/intranet: intranet
+    ci-operator.openshift.io/cloud: packet-edge
+    ci-operator.openshift.io/cloud-cluster-profile: packet-assisted
+    ci.openshift.io/generator: prowgen
+    job-release: "5.1"
+    pj-rehearse.openshift.io/can-be-rehearsed: "true"
+  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-4-23-periodic
+  spec:
+    containers:
+    - args:
+      - --enable-secrets-store-csi-driver=true
+      - --gcs-upload-secret=/secrets/gcs/service-account.json
+      - --gsm-config=/etc/gsm-config/gsm-config.yaml
+      - --gsm-credentials-file=/etc/gsm-credentials/key.json
+      - --gsm-project-config=/etc/gsm-config/gsm-project-config.yaml
+      - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
+      - --lease-server-credentials-file=/etc/boskos/credentials
+      - --report-credentials-file=/etc/report/credentials
+      - --secret-dir=/secrets/ci-pull-credentials
+      - --target=e2e-metal-assisted-4-23-periodic
       command:
       - ci-operator
       env:
@@ -645,9 +751,9 @@ periodics:
     ci-operator.openshift.io/cloud: packet-edge
     ci-operator.openshift.io/cloud-cluster-profile: packet-assisted
     ci.openshift.io/generator: prowgen
-    job-release: "5.0"
+    job-release: "5.1"
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
-  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-4-control-planes-5-0-periodic
+  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-4-control-planes-5-1-periodic
   spec:
     containers:
     - args:
@@ -660,7 +766,7 @@ periodics:
       - --lease-server-credentials-file=/etc/boskos/credentials
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
-      - --target=e2e-metal-assisted-4-control-planes-5-0-periodic
+      - --target=e2e-metal-assisted-4-control-planes-5-1-periodic
       command:
       - ci-operator
       env:
@@ -751,9 +857,9 @@ periodics:
     ci-operator.openshift.io/cloud: packet-edge
     ci-operator.openshift.io/cloud-cluster-profile: packet-assisted
     ci.openshift.io/generator: prowgen
-    job-release: "5.0"
+    job-release: "5.1"
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
-  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-5-0-periodic
+  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-5-1-periodic
   spec:
     containers:
     - args:
@@ -766,7 +872,7 @@ periodics:
       - --lease-server-credentials-file=/etc/boskos/credentials
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
-      - --target=e2e-metal-assisted-5-0-periodic
+      - --target=e2e-metal-assisted-5-1-periodic
       command:
       - ci-operator
       env:
@@ -857,9 +963,9 @@ periodics:
     ci-operator.openshift.io/cloud: packet-edge
     ci-operator.openshift.io/cloud-cluster-profile: packet-assisted
     ci.openshift.io/generator: prowgen
-    job-release: "5.0"
+    job-release: "5.1"
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
-  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-bond-5-0-periodic
+  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-bond-5-1-periodic
   spec:
     containers:
     - args:
@@ -872,7 +978,7 @@ periodics:
       - --lease-server-credentials-file=/etc/boskos/credentials
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
-      - --target=e2e-metal-assisted-bond-5-0-periodic
+      - --target=e2e-metal-assisted-bond-5-1-periodic
       command:
       - ci-operator
       env:
@@ -963,9 +1069,9 @@ periodics:
     ci-operator.openshift.io/cloud: packet-edge
     ci-operator.openshift.io/cloud-cluster-profile: packet-assisted
     ci.openshift.io/generator: prowgen
-    job-release: "5.0"
+    job-release: "5.1"
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
-  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-day2-5-0-periodic
+  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-day2-5-1-periodic
   spec:
     containers:
     - args:
@@ -978,7 +1084,7 @@ periodics:
       - --lease-server-credentials-file=/etc/boskos/credentials
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
-      - --target=e2e-metal-assisted-day2-5-0-periodic
+      - --target=e2e-metal-assisted-day2-5-1-periodic
       command:
       - ci-operator
       env:
@@ -1050,7 +1156,7 @@ periodics:
       secret:
         secretName: result-aggregator
 - agent: kubernetes
-  cluster: build07
+  cluster: build08
   cron: 30 01 * * 1,4
   decorate: true
   decoration_config:
@@ -1068,9 +1174,9 @@ periodics:
     ci-operator.openshift.io/cloud: packet-edge
     ci-operator.openshift.io/cloud-cluster-profile: packet-assisted
     ci.openshift.io/generator: prowgen
-    job-release: "5.0"
+    job-release: "5.1"
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
-  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-day2-arm-workers-5-0-periodic
+  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-day2-arm-workers-5-1-periodic
   spec:
     containers:
     - args:
@@ -1083,7 +1189,7 @@ periodics:
       - --lease-server-credentials-file=/etc/boskos/credentials
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
-      - --target=e2e-metal-assisted-day2-arm-workers-5-0-periodic
+      - --target=e2e-metal-assisted-day2-arm-workers-5-1-periodic
       command:
       - ci-operator
       env:
@@ -1174,9 +1280,9 @@ periodics:
     ci-operator.openshift.io/cloud: packet-edge
     ci-operator.openshift.io/cloud-cluster-profile: packet-assisted
     ci.openshift.io/generator: prowgen
-    job-release: "5.0"
+    job-release: "5.1"
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
-  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-day2-sno-5-0-periodic
+  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-day2-sno-5-1-periodic
   spec:
     containers:
     - args:
@@ -1189,7 +1295,7 @@ periodics:
       - --lease-server-credentials-file=/etc/boskos/credentials
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
-      - --target=e2e-metal-assisted-day2-sno-5-0-periodic
+      - --target=e2e-metal-assisted-day2-sno-5-1-periodic
       command:
       - ci-operator
       env:
@@ -1280,9 +1386,9 @@ periodics:
     ci-operator.openshift.io/cloud: packet-edge
     ci-operator.openshift.io/cloud-cluster-profile: packet-assisted
     ci.openshift.io/generator: prowgen
-    job-release: "5.0"
+    job-release: "5.1"
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
-  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-dual-primary-v6-compact-5-0-periodic
+  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-dual-primary-v6-compact-5-1-periodic
   spec:
     containers:
     - args:
@@ -1295,7 +1401,7 @@ periodics:
       - --lease-server-credentials-file=/etc/boskos/credentials
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
-      - --target=e2e-metal-assisted-dual-primary-v6-compact-5-0-periodic
+      - --target=e2e-metal-assisted-dual-primary-v6-compact-5-1-periodic
       command:
       - ci-operator
       env:
@@ -1386,9 +1492,9 @@ periodics:
     ci-operator.openshift.io/cloud: packet-edge
     ci-operator.openshift.io/cloud-cluster-profile: packet-assisted
     ci.openshift.io/generator: prowgen
-    job-release: "5.0"
+    job-release: "5.1"
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
-  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-external-5-0-periodic
+  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-external-5-1-periodic
   spec:
     containers:
     - args:
@@ -1401,7 +1507,7 @@ periodics:
       - --lease-server-credentials-file=/etc/boskos/credentials
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
-      - --target=e2e-metal-assisted-external-5-0-periodic
+      - --target=e2e-metal-assisted-external-5-1-periodic
       command:
       - ci-operator
       env:
@@ -1492,9 +1598,9 @@ periodics:
     ci-operator.openshift.io/cloud: packet-edge
     ci-operator.openshift.io/cloud-cluster-profile: packet-assisted
     ci.openshift.io/generator: prowgen
-    job-release: "5.0"
+    job-release: "5.1"
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
-  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-ha-kube-api-ipv4-5-0-periodic
+  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-ha-kube-api-ipv4-5-1-periodic
   spec:
     containers:
     - args:
@@ -1507,7 +1613,7 @@ periodics:
       - --lease-server-credentials-file=/etc/boskos/credentials
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
-      - --target=e2e-metal-assisted-ha-kube-api-ipv4-5-0-periodic
+      - --target=e2e-metal-assisted-ha-kube-api-ipv4-5-1-periodic
       command:
       - ci-operator
       env:
@@ -1598,9 +1704,9 @@ periodics:
     ci-operator.openshift.io/cloud: packet-edge
     ci-operator.openshift.io/cloud-cluster-profile: packet-assisted
     ci.openshift.io/generator: prowgen
-    job-release: "5.0"
+    job-release: "5.1"
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
-  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-ha-kube-api-ipv6-5-0-periodic
+  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-ha-kube-api-ipv6-5-1-periodic
   spec:
     containers:
     - args:
@@ -1613,7 +1719,7 @@ periodics:
       - --lease-server-credentials-file=/etc/boskos/credentials
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
-      - --target=e2e-metal-assisted-ha-kube-api-ipv6-5-0-periodic
+      - --target=e2e-metal-assisted-ha-kube-api-ipv6-5-1-periodic
       command:
       - ci-operator
       env:
@@ -1704,9 +1810,9 @@ periodics:
     ci-operator.openshift.io/cloud: packet-edge
     ci-operator.openshift.io/cloud-cluster-profile: packet-assisted
     ci.openshift.io/generator: prowgen
-    job-release: "5.0"
+    job-release: "5.1"
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
-  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-ipv4v6-5-0-periodic
+  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-ipv4v6-5-1-periodic
   spec:
     containers:
     - args:
@@ -1719,7 +1825,7 @@ periodics:
       - --lease-server-credentials-file=/etc/boskos/credentials
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
-      - --target=e2e-metal-assisted-ipv4v6-5-0-periodic
+      - --target=e2e-metal-assisted-ipv4v6-5-1-periodic
       command:
       - ci-operator
       env:
@@ -1810,9 +1916,9 @@ periodics:
     ci-operator.openshift.io/cloud: packet-edge
     ci-operator.openshift.io/cloud-cluster-profile: packet-assisted
     ci.openshift.io/generator: prowgen
-    job-release: "5.0"
+    job-release: "5.1"
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
-  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-ipv6-5-0-periodic
+  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-ipv6-5-1-periodic
   spec:
     containers:
     - args:
@@ -1825,7 +1931,7 @@ periodics:
       - --lease-server-credentials-file=/etc/boskos/credentials
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
-      - --target=e2e-metal-assisted-ipv6-5-0-periodic
+      - --target=e2e-metal-assisted-ipv6-5-1-periodic
       command:
       - ci-operator
       env:
@@ -1916,9 +2022,9 @@ periodics:
     ci-operator.openshift.io/cloud: packet-edge
     ci-operator.openshift.io/cloud-cluster-profile: packet-assisted
     ci.openshift.io/generator: prowgen
-    job-release: "5.0"
+    job-release: "5.1"
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
-  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-ipxe-5-0-periodic
+  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-ipxe-5-1-periodic
   spec:
     containers:
     - args:
@@ -1931,7 +2037,7 @@ periodics:
       - --lease-server-credentials-file=/etc/boskos/credentials
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
-      - --target=e2e-metal-assisted-ipxe-5-0-periodic
+      - --target=e2e-metal-assisted-ipxe-5-1-periodic
       command:
       - ci-operator
       env:
@@ -2022,9 +2128,9 @@ periodics:
     ci-operator.openshift.io/cloud: packet-edge
     ci-operator.openshift.io/cloud-cluster-profile: packet-assisted
     ci.openshift.io/generator: prowgen
-    job-release: "5.0"
+    job-release: "5.1"
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
-  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-kube-api-late-binding-sno-5-0-periodic
+  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-kube-api-late-binding-sno-5-1-periodic
   spec:
     containers:
     - args:
@@ -2037,7 +2143,7 @@ periodics:
       - --lease-server-credentials-file=/etc/boskos/credentials
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
-      - --target=e2e-metal-assisted-kube-api-late-binding-sno-5-0-periodic
+      - --target=e2e-metal-assisted-kube-api-late-binding-sno-5-1-periodic
       command:
       - ci-operator
       env:
@@ -2109,7 +2215,7 @@ periodics:
       secret:
         secretName: result-aggregator
 - agent: kubernetes
-  cluster: build07
+  cluster: build08
   cron: 0 7 * * 3,5,0
   decorate: true
   decoration_config:
@@ -2127,9 +2233,9 @@ periodics:
     ci-operator.openshift.io/cloud: packet-edge
     ci-operator.openshift.io/cloud-cluster-profile: packet-assisted
     ci.openshift.io/generator: prowgen
-    job-release: "5.0"
+    job-release: "5.1"
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
-  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-kube-api-tna-5-0-periodic
+  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-kube-api-tna-5-1-periodic
   spec:
     containers:
     - args:
@@ -2142,7 +2248,7 @@ periodics:
       - --lease-server-credentials-file=/etc/boskos/credentials
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
-      - --target=e2e-metal-assisted-kube-api-tna-5-0-periodic
+      - --target=e2e-metal-assisted-kube-api-tna-5-1-periodic
       command:
       - ci-operator
       env:
@@ -2233,9 +2339,9 @@ periodics:
     ci-operator.openshift.io/cloud: packet-edge
     ci-operator.openshift.io/cloud-cluster-profile: packet-assisted
     ci.openshift.io/generator: prowgen
-    job-release: "5.0"
+    job-release: "5.1"
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
-  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-lvm-4-22-periodic
+  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-lvm-5-0-periodic
   spec:
     containers:
     - args:
@@ -2248,7 +2354,7 @@ periodics:
       - --lease-server-credentials-file=/etc/boskos/credentials
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
-      - --target=e2e-metal-assisted-lvm-4-22-periodic
+      - --target=e2e-metal-assisted-lvm-5-0-periodic
       command:
       - ci-operator
       env:
@@ -2339,7 +2445,7 @@ periodics:
     ci-operator.openshift.io/cloud: packet-edge
     ci-operator.openshift.io/cloud-cluster-profile: packet-assisted
     ci.openshift.io/generator: prowgen
-    job-release: "5.0"
+    job-release: "5.1"
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
   name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-mce-5-0-periodic
   spec:
@@ -2445,9 +2551,9 @@ periodics:
     ci-operator.openshift.io/cloud: packet-edge
     ci-operator.openshift.io/cloud-cluster-profile: packet-assisted
     ci.openshift.io/generator: prowgen
-    job-release: "5.0"
+    job-release: "5.1"
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
-  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-none-5-0-periodic
+  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-none-5-1-periodic
   spec:
     containers:
     - args:
@@ -2460,7 +2566,7 @@ periodics:
       - --lease-server-credentials-file=/etc/boskos/credentials
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
-      - --target=e2e-metal-assisted-none-5-0-periodic
+      - --target=e2e-metal-assisted-none-5-1-periodic
       command:
       - ci-operator
       env:
@@ -2551,9 +2657,9 @@ periodics:
     ci-operator.openshift.io/cloud: packet-edge
     ci-operator.openshift.io/cloud-cluster-profile: packet-assisted
     ci.openshift.io/generator: prowgen
-    job-release: "5.0"
+    job-release: "5.1"
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
-  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-onprem-5-0-periodic
+  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-onprem-5-1-periodic
   spec:
     containers:
     - args:
@@ -2566,7 +2672,7 @@ periodics:
       - --lease-server-credentials-file=/etc/boskos/credentials
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
-      - --target=e2e-metal-assisted-onprem-5-0-periodic
+      - --target=e2e-metal-assisted-onprem-5-1-periodic
       command:
       - ci-operator
       env:
@@ -2657,7 +2763,7 @@ periodics:
     ci-operator.openshift.io/cloud: packet-edge
     ci-operator.openshift.io/cloud-cluster-profile: packet-assisted
     ci.openshift.io/generator: prowgen
-    job-release: "5.0"
+    job-release: "5.1"
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
   name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-openshift-ai-4-21-periodic
   spec:
@@ -2763,9 +2869,9 @@ periodics:
     ci-operator.openshift.io/cloud: packet-edge
     ci-operator.openshift.io/cloud-cluster-profile: packet-assisted
     ci.openshift.io/generator: prowgen
-    job-release: "5.0"
+    job-release: "5.1"
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
-  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-sno-5-0-periodic
+  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-sno-5-1-periodic
   spec:
     containers:
     - args:
@@ -2778,7 +2884,7 @@ periodics:
       - --lease-server-credentials-file=/etc/boskos/credentials
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
-      - --target=e2e-metal-assisted-sno-5-0-periodic
+      - --target=e2e-metal-assisted-sno-5-1-periodic
       command:
       - ci-operator
       env:
@@ -2869,9 +2975,9 @@ periodics:
     ci-operator.openshift.io/cloud: packet-edge
     ci-operator.openshift.io/cloud-cluster-profile: packet-assisted
     ci.openshift.io/generator: prowgen
-    job-release: "5.0"
+    job-release: "5.1"
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
-  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-static-ip-suite-5-0-periodic
+  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-static-ip-suite-5-1-periodic
   spec:
     containers:
     - args:
@@ -2884,7 +2990,7 @@ periodics:
       - --lease-server-credentials-file=/etc/boskos/credentials
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
-      - --target=e2e-metal-assisted-static-ip-suite-5-0-periodic
+      - --target=e2e-metal-assisted-static-ip-suite-5-1-periodic
       command:
       - ci-operator
       env:
@@ -2956,7 +3062,7 @@ periodics:
       secret:
         secretName: result-aggregator
 - agent: kubernetes
-  cluster: build07
+  cluster: build08
   cron: 0 4 * * 3,5,0
   decorate: true
   decoration_config:
@@ -2974,9 +3080,9 @@ periodics:
     ci-operator.openshift.io/cloud: packet-edge
     ci-operator.openshift.io/cloud-cluster-profile: packet-assisted
     ci.openshift.io/generator: prowgen
-    job-release: "5.0"
+    job-release: "5.1"
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
-  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-tna-5-0-periodic
+  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-tna-5-1-periodic
   spec:
     containers:
     - args:
@@ -2989,7 +3095,7 @@ periodics:
       - --lease-server-credentials-file=/etc/boskos/credentials
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
-      - --target=e2e-metal-assisted-tna-5-0-periodic
+      - --target=e2e-metal-assisted-tna-5-1-periodic
       command:
       - ci-operator
       env:
@@ -3080,9 +3186,9 @@ periodics:
     ci-operator.openshift.io/cloud: packet-edge
     ci-operator.openshift.io/cloud-cluster-profile: packet-assisted
     ci.openshift.io/generator: prowgen
-    job-release: "5.0"
+    job-release: "5.1"
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
-  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-umlb-5-0-periodic
+  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-umlb-5-1-periodic
   spec:
     containers:
     - args:
@@ -3095,7 +3201,7 @@ periodics:
       - --lease-server-credentials-file=/etc/boskos/credentials
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
-      - --target=e2e-metal-assisted-umlb-5-0-periodic
+      - --target=e2e-metal-assisted-umlb-5-1-periodic
       command:
       - ci-operator
       env:
@@ -3186,9 +3292,9 @@ periodics:
     ci-operator.openshift.io/cloud: packet-edge
     ci-operator.openshift.io/cloud-cluster-profile: packet-assisted
     ci.openshift.io/generator: prowgen
-    job-release: "5.0"
+    job-release: "5.1"
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
-  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-upgrade-agent-5-0-periodic
+  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-upgrade-agent-5-1-periodic
   spec:
     containers:
     - args:
@@ -3201,7 +3307,7 @@ periodics:
       - --lease-server-credentials-file=/etc/boskos/credentials
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
-      - --target=e2e-metal-assisted-upgrade-agent-5-0-periodic
+      - --target=e2e-metal-assisted-upgrade-agent-5-1-periodic
       command:
       - ci-operator
       env:
@@ -3292,9 +3398,9 @@ periodics:
     ci-operator.openshift.io/cloud: packet-edge
     ci-operator.openshift.io/cloud-cluster-profile: packet-assisted
     ci.openshift.io/generator: prowgen
-    job-release: "5.0"
+    job-release: "5.1"
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
-  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-virtualization-4-22-periodic
+  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-virtualization-5-1-periodic
   spec:
     containers:
     - args:
@@ -3307,7 +3413,7 @@ periodics:
       - --lease-server-credentials-file=/etc/boskos/credentials
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
-      - --target=e2e-metal-assisted-virtualization-4-22-periodic
+      - --target=e2e-metal-assisted-virtualization-5-1-periodic
       command:
       - ci-operator
       env:
@@ -3398,9 +3504,9 @@ periodics:
     ci-operator.openshift.io/cloud: packet-edge
     ci-operator.openshift.io/cloud-cluster-profile: packet-assisted
     ci.openshift.io/generator: prowgen
-    job-release: "5.0"
+    job-release: "5.1"
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
-  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-vlan-5-0-periodic
+  name: periodic-ci-openshift-assisted-test-infra-master-e2e-metal-assisted-vlan-5-1-periodic
   spec:
     containers:
     - args:
@@ -3413,7 +3519,7 @@ periodics:
       - --lease-server-credentials-file=/etc/boskos/credentials
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
-      - --target=e2e-metal-assisted-vlan-5-0-periodic
+      - --target=e2e-metal-assisted-vlan-5-1-periodic
       command:
       - ci-operator
       env:
@@ -3485,7 +3591,7 @@ periodics:
       secret:
         secretName: result-aggregator
 - agent: kubernetes
-  cluster: build07
+  cluster: build08
   cron: 30 09 * * 0,2,4
   decorate: true
   decoration_config:
@@ -3503,9 +3609,9 @@ periodics:
     ci-operator.openshift.io/cloud: oci-edge
     ci-operator.openshift.io/cloud-cluster-profile: oci-assisted
     ci.openshift.io/generator: prowgen
-    job-release: "5.0"
+    job-release: "5.1"
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
-  name: periodic-ci-openshift-assisted-test-infra-master-e2e-oci-assisted-5-0-periodic
+  name: periodic-ci-openshift-assisted-test-infra-master-e2e-oci-assisted-5-1-periodic
   spec:
     containers:
     - args:
@@ -3518,7 +3624,7 @@ periodics:
       - --lease-server-credentials-file=/etc/boskos/credentials
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
-      - --target=e2e-oci-assisted-5-0-periodic
+      - --target=e2e-oci-assisted-5-1-periodic
       command:
       - ci-operator
       env:
@@ -3590,7 +3696,7 @@ periodics:
       secret:
         secretName: result-aggregator
 - agent: kubernetes
-  cluster: build07
+  cluster: build08
   cron: 30 01 * * 1
   decorate: true
   decoration_config:
@@ -3608,9 +3714,9 @@ periodics:
     ci-operator.openshift.io/cloud: oci-edge
     ci-operator.openshift.io/cloud-cluster-profile: oci-assisted
     ci.openshift.io/generator: prowgen
-    job-release: "5.0"
+    job-release: "5.1"
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
-  name: periodic-ci-openshift-assisted-test-infra-master-e2e-oci-assisted-bm-iscsi-5-0-periodic
+  name: periodic-ci-openshift-assisted-test-infra-master-e2e-oci-assisted-bm-iscsi-5-1-periodic
   spec:
     containers:
     - args:
@@ -3623,7 +3729,7 @@ periodics:
       - --lease-server-credentials-file=/etc/boskos/credentials
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
-      - --target=e2e-oci-assisted-bm-iscsi-5-0-periodic
+      - --target=e2e-oci-assisted-bm-iscsi-5-1-periodic
       command:
       - ci-operator
       env:
@@ -3713,9 +3819,9 @@ periodics:
     ci-operator.openshift.io/cloud: vsphere
     ci-operator.openshift.io/cloud-cluster-profile: vsphere-elastic
     ci.openshift.io/generator: prowgen
-    job-release: "5.0"
+    job-release: "5.1"
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
-  name: periodic-ci-openshift-assisted-test-infra-master-e2e-vsphere-assisted-5-0-periodic
+  name: periodic-ci-openshift-assisted-test-infra-master-e2e-vsphere-assisted-5-1-periodic
   spec:
     containers:
     - args:
@@ -3728,7 +3834,7 @@ periodics:
       - --lease-server-credentials-file=/etc/boskos/credentials
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
-      - --target=e2e-vsphere-assisted-5-0-periodic
+      - --target=e2e-vsphere-assisted-5-1-periodic
       command:
       - ci-operator
       env:
@@ -3818,9 +3924,9 @@ periodics:
     ci-operator.openshift.io/cloud: vsphere
     ci-operator.openshift.io/cloud-cluster-profile: vsphere-elastic
     ci.openshift.io/generator: prowgen
-    job-release: "5.0"
+    job-release: "5.1"
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
-  name: periodic-ci-openshift-assisted-test-infra-master-e2e-vsphere-assisted-umlb-5-0-periodic
+  name: periodic-ci-openshift-assisted-test-infra-master-e2e-vsphere-assisted-umlb-5-1-periodic
   spec:
     containers:
     - args:
@@ -3833,7 +3939,7 @@ periodics:
       - --lease-server-credentials-file=/etc/boskos/credentials
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
-      - --target=e2e-vsphere-assisted-umlb-5-0-periodic
+      - --target=e2e-vsphere-assisted-umlb-5-1-periodic
       command:
       - ci-operator
       env:
@@ -3905,7 +4011,7 @@ periodics:
       secret:
         secretName: result-aggregator
 - agent: kubernetes
-  cluster: build07
+  cluster: build08
   cron: 0 20 * * *
   decorate: true
   decoration_config:

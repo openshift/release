@@ -15,8 +15,8 @@ presubmits:
       - Dockerfile.control-plane
     labels:
       capability/arm64: arm64
-      ci-operator.openshift.io/cloud: hypershift-aws
-      ci-operator.openshift.io/cloud-cluster-profile: hypershift-aws
+      ci-operator.openshift.io/cloud: aws
+      ci-operator.openshift.io/cloud-cluster-profile: openshift-org-aws
       ci-operator.openshift.io/variant: 4-23
       ci.openshift.io/generator: prowgen
       pj-rehearse.openshift.io/can-be-rehearsed: "true"
@@ -4184,7 +4184,7 @@ presubmits:
     branches:
     - ^release-5\.0$
     - ^release-5\.0-
-    cluster: build06
+    cluster: build02
     context: ci/prow/4-23-security
     decorate: true
     decoration_config:
@@ -4289,7 +4289,7 @@ presubmits:
     branches:
     - ^release-5\.0$
     - ^release-5\.0-
-    cluster: build06
+    cluster: build02
     context: ci/prow/4-23-unit
     decorate: true
     decoration_config:
@@ -4357,7 +4357,7 @@ presubmits:
     branches:
     - ^release-5\.0$
     - ^release-5\.0-
-    cluster: build06
+    cluster: build02
     context: ci/prow/4-23-verify
     decorate: true
     decoration_config:
@@ -4426,7 +4426,7 @@ presubmits:
     branches:
     - ^release-5\.0$
     - ^release-5\.0-
-    cluster: build06
+    cluster: build02
     context: ci/prow/4-23-verify-deps
     decorate: true
     decoration_config:
@@ -4540,8 +4540,8 @@ presubmits:
       - Dockerfile.control-plane
     labels:
       capability/arm64: arm64
-      ci-operator.openshift.io/cloud: hypershift-aws
-      ci-operator.openshift.io/cloud-cluster-profile: hypershift-aws
+      ci-operator.openshift.io/cloud: aws
+      ci-operator.openshift.io/cloud-cluster-profile: openshift-org-aws
       ci.openshift.io/generator: prowgen
       pj-rehearse.openshift.io/can-be-rehearsed: "true"
     name: pull-ci-openshift-hypershift-release-5.0-agentic-qe-aws
@@ -8739,7 +8739,7 @@ presubmits:
     branches:
     - ^release-5\.0$
     - ^release-5\.0-
-    cluster: build06
+    cluster: build02
     context: ci/prow/okd-scos-images
     decorate: true
     decoration_config:
@@ -8900,11 +8900,71 @@ presubmits:
           secretName: result-aggregator
     trigger: (?m)^/test( | .* )reqserving-e2e-aws,?($|\s.*)
   - agent: kubernetes
+    always_run: true
+    branches:
+    - ^release-5\.0$
+    - ^release-5\.0-
+    cluster: build02
+    context: ci/prow/rosa-e2e-images
+    decorate: true
+    decoration_config:
+      sparse_checkout_files:
+      - .ci-operator.yaml
+      - Dockerfile.control-plane
+    labels:
+      ci-operator.openshift.io/variant: rosa-e2e
+      ci.openshift.io/generator: prowgen
+      job-release: "5.0"
+      pj-rehearse.openshift.io/can-be-rehearsed: "true"
+    name: pull-ci-openshift-hypershift-release-5.0-rosa-e2e-images
+    rerun_command: /test rosa-e2e-images
+    spec:
+      containers:
+      - args:
+        - --gcs-upload-secret=/secrets/gcs/service-account.json
+        - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
+        - --report-credentials-file=/etc/report/credentials
+        - --target=[images]
+        - --variant=rosa-e2e
+        command:
+        - ci-operator
+        image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
+        imagePullPolicy: Always
+        name: ""
+        resources:
+          requests:
+            cpu: 10m
+        volumeMounts:
+        - mountPath: /secrets/gcs
+          name: gcs-credentials
+          readOnly: true
+        - mountPath: /secrets/manifest-tool
+          name: manifest-tool-local-pusher
+          readOnly: true
+        - mountPath: /etc/pull-secret
+          name: pull-secret
+          readOnly: true
+        - mountPath: /etc/report
+          name: result-aggregator
+          readOnly: true
+      serviceAccountName: ci-operator
+      volumes:
+      - name: manifest-tool-local-pusher
+        secret:
+          secretName: manifest-tool-local-pusher
+      - name: pull-secret
+        secret:
+          secretName: registry-pull-credentials
+      - name: result-aggregator
+        secret:
+          secretName: result-aggregator
+    trigger: (?m)^/test( | .* )rosa-e2e-images,?($|\s.*)
+  - agent: kubernetes
     always_run: false
     branches:
     - ^release-5\.0$
     - ^release-5\.0-
-    cluster: build06
+    cluster: build02
     context: ci/prow/security
     decorate: true
     decoration_config:
@@ -9007,7 +9067,7 @@ presubmits:
     branches:
     - ^release-5\.0$
     - ^release-5\.0-
-    cluster: build06
+    cluster: build02
     context: ci/prow/unit
     decorate: true
     decoration_config:
@@ -9073,7 +9133,7 @@ presubmits:
     branches:
     - ^release-5\.0$
     - ^release-5\.0-
-    cluster: build06
+    cluster: build02
     context: ci/prow/verify
     decorate: true
     decoration_config:
@@ -9140,7 +9200,7 @@ presubmits:
     branches:
     - ^release-5\.0$
     - ^release-5\.0-
-    cluster: build06
+    cluster: build02
     context: ci/prow/verify-deps
     decorate: true
     decoration_config:
