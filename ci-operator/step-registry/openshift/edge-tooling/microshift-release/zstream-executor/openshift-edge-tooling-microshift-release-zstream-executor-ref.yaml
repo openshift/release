@@ -1,0 +1,59 @@
+ref:
+  as: openshift-edge-tooling-microshift-release-zstream-executor
+  from_image:
+    namespace: ci
+    name: edge-tooling-ai-helpers
+    tag: latest
+  commands: openshift-edge-tooling-microshift-release-zstream-executor-commands.sh
+  credentials:
+  - collection: redhat-et
+    group: microshift-dev-access-keys
+    mount_path: /var/run/microshift-dev-access-keys
+  - collection: redhat-et
+    group: create-pr-credentials
+    mount_path: /var/run/pr-creds
+  - collection: ocp-edge
+    group: slack-webhooks
+    mount_path: /var/run/slack-webhook
+  env:
+  - name: JIRA_USERNAME_PATH
+    default: /var/run/microshift-dev-access-keys/jira_username
+    documentation: Path to the Jira username file.
+  - name: JIRA_API_TOKEN_PATH
+    default: /var/run/microshift-dev-access-keys/jira_token
+    documentation: Path to the Jira API token file.
+  - name: AWS_ACCESS_KEY_ID_PATH
+    default: /var/run/microshift-dev-access-keys/aws_access_key_id
+    documentation: Path to the AWS access key ID file (S3 build cache and results buckets).
+  - name: AWS_SECRET_ACCESS_KEY_PATH
+    default: /var/run/microshift-dev-access-keys/aws_secret_access_key
+    documentation: Path to the AWS secret access key file.
+  - name: AWS_REGION
+    default: us-west-2
+    documentation: Region of the MicroShift S3 buckets.
+  - name: GITHUB_APP_ID_PATH
+    default: /var/run/pr-creds/app_id
+    documentation: Path to the GitHub App ID file for gh-token.
+  - name: GITHUB_KEY_PATH
+    default: /var/run/pr-creds/key.pem
+    documentation: Path to the GitHub App private key for gh-token.
+  - name: SLACK_WEBHOOK_FILE
+    default: /var/run/slack-webhook/team-ocp-edge-notifications
+    documentation: File containing the Slack incoming webhook URL for notifications.
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+  timeout: 5h0m0s
+  grace_period: 10m0s
+  documentation: |-
+    Runs the MicroShift z-stream release executor (edge-tooling
+    plugins/microshift-release/scripts/zstream_executor.py). Discovers
+    the USHIFT release-testing tracking tickets created since Friday,
+    validates ART builds, and drives Prow release testing through to
+    publishing results, notifying Slack on failures, pending-version
+    summaries, per-stream deadlines and success. Scheduled Mon-Thu
+    09:00 and 15:00 IST; each stream's artifact deadline is its release
+    day at 09:00 IST (5.0/4.22/4.21 Tuesday, 4.20/4.19 Wednesday,
+    4.18/4.16 Thursday). See
+    https://github.com/openshift-eng/edge-tooling/blob/main/proposals/microshift-zstream-release-pipeline.md
