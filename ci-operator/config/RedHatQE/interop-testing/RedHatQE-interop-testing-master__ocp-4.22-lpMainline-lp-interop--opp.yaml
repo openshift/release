@@ -65,6 +65,9 @@ images:
           && rm -f openshift-client-linux.tar.gz
       USER 1001
     to: acs-smoke-runner
+  - context_dir: .
+    dockerfile_path: images/Dockerfile.ci
+    to: ote-interop
 releases:
   latest:
     candidate:
@@ -77,6 +80,29 @@ resources:
       cpu: 100m
       memory: 200Mi
 tests:
+- as: ote-interop-image
+  commands: |
+    set -euo pipefail
+    # Runtime dependencies the scenario scripts rely on.
+    oc version
+    yq --version
+    jq --version
+    git --version
+    # Catalog contract: the binary registers the expected component and tests.
+    ote--interop list components
+    test "$(ote--interop list tests --component acm:layered-product:interop-test --output names | wc -l)" -gt 0
+    # JUnit contract: a suite run (no cluster here, so scenarios fail) must
+    # still emit a report, and failed entries must carry a failure message.
+    set +e
+    ote--interop run-suite label//SMOKE --junit-path "${ARTIFACT_DIR}/junit_ote-interop-image.xml"
+    rc=$?
+    set -e
+    echo "run-suite exit code: ${rc}"
+    test -s "${ARTIFACT_DIR}/junit_ote-interop-image.xml"
+    grep -q '<testsuite' "${ARTIFACT_DIR}/junit_ote-interop-image.xml"
+    python3 -c 'import sys, xml.etree.ElementTree as ET; root = ET.parse(sys.argv[1]).getroot(); failed = [tc for tc in root.iter("testcase") if tc.find("failure") is not None]; assert failed, "expected at least one failed testcase without a cluster"; assert all((tc.find("failure").get("message") or "").strip() for tc in failed), "failed testcase carries no failure message"' "${ARTIFACT_DIR}/junit_ote-interop-image.xml"
+  container:
+    from: ote-interop
 - as: cr--full-stack--aws
   capabilities:
   - intranet
