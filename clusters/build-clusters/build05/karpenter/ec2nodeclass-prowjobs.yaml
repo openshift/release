@@ -1,0 +1,35 @@
+apiVersion: karpenter.k8s.aws/v1
+kind: EC2NodeClass
+metadata:
+  name: prowjobs
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
+spec:
+  amiFamily: Custom
+  amiSelectorTerms:
+  - id: ami-0e070a6bd593c637a
+  - id: ami-03e4166d13a8e607e
+  associatePublicIPAddress: true
+  blockDeviceMappings:
+  - deviceName: /dev/xvda
+    ebs:
+      deleteOnTermination: true
+      volumeSize: 100Gi
+      volumeType: gp3
+  instanceProfile: build05-4bwx8-worker-profile
+  metadataOptions:
+    httpEndpoint: enabled
+    httpProtocolIPv6: disabled
+    httpPutResponseHopLimit: 1
+    httpTokens: required
+  securityGroupSelectorTerms:
+  - tags:
+      Name: build05-4bwx8-node
+  - tags:
+      Name: build05-4bwx8-lb
+  subnetSelectorTerms:
+  - id: subnet-008b42df93e2652ff
+  tags:
+    ci-workload-nodeclass: prowjobs
+    environment: karpenter
+    name: build05-4bwx8-compute-karpenter-prowjobs
