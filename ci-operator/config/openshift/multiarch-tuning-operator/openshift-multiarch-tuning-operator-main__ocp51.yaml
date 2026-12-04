@@ -91,34 +91,13 @@ tests:
     - ref: ipi-install-heterogeneous
     - ref: multiarch-tuning-operator-e2e-olm-kustomize
     workflow: ipi-aws
-- as: e2e-aws-fips
-  capabilities:
-  - arm64
+- as: fips-image-scan
   skip_if_only_changed: (^docs/)|((^|/)OWNERS(_ALIASES)?$)|((^|/)[A-Za-z]+\.md$)|((^|/)\.github/)|((^|/)\.tekton/)|((^|/)bundle\.Dockerfile$)|((^|/)renovate\.json$)
   steps:
-    cluster_profile: openshift-org-aws
     dependencies:
-      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:multi-initial
-      OPERATOR_IMAGE: pipeline:multiarch-tuning-operator
-    env:
-      ADDITIONAL_WORKER_ARCHITECTURE: x86_64
-      ADDITIONAL_WORKER_VM_TYPE: m6i.xlarge
-      ADDITIONAL_WORKERS: "1"
-      COMPUTE_NODE_REPLICAS: "2"
-      COMPUTE_NODE_TYPE: m6g.xlarge
-      FIPS_ENABLED: "true"
-      OCP_ARCH: arm64
-    pre:
-    - chain: ipi-conf-aws
-    - ref: ipi-conf-fips-sshkey
-    - chain: aws-provision-iam-user-minimal-permission
-    - ref: rhcos-conf-osstream
-    - chain: ipi-install
+      SCAN_IMAGE: multiarch-tuning-operator
     test:
-    - ref: ipi-install-heterogeneous
-    - ref: fips-check
-    - ref: multiarch-tuning-operator-e2e-olm-kustomize
-    workflow: ipi-aws
+    - ref: fips-check-image-scan
 - always_run: false
   as: e2e-aws-ovn-proxy-mto-origin
   capabilities:
