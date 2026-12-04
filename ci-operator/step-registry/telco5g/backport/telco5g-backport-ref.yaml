@@ -39,7 +39,9 @@ ref:
     postsubmits for BACKPORT_REPOSITORY and SOURCE_BRANCH can post comments.
     Direct commits and branch creation/non-fast-forward comparisons are skipped.
     GitHub requests use up to five attempts with exponential backoff for network
-    errors, HTTP 408/5xx and rate limits identified by HTTP 429 or HTTP 403 headers.
+    errors (including response-read socket timeouts on Python 3.9), HTTP 408/5xx
+    and rate limits identified by HTTP 429, HTTP 403 headers or a secondary-limit
+    message in the HTTP 403 JSON response.
     Delays start at 2 seconds (60 for rate limits) and respect Retry-After and
     X-RateLimit-Reset. Permanent HTTP errors fail immediately. The 15-minute step
     timeout still applies. A retried POST can duplicate an accepted comment if

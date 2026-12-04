@@ -6,6 +6,7 @@ from http.client import HTTPException
 import os
 from pathlib import Path
 import re
+import socket
 import time
 import urllib.error
 import urllib.request
@@ -37,6 +38,16 @@ def github(path, token, body=None):
                     or headers.get("X-RateLimit-Remaining") == "0"
                 )
             )
+            if error.code == 403 and not rate_limited:
+                # Secondary limits may only be identified in the JSON message.
+                # Bound the read and never print the response body.
+                try:
+                    details = json.loads(error.read(65536))
+                    rate_limited = isinstance(details, dict) and (
+                        "secondary rate limit" in str(details.get("message", "")).lower()
+                    )
+                except (ValueError, OSError, HTTPException):
+                    pass  # Preserve the original 403 if it cannot be classified.
             error.close()
             if attempt == 5 or not (rate_limited or error.code == 408 or 500 <= error.code < 600):
                 raise
@@ -50,7 +61,7 @@ def github(path, token, body=None):
             except ValueError:
                 pass  # Keep the backoff if a server returns a malformed header.
             reason = f"HTTP {error.code}"
-        except (urllib.error.URLError, TimeoutError, ConnectionError, HTTPException) as error:
+        except (urllib.error.URLError, TimeoutError, socket.timeout, ConnectionError, HTTPException) as error:
             if attempt == 5:
                 raise
             reason = type(error).__name__

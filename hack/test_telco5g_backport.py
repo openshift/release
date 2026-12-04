@@ -8,6 +8,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import socket
 import sys
 import unittest
 from unittest.mock import call, patch
@@ -24,11 +25,11 @@ backport = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(backport)
 
 
-def http_error(code, **headers):
+def http_error(code, body=b"", **headers):
     message = Message()
     for name, value in headers.items():
         message[name] = value
-    return HTTPError("https://api.github.com/test", code, "failure", message, io.BytesIO())
+    return HTTPError("https://api.github.com/test", code, "failure", message, io.BytesIO(body))
 
 
 class RetryTests(unittest.TestCase):
@@ -123,6 +124,51 @@ class RetryTests(unittest.TestCase):
         self.urlopen.side_effect = [http_error(429) for _ in range(4)] + [io.BytesIO(b'{}')]
         self.assertEqual(self.request(), {})
         self.assertEqual(self.sleep.call_args_list, [call(60), call(120), call(240), call(480)])
+
+    def test_response_read_socket_timeout_retries(self):
+        class TimeoutResponse(io.BytesIO):
+            def read(self, *args):
+                raise socket.timeout("simulated response read timeout")
+
+        failed = TimeoutResponse()
+        self.urlopen.side_effect = [failed, io.BytesIO(b'{}')]
+        self.assertEqual(self.request(), {})
+        self.assertTrue(failed.closed)
+        self.assertEqual(self.urlopen.call_count, 2)
+        self.sleep.assert_called_once_with(2)
+
+    def test_secondary_limit_without_retry_headers_recovers(self):
+        body = b'{"message":"You have exceeded a secondary rate limit. Please wait."}'
+        error = http_error(403, body, **{"X-RateLimit-Remaining": "4999"})
+        self.urlopen.side_effect = [error, io.BytesIO(b'{}')]
+        self.assertEqual(self.request(), {})
+        self.assertTrue(error.closed)
+        self.sleep.assert_called_once_with(60)
+        self.assertNotIn("Please wait", self.output.getvalue())
+
+    def test_secondary_limit_body_exhausts_five_attempts(self):
+        body = b'{"message":"You have exceeded a secondary rate limit."}'
+        errors = [http_error(403, body) for _ in range(5)]
+        self.urlopen.side_effect = errors
+        with self.assertRaises(HTTPError) as raised:
+            self.request()
+        self.assertIs(raised.exception, errors[-1])
+        self.assertEqual(self.urlopen.call_count, 5)
+        self.assertEqual(self.sleep.call_args_list, [call(60), call(120), call(240), call(480)])
+
+    def test_other_403_bodies_fail_without_retry(self):
+        for body in (b'{"message":"Resource not accessible by integration"}',
+                     b'<html>Forbidden</html>', b'null', b'[]'):
+            with self.subTest(body=body):
+                self.urlopen.reset_mock()
+                error = http_error(403, body, **{"X-RateLimit-Remaining": "4999"})
+                self.urlopen.side_effect = error
+                with self.assertRaises(HTTPError) as raised:
+                    self.request()
+                self.assertIs(raised.exception, error)
+                self.assertTrue(error.closed)
+                self.assertEqual(self.urlopen.call_count, 1)
+                self.sleep.assert_not_called()
 
 
 if __name__ == "__main__":
