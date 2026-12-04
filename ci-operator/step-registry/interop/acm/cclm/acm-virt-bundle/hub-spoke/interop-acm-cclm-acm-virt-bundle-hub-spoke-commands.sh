@@ -7,8 +7,8 @@
 # (auto-created by MTV) represents the hub cluster itself.
 #
 # Two sequential directions:
-#   Hub’Spoke: P2P_HS_VM_COUNT VMs (prefix MTV_HS_HUB_VM_PREFIX) from hub cluster ’ spoke.
-#   Spoke’Hub: P2P_HS_VM_COUNT VMs (prefix MTV_HS_SPOKE_VM_PREFIX) from spoke ’ hub cluster.
+#   Hub’Spoke: P2P__HS__VM_COUNT VMs (prefix MTV__HS__HUB_VM_PREFIX) from hub cluster ’ spoke.
+#   Spoke’Hub: P2P__HS__VM_COUNT VMs (prefix MTV__HS__SPOKE_VM_PREFIX) from spoke ’ hub cluster.
 #
 # Each direction runs full CCLM preflights: providers and maps Ready, DecentralizedLiveMigration
 # featureGate on both hub and spoke (patched via HCO when missing), virt-synchronization-controller
@@ -37,10 +37,10 @@ fi
 [[ -n "${KUBECONFIG}" ]]
 [[ -r "${KUBECONFIG}" ]]
 
-typeset -i vmCount="${P2P_HS_VM_COUNT}"
-typeset -i migrationPollInterval="${MTV_HS_MIGRATION_POLL_INTERVAL_SECONDS}"
-typeset -i syncStuckMinutes="${MTV_HS_SYNC_STUCK_MINUTES}"
-typeset isCclmDebugMode="${P2P_CCLM_DEBUG_MODE:-false}"
+typeset -i vmCount="${P2P__HS__VM_COUNT}"
+typeset -i migrationPollInterval="${MTV__HS__MIGRATION_POLL_INTERVAL_SECONDS}"
+typeset -i syncStuckMinutes="${MTV__HS__SYNC_STUCK_MINUTES}"
+typeset isCclmDebugMode="${P2P__CCLM__DEBUG_MODE:-false}"
 # spokeKubeconfig the source (spoke-1) cluster kubeconfig for hub->spoke topologies.
 # For spoke-spoke topologies this is the first spoke (source cluster).
 typeset spokeKubeconfig=""
@@ -74,14 +74,14 @@ DestOc() {
 ResolveSpokeKubeconfig() {
     [[ -n "${SHARED_DIR}" ]]
 
-    if [[ -n "${MTV_HS_SPOKE_KUBECONFIG}" ]]; then
-        spokeKubeconfig="${MTV_HS_SPOKE_KUBECONFIG}"
-    elif [[ -r "${SHARED_DIR}/managed-cluster-kubeconfig-${MTV_HS_SPOKE_INDEX}" ]]; then
-        spokeKubeconfig="${SHARED_DIR}/managed-cluster-kubeconfig-${MTV_HS_SPOKE_INDEX}"
-    elif [[ "${MTV_HS_SPOKE_INDEX}" == '1' && -r "${SHARED_DIR}/managed-cluster-kubeconfig" ]]; then
+    if [[ -n "${MTV__HS__SPOKE_KUBECONFIG}" ]]; then
+        spokeKubeconfig="${MTV__HS__SPOKE_KUBECONFIG}"
+    elif [[ -r "${SHARED_DIR}/managed-cluster-kubeconfig-${MTV__HS__SPOKE_INDEX}" ]]; then
+        spokeKubeconfig="${SHARED_DIR}/managed-cluster-kubeconfig-${MTV__HS__SPOKE_INDEX}"
+    elif [[ "${MTV__HS__SPOKE_INDEX}" == '1' && -r "${SHARED_DIR}/managed-cluster-kubeconfig" ]]; then
         spokeKubeconfig="${SHARED_DIR}/managed-cluster-kubeconfig"
     else
-        : "Spoke kubeconfig not found for index ${MTV_HS_SPOKE_INDEX}" >&2
+        : "Spoke kubeconfig not found for index ${MTV__HS__SPOKE_INDEX}" >&2
         return 1
     fi
     [[ -r "${spokeKubeconfig}" ]]
@@ -89,21 +89,21 @@ ResolveSpokeKubeconfig() {
 
 # ResolveDestKubeconfig ” resolve the destination cluster kubeconfig for spoke-spoke topologies.
 # For hubspoke topologies the destination is the hub (KUBECONFIG), which is always available.
-# For spoke-spoke, P2P_DEST_KUBECONFIG or P2P_DEST_SPOKE_INDEX must be set.
+# For spoke-spoke, P2P__DEST__KUBECONFIG or P2P__DEST__SPOKE_INDEX must be set.
 ResolveDestKubeconfig() {
     [[ -n "${SHARED_DIR}" ]]
 
-    if [[ -n "${P2P_DEST_KUBECONFIG}" ]]; then
-        destKubeconfig="${P2P_DEST_KUBECONFIG}"
-    elif [[ -n "${P2P_DEST_SPOKE_INDEX}" ]]; then
-        if [[ -r "${SHARED_DIR}/managed-cluster-kubeconfig-${P2P_DEST_SPOKE_INDEX}" ]]; then
-            destKubeconfig="${SHARED_DIR}/managed-cluster-kubeconfig-${P2P_DEST_SPOKE_INDEX}"
+    if [[ -n "${P2P__DEST__KUBECONFIG}" ]]; then
+        destKubeconfig="${P2P__DEST__KUBECONFIG}"
+    elif [[ -n "${P2P__DEST__SPOKE_INDEX}" ]]; then
+        if [[ -r "${SHARED_DIR}/managed-cluster-kubeconfig-${P2P__DEST__SPOKE_INDEX}" ]]; then
+            destKubeconfig="${SHARED_DIR}/managed-cluster-kubeconfig-${P2P__DEST__SPOKE_INDEX}"
         else
-            : "Destination spoke kubeconfig not found for index ${P2P_DEST_SPOKE_INDEX}" >&2
+            : "Destination spoke kubeconfig not found for index ${P2P__DEST__SPOKE_INDEX}" >&2
             return 1
         fi
     else
-        : "ERROR: spoke-spoke direction requires P2P_DEST_KUBECONFIG or P2P_DEST_SPOKE_INDEX"
+        : "ERROR: spoke-spoke direction requires P2P__DEST__KUBECONFIG or P2P__DEST__SPOKE_INDEX"
         return 1
     fi
     [[ -r "${destKubeconfig}" ]]
@@ -126,8 +126,8 @@ KcForCluster() {
 # WaitProviderReady ” gate until MTV Provider is Ready.
 WaitProviderReady() {
     typeset providerName="${1:?}"
-    MgmtOc wait "provider/${providerName}" -n "${MTV_NAMESPACE}" \
-        --for=condition=Ready --timeout="${MTV_HS_PLAN_READY_TIMEOUT}" 1>/dev/null
+    MgmtOc wait "provider/${providerName}" -n "${MTV__NAMESPACE}" \
+        --for=condition=Ready --timeout="${MTV__HS__PLAN_READY_TIMEOUT}" 1>/dev/null
     true
 }
 
@@ -135,8 +135,8 @@ WaitProviderReady() {
 WaitMapReady() {
     typeset kind="${1:?}"
     typeset name="${2:?}"
-    MgmtOc wait "${kind}/${name}" -n "${MTV_NAMESPACE}" \
-        --for=condition=Ready --timeout="${MTV_HS_PLAN_READY_TIMEOUT}" 1>/dev/null
+    MgmtOc wait "${kind}/${name}" -n "${MTV__NAMESPACE}" \
+        --for=condition=Ready --timeout="${MTV__HS__PLAN_READY_TIMEOUT}" 1>/dev/null
     true
 }
 
@@ -161,8 +161,8 @@ PreflightHub() {
 HasDecentralizedLiveMigrationGate() {
     typeset kc="${1:?}"
 
-    oc --kubeconfig="${kc}" get kubevirt "${MTV_HS_KUBEVIRT_NAME}" \
-        -n "${MTV_HS_CNV_NAMESPACE}" -o json \
+    oc --kubeconfig="${kc}" get kubevirt "${MTV__HS__KUBEVIRT_NAME}" \
+        -n "${MTV__HS__CNV_NAMESPACE}" -o json \
         | jq -e '.spec.configuration.developerConfiguration.featureGates // [] | contains(["DecentralizedLiveMigration"])' \
         > /dev/null
 }
@@ -188,12 +188,12 @@ EnsureDecentralizedLiveMigrationGate() {
     HasDecentralizedLiveMigrationGate "${kc}" && return 0
     : "Enabling DecentralizedLiveMigration featureGate on ${clusterLabel}"
 
-    hcoGate="$(oc --kubeconfig="${kc}" get hyperconverged "${MTV_HS_HCO_NAME}" \
-        -n "${MTV_HS_CNV_NAMESPACE}" \
+    hcoGate="$(oc --kubeconfig="${kc}" get hyperconverged "${MTV__HS__HCO_NAME}" \
+        -n "${MTV__HS__CNV_NAMESPACE}" \
         -o jsonpath='{.spec.featureGates.decentralizedLiveMigration}' || true)"
     if [[ "${hcoGate}" != 'true' ]]; then
-        oc --kubeconfig="${kc}" patch hyperconverged "${MTV_HS_HCO_NAME}" \
-            -n "${MTV_HS_CNV_NAMESPACE}" \
+        oc --kubeconfig="${kc}" patch hyperconverged "${MTV__HS__HCO_NAME}" \
+            -n "${MTV__HS__CNV_NAMESPACE}" \
             --type merge -p '{"spec":{"featureGates":{"decentralizedLiveMigration":true}}}'
     fi
 
@@ -212,8 +212,8 @@ EnsureDecentralizedLiveMigrationGate() {
 MaybeEnsureDecentralizedLiveMigration() {
     typeset srcKc="${1:?}"
     typeset dstKc="${2:?}"
-    [[ "${MTV_HS_PLAN_TYPE}" != 'live' ]] && return 0
-    [[ "${MTV_HS_ENSURE_DECENTRALIZED_LIVE_MIGRATION}" != 'true' ]] && return 0
+    [[ "${MTV__HS__PLAN_TYPE}" != 'live' ]] && return 0
+    [[ "${MTV__HS__ENSURE_DECENTRALIZED_LIVE_MIGRATION}" != 'true' ]] && return 0
 
     EnsureDecentralizedLiveMigrationGate "${srcKc}" 'src'
     EnsureDecentralizedLiveMigrationGate "${dstKc}" 'dst'
@@ -227,8 +227,8 @@ WaitForSyncControllerReady() {
 
     : "Waiting for virt-synchronization-controller on ${clusterLabel}"
     oc --kubeconfig="${kc}" wait deployment/virt-synchronization-controller \
-        -n "${MTV_HS_CNV_NAMESPACE}" --for=condition=Available \
-        --timeout="${MTV_HS_SYNC_CONTROLLER_WAIT}" 1>/dev/null
+        -n "${MTV__HS__CNV_NAMESPACE}" --for=condition=Available \
+        --timeout="${MTV__HS__SYNC_CONTROLLER_WAIT}" 1>/dev/null
     true
 }
 
@@ -237,7 +237,7 @@ WaitForSyncControllerReady() {
 MaybeWaitForSyncControllers() {
     typeset srcKc="${1:?}"
     typeset dstKc="${2:?}"
-    [[ "${MTV_HS_PLAN_TYPE}" != 'live' ]] && return 0
+    [[ "${MTV__HS__PLAN_TYPE}" != 'live' ]] && return 0
 
     WaitForSyncControllerReady "${srcKc}" 'src'
     WaitForSyncControllerReady "${dstKc}" 'dst'
@@ -250,18 +250,18 @@ PreflightCclm() {
     typeset dstKc="${2:?}"
     typeset fcGate='' envVal=''
 
-    [[ "${MTV_HS_PLAN_TYPE}" != 'live' ]] && return 0
+    [[ "${MTV__HS__PLAN_TYPE}" != 'live' ]] && return 0
 
-    fcGate="$(MgmtOc get "forkliftcontroller/${MTV_HS_FORKLIFT_CONTROLLER_NAME}" \
-        -n "${MTV_NAMESPACE}" \
+    fcGate="$(MgmtOc get "forkliftcontroller/${MTV__HS__FORKLIFT_CONTROLLER_NAME}" \
+        -n "${MTV__NAMESPACE}" \
         -o jsonpath='{.spec.feature_ocp_live_migration}' || true)"
     [[ "${fcGate}" == 'true' ]] || {
         : "ERROR: ForkliftController feature_ocp_live_migration is not enabled (got '${fcGate}')"
         return 1
     }
 
-    envVal="$(MgmtOc get "deployment/${MTV_HS_FORKLIFT_CONTROLLER_NAME}" \
-        -n "${MTV_NAMESPACE}" \
+    envVal="$(MgmtOc get "deployment/${MTV__HS__FORKLIFT_CONTROLLER_NAME}" \
+        -n "${MTV__NAMESPACE}" \
         -o jsonpath='{.spec.template.spec.containers[*].env[?(@.name=="FEATURE_OCP_LIVE_MIGRATION")].value}' \
         || true)"
     [[ "${envVal}" == 'true' ]] || {
@@ -288,7 +288,7 @@ PreflightSubmarinerNoGlobalnet() {
 MaybePreflightSubmarinerNoGlobalnet() {
     typeset srcKc="${1:?}"
     typeset dstKc="${2:?}"
-    [[ "${MTV_HS_PLAN_TYPE}" != 'live' ]] && return 0
+    [[ "${MTV__HS__PLAN_TYPE}" != 'live' ]] && return 0
 
     PreflightSubmarinerNoGlobalnet "${srcKc}" 'src'
     PreflightSubmarinerNoGlobalnet "${dstKc}" 'dst'
@@ -301,7 +301,7 @@ RefreshProviderInventory() {
     typeset ts=''
 
     ts="$(date -u +%s)"
-    MgmtOc annotate "provider/${providerName}" -n "${MTV_NAMESPACE}" \
+    MgmtOc annotate "provider/${providerName}" -n "${MTV__NAMESPACE}" \
         "forklift.konveyor.io/inventory-refresh=${ts}" --overwrite
 }
 
@@ -310,14 +310,14 @@ RefreshProvidersForLivePlan() {
     typeset srcProvider="${1:?}"
     typeset dstProvider="${2:?}"
 
-    [[ "${MTV_HS_PLAN_TYPE}" != 'live' ]] && return 0
+    [[ "${MTV__HS__PLAN_TYPE}" != 'live' ]] && return 0
 
     RefreshProviderInventory "${srcProvider}"
     RefreshProviderInventory "${dstProvider}"
-    MgmtOc wait "provider/${srcProvider}" -n "${MTV_NAMESPACE}" \
-        --for=condition=Ready --timeout="${MTV_HS_PROVIDER_INVENTORY_REFRESH_WAIT}" 1>/dev/null
-    MgmtOc wait "provider/${dstProvider}" -n "${MTV_NAMESPACE}" \
-        --for=condition=Ready --timeout="${MTV_HS_PROVIDER_INVENTORY_REFRESH_WAIT}" 1>/dev/null
+    MgmtOc wait "provider/${srcProvider}" -n "${MTV__NAMESPACE}" \
+        --for=condition=Ready --timeout="${MTV__HS__PROVIDER_INVENTORY_REFRESH_WAIT}" 1>/dev/null
+    MgmtOc wait "provider/${dstProvider}" -n "${MTV__NAMESPACE}" \
+        --for=condition=Ready --timeout="${MTV__HS__PROVIDER_INVENTORY_REFRESH_WAIT}" 1>/dev/null
     true
 }
 
@@ -333,7 +333,7 @@ PreflightAllSourceVmsRunning() {
         typeset vmName="${vmPrefix}-${i}"
         oc --kubeconfig="${kc}" get "virtualmachine/${vmName}" -n "${vmNs}" 1>/dev/null
 
-        if [[ "${MTV_HS_PLAN_TYPE}" == 'live' ]]; then
+        if [[ "${MTV__HS__PLAN_TYPE}" == 'live' ]]; then
             phase="$(oc --kubeconfig="${kc}" get "virtualmachineinstance/${vmName}" -n "${vmNs}" \
                 -o jsonpath='{.status.phase}' || true)"
             [[ "${phase}" == 'Running' ]] || {
@@ -383,7 +383,7 @@ PreflightVmStorageMapped() {
 
     scUid="$(oc --kubeconfig="${srcKc}" get "storageclass/${vmSc}" \
         -o jsonpath='{.metadata.uid}' || true)"
-    mapJson="$(MgmtOc get "storagemap/${storMapName}" -n "${MTV_NAMESPACE}" -o json)"
+    mapJson="$(MgmtOc get "storagemap/${storMapName}" -n "${MTV__NAMESPACE}" -o json)"
     mapped="$(jq -r --arg sc "${vmSc}" --arg uid "${scUid}" \
         '[.spec.map[]? | select(.source.name == $sc or (.source.id != null and .source.id == $uid))] | length > 0' \
         <<<"${mapJson}")"
@@ -476,14 +476,14 @@ ApplyPlan() {
 
     jq -cn \
         --arg name     "${planName}" \
-        --arg ns       "${MTV_NAMESPACE}" \
+        --arg ns       "${MTV__NAMESPACE}" \
         --arg srcProv  "${srcProvider}" \
         --arg dstProv  "${dstProvider}" \
         --arg netMap   "${netMapName}" \
         --arg storMap  "${storMapName}" \
         --arg tgtNs    "${targetNs}" \
         --argjson vms  "${vmsJson}" \
-        --arg planType "${MTV_HS_PLAN_TYPE}" \
+        --arg planType "${MTV__HS__PLAN_TYPE}" \
         '{
             apiVersion: "forklift.konveyor.io/v1beta1",
             kind: "Plan",
@@ -507,8 +507,8 @@ ApplyPlan() {
 # WaitPlanReady ” wait for Plan Ready condition.
 WaitPlanReady() {
     typeset planName="${1:?}"
-    MgmtOc wait "plan/${planName}" -n "${MTV_NAMESPACE}" \
-        --for=condition=Ready --timeout="${MTV_HS_PLAN_READY_TIMEOUT}" 1>/dev/null
+    MgmtOc wait "plan/${planName}" -n "${MTV__NAMESPACE}" \
+        --for=condition=Ready --timeout="${MTV__HS__PLAN_READY_TIMEOUT}" 1>/dev/null
     true
 }
 
@@ -524,11 +524,11 @@ apiVersion: forklift.konveyor.io/v1beta1
 kind: Migration
 metadata:
   name: ${migName}
-  namespace: ${MTV_NAMESPACE}
+  namespace: ${MTV__NAMESPACE}
 spec:
   plan:
     name: ${planName}
-    namespace: ${MTV_NAMESPACE}
+    namespace: ${MTV__NAMESPACE}
 EOF
 }
 
@@ -549,7 +549,7 @@ ParseOcWaitDurationSeconds() {
 # PrintMigrationPipeline ” log migration VM pipeline phases.
 PrintMigrationPipeline() {
     typeset migName="${1:?}"
-    MgmtOc get "migration/${migName}" -n "${MTV_NAMESPACE}" \
+    MgmtOc get "migration/${migName}" -n "${MTV__NAMESPACE}" \
         -o jsonpath='{range .status.vms[*]}{.name}{"\n"}{range .pipeline[*]}  {.name}: {.phase}{"\n"}{end}{"\n"}{end}' \
         || true
 }
@@ -561,7 +561,7 @@ MigrationPipelinePhase() {
     typeset stepName="${3:?}"
     typeset migJson='' phase=''
 
-    migJson="$(MgmtOc get "migration/${migName}" -n "${MTV_NAMESPACE}" -o json || true)"
+    migJson="$(MgmtOc get "migration/${migName}" -n "${MTV__NAMESPACE}" -o json || true)"
     [[ -n "${migJson}" ]] || return 0
 
     phase="$(jq -r --arg vm "${vmName}" --arg step "${stepName}" \
@@ -580,7 +580,7 @@ CheckSyncStuck() {
     typeset dstNs="${6:?}"
     typeset -n syncStartedAtRef="${7:?}"
 
-    [[ "${MTV_HS_PLAN_TYPE}" != 'live' ]] && return 0
+    [[ "${MTV__HS__PLAN_TYPE}" != 'live' ]] && return 0
     (( syncStuckMinutes > 0 )) || return 0
 
     typeset syncPhase=''
@@ -622,20 +622,20 @@ WaitMigrationSucceeded() {
     typeset -i deadline syncStartedAt=0
     typeset succeededStatus='' failedStatus='' msg=''
 
-    deadline=$((SECONDS + $(ParseOcWaitDurationSeconds "${MTV_HS_MIGRATION_TIMEOUT}")))
+    deadline=$((SECONDS + $(ParseOcWaitDurationSeconds "${MTV__HS__MIGRATION_TIMEOUT}")))
 
     while (( SECONDS < deadline )); do
-        succeededStatus="$(MgmtOc get "migration/${migName}" -n "${MTV_NAMESPACE}" \
+        succeededStatus="$(MgmtOc get "migration/${migName}" -n "${MTV__NAMESPACE}" \
             -o jsonpath='{.status.conditions[?(@.type=="Succeeded")].status}' || true)"
-        failedStatus="$(MgmtOc get "migration/${migName}" -n "${MTV_NAMESPACE}" \
+        failedStatus="$(MgmtOc get "migration/${migName}" -n "${MTV__NAMESPACE}" \
             -o jsonpath='{.status.conditions[?(@.type=="Failed")].status}' || true)"
-        msg="$(MgmtOc get "migration/${migName}" -n "${MTV_NAMESPACE}" \
+        msg="$(MgmtOc get "migration/${migName}" -n "${MTV__NAMESPACE}" \
             -o jsonpath='{.status.conditions[?(@.type=="Succeeded")].message}' || true)"
 
         [[ "${succeededStatus}" == 'True' ]] && return 0
 
         if [[ "${failedStatus}" == 'True' ]]; then
-            MgmtOc get "migration/${migName}" -n "${MTV_NAMESPACE}" \
+            MgmtOc get "migration/${migName}" -n "${MTV__NAMESPACE}" \
                 -o jsonpath='{range .status.conditions[*]}{.type}{": "}{.status}{" ” "}{.message}{"\n"}{end}' \
                 1>&2 || true
             PrintMigrationPipeline "${migName}" 1>&2
@@ -756,16 +756,16 @@ DumpDirectionDiagnostics() {
     mkdir -p "${dirDiag}"
 
     set +x
-    MgmtOc get plan,migration,networkmap,storagemap,provider -n "${MTV_NAMESPACE}" -o json \
+    MgmtOc get plan,migration,networkmap,storagemap,provider -n "${MTV__NAMESPACE}" -o json \
         | jq '[.items[]? | {name: .metadata.name, kind: .kind, namespace: .metadata.namespace, phase: (.status.phase // null), conditions: [.status.conditions[]? | {type, status, reason}], created: .metadata.creationTimestamp}]' \
         > "${dirDiag}/hub-mtv-resources.json" 2>&1 || true
-    MgmtOc get "plan/${planName}" -n "${MTV_NAMESPACE}" -o json \
+    MgmtOc get "plan/${planName}" -n "${MTV__NAMESPACE}" -o json \
         | jq '{name: .metadata.name, phase: (.status.phase // null), conditions: [.status.conditions[]? | {type, status, reason, message: (.message | gsub("\\b[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+\\b"; "<REDACTED-IP>") | gsub("https?://[^\\s\"]+"; "<REDACTED-URL>"))}], vms: [.spec.vms[]? | {name: .name}], targetNamespace: .spec.targetNamespace}' \
         > "${dirDiag}/plan-status.json" 2>&1 || true
-    MgmtOc get "migration/${migName}" -n "${MTV_NAMESPACE}" -o json \
+    MgmtOc get "migration/${migName}" -n "${MTV__NAMESPACE}" -o json \
         | jq '{name: .metadata.name, phase: (.status.phase // null), conditions: [.status.conditions[]? | {type, status, reason, message: (.message | gsub("\\b[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+\\b"; "<REDACTED-IP>") | gsub("https?://[^\\s\"]+"; "<REDACTED-URL>"))}], started: .metadata.creationTimestamp}' \
         > "${dirDiag}/migration-status.json" 2>&1 || true
-    MgmtOc get events -n "${MTV_NAMESPACE}" --sort-by='.lastTimestamp' -o json \
+    MgmtOc get events -n "${MTV__NAMESPACE}" --sort-by='.lastTimestamp' -o json \
         | jq '[.items[]? | {type, reason, regarding: (.regarding.name // .involvedObject.name), message: (.message | gsub("\\b[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+\\b"; "<REDACTED-IP>") | gsub("https?://[^\\s\"]+"; "<REDACTED-URL>") | gsub("token=[^&\\s]+"; "token=<REDACTED>"))}]' \
         > "${dirDiag}/hub-mtv-events.json" 2>&1 || true
     set -x
@@ -799,26 +799,26 @@ DumpDirectionDiagnostics() {
         | jq '[.items[] | {name: .metadata.name, phase: .status.phase, conditions: (.status.conditions // [])}]' \
         > "${dirDiag}/dest-vmim-status.json" 2>&1 || true
     # virt-controller: errors and warnings only — strip lines containing IPs/hostnames.
-    oc --kubeconfig="${srcKc}" logs -n "${MTV_HS_CNV_NAMESPACE}" \
+    oc --kubeconfig="${srcKc}" logs -n "${MTV__HS__CNV_NAMESPACE}" \
         -l kubevirt.io=virt-controller --tail=200 2>/dev/null \
         | grep -E '^[EW][0-9]' \
         > "${dirDiag}/source-virt-controller-errors.log" 2>&1 || true
-    oc --kubeconfig="${dstKc}" logs -n "${MTV_HS_CNV_NAMESPACE}" \
+    oc --kubeconfig="${dstKc}" logs -n "${MTV__HS__CNV_NAMESPACE}" \
         -l kubevirt.io=virt-controller --tail=200 2>/dev/null \
         | grep -E '^[EW][0-9]' \
         > "${dirDiag}/dest-virt-controller-errors.log" 2>&1 || true
 }
 
 DumpDiagnostics() {
-    typeset fwdTargetNs="${1:-${_fwdVmNs:-${MTV_HS_HUB_VM_NAMESPACE}}}"
-    typeset revTargetNs="${2:-${_revVmNs:-${MTV_HS_SPOKE_VM_NAMESPACE}}}"
+    typeset fwdTargetNs="${1:-${_fwdVmNs:-${MTV__HS__HUB_VM_NAMESPACE}}}"
+    typeset revTargetNs="${2:-${_revVmNs:-${MTV__HS__SPOKE_VM_NAMESPACE}}}"
     if [[ "${cclmDirection}" == 'spoke-to-spoke' || "${cclmDirection}" == 'spoke-round-trip-ss' ]]; then
         [[ -n "${_fwdPlan}" ]] || {
-            : "ERROR: spoke-spoke requires MTV_FWD_PLAN (or MTV_HS_HUB_TO_SPOKE_PLAN fallback)"
+            : "ERROR: spoke-spoke requires MTV__FWD__PLAN (or MTV__HS__HUB_TO_SPOKE_PLAN fallback)"
             return 0
         }
         [[ -n "${_fwdMig}" ]] || {
-            : "ERROR: spoke-spoke requires MTV_FWD_MIGRATION (or MTV_HS_HUB_TO_SPOKE_MIGRATION fallback)"
+            : "ERROR: spoke-spoke requires MTV__FWD__MIGRATION (or MTV__HS__HUB_TO_SPOKE_MIGRATION fallback)"
             return 0
         }
     fi
@@ -834,32 +834,32 @@ DumpDiagnostics() {
     (both)
         # Leg 1 spoke→hub: same spoke-VM set, source on spoke.
         DumpDirectionDiagnostics "spoke-to-hub" \
-            "${_revPlan:-${MTV_HS_SPOKE_TO_HUB_PLAN}}" "${_revMig:-${MTV_HS_SPOKE_TO_HUB_MIGRATION}}" \
+            "${_revPlan:-${MTV__HS__SPOKE_TO_HUB_PLAN}}" "${_revMig:-${MTV__HS__SPOKE_TO_HUB_MIGRATION}}" \
             "${spokeKubeconfig}" "${KUBECONFIG}" \
-            "${_revVmNs:-${MTV_HS_SPOKE_VM_NAMESPACE}}" "${revTargetNs}" \
-            "${_revVmPrefix:-${MTV_HS_SPOKE_VM_PREFIX}}" || true
+            "${_revVmNs:-${MTV__HS__SPOKE_VM_NAMESPACE}}" "${revTargetNs}" \
+            "${_revVmPrefix:-${MTV__HS__SPOKE_VM_PREFIX}}" || true
         # Leg 2 hub→spoke return: same spoke VMs now on hub after leg 1.
         # Use _revVmPrefix (spoke-vm prefix) and revTargetNs (where VMs landed on hub)
-        # not _fwdVmPrefix (hub-vm) which only exists when P2P_HS_CREATE_HUB_VMS=true.
+        # not _fwdVmPrefix (hub-vm) which only exists when P2P__HS__CREATE_HUB_VMS=true.
         DumpDirectionDiagnostics "hub-to-spoke-return" \
-            "${_fwdPlan:-${MTV_HS_HUB_TO_SPOKE_PLAN}}" "${_fwdMig:-${MTV_HS_HUB_TO_SPOKE_MIGRATION}}" \
+            "${_fwdPlan:-${MTV__HS__HUB_TO_SPOKE_PLAN}}" "${_fwdMig:-${MTV__HS__HUB_TO_SPOKE_MIGRATION}}" \
             "${KUBECONFIG}" "${spokeKubeconfig}" \
             "${revTargetNs}" "${fwdTargetNs}" \
-            "${_revVmPrefix:-${MTV_HS_SPOKE_VM_PREFIX}}" || true
+            "${_revVmPrefix:-${MTV__HS__SPOKE_VM_PREFIX}}" || true
         ;;
     (spoke-to-hub)
         DumpDirectionDiagnostics "spoke-to-hub" \
-            "${_revPlan:-${MTV_HS_SPOKE_TO_HUB_PLAN}}" "${_revMig:-${MTV_HS_SPOKE_TO_HUB_MIGRATION}}" \
+            "${_revPlan:-${MTV__HS__SPOKE_TO_HUB_PLAN}}" "${_revMig:-${MTV__HS__SPOKE_TO_HUB_MIGRATION}}" \
             "${spokeKubeconfig}" "${KUBECONFIG}" \
-            "${_revVmNs:-${MTV_HS_SPOKE_VM_NAMESPACE}}" "${revTargetNs}" \
-            "${_revVmPrefix:-${MTV_HS_SPOKE_VM_PREFIX}}" || true
+            "${_revVmNs:-${MTV__HS__SPOKE_VM_NAMESPACE}}" "${revTargetNs}" \
+            "${_revVmPrefix:-${MTV__HS__SPOKE_VM_PREFIX}}" || true
         ;;
     (hub-to-spoke)
         DumpDirectionDiagnostics "hub-to-spoke" \
-            "${_fwdPlan:-${MTV_HS_HUB_TO_SPOKE_PLAN}}" "${_fwdMig:-${MTV_HS_HUB_TO_SPOKE_MIGRATION}}" \
+            "${_fwdPlan:-${MTV__HS__HUB_TO_SPOKE_PLAN}}" "${_fwdMig:-${MTV__HS__HUB_TO_SPOKE_MIGRATION}}" \
             "${KUBECONFIG}" "${spokeKubeconfig}" \
-            "${_fwdVmNs:-${MTV_HS_HUB_VM_NAMESPACE}}" "${fwdTargetNs}" \
-            "${_fwdVmPrefix:-${MTV_HS_HUB_VM_PREFIX}}" || true
+            "${_fwdVmNs:-${MTV__HS__HUB_VM_NAMESPACE}}" "${fwdTargetNs}" \
+            "${_fwdVmPrefix:-${MTV__HS__HUB_VM_PREFIX}}" || true
         ;;
     (spoke-to-spoke)
         DumpDirectionDiagnostics "spoke-to-spoke" \
@@ -953,7 +953,7 @@ RunOneMigrationDirection() {
         mkdir -p "${ARTIFACT_DIR}"
         set +x
         {
-            MgmtOc get "plan/${planName}" -n "${MTV_NAMESPACE}" -o json \
+            MgmtOc get "plan/${planName}" -n "${MTV__NAMESPACE}" -o json \
                 | jq '{name: .metadata.name, kind: .kind,
                        phase: (.status.phase // null),
                        conditions: [.status.conditions[]? |
@@ -963,7 +963,7 @@ RunOneMigrationDirection() {
                             | gsub("https?://[^\\s\\"]+"; "<REDACTED-URL>"))}],
                        vms: [.spec.vms[]? | {name: .name}],
                        targetNamespace: .spec.targetNamespace}' || true
-            MgmtOc get "migration/${migName}" -n "${MTV_NAMESPACE}" -o json \
+            MgmtOc get "migration/${migName}" -n "${MTV__NAMESPACE}" -o json \
                 | jq '{name: .metadata.name, kind: .kind,
                        phase: (.status.phase // null),
                        conditions: [.status.conditions[]? |
@@ -1003,56 +1003,56 @@ RunOneMigrationDirection() {
 
 trap - ERR
 
-typeset hubToSpokeTargetNs="${MTV_HS_HUB_TO_SPOKE_TARGET_NAMESPACE}"
-typeset spokeToHubTargetNs="${MTV_HS_SPOKE_TO_HUB_TARGET_NAMESPACE}"
+typeset hubToSpokeTargetNs="${MTV__HS__HUB_TO_SPOKE_TARGET_NAMESPACE}"
+typeset spokeToHubTargetNs="${MTV__HS__SPOKE_TO_HUB_TARGET_NAMESPACE}"
 
 typeset -i cclmStepRc=0
-# P2P_MIGRATION_DIRECTION controls which directions to run:
-#   both              " spoke to hub then hub to spoke return (default; same VM set round-trips when P2P_HS_CREATE_HUB_VMS=false , no hub VMs pre-created)
+# P2P__MIGRATION_DIRECTION controls which directions to run:
+#   both              " spoke to hub then hub to spoke return (default; same VM set round-trips when P2P__HS__CREATE_HUB_VMS=false , no hub VMs pre-created)
 #   hub-to-spoke      “ only the hub’spoke direction
 #   spoke-to-hub      “ only the spoke’hub direction
-#   spoke-to-spoke    “ spoke-1 VMs ’ spoke-2 (single direction; requires P2P_DEST_SPOKE_INDEX)
+#   spoke-to-spoke    “ spoke-1 VMs ’ spoke-2 (single direction; requires P2P__DEST__SPOKE_INDEX)
 #   spoke-round-trip-ss “ spoke-1’spoke-2, cleanup spoke-1, then spoke-2’spoke-1 return
 #
 # The p2p-mtv-spoke-to-hub-migration wrapper step hardcodes this to "spoke-to-hub" so it can
 # appear after a spoke upgrade in the same chain without conflicting with a prior hub-to-spoke step.
-typeset cclmDirection="${P2P_MIGRATION_DIRECTION:-both}"
+typeset cclmDirection="${P2P__MIGRATION_DIRECTION:-both}"
 
 # Generalized provider / map names ” topology-agnostic aliases for spoke-spoke support.
-# For hubspoke topologies these default to the MTV_HS_* env vars (backward-compatible).
-# For spoke-spoke topologies set MTV_SRC_PROVIDER / MTV_DST_PROVIDER and MTV_FWD_* / MTV_REV_*
+# For hubspoke topologies these default to the MTV__HS__* env vars (backward-compatible).
+# For spoke-spoke topologies set MTV__SRC__PROVIDER / MTV__DST__PROVIDER and MTV__FWD__* / MTV__REV__*
 # in the calling chain or workflow; hub/spoke-specific names are then unused.
 #
 # Forward direction: source cluster ’ destination cluster (hub-to-spoke OR spoke-to-spoke fwd)
-typeset _fwdSrcProv="${MTV_SRC_PROVIDER:-${MTV_HS_HUB_PROVIDER}}"
-typeset _fwdDstProv="${MTV_DST_PROVIDER:-${MTV_HS_SPOKE_PROVIDER}}"
-typeset _fwdNetMap="${MTV_FWD_NETWORK_MAP:-${MTV_HS_HUB_TO_SPOKE_NETWORK_MAP}}"
-typeset _fwdStorMap="${MTV_FWD_STORAGE_MAP:-${MTV_HS_HUB_TO_SPOKE_STORAGE_MAP}}"
-typeset _fwdPlan="${MTV_FWD_PLAN:-${MTV_HS_HUB_TO_SPOKE_PLAN}}"
-typeset _fwdMig="${MTV_FWD_MIGRATION:-${MTV_HS_HUB_TO_SPOKE_MIGRATION}}"
-typeset _fwdVmPrefix="${MTV_FWD_VM_PREFIX:-${MTV_HS_HUB_VM_PREFIX}}"
-typeset _fwdVmNs="${MTV_FWD_VM_NAMESPACE:-${MTV_HS_HUB_VM_NAMESPACE}}"
+typeset _fwdSrcProv="${MTV__SRC__PROVIDER:-${MTV__HS__HUB_PROVIDER}}"
+typeset _fwdDstProv="${MTV__DST__PROVIDER:-${MTV__HS__SPOKE_PROVIDER}}"
+typeset _fwdNetMap="${MTV__FWD__NETWORK_MAP:-${MTV__HS__HUB_TO_SPOKE_NETWORK_MAP}}"
+typeset _fwdStorMap="${MTV__FWD__STORAGE_MAP:-${MTV__HS__HUB_TO_SPOKE_STORAGE_MAP}}"
+typeset _fwdPlan="${MTV__FWD__PLAN:-${MTV__HS__HUB_TO_SPOKE_PLAN}}"
+typeset _fwdMig="${MTV__FWD__MIGRATION:-${MTV__HS__HUB_TO_SPOKE_MIGRATION}}"
+typeset _fwdVmPrefix="${MTV__FWD__VM_PREFIX:-${MTV__HS__HUB_VM_PREFIX}}"
+typeset _fwdVmNs="${MTV__FWD__VM_NAMESPACE:-${MTV__HS__HUB_VM_NAMESPACE}}"
 # Reverse direction: destination cluster ’ source cluster (spoke-to-hub OR spoke-to-spoke rev)
-typeset _revSrcProv="${MTV_REV_SRC_PROVIDER:-${MTV_HS_SPOKE_PROVIDER}}"
-typeset _revDstProv="${MTV_REV_DST_PROVIDER:-${MTV_HS_HUB_PROVIDER}}"
-typeset _revNetMap="${MTV_REV_NETWORK_MAP:-${MTV_HS_SPOKE_TO_HUB_NETWORK_MAP}}"
-typeset _revStorMap="${MTV_REV_STORAGE_MAP:-${MTV_HS_SPOKE_TO_HUB_STORAGE_MAP}}"
-typeset _revPlan="${MTV_REV_PLAN:-${MTV_HS_SPOKE_TO_HUB_PLAN}}"
-typeset _revMig="${MTV_REV_MIGRATION:-${MTV_HS_SPOKE_TO_HUB_MIGRATION}}"
-typeset _revVmPrefix="${MTV_REV_VM_PREFIX:-${MTV_HS_SPOKE_VM_PREFIX}}"
-typeset _revVmNs="${MTV_REV_VM_NAMESPACE:-${MTV_HS_SPOKE_VM_NAMESPACE}}"
+typeset _revSrcProv="${MTV__REV__SRC_PROVIDER:-${MTV__HS__SPOKE_PROVIDER}}"
+typeset _revDstProv="${MTV__REV__DST_PROVIDER:-${MTV__HS__HUB_PROVIDER}}"
+typeset _revNetMap="${MTV__REV__NETWORK_MAP:-${MTV__HS__SPOKE_TO_HUB_NETWORK_MAP}}"
+typeset _revStorMap="${MTV__REV__STORAGE_MAP:-${MTV__HS__SPOKE_TO_HUB_STORAGE_MAP}}"
+typeset _revPlan="${MTV__REV__PLAN:-${MTV__HS__SPOKE_TO_HUB_PLAN}}"
+typeset _revMig="${MTV__REV__MIGRATION:-${MTV__HS__SPOKE_TO_HUB_MIGRATION}}"
+typeset _revVmPrefix="${MTV__REV__VM_PREFIX:-${MTV__HS__SPOKE_VM_PREFIX}}"
+typeset _revVmNs="${MTV__REV__VM_NAMESPACE:-${MTV__HS__SPOKE_VM_NAMESPACE}}"
 
 (
     trap OnError ERR
 
-    [[ "${MTV_HS_PLAN_TYPE}" == 'live' || "${MTV_HS_PLAN_TYPE}" == 'cold' ]]
+    [[ "${MTV__HS__PLAN_TYPE}" == 'live' || "${MTV__HS__PLAN_TYPE}" == 'cold' ]]
     (( vmCount >= 1 ))
     [[ "${cclmDirection}" == 'both' \
     || "${cclmDirection}" == 'hub-to-spoke' \
     || "${cclmDirection}" == 'spoke-to-hub' \
     || "${cclmDirection}" == 'spoke-to-spoke' \
     || "${cclmDirection}" == 'spoke-round-trip-ss' ]] || {
-        : "ERROR: P2P_MIGRATION_DIRECTION must be one of: both, hub-to-spoke, spoke-to-hub, spoke-to-spoke, spoke-round-trip-ss (got '${cclmDirection}')"
+        : "ERROR: P2P__MIGRATION_DIRECTION must be one of: both, hub-to-spoke, spoke-to-hub, spoke-to-spoke, spoke-round-trip-ss (got '${cclmDirection}')"
         exit 1
     }
 
@@ -1069,7 +1069,7 @@ typeset _revVmNs="${MTV_REV_VM_NAMESPACE:-${MTV_HS_SPOKE_VM_NAMESPACE}}"
     hubToSpokeTargetNs="${hubToSpokeTargetNs:-${_fwdVmNs}}"
     spokeToHubTargetNs="${spokeToHubTargetNs:-${_revVmNs}}"
 
-    MgmtOc get ns "${MTV_NAMESPACE}" 1>/dev/null
+    MgmtOc get ns "${MTV__NAMESPACE}" 1>/dev/null
 
     # Bidirectional hubspoke CCLM test:
     # Leg 1: Spoke’Hub (spoke-vm-* from spoke to hub), then cleanup on spoke.
@@ -1113,7 +1113,7 @@ typeset _revVmNs="${MTV_REV_VM_NAMESPACE:-${MTV_HS_SPOKE_VM_NAMESPACE}}"
             "${KUBECONFIG}" "${spokeKubeconfig}"
     fi
     # Spoke-to-spoke: spoke-1 VMs ’ spoke-2 (single direction).
-    # Requires P2P_DEST_SPOKE_INDEX (or P2P_DEST_KUBECONFIG) to identify spoke-2.
+    # Requires P2P__DEST__SPOKE_INDEX (or P2P__DEST__KUBECONFIG) to identify spoke-2.
     # MTV management plane (MgmtOc / KUBECONFIG) remains the ACM hub regardless of topology.
     if [[ "${cclmDirection}" == 'spoke-to-spoke' ]]; then
         RunOneMigrationDirection "spoke-to-spoke" \
@@ -1125,7 +1125,7 @@ typeset _revVmNs="${MTV_REV_VM_NAMESPACE:-${MTV_HS_SPOKE_VM_NAMESPACE}}"
     fi
 
     # Spoke-round-trip-ss: spoke-1 VMs ’ spoke-2, cleanup spoke-1, then spoke-2 ’ spoke-1 return.
-    # Requires P2P_DEST_SPOKE_INDEX (or P2P_DEST_KUBECONFIG) to identify spoke-2.
+    # Requires P2P__DEST__SPOKE_INDEX (or P2P__DEST__KUBECONFIG) to identify spoke-2.
     if [[ "${cclmDirection}" == 'spoke-round-trip-ss' ]]; then
         # Leg 1: spoke-1 ’ spoke-2
         RunOneMigrationDirection "spoke-to-spoke-fwd" \
@@ -1167,10 +1167,10 @@ fi
 WriteJunit
 
 if (( cclmStepRc != 0 )); then
-    DumpDiagnostics "${hubToSpokeTargetNs:-${_fwdVmNs:-${MTV_HS_HUB_VM_NAMESPACE}}}" \
-                    "${spokeToHubTargetNs:-${_revVmNs:-${MTV_HS_SPOKE_VM_NAMESPACE}}}"
+    DumpDiagnostics "${hubToSpokeTargetNs:-${_fwdVmNs:-${MTV__HS__HUB_VM_NAMESPACE}}}" \
+                    "${spokeToHubTargetNs:-${_revVmNs:-${MTV__HS__SPOKE_VM_NAMESPACE}}}"
     if [[ "${isCclmDebugMode}" == 'true' ]]; then
-        : "WARNING: p2p-mtv-execute-hub-spoke-migration failed (rc=${cclmStepRc}); not failing job (debug mode)"
+        : "WARNING: interop-acm-cclm-acm-virt-bundle-hub-spoke failed (rc=${cclmStepRc}); not failing job (debug mode)"
     else
         exit "${cclmStepRc}"
     fi

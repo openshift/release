@@ -3,8 +3,8 @@
 # Create multiple CNV test VMs on the ACM hub and on a spoke cluster for hubspoke MTV live
 # migration testing.
 #
-# Creates P2P_HS_VM_COUNT VMs on the hub (prefix P2P_HS_HUB_VM_PREFIX, using KUBECONFIG)
-# and P2P_HS_VM_COUNT VMs on the spoke (prefix P2P_HS_SPOKE_VM_PREFIX, using SHARED_DIR
+# Creates P2P__HS__VM_COUNT VMs on the hub (prefix P2P__HS__HUB_VM_PREFIX, using KUBECONFIG)
+# and P2P__HS__VM_COUNT VMs on the spoke (prefix P2P__HS__SPOKE_VM_PREFIX, using SHARED_DIR
 # kubeconfig). Hub VMs will be migrated hub’spoke; spoke VMs will be migrated spoke’hub.
 #
 # Both sets use ODF RWX block storage. RHEL DataSource clones require cloneStrategy=copy
@@ -33,17 +33,17 @@ fi
 
 
 # Backward-compatible env var resolution 
-# New P2P_HS_* vars take priority; fall back to old CNV_TEST_VM_* names
+# New P2P__HS__* vars take priority; fall back to old CNV_TEST_VM_* names
 # so spoke-to-spoke workflows work without CI config changes (Option A).
-typeset P2P_HS_VM_COUNT="${P2P_HS_VM_COUNT:-1}"
-typeset P2P_HS_VM_CPUS="${P2P_HS_VM_CPUS:-2}"
-typeset P2P_HS_VM_MEMORY="${P2P_HS_VM_MEMORY:-4Gi}"
-typeset P2P_HS_HUB_VM_PREFIX="${P2P_HS_HUB_VM_PREFIX:-test-vm}"
-typeset P2P_HS_SPOKE_VM_PREFIX="${P2P_HS_SPOKE_VM_PREFIX:-test-vm}"
-typeset P2P_HS_CREATE_HUB_VMS="${P2P_HS_CREATE_HUB_VMS:-false}"
+typeset P2P__HS__VM_COUNT="${P2P__HS__VM_COUNT:-1}"
+typeset P2P__HS__VM_CPUS="${P2P__HS__VM_CPUS:-2}"
+typeset P2P__HS__VM_MEMORY="${P2P__HS__VM_MEMORY:-4Gi}"
+typeset P2P__HS__HUB_VM_PREFIX="${P2P__HS__HUB_VM_PREFIX:-test-vm}"
+typeset P2P__HS__SPOKE_VM_PREFIX="${P2P__HS__SPOKE_VM_PREFIX:-test-vm}"
+typeset P2P__HS__CREATE_HUB_VMS="${P2P__HS__CREATE_HUB_VMS:-false}"
 # ^ spoke-only workflows don't set this ’ defaults to false ’ no hub VMs created
-typeset -i vmCount="${P2P_HS_VM_COUNT}"
-typeset cclmDebugMode="${P2P_CCLM_DEBUG_MODE:-false}"
+typeset -i vmCount="${P2P__HS__VM_COUNT}"
+typeset cclmDebugMode="${P2P__CCLM__DEBUG_MODE:-false}"
 typeset spokeKubeconfig=""
 typeset diagDir=""
 
@@ -51,14 +51,14 @@ typeset diagDir=""
 ResolveSpokeKubeconfig() {
     [[ -n "${SHARED_DIR}" ]]
 
-    if [[ -n "${P2P_HS_SPOKE_KUBECONFIG}" ]]; then
-        spokeKubeconfig="${P2P_HS_SPOKE_KUBECONFIG}"
-    elif [[ -r "${SHARED_DIR}/managed-cluster-kubeconfig-${P2P_HS_SPOKE_INDEX}" ]]; then
-        spokeKubeconfig="${SHARED_DIR}/managed-cluster-kubeconfig-${P2P_HS_SPOKE_INDEX}"
-    elif [[ "${P2P_HS_SPOKE_INDEX}" == "1" && -r "${SHARED_DIR}/managed-cluster-kubeconfig" ]]; then
+    if [[ -n "${P2P__HS__SPOKE_KUBECONFIG}" ]]; then
+        spokeKubeconfig="${P2P__HS__SPOKE_KUBECONFIG}"
+    elif [[ -r "${SHARED_DIR}/managed-cluster-kubeconfig-${P2P__HS__SPOKE_INDEX}" ]]; then
+        spokeKubeconfig="${SHARED_DIR}/managed-cluster-kubeconfig-${P2P__HS__SPOKE_INDEX}"
+    elif [[ "${P2P__HS__SPOKE_INDEX}" == "1" && -r "${SHARED_DIR}/managed-cluster-kubeconfig" ]]; then
         spokeKubeconfig="${SHARED_DIR}/managed-cluster-kubeconfig"
     else
-        printf 'ERROR: Spoke kubeconfig not found for index %s\n' "${P2P_HS_SPOKE_INDEX}" >&2
+        printf 'ERROR: Spoke kubeconfig not found for index %s\n' "${P2P__HS__SPOKE_INDEX}" >&2
         return 1
     fi
     [[ -r "${spokeKubeconfig}" ]]
@@ -68,7 +68,7 @@ ResolveSpokeKubeconfig() {
 # EnsureVmSshKey generate (once) the SSH key pair authorized on RHEL VMs via cloud-init.
 # The verify steps read it back from SHARED_DIR to log in with virtctl ssh.
 EnsureVmSshKey() {
-    typeset keyFile="${SHARED_DIR}/${P2P_HS_VM_SSH_KEY_NAME}"
+    typeset keyFile="${SHARED_DIR}/${P2P__HS__VM_SSH_KEY_NAME}"
     [[ -s "${keyFile}" && -s "${keyFile}.pub" ]] && return 0
 
     # ssh-keygen refuses to run when the pod's random UID has no passwd entry.
@@ -167,8 +167,8 @@ ApplyCirrosDataVolume() {
         .metadata.name                              = strenv(DV_NAME) |
         .metadata.namespace                         = strenv(VM_NS) |
         .metadata.labels["app.kubernetes.io/name"]  = strenv(vmName) |
-        .spec.source.http.url                       = strenv(P2P_HS_VM_CIRROS_IMAGE_URL) |
-        .spec.storage.resources.requests.storage    = strenv(P2P_HS_VM_DISK_SIZE) |
+        .spec.source.http.url                       = strenv(P2P__HS__VM_CIRROS_IMAGE_URL) |
+        .spec.storage.resources.requests.storage    = strenv(P2P__HS__VM_DISK_SIZE) |
         .spec.storage.storageClassName               = strenv(VM_SC)
     ' - <<'YAML' | oc --kubeconfig="${kc}" apply -f -
 apiVersion: cdi.kubevirt.io/v1beta1
@@ -217,7 +217,7 @@ ApplyRhelDataVolume() {
         .metadata.labels["app.kubernetes.io/name"]  = strenv(vmName) |
         .spec.sourceRef.name                        = strenv(DS_NAME) |
         .spec.sourceRef.namespace                   = strenv(DS_NS) |
-        .spec.storage.resources.requests.storage    = strenv(P2P_HS_VM_DISK_SIZE) |
+        .spec.storage.resources.requests.storage    = strenv(P2P__HS__VM_DISK_SIZE) |
         .spec.storage.storageClassName               = strenv(VM_SC)
     ' - <<'YAML' | oc --kubeconfig="${kc}" apply -f -
 apiVersion: cdi.kubevirt.io/v1beta1
@@ -259,8 +259,8 @@ ApplyCirrosVirtualMachine() {
         .metadata.labels["app.kubernetes.io/name"]            = strenv(vmName) |
         .metadata.labels["vm.kubevirt.io/name"]               = strenv(vmName) |
         .spec.template.metadata.labels["vm.kubevirt.io/name"] = strenv(vmName) |
-        .spec.template.spec.domain.cpu.cores                  = (strenv(P2P_HS_VM_CPUS) | tonumber) |
-        .spec.template.spec.domain.memory.guest               = strenv(P2P_HS_VM_MEMORY) |
+        .spec.template.spec.domain.cpu.cores                  = (strenv(P2P__HS__VM_CPUS) | tonumber) |
+        .spec.template.spec.domain.memory.guest               = strenv(P2P__HS__VM_MEMORY) |
         .spec.template.spec.volumes[0].dataVolume.name        = strenv(DV_NAME)
     ' - <<'YAML' | oc --kubeconfig="${kc}" apply -f -
 apiVersion: kubevirt.io/v1
@@ -321,7 +321,7 @@ ApplyRhelVirtualMachine() {
     typeset _vmPwd
     _vmPwd="$(openssl rand -base64 16)"
     typeset _sshPubKey
-    _sshPubKey="$(<"${SHARED_DIR}/${P2P_HS_VM_SSH_KEY_NAME}.pub")"
+    _sshPubKey="$(<"${SHARED_DIR}/${P2P__HS__VM_SSH_KEY_NAME}.pub")"
     typeset _userData
     _userData="$(printf '#cloud-config\nuser: cloud-user\npassword: %s\nchpasswd:\n  expire: false\nssh_pwauth: true\nssh_authorized_keys:\n- %s\nruncmd:\n- echo %s > /home/cloud-user/migration-marker.txt\n- chown cloud-user:cloud-user /home/cloud-user/migration-marker.txt\n- chmod 0644 /home/cloud-user/migration-marker.txt\n- dnf install -y qemu-guest-agent\n- systemctl enable --now qemu-guest-agent\n- echo "VM %s is ready for migration testing" > /tmp/vm-ready.txt\n' \
         "${_vmPwd}" "${_sshPubKey}" "${vmName}" "${vmName}")"
@@ -334,8 +334,8 @@ ApplyRhelVirtualMachine() {
         .metadata.labels["app.kubernetes.io/name"]            = strenv(vmName) |
         .metadata.labels["vm.kubevirt.io/name"]               = strenv(vmName) |
         .spec.template.metadata.labels["vm.kubevirt.io/name"] = strenv(vmName) |
-        .spec.template.spec.domain.cpu.cores                  = (strenv(P2P_HS_VM_CPUS) | tonumber) |
-        .spec.template.spec.domain.memory.guest               = strenv(P2P_HS_VM_MEMORY) |
+        .spec.template.spec.domain.cpu.cores                  = (strenv(P2P__HS__VM_CPUS) | tonumber) |
+        .spec.template.spec.domain.memory.guest               = strenv(P2P__HS__VM_MEMORY) |
         .spec.template.spec.volumes[0].dataVolume.name        = strenv(DV_NAME) |
         .spec.template.spec.volumes[1].cloudInitNoCloud.userData = strenv(CLOUD_INIT_USERDATA)
     ' - <<'YAML' | oc --kubeconfig="${kc}" apply -f -
@@ -416,7 +416,7 @@ WaitVmiRunning() {
     oc --kubeconfig="${kc}" wait "virtualmachineinstance/${vmName}" \
         -n "${ns}" \
         --for=jsonpath='{.status.phase}'=Running \
-        --timeout="${P2P_HS_VM_VMI_WAIT_TIMEOUT}"
+        --timeout="${P2P__HS__VM_VMI_WAIT_TIMEOUT}"
 }
 
 # CreateOneVm create DataVolume + VirtualMachine for a single test VM.
@@ -431,21 +431,21 @@ CreateOneVm() {
 
     EnsureNamespace "${kc}" "${ns}"
 
-    if [[ "${P2P_HS_VM_CLEAN}" == "true" ]] || \
+    if [[ "${P2P__HS__VM_CLEAN}" == "true" ]] || \
         oc --kubeconfig="${kc}" get "datavolume/${dvName}" -n "${ns}" \
             -o jsonpath='{.status.phase}' 2>/dev/null | grep -qE 'Failed|Lost'; then
         CleanupVm "${kc}" "${vmName}" "${ns}"
     fi
 
-    case "${P2P_HS_VM_IMAGE_TYPE}" in
+    case "${P2P__HS__VM_IMAGE_TYPE}" in
         cirros) ApplyCirrosDataVolume "${kc}" "${vmName}" "${dvName}" "${ns}" "${sc}" ;;
         rhel)   ApplyRhelDataVolume   "${kc}" "${vmName}" "${dvName}" "${ns}" "${sc}" "${dsName}" "${dsNs}" ;;
     esac
 
     oc --kubeconfig="${kc}" wait "datavolume/${dvName}" -n "${ns}" \
-        --for=condition=Ready --timeout="${P2P_HS_VM_DATAVOLUME_WAIT_TIMEOUT}"
+        --for=condition=Ready --timeout="${P2P__HS__VM_DATAVOLUME_WAIT_TIMEOUT}"
 
-    case "${P2P_HS_VM_IMAGE_TYPE}" in
+    case "${P2P__HS__VM_IMAGE_TYPE}" in
         cirros) ApplyCirrosVirtualMachine "${kc}" "${vmName}" "${dvName}" "${ns}" ;;
         rhel)   ApplyRhelVirtualMachine   "${kc}" "${vmName}" "${dvName}" "${ns}" ;;
     esac
@@ -481,20 +481,20 @@ DumpDiagnostics() {
     mkdir -p "${diagDir}"
     typeset -i i
 
-    if [[ "${P2P_HS_CREATE_HUB_VMS}" != "false" ]]; then
+    if [[ "${P2P__HS__CREATE_HUB_VMS}" != "false" ]]; then
         for ((i = 1; i <= vmCount; i++)); do
             {
                 set +x
                 oc --kubeconfig="${KUBECONFIG}" get \
-                    "datavolume/${P2P_HS_HUB_VM_PREFIX}-${i}-rootdisk" \
-                    -n "${P2P_HS_VM_NAMESPACE}" -o json 2>/dev/null \
+                    "datavolume/${P2P__HS__HUB_VM_PREFIX}-${i}-rootdisk" \
+                    -n "${P2P__HS__VM_NAMESPACE}" -o json 2>/dev/null \
                     | jq '{name: .metadata.name, kind: .kind,
                            phase: (.status.phase // null),
                            progress: (.status.progress // null),
                            created: .metadata.creationTimestamp}' || true
                 oc --kubeconfig="${KUBECONFIG}" get \
-                    "persistentvolumeclaim/${P2P_HS_HUB_VM_PREFIX}-${i}-rootdisk" \
-                    -n "${P2P_HS_VM_NAMESPACE}" -o json 2>/dev/null \
+                    "persistentvolumeclaim/${P2P__HS__HUB_VM_PREFIX}-${i}-rootdisk" \
+                    -n "${P2P__HS__VM_NAMESPACE}" -o json 2>/dev/null \
                     | jq '{name: .metadata.name, kind: .kind,
                            phase: (.status.phase // null),
                            capacity: (.status.capacity.storage // null),
@@ -504,7 +504,7 @@ DumpDiagnostics() {
             } > "${diagDir}/hub-vm-${i}-storage.txt" 2>&1 || true
         done
         set +x
-        oc --kubeconfig="${KUBECONFIG}" get events -n "${P2P_HS_VM_NAMESPACE}" \
+        oc --kubeconfig="${KUBECONFIG}" get events -n "${P2P__HS__VM_NAMESPACE}" \
             --sort-by='.lastTimestamp' -o json \
             | jq '[.items[]? | {type, reason, regarding: (.regarding.name // .involvedObject.name), message: (.message | gsub("\\b[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+\\b"; "<REDACTED-IP>") | gsub("https?://[^\\s\\"]+"; "<REDACTED-URL>") | gsub("token=[^&\\s]+"; "token=<REDACTED>"))}]' \
             > "${diagDir}/hub-events.json" 2>&1 || true
@@ -514,15 +514,15 @@ DumpDiagnostics() {
             {
                 set +x
                 oc --kubeconfig="${spokeKubeconfig}" get \
-                    "datavolume/${P2P_HS_SPOKE_VM_PREFIX}-${i}-rootdisk" \
-                    -n "${P2P_HS_VM_NAMESPACE}" -o json 2>/dev/null \
+                    "datavolume/${P2P__HS__SPOKE_VM_PREFIX}-${i}-rootdisk" \
+                    -n "${P2P__HS__VM_NAMESPACE}" -o json 2>/dev/null \
                     | jq '{name: .metadata.name, kind: .kind,
                            phase: (.status.phase // null),
                            progress: (.status.progress // null),
                            created: .metadata.creationTimestamp}' || true
                 oc --kubeconfig="${spokeKubeconfig}" get \
-                    "persistentvolumeclaim/${P2P_HS_SPOKE_VM_PREFIX}-${i}-rootdisk" \
-                    -n "${P2P_HS_VM_NAMESPACE}" -o json 2>/dev/null \
+                    "persistentvolumeclaim/${P2P__HS__SPOKE_VM_PREFIX}-${i}-rootdisk" \
+                    -n "${P2P__HS__VM_NAMESPACE}" -o json 2>/dev/null \
                     | jq '{name: .metadata.name, kind: .kind,
                            phase: (.status.phase // null),
                            capacity: (.status.capacity.storage // null),
@@ -532,7 +532,7 @@ DumpDiagnostics() {
             } > "${diagDir}/spoke-vm-${i}-storage.txt" 2>&1 || true
         done
             set +x
-        oc --kubeconfig="${spokeKubeconfig}" get events -n "${P2P_HS_VM_NAMESPACE}" \
+        oc --kubeconfig="${spokeKubeconfig}" get events -n "${P2P__HS__VM_NAMESPACE}" \
             --sort-by='.lastTimestamp' -o json \
             | jq '[.items[]? | {type, reason, regarding: (.regarding.name // .involvedObject.name), message: (.message | gsub("\\b[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+\\b"; "<REDACTED-IP>") | gsub("https?://[^\\s\\"]+"; "<REDACTED-URL>") | gsub("token=[^&\\s]+"; "token=<REDACTED>"))}]' \
             > "${diagDir}/spoke-events.json" 2>&1 || true
@@ -550,26 +550,26 @@ trap - ERR
 
 typeset -i cclmStepRc=0
 
-[[ "${P2P_HS_VM_IMAGE_TYPE}" == "cirros" || "${P2P_HS_VM_IMAGE_TYPE}" == "rhel" ]]
+[[ "${P2P__HS__VM_IMAGE_TYPE}" == "cirros" || "${P2P__HS__VM_IMAGE_TYPE}" == "rhel" ]]
 (( vmCount >= 1 ))
 
 ResolveSpokeKubeconfig || cclmStepRc=$?
 
-if (( cclmStepRc == 0 )) && [[ "${P2P_HS_VM_IMAGE_TYPE}" == "rhel" ]]; then
+if (( cclmStepRc == 0 )) && [[ "${P2P__HS__VM_IMAGE_TYPE}" == "rhel" ]]; then
     EnsureVmSshKey || cclmStepRc=$?
 fi
 
-if (( cclmStepRc == 0 )) && [[ "${P2P_HS_CREATE_HUB_VMS}" != "false" ]]; then
-    CreateClusterVms "${KUBECONFIG}" "${P2P_HS_HUB_VM_PREFIX}" \
-        "${P2P_HS_VM_NAMESPACE}" "${P2P_HS_HUB_STORAGE_CLASS}" \
-        "${P2P_HS_VM_DATA_SOURCE_NAME}" "${P2P_HS_VM_DATA_SOURCE_NAMESPACE}" \
+if (( cclmStepRc == 0 )) && [[ "${P2P__HS__CREATE_HUB_VMS}" != "false" ]]; then
+    CreateClusterVms "${KUBECONFIG}" "${P2P__HS__HUB_VM_PREFIX}" \
+        "${P2P__HS__VM_NAMESPACE}" "${P2P__HS__HUB_STORAGE_CLASS}" \
+        "${P2P__HS__VM_DATA_SOURCE_NAME}" "${P2P__HS__VM_DATA_SOURCE_NAMESPACE}" \
         "hub" || cclmStepRc=$?
 fi
 
 if (( cclmStepRc == 0 )); then
-    CreateClusterVms "${spokeKubeconfig}" "${P2P_HS_SPOKE_VM_PREFIX}" \
-        "${P2P_HS_VM_NAMESPACE}" "${P2P_HS_SPOKE_STORAGE_CLASS}" \
-        "${P2P_HS_VM_DATA_SOURCE_NAME}" "${P2P_HS_VM_DATA_SOURCE_NAMESPACE}" \
+    CreateClusterVms "${spokeKubeconfig}" "${P2P__HS__SPOKE_VM_PREFIX}" \
+        "${P2P__HS__VM_NAMESPACE}" "${P2P__HS__SPOKE_STORAGE_CLASS}" \
+        "${P2P__HS__VM_DATA_SOURCE_NAME}" "${P2P__HS__VM_DATA_SOURCE_NAMESPACE}" \
         "spoke" || cclmStepRc=$?
 fi
 
@@ -579,25 +579,25 @@ if [[ -n "${ARTIFACT_DIR}" ]]; then
     set +x
     {
         typeset -i i
-        if [[ "${P2P_HS_CREATE_HUB_VMS}" != "false" ]]; then
+        if [[ "${P2P__HS__CREATE_HUB_VMS}" != "false" ]]; then
             for ((i = 1; i <= vmCount; i++)); do
-                typeset vmName="${P2P_HS_HUB_VM_PREFIX}-${i}"
+                typeset vmName="${P2P__HS__HUB_VM_PREFIX}-${i}"
                 oc --kubeconfig="${KUBECONFIG}" get "virtualmachine/${vmName}" \
-                    -n "${P2P_HS_VM_NAMESPACE}" -o json 2>/dev/null \
+                    -n "${P2P__HS__VM_NAMESPACE}" -o json 2>/dev/null \
                     | jq '{name: .metadata.name, kind: .kind, phase: (.status.phase // null), ready: (.status.ready // null), created: .metadata.creationTimestamp}' || true
                 oc --kubeconfig="${KUBECONFIG}" get "virtualmachineinstance/${vmName}" \
-                    -n "${P2P_HS_VM_NAMESPACE}" -o json 2>/dev/null \
+                    -n "${P2P__HS__VM_NAMESPACE}" -o json 2>/dev/null \
                     | jq '{name: .metadata.name, kind: .kind, phase: (.status.phase // null), nodeName: "<REDACTED>", created: .metadata.creationTimestamp}' || true
             done
         fi
         if [[ -n "${spokeKubeconfig:-}" ]]; then
             for ((i = 1; i <= vmCount; i++)); do
-                typeset vmName="${P2P_HS_SPOKE_VM_PREFIX}-${i}"
+                typeset vmName="${P2P__HS__SPOKE_VM_PREFIX}-${i}"
                 oc --kubeconfig="${spokeKubeconfig}" get "virtualmachine/${vmName}" \
-                    -n "${P2P_HS_VM_NAMESPACE}" -o json 2>/dev/null \
+                    -n "${P2P__HS__VM_NAMESPACE}" -o json 2>/dev/null \
                     | jq '{name: .metadata.name, kind: .kind, phase: (.status.phase // null), ready: (.status.ready // null), created: .metadata.creationTimestamp}' || true
                 oc --kubeconfig="${spokeKubeconfig}" get "virtualmachineinstance/${vmName}" \
-                    -n "${P2P_HS_VM_NAMESPACE}" -o json 2>/dev/null \
+                    -n "${P2P__HS__VM_NAMESPACE}" -o json 2>/dev/null \
                     | jq '{name: .metadata.name, kind: .kind, phase: (.status.phase // null), nodeName: "<REDACTED>", created: .metadata.creationTimestamp}' || true
             done
         fi

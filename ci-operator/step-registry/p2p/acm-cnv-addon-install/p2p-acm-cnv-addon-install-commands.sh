@@ -29,8 +29,8 @@ fi
 
 typeset -r acmOwnerLabel="p2p.interop.openshift.io/owner"
 typeset -r acmOwner="p2p-acm-cnv-addon-install"
-typeset -i acmViewIntervalSeconds="${P2P_ACM_VIEW_INTERVAL_SECONDS}"
-typeset -i acmViewWaitSeconds="${P2P_ACM_VIEW_WAIT_SECONDS}"
+typeset -i acmViewIntervalSeconds="${P2P__ACM__VIEW_INTERVAL_SECONDS}"
+typeset -i acmViewWaitSeconds="${P2P__ACM__VIEW_WAIT_SECONDS}"
 typeset -i cnvWaitSeconds=$(( CNV_WAIT_TIMEOUT_MINUTES * 60 ))
 typeset -a spokeNamesArr=()
 
