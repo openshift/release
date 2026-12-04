@@ -154,13 +154,16 @@ if not env_dirs:
     sys.exit(0)
 
 
-def dig(data, dotted):
+def dig(data, dotted_key):
+    """Fetch a nested value by dotted key ('a.b.c'), with numeric list indexes."""
     cur = data
-    for part in dotted.split("."):
-        if isinstance(cur, list):
+    for part in dotted_key.split("."):
+        if isinstance(cur, dict) and part in cur:
+            cur = cur[part]
+        elif isinstance(cur, list) and part.isdecimal() and int(part) < len(cur):
             cur = cur[int(part)]
         else:
-            cur = cur[part]
+            raise KeyError(dotted_key)
     return cur
 
 
