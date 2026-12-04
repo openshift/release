@@ -129,7 +129,13 @@ function create_catalog_source()
 {
     local catalogsource_name="$1"
     local operator_name="$2"
-    index_image="quay.io/redhat-user-workloads/ocp-art-tenant/art-fbc:logging-${test_version}__v${ocp_version}__${operator_name}-rhel9-operator"
+    local default_image="quay.io/redhat-user-workloads/ocp-art-tenant/art-fbc:logging-${test_version}__v${ocp_version}__${operator_name}-rhel9-operator"
+    local custom_image=""
+    case "${operator_name}" in
+        "cluster-logging") custom_image="${MULTISTAGE_PARAM_OVERRIDE_LOGGING_CLO_CUSTOM_ART_FBC}" ;;
+        "loki")            custom_image="${MULTISTAGE_PARAM_OVERRIDE_LOGGING_LOKI_CUSTOM_ART_FBC}" ;;
+    esac
+    index_image="${custom_image:-${default_image}}"
 
     # get cluster Major.Minor version
     kube_major=$(oc version -o json |jq -r '.serverVersion.major')
