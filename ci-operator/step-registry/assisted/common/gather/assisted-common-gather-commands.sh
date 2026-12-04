@@ -54,6 +54,95 @@ cat > gather_logs.yaml <<-'EOF'
           done
         ignore_errors: true
 
+    - name: Collect bootstrap VM debug info for VIP diagnostics
+      block:
+      - name: Get list of running libvirt VMs
+        ansible.builtin.shell: |
+          echo "=== LIBVIRT VMs ==="
+          virsh list --all
+          echo ""
+          for vm in $(virsh list --name); do
+            echo "=== VM: $vm - Network info ==="
+            virsh domifaddr "$vm" 2>/dev/null || echo "(no address info)"
+          done
+        register: vm_list
+
+      - name: Print VM listing
+        ansible.builtin.debug:
+          msg: "{{ vm_list.stdout }}"
+
+      - name: Get libvirt VM names
+        ansible.builtin.command: virsh list --name
+        register: vm_names
+
+      - name: Collect debug info from each VM via SSH
+        ansible.builtin.shell: |
+          echo "========================================"
+          echo "=== BOOTSTRAP DEBUG: {{ item }} ==="
+          echo "========================================"
+          IP=$(virsh domifaddr "{{ item }}" | grep -oE '192\.168\.[0-9]+\.[0-9]+' | head -1)
+          if [ -z "$IP" ]; then
+            echo "Could not determine IP for {{ item }}, skipping"
+            exit 0
+          fi
+          echo "--- IP: $IP ---"
+          SSH="ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 core@$IP"
+
+          echo "=== ip addr show ==="
+          $SSH ip addr show 2>&1 || echo "(failed)"
+
+          echo "=== ip route show ==="
+          $SSH ip route show 2>&1 || echo "(failed)"
+
+          echo "=== Listening ports (ss -tlnp) ==="
+          $SSH sudo ss -tlnp 2>&1 || echo "(failed)"
+
+          echo "=== All containers (crictl ps -a) ==="
+          $SSH sudo crictl ps -a 2>&1 || echo "(failed)"
+
+          echo "=== ARP table ==="
+          $SSH arp -n 2>&1 || echo "(failed)"
+
+          echo "=== ARP for VIP (L2 reachability test) ==="
+          $SSH arping -c 3 -I ens3 192.168.127.100 2>&1 || \
+          $SSH arping -c 3 -I br-ex 192.168.127.100 2>&1 || echo "(arping failed)"
+
+          echo "=== ARP sysctls ==="
+          $SSH sysctl net.ipv4.conf.all.arp_ignore \
+            net.ipv4.conf.all.arp_filter \
+            net.ipv4.conf.all.arp_announce 2>&1 || echo "(failed)"
+
+          echo "=== Static pod manifests ==="
+          $SSH sudo ls -la /etc/kubernetes/manifests/ 2>&1 || echo "(failed)"
+          $SSH sudo head -30 /etc/kubernetes/manifests/keepalived.yaml 2>&1 || echo "(no keepalived manifest)"
+          $SSH sudo head -30 /etc/kubernetes/manifests/haproxy.yaml 2>&1 || echo "(no haproxy manifest)"
+
+          echo "=== Full boot journal ==="
+          $SSH sudo journalctl -b --no-pager 2>&1 || echo "(failed)"
+
+          echo "=== dmesg ==="
+          $SSH dmesg 2>&1 || echo "(failed)"
+
+          echo "=== Release image ==="
+          $SSH cat /opt/openshift/.release-image-url 2>&1 || echo "(not found)"
+
+          echo "=== OS release ==="
+          $SSH cat /etc/os-release 2>&1 || echo "(failed)"
+
+          echo "=== Disk usage ==="
+          $SSH df -h 2>&1 || echo "(failed)"
+
+          echo "=== Failed systemd units ==="
+          $SSH systemctl list-units --failed --no-pager 2>&1 || echo "(failed)"
+
+          echo "=== rpm-ostree status ==="
+          $SSH rpm-ostree status 2>&1 || echo "(failed)"
+        loop: "{{ vm_names.stdout_lines | select('match', '\\S') | list }}"
+        loop_control:
+          label: "{{ item }}"
+      ignore_errors: yes
+      when: "'primary' in group_names"
+
     - name: Gather logs and debug information from primary host
       block:
       - name: Copy terraform log
