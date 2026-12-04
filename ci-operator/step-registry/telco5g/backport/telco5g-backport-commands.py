@@ -12,6 +12,12 @@ import urllib.error
 import urllib.request
 
 
+def wait_for_retry(request, reason, attempt, delay):
+    print(f"GitHub {request.get_method()} failed ({reason}); "
+          f"retrying attempt {attempt + 1}/5 in {delay:g}s", flush=True)
+    time.sleep(delay)
+
+
 def github(path, token, body=None):
     request = urllib.request.Request(
         "https://api.github.com" + path,
@@ -25,7 +31,9 @@ def github(path, token, body=None):
     )
     # Five attempts in total, including the initial request. Retrying a POST
     # after a lost response can repeat a comment already accepted by GitHub.
-    for attempt in range(1, 6):
+    attempt = 0
+    while True:
+        attempt += 1
         delay = 2 ** attempt
         try:
             with urllib.request.urlopen(request, timeout=60) as response:
@@ -60,14 +68,11 @@ def github(path, token, body=None):
                     delay = max(delay, float(headers["X-RateLimit-Reset"]) - time.time() + 1)
             except ValueError:
                 pass  # Keep the backoff if a server returns a malformed header.
-            reason = f"HTTP {error.code}"
+            wait_for_retry(request, f"HTTP {error.code}", attempt, delay)
         except (urllib.error.URLError, TimeoutError, socket.timeout, ConnectionError, HTTPException) as error:
             if attempt == 5:
                 raise
-            reason = type(error).__name__
-        print(f"GitHub {request.get_method()} failed ({reason}); "
-              f"retrying attempt {attempt + 1}/5 in {delay:g}s", flush=True)
-        time.sleep(delay)
+            wait_for_retry(request, type(error).__name__, attempt, delay)
 
 
 def pages(path, token, key=None):
@@ -107,7 +112,7 @@ def main():
     before, after = match.groups()
     if not refs.get("base_sha", "").startswith(after):
         raise ValueError("Push comparison does not match the postsubmit SHA")
-    token = Path(os.environ["GITHUB_TOKEN_PATH"]).read_text().strip()
+    token = Path(os.environ["GITHUB_TOKEN_PATH"]).read_text(encoding="utf-8").strip()
     api = f"/repos/{repository}"
     comparison = f"{api}/compare/{before}...{refs['base_sha']}"
     summary = github(comparison + "?per_page=1", token)

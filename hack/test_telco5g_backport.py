@@ -34,16 +34,12 @@ def http_error(code, body=b"", **headers):
 
 class RetryTests(unittest.TestCase):
     def setUp(self):
-        self.urlopen = self.enterContext(patch.object(backport.urllib.request, "urlopen"))
-        self.sleep = self.enterContext(patch.object(backport.time, "sleep"))
-        self.enterContext(patch.object(backport.time, "time", return_value=1000))
-        self.output = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
-
-    # unittest.TestCase.enterContext is unavailable in the step's Python 3.9.
-    def enterContext(self, manager):
-        value = manager.__enter__()
-        self.addCleanup(manager.__exit__, None, None, None)
-        return value
+        contexts = contextlib.ExitStack()
+        self.addCleanup(contexts.close)
+        self.urlopen = contexts.enter_context(patch.object(backport.urllib.request, "urlopen"))
+        self.sleep = contexts.enter_context(patch.object(backport.time, "sleep"))
+        contexts.enter_context(patch.object(backport.time, "time", return_value=1000))
+        self.output = contexts.enter_context(contextlib.redirect_stdout(io.StringIO()))
 
     def request(self, body=None):
         return backport.github("/test", "secret-token", body)
