@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Request selective backports for the merged PRs in a Prow postsubmit push."""
+"""Request one sequential backport per hourly Prow run within a seven-day window."""
 
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 import json
 from http.client import HTTPException
 import os
@@ -10,6 +12,7 @@ import socket
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlencode
 
 
 def wait_for_retry(request, reason, attempt, delay):
@@ -18,7 +21,7 @@ def wait_for_retry(request, reason, attempt, delay):
     time.sleep(delay)
 
 
-def github(path, token, body=None):
+def github(path, token, body=None, recover=None):
     request = urllib.request.Request(
         "https://api.github.com" + path,
         data=None if body is None else json.dumps(body).encode(),
@@ -29,12 +32,16 @@ def github(path, token, body=None):
             "X-GitHub-Api-Version": "2022-11-28",
         },
     )
-    # Five attempts in total, including the initial request. Retrying a POST
-    # after a lost response can repeat a comment already accepted by GitHub.
+    # Five attempts total. Reconcile comment creation before retrying a POST
+    # whose response may have been lost. GitHub has no idempotency key here.
     attempt = 0
     while True:
         attempt += 1
         delay = 2 ** attempt
+        if attempt > 1 and recover is not None:
+            recovered = recover()
+            if recovered is not None:
+                return recovered
         try:
             with urllib.request.urlopen(request, timeout=60) as response:
                 return json.load(response)
@@ -54,8 +61,14 @@ def github(path, token, body=None):
                     rate_limited = isinstance(details, dict) and (
                         "secondary rate limit" in str(details.get("message", "")).lower()
                     )
-                except (ValueError, OSError, HTTPException):
-                    pass  # Preserve the original 403 if it cannot be classified.
+                except ValueError:
+                    pass  # Readable, malformed responses remain non-retryable.
+                except (OSError, HTTPException) as read_error:
+                    error.close()
+                    if attempt == 5:
+                        raise
+                    wait_for_retry(request, type(read_error).__name__, attempt, delay)
+                    continue
             error.close()
             if attempt == 5 or not (rate_limited or error.code == 408 or 500 <= error.code < 600):
                 raise
@@ -75,81 +88,189 @@ def github(path, token, body=None):
             wait_for_retry(request, type(error).__name__, attempt, delay)
 
 
-def pages(path, token, key=None):
+def pages(path, token):
+    separator = "&" if "?" in path else "?"
     page = 1
     while True:
-        response = github(f"{path}?per_page=100&page={page}", token)
-        items = response if key is None else response[key]
+        items = github(f"{path}{separator}per_page=100&page={page}", token)
         yield from items
         if len(items) < 100:
             return
         page += 1
 
 
+def timestamp(value):
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        raise ValueError("Timestamps must include a timezone")
+    return parsed
+
+
+def merge_order(pr):
+    return timestamp(pr["merged_at"]), pr["number"]
+
+
+def merged_prs(repository, source, token, cutoff, now):
+    query = urlencode({"state": "closed", "base": source,
+                       "sort": "updated", "direction": "desc"})
+    result = []
+    for pr in pages(f"/repos/{repository}/pulls?{query}", token):
+        # GitHub cannot sort by merged_at. An older update cannot hide a
+        # newer merge, but recent comments can bring old merges to the front.
+        if timestamp(pr["updated_at"]) < cutoff:
+            break
+        if (pr.get("merged_at") and cutoff <= timestamp(pr["merged_at"]) <= now
+                and pr["base"]["ref"] == source
+                and pr["base"]["repo"]["full_name"] == repository):
+            result.append(pr)
+    return sorted(result, key=merge_order)
+
+
+def is_request(comment, target):
+    return (comment["user"]["login"] == "openshift-ci-robot"
+            and f"/cherry-pick {target}" in (comment.get("body") or "").splitlines())
+
+
+def latest_request(repository, target, token, candidates, cutoff):
+    numbers = {pr["number"] for pr in candidates}
+    query = urlencode({"sort": "created", "direction": "desc", "since": cutoff.isoformat()})
+    for comment in pages(f"/repos/{repository}/issues/comments?{query}", token):
+        # 'since' filters updated_at, not created_at. Stop at the creation
+        # boundary even if an old edited comment was returned by the API.
+        if timestamp(comment["created_at"]) < cutoff:
+            break
+        number = int(comment["issue_url"].rsplit("/", 1)[1])
+        if number in numbers and is_request(comment, target):
+            return number, comment
+    return None
+
+
+def backport_state(repository, number, target, token, request):
+    comments = pages(f"/repos/{repository}/issues/{number}/comments", token)
+    linked = {}
+    failed = False
+    for comment in comments:
+        if (comment["user"]["login"] != "openshift-cherrypick-robot"
+                or timestamp(comment["created_at"]) < timestamp(request["created_at"])):
+            continue
+        body = comment.get("body") or ""
+        # Attribute failures to this exact request. A later manual retry may
+        # also resolve it, but its generated PR must match the source and target.
+        responding = f"({request['html_url']})" in body
+        response = body.split("<details>", 1)[0]
+        created = re.search(r"new pull request created: #(\d+)\b", response)
+        existing = re.search(
+            rf"already been cherry picked in https://github\.com/{re.escape(repository)}/pull/(\d+)\b",
+            response,
+        )
+        for match in (created, existing):
+            if match:
+                linked[int(match[1])] = linked.get(int(match[1]), False) or responding
+        failed = failed or responding and any(message in response for message in (
+            "failed to apply on top of branch", "cannot checkout", "cannot decide how to push",
+            "failed to push cherry-picked changes", "new pull request could not be created",
+            "org members may request cherry picks", "cannot cherry-pick",
+        ))
+    states = []
+    for backport_number in sorted(linked):
+        pr = github(f"/repos/{repository}/pulls/{backport_number}", token)
+        if (pr["base"]["ref"] != target or pr["base"]["repo"]["full_name"] != repository
+                or pr["user"]["login"] != "openshift-cherrypick-robot"
+                or not re.search(rf"^This is an automated cherry-pick of #{number}\b",
+                                 pr.get("body") or "", re.MULTILINE)):
+            if linked[backport_number]:
+                raise ValueError(f"Unexpected backport #{backport_number} linked to PR #{number}")
+            continue
+        states.append("merged" if pr["merged"] else pr["state"])
+    # A later successful retry must be able to resolve an earlier failure.
+    if "merged" in states:
+        return "merged"
+    if "open" in states:
+        return "waiting"
+    if "closed" in states or failed:
+        raise ValueError(f"Backport of PR #{number} to {target} failed or was closed without merging")
+    return "waiting"
+
+
+def eligible(repository, number, token, excluded):
+    files = list(pages(f"/repos/{repository}/pulls/{number}/files", token))
+    if len(files) >= 3000:
+        raise ValueError(f"PR #{number} reaches GitHub's 3,000-file limit; review/backport it manually")
+    paths = [item[key] for item in files
+             for key in ("filename", "previous_filename") if key in item]
+    return bool(paths) and not all(any(pattern.search(path) for pattern in excluded) for path in paths)
+
+
+def request_backport(repository, number, target, token):
+    path = f"/repos/{repository}/issues/{number}/comments"
+
+    def existing_request():
+        return next((comment for comment in pages(path, token) if is_request(comment, target)), None)
+
+    # Recheck immediately before posting as well as before any POST retry.
+    if existing_request() is None:
+        github(path, token, {"body": f"/cherry-pick {target}"}, recover=existing_request)
+    print(f"Requested cherry-pick of {repository}#{number} to {target}.")
+
+
+@dataclass
+class ScanConfig:
+    repository: str
+    source: str
+    target: str
+    excluded: list
+    dry_run: bool = False
+
+
+def scan(config, token, cutoff, now):
+    repository, source, target = config.repository, config.source, config.target
+    candidates = merged_prs(repository, source, token, cutoff, now)
+    if not candidates:
+        print("OK: no merged PRs in the scan window.")
+        return
+    previous = latest_request(repository, target, token, candidates, cutoff)
+    if previous:
+        number, request = previous
+        if backport_state(repository, number, target, token, request) == "waiting":
+            print(f"WAIT: PR #{number} is awaiting the cherrypicker or its backport merge.")
+            return
+        position = next(merge_order(pr) for pr in candidates if pr["number"] == number)
+        candidates = [pr for pr in candidates if merge_order(pr) > position]
+    for pr in candidates:
+        number = pr["number"]
+        if not eligible(repository, number, token, config.excluded):
+            print(f"Skipping PR #{number}: only excluded paths changed.")
+            continue
+        if config.dry_run:
+            print(f"Would comment on {repository}#{number}: /cherry-pick {target}")
+        else:
+            request_backport(repository, number, target, token)
+        return  # At most one new request per repository and execution.
+    print("OK: no remaining eligible PRs in the scan window.")
+
+
 def main():
     spec = json.loads(os.environ["JOB_SPEC"])
-    refs = spec.get("refs") or {}
     repository = os.environ["BACKPORT_REPOSITORY"]
     source = os.environ["SOURCE_BRANCH"]
     target = os.environ["TARGET_BRANCH"]
-    if (spec.get("type") != "postsubmit" or refs.get("base_ref") != source
-            or f"{refs.get('org')}/{refs.get('repo')}" != repository):
-        print("Skipping: not a postsubmit for the configured repository/source branch.")
+    refs = spec.get("extra_refs") or []
+    if spec.get("type") != "periodic" or not any(
+            ref.get("base_ref") == source and f"{ref.get('org')}/{ref.get('repo')}" == repository
+            for ref in refs):
+        print("Skipping: not a periodic for the configured repository/source branch.")
         return
     if source == target:
         raise ValueError("Source and target branches must differ")
-
-    # Prow's trigger plugin preserves PushEvent.Compare in refs.base_link.
-    # Use that range, rather than HEAD~1, to include every PR in a batched push.
-    match = re.fullmatch(
-        rf"https://github\.com/{re.escape(repository)}/compare/"
-        r"([0-9a-f]{7,40})\.\.\.([0-9a-f]{7,40})",
-        refs.get("base_link", ""),
-    )
-    if not match or set(match[1]) == {"0"}:
-        print("Skipping: push has no existing source-branch comparison (e.g. branch creation).")
-        return
-    before, after = match.groups()
-    if not refs.get("base_sha", "").startswith(after):
-        raise ValueError("Push comparison does not match the postsubmit SHA")
+    now = datetime.now(timezone.utc)
+    cutoff = max(now - timedelta(days=7), timestamp(os.environ["BACKPORT_START_TIME"]))
     token = Path(os.environ["GITHUB_TOKEN_PATH"]).read_text(encoding="utf-8").strip()
-    api = f"/repos/{repository}"
-    comparison = f"{api}/compare/{before}...{refs['base_sha']}"
-    summary = github(comparison + "?per_page=1", token)
-    if summary["status"] != "ahead":
-        print("Skipping: source history did not advance by fast-forward.")
-        return
-    commits = list(pages(comparison, token, "commits"))
-    if len(commits) != summary["total_commits"]:
-        raise ValueError("Incomplete pushed commit list")
-    pushed_shas = {commit["sha"] for commit in commits}
-    merged_prs = {}
-    for commit in commits:
-        for pr in pages(f"{api}/commits/{commit['sha']}/pulls", token):
-            if (pr.get("merged_at") and pr["base"]["ref"] == source
-                    and pr["base"]["repo"]["full_name"] == repository
-                    and pr.get("merge_commit_sha") in pushed_shas):
-                merged_prs[pr["number"]] = pr
-
     excluded = [re.compile(pattern) for pattern in
                 os.environ["EXCLUDED_PATHS"].splitlines() if pattern.strip()]
-    for number in merged_prs:
-        files = list(pages(f"{api}/pulls/{number}/files", token))
-        # The files endpoint has a 3,000-file ceiling. Never classify a partial
-        # response as an excluded-only PR.
-        if len(files) >= 3000:
-            raise ValueError(f"PR #{number} reaches GitHub's file-list limit")
-        paths = [item[key] for item in files
-                 for key in ("filename", "previous_filename") if key in item]
-        if not paths or all(any(pattern.search(path) for pattern in excluded) for path in paths):
-            print(f"Skipping PR #{number}: only excluded paths changed.")
-            continue
-        command = f"/cherry-pick {target}"
-        if os.environ.get("BACKPORT_DRY_RUN", "false") == "true":
-            print(f"Would comment on {repository}#{number}: {command}")
-            continue
-        github(f"{api}/issues/{number}/comments", token, {"body": command})
-        print(f"Requested cherry-pick of {repository}#{number} to {target}.")
+    print(f"Scanning {repository}: {cutoff.isoformat()} through {now.isoformat()}")
+    config = ScanConfig(repository, source, target, excluded,
+                        os.environ.get("BACKPORT_DRY_RUN", "false") == "true")
+    scan(config, token, cutoff, now)
 
 
 if __name__ == "__main__":

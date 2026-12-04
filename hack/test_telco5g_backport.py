@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Offline retry tests: python3 -B hack/test_telco5g_backport.py."""
+"""Offline hourly state-machine and retry tests: python3 -B hack/test_telco5g_backport.py."""
 
 import contextlib
+from datetime import datetime, timezone
 from email.message import Message
 from http.client import IncompleteRead
 import importlib.util
@@ -165,6 +166,309 @@ class RetryTests(unittest.TestCase):
                 self.assertTrue(error.closed)
                 self.assertEqual(self.urlopen.call_count, 1)
                 self.sleep.assert_not_called()
+
+
+    def test_403_read_timeout_retries(self):
+        for count in (1, 5):
+            with self.subTest(failures=count):
+                self.sleep.reset_mock()
+                self.urlopen.reset_mock()
+                errors = [http_error(403) for _ in range(count)]
+                for error in errors:
+                    error.read = lambda *_args: self.raise_timeout()
+                self.urlopen.side_effect = errors + [io.BytesIO(b'{}')]
+                if count == 5:
+                    with self.assertRaises(socket.timeout):
+                        self.request()
+                    self.assertEqual(self.urlopen.call_count, 5)
+                else:
+                    self.assertEqual(self.request(), {})
+                    self.sleep.assert_called_once_with(2)
+                self.assertTrue(all(error.closed for error in errors))
+
+    @staticmethod
+    def raise_timeout():
+        raise socket.timeout("simulated error-response read timeout")
+
+    def test_lost_post_response_reconciles_before_retry(self):
+        self.urlopen.side_effect = TimeoutError()
+        with patch.object(backport, "pages", return_value=iter([
+                {"user": {"login": "openshift-ci-robot"}, "body": "/cherry-pick release-4.23"}
+        ])) as comments:
+            result = backport.github("/test", "secret-token", {"body": "command"},
+                                     recover=lambda: next(comments()))
+        self.assertEqual(result["body"], "/cherry-pick release-4.23")
+        self.assertEqual(self.urlopen.call_count, 1)
+        self.sleep.assert_called_once_with(2)
+
+
+REPOSITORY = "example/operator"
+SOURCE = "release-5.0"
+TARGET = "release-4.23"
+CUTOFF = backport.timestamp("2026-12-04T00:00:00Z")
+NOW = backport.timestamp("2026-12-11T00:00:00Z")
+
+
+def source_pr(number, merged="2026-12-05T12:00:00Z", updated="2026-12-10T12:00:00Z"):
+    return {"number": number, "merged_at": merged, "updated_at": updated,
+            "base": {"ref": SOURCE, "repo": {"full_name": REPOSITORY}}}
+
+
+def request_comment(number=1, created="2026-12-06T12:00:00Z", author="openshift-ci-robot",
+                    body="/cherry-pick release-4.23", comment_id=100):
+    return {"id": comment_id, "user": {"login": author}, "body": body, "created_at": created,
+            "issue_url": f"https://api.github.com/repos/{REPOSITORY}/issues/{number}",
+            "html_url": f"https://github.com/{REPOSITORY}/pull/{number}#issuecomment-{comment_id}"}
+
+
+def robot_reply(response, request=None):
+    request = request or request_comment()
+    return request_comment(author="openshift-cherrypick-robot", created="2026-12-07T12:00:00Z",
+                           body=response + f"\n<details>\nIn response to [this]({request['html_url']}):"
+                           + "\n>/cherry-pick release-4.23\n</details>")
+
+
+def target_pr(merged=False, state="open", target=TARGET, original=1):
+    return {"merged": merged, "state": state, "user": {"login": "openshift-cherrypick-robot"},
+            "base": {"ref": target, "repo": {"full_name": REPOSITORY}},
+            "body": f"This is an automated cherry-pick of #{original}\n\n/assign user"}
+
+
+class DiscoveryTests(unittest.TestCase):
+    def test_pagination_preserves_query_parameters(self):
+        with patch.object(backport, "github", side_effect=[list(range(100)), [100]]) as api:
+            self.assertEqual(list(backport.pages("/pulls?base=release-5.0", "token")), list(range(101)))
+        self.assertEqual(api.call_args_list, [
+            call("/pulls?base=release-5.0&per_page=100&page=1", "token"),
+            call("/pulls?base=release-5.0&per_page=100&page=2", "token")])
+
+    def test_source_merge_order_boundaries_and_old_edited_prs(self):
+        old = source_pr(90, merged="2026-12-03T12:00:00Z")
+        first = source_pr(9, merged="2026-12-04T00:00:00Z")
+        second = source_pr(4, merged="2026-12-05T12:00:00Z")
+        same_second = source_pr(7, merged="2026-12-05T12:00:00Z")
+        unmerged = source_pr(91, merged=None)
+        future = source_pr(92, merged="2026-12-12T00:00:00Z")
+        wrong_branch = source_pr(93)
+        wrong_branch["base"]["ref"] = "other"
+        wrong_repo = source_pr(94)
+        wrong_repo["base"]["repo"]["full_name"] = "other/repo"
+        stop = source_pr(95, merged=None, updated="2026-12-03T00:00:00Z")
+        with patch.object(backport, "pages", return_value=iter([
+                old, same_second, second, first, unmerged, future, wrong_branch, wrong_repo, stop])):
+            result = backport.merged_prs(REPOSITORY, SOURCE, "token", CUTOFF, NOW)
+        self.assertEqual([pr["number"] for pr in result], [9, 4, 7])
+
+    def test_latest_request_ignores_humans_quotes_other_branches_and_old_merges(self):
+        comments = [request_comment(author="human"), request_comment(body=">/cherry-pick release-4.23"),
+                    request_comment(body="/cherry-pick release-4.22"), request_comment(number=99),
+                    request_comment(body="Text /cherry-pick release-4.23"), request_comment(),
+                    request_comment(number=2, created="2026-12-05T12:00:00Z")]
+        with patch.object(backport, "pages", return_value=iter(comments)):
+            result = backport.latest_request(REPOSITORY, TARGET, "token", [source_pr(1), source_pr(2)], CUTOFF)
+        self.assertEqual(result, (1, comments[5]))
+
+    def test_old_edited_comment_does_not_become_reference(self):
+        with patch.object(backport, "pages", return_value=iter([
+                request_comment(created="2026-12-03T00:00:00Z")])):
+            self.assertIsNone(backport.latest_request(REPOSITORY, TARGET, "token", [source_pr(1)], CUTOFF))
+
+    def test_all_repository_filters_and_rename_paths(self):
+        configs = list(SCRIPT.parents[3].glob("config/*/*/*release-5.0__periodics.yaml"))
+        configs = [path for path in configs if "ref: telco5g-backport" in path.read_text(encoding="utf-8")]
+        self.assertEqual(len(configs), 5)
+        for config in configs:
+            content = config.read_text(encoding="utf-8")
+            patterns = content.split("EXCLUDED_PATHS: |-\n", 1)[1].split("    test:", 1)[0]
+            excluded = [backport.re.compile(line.strip()) for line in patterns.splitlines() if line.strip()]
+            with self.subTest(config=config.name):
+                for paths, expected in [
+                        ([{"filename": "vendor/module/file.go"}], False),
+                        ([{"filename": ".tekton/push.yaml"}, {"filename": "renovate.json"}], False),
+                        ([{"filename": "vendor/a", "previous_filename": "src/a"}], True),
+                        ([{"filename": "src/a", "previous_filename": "vendor/a"}], True),
+                        ([{"filename": ".github/workflows/check.yaml"}], True),
+                        ([{"filename": "vendor/a"}, {"filename": "main.go"}], True)]:
+                    with patch.object(backport, "pages", return_value=iter(paths)):
+                        self.assertEqual(backport.eligible(REPOSITORY, 1, "token", excluded), expected)
+                special = (["Cargo.toml", "hack/assets/go.sum", "telco5g-konflux"] if "recert" in config.name
+                           else ["go.mod", "build/noderesourcetopology-plugin/konflux.Dockerfile"]
+                           if "scheduler-plugins" in config.name else ["go.sum", "bundle/a", "telco5g-konflux"])
+                with patch.object(backport, "pages", return_value=iter([{"filename": path} for path in special])):
+                    self.assertFalse(backport.eligible(REPOSITORY, 1, "token", excluded))
+
+    def test_file_limit_fails_instead_of_excluding_partial_result(self):
+        with patch.object(backport, "pages", return_value=iter([{"filename": "vendor/a"}] * 3000)):
+            with self.assertRaisesRegex(ValueError, "3,000-file limit"):
+                backport.eligible(REPOSITORY, 1, "token", [backport.re.compile("^vendor/")])
+
+
+class BackportStateTests(unittest.TestCase):
+    def state(self, comments, pulls=()):
+        with patch.object(backport, "pages", return_value=iter(comments)), \
+                patch.object(backport, "github", side_effect=pulls):
+            return backport.backport_state(REPOSITORY, 1, TARGET, "token", request_comment())
+
+    def test_waits_for_reply_or_open_backport(self):
+        self.assertEqual(self.state([]), "waiting")
+        self.assertEqual(self.state([robot_reply("new pull request created: #2")], [target_pr()]), "waiting")
+
+    def test_merged_backport_allows_progress(self):
+        self.assertEqual(self.state([robot_reply("new pull request created: #2")],
+                                    [target_pr(merged=True, state="closed")]), "merged")
+
+    def test_existing_backport_reply(self):
+        reply = robot_reply(f"Looks like #1 has already been cherry picked in https://github.com/{REPOSITORY}/pull/2")
+        self.assertEqual(self.state([reply], [target_pr(merged=True, state="closed")]), "merged")
+
+    def test_closed_without_merge_fails(self):
+        with self.assertRaisesRegex(ValueError, "closed without merging"):
+            self.state([robot_reply("new pull request created: #2")], [target_pr(state="closed")])
+
+    def test_failure_responses_fail(self):
+        for message in ('#1 failed to apply on top of branch "release-4.23": CONFLICT',
+                        'cannot checkout `release-4.23`', 'new pull request could not be created',
+                        'only org members may request cherry picks', 'failed to push cherry-picked changes'):
+            with self.subTest(message=message), self.assertRaises(ValueError):
+                self.state([robot_reply(message)])
+
+    def test_unrelated_or_old_failure_does_not_block(self):
+        other = robot_reply('failed to apply on top of branch "release-4.22"',
+                            request_comment(comment_id=99))
+        old = robot_reply('failed to apply on top of branch "release-4.23"')
+        old["created_at"] = "2026-12-05T00:00:00Z"
+        human = robot_reply("new pull request created: #2")
+        human["user"]["login"] = "human"
+        self.assertEqual(self.state([other, old, human]), "waiting")
+
+    def test_success_or_open_retry_supersedes_old_failure(self):
+        comments = [robot_reply('failed to apply on top of branch "release-4.23"'),
+                    robot_reply("new pull request created: #2")]
+        self.assertEqual(self.state(comments, [target_pr(merged=True, state="closed")]), "merged")
+        self.assertEqual(self.state(comments, [target_pr()]), "waiting")
+
+    def test_later_manual_retry_can_resolve_failure(self):
+        retry = robot_reply("new pull request created: #2", request_comment(comment_id=200, author="human"))
+        comments = [robot_reply('failed to apply on top of branch "release-4.23"'), retry]
+        self.assertEqual(self.state(comments, [target_pr(merged=True, state="closed")]), "merged")
+        with self.assertRaises(ValueError):
+            self.state(comments, [target_pr(merged=True, state="closed", target="release-4.22")])
+
+    def test_backport_identity_is_validated(self):
+        for pr in (target_pr(target="other"), target_pr(original=10)):
+            with self.subTest(pr=pr), self.assertRaisesRegex(ValueError, "Unexpected backport"):
+                self.state([robot_reply("new pull request created: #2")], [pr])
+
+
+class ScanTests(unittest.TestCase):
+    def setUp(self):
+        contexts = contextlib.ExitStack()
+        self.addCleanup(contexts.close)
+        self.prs = contexts.enter_context(patch.object(backport, "merged_prs", return_value=[source_pr(1), source_pr(2)]))
+        self.previous = contexts.enter_context(patch.object(backport, "latest_request", return_value=None))
+        self.state = contexts.enter_context(patch.object(backport, "backport_state", return_value="merged"))
+        self.eligible = contexts.enter_context(patch.object(backport, "eligible", return_value=True))
+        self.post = contexts.enter_context(patch.object(backport, "request_backport"))
+        self.output = contexts.enter_context(contextlib.redirect_stdout(io.StringIO()))
+
+    @staticmethod
+    def run_scan(dry_run=False):
+        backport.scan(backport.ScanConfig(REPOSITORY, SOURCE, TARGET, [], dry_run), "token", CUTOFF, NOW)
+
+    def test_no_merges_no_comment_search(self):
+        self.prs.return_value = []
+        self.run_scan()
+        self.previous.assert_not_called()
+        self.post.assert_not_called()
+
+    def test_no_reference_starts_oldest_and_posts_only_once(self):
+        self.run_scan()
+        self.post.assert_called_once_with(REPOSITORY, 1, TARGET, "token")
+        self.eligible.assert_called_once()
+
+    def test_excluded_prs_are_skipped(self):
+        self.eligible.side_effect = [False, True]
+        self.run_scan()
+        self.post.assert_called_once_with(REPOSITORY, 2, TARGET, "token")
+
+    def test_all_excluded_no_comment(self):
+        self.eligible.return_value = False
+        self.run_scan()
+        self.assertEqual(self.eligible.call_count, 2)
+        self.post.assert_not_called()
+
+    def test_merged_reference_resumes_after_original_merge(self):
+        self.previous.return_value = (1, request_comment())
+        self.run_scan()
+        self.eligible.assert_called_once_with(REPOSITORY, 2, "token", [])
+        self.post.assert_called_once_with(REPOSITORY, 2, TARGET, "token")
+
+    def test_waiting_reference_does_not_scan_or_post(self):
+        self.previous.return_value = (1, request_comment())
+        self.state.return_value = "waiting"
+        self.run_scan()
+        self.eligible.assert_not_called()
+        self.post.assert_not_called()
+
+    def test_failed_reference_stops_job(self):
+        self.previous.return_value = (1, request_comment())
+        self.state.side_effect = ValueError("failed")
+        with self.assertRaises(ValueError):
+            self.run_scan()
+        self.eligible.assert_not_called()
+        self.post.assert_not_called()
+
+    def test_reference_is_last_pr(self):
+        self.previous.return_value = (2, request_comment(2))
+        self.run_scan()
+        self.eligible.assert_not_called()
+        self.post.assert_not_called()
+
+    def test_dry_run_stops_at_first_eligible(self):
+        self.run_scan(dry_run=True)
+        self.post.assert_not_called()
+        self.eligible.assert_called_once()
+        self.assertIn("Would comment", self.output.getvalue())
+
+    def test_api_failure_is_not_treated_as_empty_results(self):
+        error = http_error(403)
+        self.addCleanup(error.close)
+        self.previous.side_effect = error
+        with self.assertRaises(HTTPError):
+            self.run_scan()
+        self.post.assert_not_called()
+
+
+class MainTests(unittest.TestCase):
+    def test_guards_and_fixed_start_rolling_window(self):
+        spec = {"type": "periodic", "extra_refs": [{"org": "example", "repo": "operator", "base_ref": SOURCE}]}
+        env = {"JOB_SPEC": json.dumps(spec), "BACKPORT_REPOSITORY": REPOSITORY,
+               "SOURCE_BRANCH": SOURCE, "TARGET_BRANCH": TARGET, "GITHUB_TOKEN_PATH": "/unused",
+               "BACKPORT_START_TIME": "2026-12-04T00:00:00Z", "EXCLUDED_PATHS": "^vendor/",
+               "BACKPORT_DRY_RUN": "true"}
+        with patch.dict(backport.os.environ, env), patch.object(backport.Path, "read_text", return_value="token"), \
+                patch.object(backport, "scan") as scan, patch.object(backport, "datetime") as clock, \
+                contextlib.redirect_stdout(io.StringIO()):
+            clock.fromisoformat.side_effect = datetime.fromisoformat
+            for current, cutoff in (("2026-12-05T00:00:00Z", "2026-12-04T00:00:00Z"),
+                                    ("2026-12-20T00:00:00Z", "2026-12-13T00:00:00Z")):
+                clock.now.return_value = backport.timestamp(current)
+                backport.main()
+                self.assertEqual(scan.call_args.args[2], backport.timestamp(cutoff))
+            clock.now.assert_called_with(timezone.utc)
+            for kind, branch in (("postsubmit", SOURCE), ("presubmit", SOURCE), ("periodic", "other")):
+                scan.reset_mock()
+                spec["type"] = kind
+                spec["extra_refs"][0]["base_ref"] = branch
+                backport.os.environ["JOB_SPEC"] = json.dumps(spec)
+                backport.main()
+                scan.assert_not_called()
+
+    def test_comment_recheck_avoids_duplicate(self):
+        with patch.object(backport, "pages", return_value=iter([request_comment()])), \
+                patch.object(backport, "github") as api, contextlib.redirect_stdout(io.StringIO()):
+            backport.request_backport(REPOSITORY, 1, TARGET, "token")
+        api.assert_not_called()
 
 
 if __name__ == "__main__":
