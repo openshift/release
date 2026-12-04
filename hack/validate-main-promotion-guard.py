@@ -28,13 +28,6 @@ MAIN_PROMOTION_IGNORE = {
     "openshift-online/ocm-cluster-service",
 }
 
-# #89505 assigns etcd's 5.2 promotion to its development branch. Allow that
-# branch to publish only while all of the repo's default configs are disabled.
-INDEPENDENT_RELEASE_PUBLISHERS = {
-    "ci-operator/config/openshift/etcd/openshift-etcd-release-5.2.yaml",
-}
-
-
 def get_current_release_from_auto_config_brancher():
     """Read current-release from periodic-prow-auto-config-brancher (same source as config-brancher)."""
     if not INFRA_PERIODICS.is_file():
@@ -184,10 +177,6 @@ def main():
                 if in_scope_prow and any(f.endswith(s) for s in release_branch_suffixes):
                     default_configs = [Path(root) / x for x in files if x.endswith(("-main.yaml", "-master.yaml"))]
                     if not default_configs or is_promotion_fully_disabled(path):
-                        continue
-                    if rel_path.as_posix() in INDEPENDENT_RELEASE_PUBLISHERS and all(
-                        is_promotion_fully_disabled(default_config) for default_config in default_configs
-                    ):
                         continue
                     violations.append((str(rel_path), f"release/openshift-{allowed_ocp} config must have promotion disabled (only main/master promote to {allowed_ocp})"))
 
