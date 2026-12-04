@@ -650,11 +650,6 @@ fi
 #Create ICSP for mirror registry. The ICSP are used for the following ci-opertor steps too. Abort the job if ICSP can not be created
 create_settled_icsp  || exit 1
 
-if [[ "${SKIP_QE_APP_REGISTRY:-false}" == "true" ]]; then
-  echo "====> SKIP_QE_APP_REGISTRY=true, skipping QE catalogsource creation (mirror infrastructure is configured)"
-  exit 0
-fi
-
 #skip the mirror or catalogsource when OLM is not enabled.
 check_olm_capability || exit 0
 
@@ -664,6 +659,15 @@ check_marketplace || exit 0
 # No need to disable the default OperatorHub when marketplace disabled as default.
 if [ $marketplace -eq 0 ]; then
     disable_default_catalogsource
+fi
+
+# Skip QE catalogsource creation (and QE image mirroring) when requested, but only AFTER
+# disabling the default OperatorHub sources above. In a disconnected cluster those default
+# sources cannot reach their registries; leaving them enabled makes OLM fail subscription
+# resolution (ErrorPreventedResolution) for unrelated operators such as MCE.
+if [[ "${SKIP_QE_APP_REGISTRY:-false}" == "true" ]]; then
+  echo "====> SKIP_QE_APP_REGISTRY=true, default sources disabled and mirror infrastructure configured; skipping QE catalogsource creation"
+  exit 0
 fi
 
 if [ $mirror -eq 1 ]; then
