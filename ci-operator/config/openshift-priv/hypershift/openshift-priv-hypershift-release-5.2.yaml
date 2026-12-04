@@ -96,7 +96,7 @@ releases:
       product: ocp
       relative: 1
       stream: ci
-      version: "5.0"
+      version: "5.2"
   latest:
     integration:
       include_built_images: true
@@ -106,23 +106,16 @@ releases:
     candidate:
       product: ocp
       stream: ci
-      version: "5.0"
+      version: "5.2"
   latest-421:
     candidate:
       product: ocp
       stream: ci
-      version: "4.21"
+      version: "5.2"
   latest-422:
     candidate:
       product: ocp
       stream: ci
-      version: "4.22"
-  multi-initial:
-    candidate:
-      architecture: multi
-      product: ocp
-      relative: 1
-      stream: nightly
       version: "5.2"
   multi-latest:
     candidate:
@@ -191,13 +184,13 @@ tests:
       HYPERSHIFT_AZURE_MARKETPLACE_IMAGE_PUBLISHER: ""
       HYPERSHIFT_AZURE_MARKETPLACE_IMAGE_SKU: ""
       HYPERSHIFT_AZURE_MARKETPLACE_IMAGE_VERSION: ""
-      NODEPOOL_N1_VERSION: "5.0"
-      NODEPOOL_N2_VERSION: "4.22"
-      NODEPOOL_N3_VERSION: "4.21"
-      NODEPOOL_N4_VERSION: "4.20"
+      NODEPOOL_N1_VERSION: "5.1"
+      NODEPOOL_N2_VERSION: "5.0"
+      NODEPOOL_N3_VERSION: "4.22"
+      NODEPOOL_N4_VERSION: "4.21"
     post:
-    - ref: hypershift-analyze-e2e-failure
     - chain: cucushift-installer-rehearse-azure-aks-deprovision
+    - ref: hypershift-analyze-e2e-failure
     workflow: hypershift-azure-aks-e2e
 - always_run: false
   as: e2e-aks-autonode
@@ -217,14 +210,14 @@ tests:
       HYPERSHIFT_AZURE_MARKETPLACE_IMAGE_PUBLISHER: ""
       HYPERSHIFT_AZURE_MARKETPLACE_IMAGE_SKU: ""
       HYPERSHIFT_AZURE_MARKETPLACE_IMAGE_VERSION: ""
-      NODEPOOL_N1_VERSION: "5.0"
-      NODEPOOL_N2_VERSION: "4.22"
-      NODEPOOL_N3_VERSION: "4.21"
-      NODEPOOL_N4_VERSION: "4.20"
+      NODEPOOL_N1_VERSION: "5.1"
+      NODEPOOL_N2_VERSION: "5.0"
+      NODEPOOL_N3_VERSION: "4.22"
+      NODEPOOL_N4_VERSION: "4.21"
       TECH_PREVIEW_NO_UPGRADE: "true"
     post:
-    - ref: hypershift-analyze-e2e-failure
     - chain: cucushift-installer-rehearse-azure-aks-deprovision
+    - ref: hypershift-analyze-e2e-failure
     workflow: hypershift-azure-aks-e2e
 - always_run: false
   as: e2e-aks-managed-hsm
@@ -319,14 +312,14 @@ tests:
     cluster_profile: hypershift-aws
     env:
       ENABLE_HYPERSHIFT_CERT_ROTATION_SCALE: "true"
-      NODEPOOL_N1_VERSION: "5.0"
-      NODEPOOL_N2_VERSION: "4.22"
-      NODEPOOL_N3_VERSION: "4.21"
-      NODEPOOL_N4_VERSION: "4.20"
+      NODEPOOL_N1_VERSION: "5.1"
+      NODEPOOL_N2_VERSION: "5.0"
+      NODEPOOL_N3_VERSION: "4.22"
+      NODEPOOL_N4_VERSION: "4.21"
       REQUEST_SERVING_COMPONENT_TEST: "true"
     post:
-    - ref: hypershift-analyze-e2e-failure
     - chain: hypershift-destroy-nested-management-cluster
+    - ref: hypershift-analyze-e2e-failure
     workflow: hypershift-aws-e2e-nested
 - always_run: false
   as: e2e-from-pr-aws
@@ -510,10 +503,10 @@ tests:
     env:
       CI_TESTS_RUN: (^(TestCreateCluster$|TestCreateClusterV2$))
       ENABLE_HYPERSHIFT_CERT_ROTATION_SCALE: "true"
-      NODEPOOL_N1_VERSION: "5.0"
-      NODEPOOL_N2_VERSION: "4.22"
-      NODEPOOL_N3_VERSION: "4.21"
-      NODEPOOL_N4_VERSION: "4.20"
+      NODEPOOL_N1_VERSION: "5.1"
+      NODEPOOL_N2_VERSION: "5.0"
+      NODEPOOL_N3_VERSION: "4.22"
+      NODEPOOL_N4_VERSION: "4.21"
       REQUEST_SERVING_COMPONENT_TEST: "true"
     workflow: hypershift-aws-e2e-nested
 - always_run: false
@@ -525,10 +518,10 @@ tests:
     cluster_profile: hypershift-aws
     env:
       ENABLE_HYPERSHIFT_CERT_ROTATION_SCALE: "true"
-      NODEPOOL_N1_VERSION: "5.0"
-      NODEPOOL_N2_VERSION: "4.22"
-      NODEPOOL_N3_VERSION: "4.21"
-      NODEPOOL_N4_VERSION: "4.20"
+      NODEPOOL_N1_VERSION: "5.1"
+      NODEPOOL_N2_VERSION: "5.0"
+      NODEPOOL_N3_VERSION: "4.22"
+      NODEPOOL_N4_VERSION: "4.21"
       REQUEST_SERVING_COMPONENT_TEST: "true"
       TECH_PREVIEW_NO_UPGRADE: "true"
     workflow: hypershift-aws-e2e-nested
@@ -536,7 +529,7 @@ tests:
   as: e2e-aws-upgrade-hypershift-operator
   capabilities:
   - arm64
-  pipeline_skip_if_only_changed: (^(\.tekton|\.github|\.claude|docs|examples|enhancements|contrib|hypershift-ci-python|\.cursor|test/envtest|\.chai-bot)/)|(\.md$)|((^|/)OWNERS(_ALIASES)?$)|(/overrides\.yaml$)|(^renovate\.json$)|(/\.testcoverage\.yml$)|(^\.gitlint$)|(^\.gitignore$)|(^\.coderabbit\.yaml$)|(^\.dockerignore$)|(^codecov\.yml$)|(^(?:[^t/][^/]*|t|t[^e/][^/]*|te|te[^s/][^/]*|tes|tes[^t/][^/]*|test[^/]+)/.*_test\.go$)|(^Makefile$)
+  pipeline_run_if_changed: ^(test/e2e|hypershift-operator)
   steps:
     cluster_profile: hypershift-aws
     dependencies:
@@ -839,6 +832,7 @@ tests:
   - arm64
   steps:
     env:
+      CHECK_GOPROXY_AVAILABILITY: "true"
       CHECK_MOD_LIST: "false"
     test:
     - ref: go-verify-deps
