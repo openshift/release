@@ -91,6 +91,36 @@ tests:
     - ref: ipi-install-heterogeneous
     - ref: multiarch-tuning-operator-e2e-olm-kustomize
     workflow: ipi-aws
+- as: fips-image-scan
+  skip_if_only_changed: (^docs/)|((^|/)OWNERS(_ALIASES)?$)|((^|/)[A-Za-z]+\.md$)|((^|/)\.github/)|((^|/)\.tekton/)|((^|/).*konflux\.Dockerfile$)|((^|/)renovate\.json$)
+  steps:
+    test:
+    - as: copy-mto-fips-check
+      commands: cp hack/test_mto_fips.py "${SHARED_DIR}/test_mto_fips.py"
+      from: src
+      resources:
+        requests:
+          cpu: 50m
+          memory: 100Mi
+    - as: scan-mto-image
+      commands: |-
+        export REGISTRY_AUTH_FILE=/var/secrets/registry-pull-secret/.dockerconfigjson
+        python3 "${SHARED_DIR}/test_mto_fips.py" "${SCAN_IMAGE}"
+      credentials:
+      - bundle: registry-pull-credentials
+        mount_path: /var/secrets/registry-pull-secret
+        namespace: test-credentials
+      dependencies:
+      - env: SCAN_IMAGE
+        name: pipeline:multiarch-tuning-operator
+      from_image:
+        name: check-payload
+        namespace: ci
+        tag: latest
+      resources:
+        requests:
+          cpu: 50m
+          memory: 100Mi
 - always_run: false
   as: e2e-aws-ovn-proxy-mto-origin
   capabilities:
