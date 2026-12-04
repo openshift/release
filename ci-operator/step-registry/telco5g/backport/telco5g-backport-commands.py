@@ -2,9 +2,12 @@
 """Request selective backports for the merged PRs in a Prow postsubmit push."""
 
 import json
+from http.client import HTTPException
 import os
 from pathlib import Path
 import re
+import time
+import urllib.error
 import urllib.request
 
 
@@ -19,8 +22,41 @@ def github(path, token, body=None):
             "X-GitHub-Api-Version": "2022-11-28",
         },
     )
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return json.load(response)
+    # Five attempts in total, including the initial request. Retrying a POST
+    # after a lost response can repeat a comment already accepted by GitHub.
+    for attempt in range(1, 6):
+        delay = 2 ** attempt
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as error:
+            headers = error.headers or {}
+            rate_limited = error.code == 429 or (
+                error.code == 403 and (
+                    headers.get("Retry-After") is not None
+                    or headers.get("X-RateLimit-Remaining") == "0"
+                )
+            )
+            error.close()
+            if attempt == 5 or not (rate_limited or error.code == 408 or 500 <= error.code < 600):
+                raise
+            if rate_limited:
+                delay = max(delay, 60 * 2 ** (attempt - 1))
+            try:
+                if headers.get("Retry-After") is not None:
+                    delay = max(delay, float(headers["Retry-After"]))
+                if headers.get("X-RateLimit-Remaining") == "0" and headers.get("X-RateLimit-Reset"):
+                    delay = max(delay, float(headers["X-RateLimit-Reset"]) - time.time() + 1)
+            except ValueError:
+                pass  # Keep the backoff if a server returns a malformed header.
+            reason = f"HTTP {error.code}"
+        except (urllib.error.URLError, TimeoutError, ConnectionError, HTTPException) as error:
+            if attempt == 5:
+                raise
+            reason = type(error).__name__
+        print(f"GitHub {request.get_method()} failed ({reason}); "
+              f"retrying attempt {attempt + 1}/5 in {delay:g}s", flush=True)
+        time.sleep(delay)
 
 
 def pages(path, token, key=None):

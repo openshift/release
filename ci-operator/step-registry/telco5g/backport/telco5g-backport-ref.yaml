@@ -38,5 +38,11 @@ ref:
     Reads GitHub metadata without executing component-repository code. Only
     postsubmits for BACKPORT_REPOSITORY and SOURCE_BRANCH can post comments.
     Direct commits and branch creation/non-fast-forward comparisons are skipped.
+    GitHub requests use up to five attempts with exponential backoff for network
+    errors, HTTP 408/5xx and rate limits identified by HTTP 429 or HTTP 403 headers.
+    Delays start at 2 seconds (60 for rate limits) and respect Retry-After and
+    X-RateLimit-Reset. Permanent HTTP errors fail immediately. The 15-minute step
+    timeout still applies. A retried POST can duplicate an accepted comment if
+    its response was lost. This does not retry Prow's subsequent cherry-pick.
     Rerunning a successful job repeats its comments; no duplicate-comment check
     or custom cherry-pick conflict handling is performed.
