@@ -1,0 +1,85 @@
+base_images:
+  hypershift-operator:
+    name: hypershift-operator
+    namespace: hypershift
+    tag: latest
+build_root:
+  from_repository: true
+images:
+  items:
+  - build_args:
+    - name: CSI_OPERATOR_REPOSITORY
+      value: https://github.com/openshift/csi-operator.git
+    - name: CSI_OPERATOR_PULL_REF
+      value: refs/pull/655/head
+    - name: CSI_OPERATOR_COMMIT
+      value: 517a49fdc1dd16262a6ec9693659a62876d5b035
+    dockerfile_literal: |-
+      FROM src AS pinned-source
+      ARG CSI_OPERATOR_REPOSITORY
+      ARG CSI_OPERATOR_PULL_REF
+      ARG CSI_OPERATOR_COMMIT
+      ENV GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0=* GIT_CONFIG_KEY_1=advice.detachedHead GIT_CONFIG_VALUE_1=false
+      WORKDIR /go/src/github.com/openshift/csi-operator
+      RUN git fetch --no-tags "${CSI_OPERATOR_REPOSITORY}" "${CSI_OPERATOR_PULL_REF}" && \
+          echo "pull request head $(git rev-parse FETCH_HEAD), building pinned commit ${CSI_OPERATOR_COMMIT}" && \
+          { git cat-file -e "${CSI_OPERATOR_COMMIT}^{commit}" || git fetch --no-tags "${CSI_OPERATOR_REPOSITORY}" "${CSI_OPERATOR_COMMIT}"; } && \
+          git checkout --force --detach "${CSI_OPERATOR_COMMIT}" && \
+          test "$(git rev-parse HEAD)" = "${CSI_OPERATOR_COMMIT}" && \
+          test -z "$(git status --porcelain)" && \
+          grep -q 'sort.SliceStable(tagPairs' pkg/driver/aws-ebs/aws_ebs.go
+
+      FROM registry.ci.openshift.org/ocp/builder:rhel-9-golang-1.26-openshift-5.0 AS builder
+      WORKDIR /go/src/github.com/openshift/csi-operator
+      COPY --from=pinned-source /go/src/github.com/openshift/csi-operator .
+      RUN make GO_BUILD_PACKAGES=./cmd/aws-ebs-csi-driver-operator
+
+      FROM registry.ci.openshift.org/ocp/5.0:base-rhel9
+      COPY --from=builder /go/src/github.com/openshift/csi-operator/bin/aws-ebs-csi-driver-operator /usr/bin/
+      ENTRYPOINT ["/usr/bin/aws-ebs-csi-driver-operator"]
+      LABEL io.k8s.display-name="OpenShift AWS EBS CSI Driver Operator" \
+            io.k8s.description="The AWS EBS CSI Driver Operator installs and maintains the AWS EBS CSI Driver on a cluster."
+    inputs:
+      src:
+        as:
+        - src
+    to: aws-ebs-csi-driver-operator
+  - dockerfile_path: Dockerfile.test
+    from: src
+    to: aws-ebs-csi-driver-operator-test
+  run_if_changed: x^
+releases:
+  latest:
+    integration:
+      include_built_images: true
+      name: "5.2"
+      namespace: ocp
+resources:
+  '*':
+    requests:
+      cpu: 100m
+      memory: 200Mi
+tests:
+- always_run: false
+  as: e2e-aws-csi-hypershift-tag-order
+  optional: true
+  steps:
+    cluster_profile: hypershift-aws
+    env:
+      EXTRA_ARGS: --use-rosa-managed-policies --shared-role
+      PUBLIC_ONLY: "true"
+      TAG_ORDER_SOURCE_DESCRIPTION: openshift/csi-operator pull request 655 at 517a49fdc1dd16262a6ec9693659a62876d5b035
+      TEST_CSI_DRIVER_MANIFEST: manifest-aws-ebs.yaml
+    pre:
+    - ref: ipi-install-rbac
+    - chain: hypershift-setup-root-management-cluster
+    - chain: hypershift-aws-create
+    - ref: storage-conf-csi-aws-ebs
+    test:
+    - ref: storage-hypershift-aws-ebs-tag-order
+    workflow: hypershift-aws-conformance
+zz_generated_metadata:
+  branch: main
+  org: openshift
+  repo: csi-operator
+  variant: tag-order-rehearsal

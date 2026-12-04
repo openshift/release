@@ -1,0 +1,74 @@
+ref:
+  as: storage-hypershift-aws-ebs-tag-order
+  from: upi-installer
+  cli: latest
+  commands: storage-hypershift-aws-ebs-tag-order-commands.sh
+  timeout: 2h0m0s
+  grace_period: 15m0s
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  credentials:
+  - mount_path: /etc/hypershift-ci-jobs-awscreds
+    group: ops/hypershift-ci-jobs-awscreds
+    collection: hypershift-team
+  dependencies:
+  - name: "pipeline:aws-ebs-csi-driver-operator"
+    env: TAG_ORDER_EXPECTED_OPERATOR_IMAGE
+  env:
+  - name: HYPERSHIFT_GUEST_INFRA_OCP_ACCOUNT
+    default: "false"
+    documentation: |-
+      Whether the guest cluster's infra lives in the account of the cluster profile rather than in the HyperShift CI
+      account. Must match the value given to hypershift-aws-create.
+  - name: TAG_ORDER_SOURCE_DESCRIPTION
+    default: ""
+    documentation: |-
+      Public description of the source under test, copied into the summary artifact.
+  - name: TAG_ORDER_PROPAGATION_TIMEOUT
+    default: "600"
+    documentation: |-
+      Seconds to wait for a tag list to reach the hosted control plane and the guest Infrastructure.
+  - name: TAG_ORDER_ROLLOUT_TIMEOUT
+    default: "900"
+    documentation: |-
+      Seconds to wait for the controller Deployment to roll out and settle.
+  - name: TAG_ORDER_SETTLE_SECONDS
+    default: "300"
+    documentation: |-
+      Seconds to watch the controller Deployment after the reversed order has reached the guest Infrastructure.
+  - name: TAG_ORDER_SAMPLE_INTERVAL
+    default: "30"
+    documentation: |-
+      Seconds between samples.
+  - name: TAG_ORDER_STABLE_SAMPLES
+    default: "3"
+    documentation: |-
+      Consecutive identical settled samples required before a Deployment state is recorded as stable.
+  - name: TAG_ORDER_VOLUME_TIMEOUT
+    default: "600"
+    documentation: |-
+      Seconds to wait for a test PVC to bind, and for its PV and EBS volume to be deleted.
+  - name: TAG_ORDER_CLEANUP_TIMEOUT
+    default: "600"
+    documentation: |-
+      Seconds the exit cleanup may spend; at most 720 so that it ends within the 15m grace period.
+  documentation: |-
+    Live regression check that reordering the AWS resource tags of a HyperShift guest does not roll out the AWS EBS CSI
+    driver controller, while a real tag change or removal still reaches newly provisioned EBS volumes.
+
+    It needs the HostedCluster created by hypershift-aws-create in this job (${SHARED_DIR}/cluster-name, kubeconfig and
+    nested_kubeconfig) and checks that the running aws-ebs-csi-driver-operator image digest equals the
+    aws-ebs-csi-driver-operator image built by the job. It then appends two uniquely keyed test tags to the
+    HostedCluster, reverses their order, changes one and removes the other, and restores the original list. For every
+    step it observes the HostedCluster, the hosted control plane and the guest Infrastructure (the operator input) and
+    records the controller Deployment generation, revision, spec hash, --extra-tags and ReplicaSets. A reversal that
+    does not reach the guest Infrastructure in order is INCONCLUSIVE rather than a pass. Fresh 1Gi PVCs in a test-owned
+    namespace and StorageClass show the tags on new EBS volumes; the volumes are read with the HyperShift CI AWS
+    identity, and only volumes whose tags name the test PV, PVC and namespace are ever deleted directly.
+
+    Test tags, PVCs, the namespace and the StorageClass are removed on exit, including on failure or interruption;
+    the workflow's dump and destroy steps are unchanged. Scrubbed per-phase records are written to
+    ${ARTIFACT_DIR}/aws-ebs-tag-order and a JUnit file to ${ARTIFACT_DIR}. Exit code 0 is PASS, 1 is FAIL and 2 is
+    INCONCLUSIVE.
