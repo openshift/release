@@ -105,7 +105,13 @@ log "  groups:    ${LOG_FORWARDER_GROUPS}"
 normalize_groups() { jq -Rrn --arg groups "$1" \
   '$groups | split(",") | map(gsub("^ +| +$";"") | ascii_downcase | gsub("[ _-]";"")) | sort | join(",")'; }
 
-EXISTING_FORWARDERS=$(rosa list log-forwarders -c "${CLUSTER_ID}" -o json 2>/dev/null || echo '[]')
+# A failed listing must not look like an empty result: it would bypass the
+# pre-creation guard below and create resources without checking the existing
+# forwarder's destination and groups.
+if ! EXISTING_FORWARDERS=$(rosa list log-forwarders -c "${CLUSTER_ID}" -o json 2>&1); then
+  log "ERROR: could not list log forwarders for cluster ${CLUSTER_ID}: ${EXISTING_FORWARDERS}"
+  exit 1
+fi
 MATCHING_FORWARDERS=$(jq --arg group "${LOG_GROUP}" \
   '[.[] | select((.cloudwatch.log_group_name // "") == $group)] | length' <<<"${EXISTING_FORWARDERS}")
 if [[ "${MATCHING_FORWARDERS}" -gt 0 ]]; then
