@@ -1,0 +1,41 @@
+workflow:
+  as: hypershift-aws-conformance-shared-vpc
+  documentation: |-
+    The HyperShift AWS conformance shared VPC workflow executes upstream
+    conformance tests against an ephemeral public HyperShift cluster whose VPC is
+    owned by a different AWS account than the one the cluster infrastructure is
+    created in.
+
+    HYPERSHIFT_SHARED_VPC makes the hypershift-aws-create chain pass
+    --vpc-owner-aws-creds, pointing at the VPC owner account credentials in the
+    cluster profile. The VPC, its subnets and the private hosted zone are then
+    created in that account and shared with the cluster account, which exercises
+    the cross-account role assumption path the control plane operators use to
+    reach those resources.
+  steps:
+    env:
+      HYPERSHIFT_AWS_REGION: us-east-1
+      HYPERSHIFT_HC_ZONES: us-east-1a,us-east-1b,us-east-1c
+      HYPERSHIFT_GUEST_INFRA_OCP_ACCOUNT: "true"
+      HYPERSHIFT_FEATURE_SET: TechPreviewNoUpgrade
+      HYPERSHIFT_SHARED_VPC: "true"
+      BASE_DOMAIN: qe.devcluster.openshift.com
+      PUBLIC_ONLY: "true"
+      HYPERSHIFT_NODE_COUNT: "1"
+      # FIXME: Remove test skips when those are fixed. Each test skip must be anchored to a issue:
+      # CCM-AWS (upstream): https://issues.redhat.com/browse/OCPBUGS-74537 for upstream CCM tests not supported by Hypershift
+      # FIPS: Remove when https://github.com/openshift/origin/pull/31288 is merged and propagated to older branches.
+      # readyz test lists KAS pods across all namespaces: https://redhat.atlassian.net/browse/OCPBUGS-91633
+      IGNORE_EMPTY_TEST_SKIPS: "true"
+      TEST_SKIPS: loadbalancer NLB should be reachable with target-node-labels\|
+        loadbalancer NLB internal should be reachable with hairpinning traffic\|
+        FIPS TestFIPS\|
+        API LBs follow /readyz of kube-apiserver and stop sending requests before server shutdowns for external clients
+    pre:
+    - chain: cucushift-installer-rehearse-aws-ipi-ovn-hypershift-provision
+    - ref: cucushift-hypershift-extended-enable-guest
+    test:
+    - chain: hypershift-conformance
+    post:
+    - ref: cucushift-hypershift-extended-disable-guest
+    - chain: cucushift-installer-rehearse-aws-ipi-ovn-hypershift-deprovision
