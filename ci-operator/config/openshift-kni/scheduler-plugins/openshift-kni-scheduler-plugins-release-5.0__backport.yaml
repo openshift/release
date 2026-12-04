@@ -1,0 +1,30 @@
+build_root:
+  image_stream_tag:
+    name: release
+    namespace: openshift
+    tag: rhel-9-release-golang-1.26-openshift-5.1
+resources:
+  '*':
+    requests:
+      cpu: 100m
+      memory: 128Mi
+tests:
+- as: request-backports
+  postsubmit: true
+  steps:
+    env:
+      BACKPORT_REPOSITORY: openshift-kni/scheduler-plugins
+      EXCLUDED_PATHS: |-
+        ^go\.(mod|sum)$
+        ^vendor/
+        ^\.tekton/
+        ^renovate\.json$
+        ^\.konflux/
+        ^build/noderesourcetopology-plugin/konflux\.Dockerfile$
+    test:
+    - ref: telco-backport
+zz_generated_metadata:
+  branch: release-5.0
+  org: openshift-kni
+  repo: scheduler-plugins
+  variant: backport

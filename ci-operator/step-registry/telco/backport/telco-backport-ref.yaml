@@ -1,0 +1,42 @@
+ref:
+  as: telco-backport
+  from: root
+  commands: telco-backport-commands.py
+  run_as_script: true
+  timeout: 15m0s
+  credentials:
+  - mount_path: /etc/github
+    bundle: github-credentials-openshift-ci-robot-private-git-cloner
+    namespace: ci
+  env:
+  - name: BACKPORT_REPOSITORY
+    documentation: Repository whose postsubmit push may request backports (owner/repo).
+  - name: SOURCE_BRANCH
+    default: release-5.0
+    documentation: Only merged PRs targeting this branch are eligible.
+  - name: TARGET_BRANCH
+    default: release-4.23
+    documentation: Destination passed to Prow's cherry-pick plugin.
+  - name: EXCLUDED_PATHS
+    documentation: |-
+      Newline-separated regular expressions for dependency/infrastructure paths.
+      A PR is skipped only if every changed path matches an expression. Renames
+      check both the old and new path. Eligible mixed PRs are backported in full.
+  - name: GITHUB_TOKEN_PATH
+    default: /etc/github/oauth
+    documentation: Token for the org-member bot posting the cherry-pick command.
+  - name: BACKPORT_DRY_RUN
+    default: "false"
+    documentation: Set to true to print eligible PRs without posting comments.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+  documentation: |-
+    Requests selective backports for merged PRs in a release-branch push, using
+    openshift-ci-robot to comment and Prow's cherrypicker to create the backports.
+    Reads GitHub metadata without executing component-repository code. Only
+    postsubmits for BACKPORT_REPOSITORY and SOURCE_BRANCH can post comments.
+    Direct commits and branch creation/non-fast-forward comparisons are skipped.
+    Rerunning a successful job repeats its comments; no duplicate-comment check
+    or custom cherry-pick conflict handling is performed.

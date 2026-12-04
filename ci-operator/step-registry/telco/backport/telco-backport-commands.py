@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Request selective backports for the merged PRs in a Prow postsubmit push."""
+
+import json
+import os
+from pathlib import Path
+import re
+import urllib.request
+
+
+def github(path, token, body=None):
+    request = urllib.request.Request(
+        "https://api.github.com" + path,
+        data=None if body is None else json.dumps(body).encode(),
+        headers={
+            "Authorization": "Bearer " + token,
+            "Accept": "application/vnd.github+json",
+            "Content-Type": "application/json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+    )
+    with urllib.request.urlopen(request, timeout=60) as response:
+        return json.load(response)
+
+
+def pages(path, token, key=None):
+    page = 1
+    while True:
+        response = github(f"{path}?per_page=100&page={page}", token)
+        items = response if key is None else response[key]
+        yield from items
+        if len(items) < 100:
+            return
+        page += 1
+
+
+def main():
+    spec = json.loads(os.environ["JOB_SPEC"])
+    refs = spec.get("refs") or {}
+    repository = os.environ["BACKPORT_REPOSITORY"]
+    source = os.environ["SOURCE_BRANCH"]
+    target = os.environ["TARGET_BRANCH"]
+    if (spec.get("type") != "postsubmit" or refs.get("base_ref") != source
+            or f"{refs.get('org')}/{refs.get('repo')}" != repository):
+        print("Skipping: not a postsubmit for the configured repository/source branch.")
+        return
+    if source == target:
+        raise ValueError("Source and target branches must differ")
+
+    # Prow's trigger plugin preserves PushEvent.Compare in refs.base_link.
+    # Use that range, rather than HEAD~1, to include every PR in a batched push.
+    match = re.fullmatch(
+        rf"https://github\.com/{re.escape(repository)}/compare/"
+        r"([0-9a-f]{7,40})\.\.\.([0-9a-f]{7,40})",
+        refs.get("base_link", ""),
+    )
+    if not match or set(match[1]) == {"0"}:
+        print("Skipping: push has no existing source-branch comparison (e.g. branch creation).")
+        return
+    before, after = match.groups()
+    if not refs.get("base_sha", "").startswith(after):
+        raise ValueError("Push comparison does not match the postsubmit SHA")
+    token = Path(os.environ["GITHUB_TOKEN_PATH"]).read_text().strip()
+    api = f"/repos/{repository}"
+    comparison = f"{api}/compare/{before}...{refs['base_sha']}"
+    summary = github(comparison + "?per_page=1", token)
+    if summary["status"] != "ahead":
+        print("Skipping: source history did not advance by fast-forward.")
+        return
+    commits = list(pages(comparison, token, "commits"))
+    if len(commits) != summary["total_commits"]:
+        raise ValueError("Incomplete pushed commit list")
+    pushed_shas = {commit["sha"] for commit in commits}
+    merged_prs = {}
+    for commit in commits:
+        for pr in pages(f"{api}/commits/{commit['sha']}/pulls", token):
+            if (pr.get("merged_at") and pr["base"]["ref"] == source
+                    and pr["base"]["repo"]["full_name"] == repository
+                    and pr.get("merge_commit_sha") in pushed_shas):
+                merged_prs[pr["number"]] = pr
+
+    excluded = [re.compile(pattern) for pattern in
+                os.environ["EXCLUDED_PATHS"].splitlines() if pattern.strip()]
+    for number in merged_prs:
+        files = list(pages(f"{api}/pulls/{number}/files", token))
+        # The files endpoint has a 3,000-file ceiling. Never classify a partial
+        # response as an excluded-only PR.
+        if len(files) >= 3000:
+            raise ValueError(f"PR #{number} reaches GitHub's file-list limit")
+        paths = [item[key] for item in files
+                 for key in ("filename", "previous_filename") if key in item]
+        if not paths or all(any(pattern.search(path) for pattern in excluded) for path in paths):
+            print(f"Skipping PR #{number}: only excluded paths changed.")
+            continue
+        command = f"/cherry-pick {target}"
+        if os.environ.get("BACKPORT_DRY_RUN", "false") == "true":
+            print(f"Would comment on {repository}#{number}: {command}")
+            continue
+        github(f"{api}/issues/{number}/comments", token, {"body": command})
+        print(f"Requested cherry-pick of {repository}#{number} to {target}.")
+
+
+if __name__ == "__main__":
+    main()
