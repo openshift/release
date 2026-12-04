@@ -160,16 +160,20 @@ function delete_stack_and_wait() {
 }
 
 function stack_instance_state() {
-  # State of the EC2 instance of a stack; empty when the stack has no instance left.
+  # State of the EC2 instance of a stack: empty or "None" when it is gone, "unknown" when a lookup fails.
   local name="$1"
   local instance_id
-  instance_id="$(aws --region "${REGION}" cloudformation describe-stack-resources --stack-name "${name}" \
-    --query 'StackResources[?ResourceType==`AWS::EC2::Instance`].PhysicalResourceId' --output text 2>/dev/null || true)"
+  if ! instance_id="$(aws --region "${REGION}" cloudformation describe-stack-resources --stack-name "${name}" \
+    --query 'StackResources[?ResourceType==`AWS::EC2::Instance`].PhysicalResourceId' --output text 2>/dev/null)"; then
+    echo "unknown"
+    return 0
+  fi
   if [[ -z "${instance_id}" || "${instance_id}" == "None" ]]; then
     return 0
   fi
-  aws --region "${REGION}" ec2 describe-instances --instance-ids "${instance_id}" \
-    --query 'Reservations[0].Instances[0].State.Name' --output text 2>/dev/null || true
+  # A filter, not --instance-ids: an instance that no longer exists is an empty result, not an error.
+  aws --region "${REGION}" ec2 describe-instances --filters "Name=instance-id,Values=${instance_id}" \
+    --query 'Reservations[0].Instances[0].State.Name' --output text 2>/dev/null || echo "unknown"
 }
 
 function delete_stack_no_wait() {
@@ -207,9 +211,13 @@ function sweep_failed_stacks() {
   # Stacks of earlier jobs whose deletion failed after the job stopped watching.
   # Best effort: a stack whose instance is still terminating is left for a later run.
   local failed
-  failed="$(aws --region "${REGION}" cloudformation describe-stacks \
+  if ! failed="$(aws --region "${REGION}" cloudformation describe-stacks \
     --query "Stacks[?StackStatus=='DELETE_FAILED' && Tags[?Key=='created-by' && Value=='openshift-image-based-infra-aws-ec2']].StackName" \
-    --output text 2>/dev/null || true)"
+    --output text 2>/dev/null)"; then
+    echo "Could not list leftover stacks, skipping the cleanup of earlier jobs"
+    return 0
+  fi
+  echo "Leftover stacks in DELETE_FAILED: ${failed:-none}"
 
   local swept=0
   local name
