@@ -987,12 +987,14 @@ CLUSTER_PROFILE_SETS_CONFIG = {
             'quota': CONFIG['azure4-quota-slice'],
         },
     },
+    # Combined amd64+arm64 slots per project are capped by the GCP IAM
+    # policy member limit, not by capacity. See OCPBUGS-132746.
     'openshift-org-gcp': {
         'gcp': {
             'install': 50,
             'quota': {
-                'us-central1': 30,
-                'us-east1': 35,
+                'us-central1': 25,
+                'us-east1': 20,
                 'us-east4': 5,
                 'us-west1': 5,
             },
@@ -1000,19 +1002,19 @@ CLUSTER_PROFILE_SETS_CONFIG = {
         'gcp-openshift-gce-devel-ci-2': {
             'install': 50,
             'quota': {
-                'us-central1': 35,
-                'us-east1': 35,
-                'us-east4': 35,
-                'us-west1': 35,
+                'us-central1': 20,
+                'us-east1': 15,
+                'us-east4': 12,
+                'us-west1': 13,
             },
         },
         'gcp-3': {
             'install': 50,
             'quota': {
-                'us-central1': 35,
-                'us-east1': 35,
-                'us-east4': 35,
-                'us-west1': 35,
+                'us-central1': 20,
+                'us-east1': 15,
+                'us-east4': 12,
+                'us-west1': 13,
             },
         },
     },
@@ -1020,19 +1022,19 @@ CLUSTER_PROFILE_SETS_CONFIG = {
         'gcp': {
             'install': 50,
             'quota': {
-                'us-central1': 35,
+                'us-central1': 20,
             },
         },
         'gcp-openshift-gce-devel-ci-2': {
             'install': 50,
             'quota': {
-                'us-central1': 20,
+                'us-central1': 15,
             },
         },
         'gcp-3': {
             'install': 50,
             'quota': {
-                'us-central1': 20,
+                'us-central1': 15,
             },
         },
     },
