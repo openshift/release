@@ -159,6 +159,81 @@ function delete_stack_and_wait() {
   return 1
 }
 
+function stack_instance_state() {
+  # State of the EC2 instance of a stack; empty when the stack has no instance left.
+  local name="$1"
+  local instance_id
+  instance_id="$(aws --region "${REGION}" cloudformation describe-stack-resources --stack-name "${name}" \
+    --query 'StackResources[?ResourceType==`AWS::EC2::Instance`].PhysicalResourceId' --output text 2>/dev/null || true)"
+  if [[ -z "${instance_id}" || "${instance_id}" == "None" ]]; then
+    return 0
+  fi
+  aws --region "${REGION}" ec2 describe-instances --instance-ids "${instance_id}" \
+    --query 'Reservations[0].Instances[0].State.Name' --output text 2>/dev/null || true
+}
+
+function delete_stack_no_wait() {
+  # Start the deletion and return once the instance is shutting down. CloudFormation finishes
+  # the rest on its side; a bare-metal instance takes about 20 minutes to terminate.
+  local name="$1"
+
+  aws --region "${REGION}" cloudformation delete-stack --stack-name "${name}" >/dev/null 2>&1 || true
+
+  for _ in $(seq 1 30); do # up to ~5m
+    local st
+    st="$(stack_status "${name}")"
+    if [[ -z "${st}" || "${st}" == "None" ]]; then
+      echo "Stack ${name} successfully deleted"
+      return 0
+    fi
+    if [[ "${st}" == "DELETE_FAILED" ]]; then
+      return 1
+    fi
+    if [[ "${st}" == "DELETE_IN_PROGRESS" ]]; then
+      local state
+      state="$(stack_instance_state "${name}")"
+      if [[ -z "${state}" || "${state}" == "None" || "${state}" == "shutting-down" || "${state}" == "terminated" ]]; then
+        echo "Stack ${name} is being deleted (instance: ${state:-gone}); not waiting for it to finish"
+        return 0
+      fi
+    fi
+    sleep 10
+  done
+
+  return 1
+}
+
+function sweep_failed_stacks() {
+  # Stacks of earlier jobs whose deletion failed after the job stopped watching.
+  # Best effort: a stack whose instance is still terminating is left for a later run.
+  local failed
+  failed="$(aws --region "${REGION}" cloudformation describe-stacks \
+    --query "Stacks[?StackStatus=='DELETE_FAILED' && Tags[?Key=='created-by' && Value=='openshift-image-based-infra-aws-ec2']].StackName" \
+    --output text 2>/dev/null || true)"
+
+  local swept=0
+  local name
+  for name in ${failed}; do
+    if [[ -z "${name}" || "${name}" == "None" ]] || grep -qxF "${name}" "${stack_list}" 2>/dev/null; then
+      continue
+    fi
+    if [[ "${swept}" -ge 10 ]]; then
+      break
+    fi
+    swept=$((swept + 1))
+
+    local state
+    state="$(stack_instance_state "${name}")"
+    if [[ -n "${state}" && "${state}" != "None" && "${state}" != "terminated" ]]; then
+      echo "Leftover stack ${name}: instance is ${state}, leaving it for a later run"
+      continue
+    fi
+    echo "Leftover stack ${name} is in DELETE_FAILED, cleaning it up"
+    force_cleanup_stack_resources "${name}"
+    aws --region "${REGION}" cloudformation delete-stack --stack-name "${name}" >/dev/null 2>&1 || true
+  done
+}
+
 function delete_stacks()
 {
     local stack_list=$1
@@ -166,6 +241,10 @@ function delete_stacks()
 
     for stack_name in $(tac "${stack_list}"); do
         echo "Deleting stack ${stack_name} ..."
+
+        if [[ "${EC2_DEPROVISION_WAIT}" != "true" ]] && delete_stack_no_wait "${stack_name}"; then
+            continue
+        fi
 
         if delete_stack_and_wait "${stack_name}"; then
             echo "Successfully deleted stack ${stack_name}"
@@ -190,5 +269,8 @@ if [ -e "${stack_list}" ]; then
 else
     echo "No stack list found at ${stack_list}, nothing to delete"
 fi
+
+# The trap saves the events of the last stack; the sweep below must not change which one that is.
+( sweep_failed_stacks ) || true
 
 exit 0
