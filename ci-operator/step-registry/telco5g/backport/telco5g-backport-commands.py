@@ -191,6 +191,7 @@ def backport_state(repository, number, target, token, request):
     failed = False
     conflict = False
     responded = False
+    issue_reported = False
     for comment in comments:
         if comment["user"]["login"] != "openshift-cherrypick-robot":
             continue
@@ -211,10 +212,15 @@ def backport_state(repository, number, target, token, request):
         apply_failure = f'#{number} failed to apply on top of branch "{target}"' in response
         apply_conflict = apply_failure and bool(re.search(r"CONFLICT|Patch failed at|patch failed:", response))
         conflict = conflict or responding and apply_conflict
+        # Optional issue-on-conflict replies identify an issue, not a backport.
+        issue_reported = issue_reported or responding and "new issue created for failed cherrypick:" in response
         other_failure = any(message in response for message in (
             "cannot checkout", "cannot decide how to push",
             "failed to push cherry-picked changes", "new pull request could not be created",
             "org members may request cherry picks", "cannot cherry-pick",
+            "Failed to get PR patch from GitHub",
+            "needs to differ from target branch",
+            "new issue could not be created for failed cherrypick",
         ))
         failed = failed or responding and (other_failure or apply_failure and not apply_conflict)
     states = []
@@ -233,7 +239,7 @@ def backport_state(repository, number, target, token, request):
         return "merged"
     if "open" in states:
         return "waiting"
-    if "closed" in states or failed:
+    if "closed" in states or failed or (issue_reported and not conflict):
         raise ValueError(f"Backport of PR #{number} to {target} failed or was closed without merging")
     if conflict:
         return manual_backport_state(repository, number, target, token, comments) or "needs-manual"

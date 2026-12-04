@@ -312,12 +312,14 @@ class DiscoveryTests(unittest.TestCase):
                 backport.eligible(REPOSITORY, 1, "token", [backport.re.compile("^vendor/")])
 
 
-class BackportStateTests(unittest.TestCase):
+class BackportStateFixture(unittest.TestCase):
     def state(self, comments, pulls=()):
         with patch.object(backport, "pages", return_value=iter(comments)), \
                 patch.object(backport, "github", side_effect=pulls):
             return backport.backport_state(REPOSITORY, 1, TARGET, "token", request_comment())
 
+
+class BackportStateTests(BackportStateFixture):
     def test_waits_for_reply_or_open_backport(self):
         self.assertEqual(self.state([]), "unanswered")
         self.assertEqual(self.state([robot_reply("new pull request created: #2")], [target_pr()]), "waiting")
@@ -365,13 +367,6 @@ class BackportStateTests(unittest.TestCase):
     def test_closed_without_merge_fails(self):
         with self.assertRaisesRegex(ValueError, "closed without merging"):
             self.state([robot_reply("new pull request created: #2")], [target_pr(state="closed")])
-
-    def test_failure_responses_fail(self):
-        for message in ('#1 failed to apply on top of branch "release-4.23": disk full',
-                        'cannot checkout `release-4.23`', 'new pull request could not be created',
-                        'only org members may request cherry picks', 'failed to push cherry-picked changes'):
-            with self.subTest(message=message), self.assertRaises(ValueError):
-                self.state([robot_reply(message)])
 
     def test_unrelated_or_old_failure_does_not_block(self):
         other = robot_reply('failed to apply on top of branch "release-4.22"',
@@ -424,6 +419,45 @@ class BackportStateTests(unittest.TestCase):
         for pr in (target_pr(target="other"), target_pr(original=10)):
             with self.subTest(pr=pr), self.assertRaisesRegex(ValueError, "Unexpected backport"):
                 self.state([robot_reply("new pull request created: #2")], [pr])
+
+
+class BackportFailureTests(BackportStateFixture):
+    def test_failure_responses_fail(self):
+        for message in ('#1 failed to apply on top of branch "release-4.23": disk full',
+                        'cannot checkout `release-4.23`', 'new pull request could not be created',
+                        'only org members may request cherry picks', 'failed to push cherry-picked changes',
+                        'cannot decide how to push into example/operator: unavailable',
+                        'cannot cherry-pick an unmerged PR',
+                        'I cannot cherry-pick the present PR on top of its base branch (`release-4.23`).',
+                        'base branch (release-4.23) needs to differ from target branch (release-4.23)',
+                        'Failed to get PR patch from GitHub. This PR will need to be manually cherrypicked.'
+                        '\n<details><summary>Error message</summary>unavailable</details>',
+                        'new issue could not be created for failed cherrypick: unavailable'):
+            with self.subTest(message=message), self.assertRaises(ValueError):
+                self.state([robot_reply(message)])
+
+    def test_patch_failure_only_counts_from_robot_for_matching_request(self):
+        message = 'Failed to get PR patch from GitHub. This PR will need to be manually cherrypicked.'
+        other = request_comment(comment_id=200, body='/cherry-pick release-4.22')
+        human = robot_reply(message)
+        human['user']['login'] = 'human'
+        self.assertEqual(self.state([other, robot_reply(message, other), human]), 'unanswered')
+
+    def test_valid_backport_supersedes_patch_failure(self):
+        comments = [robot_reply('Failed to get PR patch from GitHub.'),
+                    robot_reply('new pull request created: #2')]
+        self.assertEqual(self.state(comments, [target_pr()]), 'waiting')
+        self.assertEqual(self.state(comments, [target_pr(merged=True, state='closed')]), 'merged')
+
+    def test_issue_notice_without_conflict_details_fails_instead_of_waiting(self):
+        with self.assertRaisesRegex(ValueError, 'failed or was closed'):
+            self.state([robot_reply('new issue created for failed cherrypick: #2')])
+
+    def test_issue_notice_preserves_confirmed_conflict_recovery(self):
+        comments = [robot_reply('new issue created for failed cherrypick: #2'),
+                    robot_reply('#1 failed to apply on top of branch "release-4.23": CONFLICT')]
+        self.assertEqual(self.state(comments), 'needs-manual')
+        self.assertEqual(self.state(list(reversed(comments))), 'needs-manual')
 
 
 class ManualReferenceTests(unittest.TestCase):
