@@ -273,6 +273,15 @@ class DiscoveryTests(unittest.TestCase):
                 request_comment(created="2026-12-03T00:00:00Z")])):
             self.assertIsNone(backport.latest_request(REPOSITORY, TARGET, "token", [source_pr(1)], CUTOFF))
 
+    def test_latest_attempt_accepts_any_author_but_only_exact_target_commands(self):
+        human = request_comment(author="human", created="2026-12-10T22:00:00Z", comment_id=200)
+        comments = [request_comment(), human,
+                    request_comment(created="2026-12-10T23:00:00Z", body=">/cherry-pick release-4.23"),
+                    request_comment(created="2026-12-10T23:00:00Z", body="/cherry-pick release-4.22"),
+                    request_comment(created="2026-12-10T23:00:00Z", body="Please /cherry-pick release-4.23")]
+        with patch.object(backport, "pages", return_value=iter(comments)):
+            self.assertEqual(backport.latest_attempt(REPOSITORY, 1, TARGET, "token", request_comment()), human)
+
     def test_all_repository_filters_and_rename_paths(self):
         configs = list(SCRIPT.parents[3].glob("config/*/*/*release-5.0__periodics.yaml"))
         configs = [path for path in configs if "ref: telco5g-backport" in path.read_text(encoding="utf-8")]
@@ -315,6 +324,20 @@ class BackportStateTests(unittest.TestCase):
 
     def test_acknowledgment_prevents_timeout_retry(self):
         self.assertEqual(self.state([robot_reply("The request is being processed.")]), "waiting")
+
+    def test_replies_to_manual_requests_are_recognized(self):
+        manual = request_comment(author="human", comment_id=200)
+        for response, expected in (("The request is being processed.", "waiting"),
+                                   ('#1 failed to apply on top of branch "release-4.23": CONFLICT', "needs-manual")):
+            with self.subTest(response=response):
+                self.assertEqual(self.state([manual, robot_reply(response, manual)]), expected)
+
+    def test_manual_request_backport_is_monitored_until_merged(self):
+        manual = request_comment(author="human", comment_id=200)
+        comments = [manual, robot_reply("new pull request created: #2", manual)]
+        for merged, expected in ((False, "waiting"), (True, "merged")):
+            with self.subTest(merged=merged):
+                self.assertEqual(self.state(comments, [target_pr(merged=merged)]), expected)
 
     def test_delayed_reply_to_earlier_attempt_is_not_lost(self):
         original = request_comment(created="2026-12-05T00:00:00Z", comment_id=90)
@@ -474,6 +497,7 @@ class ScanTests(unittest.TestCase):
         self.actions = {
             "notice": contexts.enter_context(patch.object(backport, "request_manual_backport")),
             "retry": contexts.enter_context(patch.object(backport, "retry_backport")),
+            "latest": contexts.enter_context(patch.object(backport, "latest_attempt", side_effect=lambda *args: args[-1])),
         }
         self.output = contexts.enter_context(contextlib.redirect_stdout(io.StringIO()))
 
@@ -531,7 +555,8 @@ class ScanTests(unittest.TestCase):
         self.previous.return_value = (1, request)
         self.state.return_value = "unanswered"
         self.run_scan()
-        self.actions["retry"].assert_called_once_with(REPOSITORY, 1, TARGET, "token", request)
+        self.actions["retry"].assert_called_once_with(
+            backport.ScanConfig(REPOSITORY, SOURCE, TARGET, []), 1, "token", request, NOW)
         self.post.assert_not_called()
         self.actions["notice"].assert_not_called()
         self.eligible.assert_not_called()
@@ -541,6 +566,17 @@ class ScanTests(unittest.TestCase):
         self.state.return_value = "unanswered"
         self.run_scan()
         self.actions["retry"].assert_not_called()
+
+    def test_manual_request_restarts_timer_including_dry_run(self):
+        self.previous.return_value = (1, request_comment())
+        self.state.return_value = "unanswered"
+        self.actions["latest"].side_effect = None
+        self.actions["latest"].return_value = request_comment(author="human", created="2026-12-10T23:00:00Z")
+        self.run_scan()
+        self.run_scan(dry_run=True)
+        self.actions["retry"].assert_not_called()
+        self.post.assert_not_called()
+        self.assertNotIn("Would repeat", self.output.getvalue())
 
     def test_unanswered_retry_dry_run_does_not_post(self):
         self.previous.return_value = (1, request_comment())
@@ -606,7 +642,8 @@ class CommandRetryTests(unittest.TestCase):
         contexts.enter_context(contextlib.redirect_stdout(io.StringIO()))
 
     def retry(self):
-        backport.retry_backport(REPOSITORY, 1, TARGET, "token", request_comment())
+        backport.retry_backport(backport.ScanConfig(REPOSITORY, SOURCE, TARGET, []),
+                               1, "token", request_comment(), NOW)
 
     def test_old_request_does_not_suppress_deliberate_retry(self):
         self.retry()
@@ -618,11 +655,27 @@ class CommandRetryTests(unittest.TestCase):
         self.retry()
         recover = self.api.call_args.kwargs["recover"]
         self.assertIsNone(recover())
-        newer = request_comment(comment_id=200)
+        newer = request_comment(comment_id=200, created="2026-12-10T23:00:00Z")
         self.comments.append(newer)
         self.assertEqual(recover(), newer)
         self.retry()
         self.api.assert_called_once()
+
+    def test_recent_manual_request_prevents_resend(self):
+        self.comments.append(request_comment(author="human", comment_id=200, created="2026-12-10T23:00:00Z"))
+        self.retry()
+        self.api.assert_not_called()
+
+    def test_unanswered_manual_request_can_expire(self):
+        self.comments.append(request_comment(author="human", comment_id=200, created="2026-12-10T21:00:00Z"))
+        self.retry()
+        self.api.assert_called_once()
+
+    def test_manual_request_during_post_recheck_prevents_duplicate(self):
+        newer = request_comment(author="human", comment_id=200, created="2026-12-10T23:00:00Z")
+        with patch.object(backport, "pages", side_effect=[iter(self.comments), iter(self.comments + [newer])]):
+            self.retry()
+        self.api.assert_not_called()
 
     def test_late_response_cancels_retry(self):
         for state in ("waiting", "merged", "needs-manual"):

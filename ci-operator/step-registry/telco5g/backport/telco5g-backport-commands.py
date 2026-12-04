@@ -126,9 +126,18 @@ def merged_prs(repository, source, token, cutoff, now):
     return sorted(result, key=merge_order)
 
 
+def is_cherry_pick(comment, target):
+    return f"/cherry-pick {target}" in (comment.get("body") or "").splitlines()
+
+
 def is_request(comment, target):
-    return (comment["user"]["login"] == "openshift-ci-robot"
-            and f"/cherry-pick {target}" in (comment.get("body") or "").splitlines())
+    return comment["user"]["login"] == "openshift-ci-robot" and is_cherry_pick(comment, target)
+
+
+def latest_attempt(repository, number, target, token, request):
+    attempts = [request] + [comment for comment in pages(f"/repos/{repository}/issues/{number}/comments", token)
+                            if is_cherry_pick(comment, target)]
+    return max(attempts, key=lambda comment: (timestamp(comment["created_at"]), comment["id"]))
 
 
 def latest_request(repository, target, token, candidates, cutoff):
@@ -174,7 +183,7 @@ def manual_backport_state(repository, number, target, token, comments):
 
 def backport_state(repository, number, target, token, request):
     comments = list(pages(f"/repos/{repository}/issues/{number}/comments", token))
-    requests = [request] + [comment for comment in comments if is_request(comment, target)]
+    requests = [request] + [comment for comment in comments if is_cherry_pick(comment, target)]
     request_urls = {comment["html_url"] for comment in requests}
     first_request = min(timestamp(comment["created_at"]) for comment in requests)
     comments = [comment for comment in comments if timestamp(comment["created_at"]) >= first_request]
@@ -255,15 +264,20 @@ def request_backport(repository, number, target, token):
     print(f"Requested cherry-pick of {repository}#{number} to {target}.")
 
 
-def retry_backport(repository, number, target, token, request):
+def retry_backport(config, number, token, request, now):
+    repository, target = config.repository, config.target
     # A reply may arrive while this run is reading other API pages.
     if backport_state(repository, number, target, token, request) != "unanswered":
         print(f"WAIT: PR #{number} received a response; not repeating the command.")
         return
+    request = latest_attempt(repository, number, target, token, request)
+    if now - timestamp(request["created_at"]) < timedelta(hours=3):
+        print(f"WAIT: PR #{number} has a newer cherry-pick request; waiting three hours from that comment.")
+        return
     # Ignore the old request when deduplicating this deliberate retry. A newer
     # request also recovers a successful POST whose response was lost.
     ensure_comment(f"/repos/{repository}/issues/{number}/comments", token,
-                   f"/cherry-pick {target}", lambda comment: is_request(comment, target)
+                   f"/cherry-pick {target}", lambda comment: is_cherry_pick(comment, target)
                    and comment["id"] > request["id"])
     print(f"Repeated cherry-pick request for {repository}#{number}: no reply for three hours.")
 
@@ -309,11 +323,12 @@ def scan(config, token, cutoff, now):
         number, request = previous
         state = backport_state(repository, number, target, token, request)
         if state == "unanswered":
+            request = latest_attempt(repository, number, target, token, request)
             if now - timestamp(request["created_at"]) >= timedelta(hours=3):
                 if config.dry_run:
                     print(f"Would repeat /cherry-pick {target} on {repository}#{number}: no reply for three hours.")
                 else:
-                    retry_backport(repository, number, target, token, request)
+                    retry_backport(config, number, token, request, now)
             else:
                 print(f"WAIT: PR #{number} has no reply; three hours have not elapsed since the last request.")
             return
