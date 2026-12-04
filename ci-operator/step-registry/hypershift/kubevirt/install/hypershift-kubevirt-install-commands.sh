@@ -219,6 +219,11 @@ metadata:
   name: openshift-cnv
 EOF
 
+CILIUM_AAQ_POLICY="${SHARED_DIR}/cilium-network-policy-aaq-allow-kube-apiserver.yaml"
+if [[ -f "${CILIUM_AAQ_POLICY}" ]]; then
+  oc apply -f "${CILIUM_AAQ_POLICY}"
+fi
+
 oc apply -f - <<EOF
 apiVersion: operators.coreos.com/v1
 kind: OperatorGroup
@@ -296,7 +301,7 @@ spec:
       virtOperator: 8
 EOF
 
-oc wait hyperconverged -n openshift-cnv kubevirt-hyperconverged --for=condition=Available --timeout=15m
+oc wait hyperconverged -n openshift-cnv kubevirt-hyperconverged --for=condition=Available --timeout=45m
 
 # CNV is installed, but the MachineConfig rollout it triggers may still be in
 # flight. Do not let the step report success until the management nodes are back.
