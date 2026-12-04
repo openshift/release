@@ -32,7 +32,22 @@ ref:
     default: "ghcr.io/nginxinc/nginx-unprivileged:alpine"
     documentation: |-
       Comma-separated list of extra container images to mirror
-      to the local registry for use in disconnected tests.
+      to the local registry for use in disconnected tests. Both tag
+      and digest references are supported: tagged images get an ITMS
+      redirect, digest-pinned images (as CoCo workloads use) get an
+      IDMS redirect.
+  - name: TRUSTEE_CATALOG_SOURCE_IMAGE
+    default: ""
+    documentation: |-
+      When set, mirror the Trustee operator catalog image and every
+      operator image it references into the local mirror registry,
+      and create an IDMS redirecting the source namespaces. The
+      local catalog reference is written to
+      ${SHARED_DIR}/trustee_catalog_source_image for the
+      install-trustee-operator step, and the marker
+      ${SHARED_DIR}/trustee-catalog-mirrored tells that step the
+      mirrored images are authoritative. Required for CoCo workloads
+      on disconnected clusters.
   - name: ENABLE_MUST_GATHER
     default: "false"
     documentation: Whether to mirror the OSC must-gather image for collection.
@@ -48,3 +63,7 @@ ref:
     to the local mirror registry and configure IDMS for transparent
     redirect. This allows the default redhat-operators CatalogSource
     to work in disconnected clusters.
+
+    When TRUSTEE_CATALOG_SOURCE_IMAGE is set, the Trustee operator
+    catalog and its operator images are mirrored as well, so CoCo
+    workloads can be installed and tested on a disconnected cluster.
