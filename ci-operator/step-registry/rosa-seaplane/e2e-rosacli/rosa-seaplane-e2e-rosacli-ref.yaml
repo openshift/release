@@ -1,0 +1,74 @@
+ref:
+  as: rosa-seaplane-e2e-rosacli
+  from_image:
+    namespace: ci
+    name: rosa-regional-platform-ci
+    tag: latest
+  commands: rosa-seaplane-e2e-rosacli-commands.sh
+  grace_period: 15m
+  timeout: 5h0m0s
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  credentials:
+  - collection: cluster-secrets-rosa-regional-platform-int
+    group: ephemeral-creds
+    mount_path: /var/run/rosa-credentials
+  env:
+  - name: AWS_CONFIG_FILE
+    default: "/var/run/rosa-credentials/aws_config"
+    documentation: |-
+      Path to the AWS CLI config file with named profiles from the mounted
+      credential secret.
+  - name: ROSA_REPO_URL
+    default: "https://github.com/openshift/rosa"
+    documentation: |-
+      Git repository to clone, build, and test the rosa CLI from.
+  - name: ROSA_REPO_BRANCH
+    default: "seaplane-v2"
+    documentation: |-
+      Branch (or ref) of ROSA_REPO_URL to build and test. The phased Seaplane
+      e2e orchestration (openshift/rosa#3717) lives on seaplane-v2.
+  - name: TEST_PROFILE
+    default: ""
+    documentation: |-
+      Seaplane lifecycle profile to run, from tests/ci/data/profiles in the
+      rosa repo (e.g. rosa-seaplane-basic, rosa-seaplane-fips,
+      rosa-seaplane-advanced, rosa-seaplane-private). `make e2e_test`
+      defaults to rosa-seaplane-basic when empty.
+  - name: SEAPLANE_URL
+    default: ""
+    documentation: |-
+      Seaplane API endpoint to log in to and test against. When empty,
+      resolved from the provisioned environment's Terraform outputs
+      (SHARED_DIR/regional-terraform-outputs.json).
+  - name: OCP_IMAGE
+    default: ""
+    documentation: |-
+      OCP release-image pullspec to use for the Seaplane e2e HCP cluster
+      (e.g. quay.io/openshift-release-dev/ocp-release:5.1.0-ec.1-multi).
+      When empty, the image resolved by rosa-seaplane-resolve-ocp-image
+      is used if present, otherwise the e2e suite's default.
+  - name: CLUSTER_TIMEOUT
+    default: ""
+    documentation: |-
+      Minutes to wait for the Seaplane cluster to become ready. Empty uses
+      the e2e suite's own default (60).
+  - name: NODEPOOL_TIMEOUT
+    default: ""
+    documentation: |-
+      Minutes to wait for node pools to become ready. Empty uses the e2e
+      suite's own default (90).
+  - name: GINKGO_SEED
+    default: ""
+    documentation: |-
+      Pin the ginkgo random seed to reproduce a specific run. Empty picks a
+      new seed.
+  documentation: |-
+    Builds the rosa CLI and a matching ginkgo CLI from ROSA_REPO_URL at
+    ROSA_REPO_BRANCH (openshift/rosa#3717), logs in to the provisioned
+    Seaplane environment, and runs `make e2e_test TEST_PROFILE=<profile>`.
+    `make e2e_test` auto-detects Seaplane mode and runs the profile's
+    phased day1/day1-readiness/tests/destroy/destroy-post lifecycle, as
+    opposed to a single randomized ginkgo invocation.
