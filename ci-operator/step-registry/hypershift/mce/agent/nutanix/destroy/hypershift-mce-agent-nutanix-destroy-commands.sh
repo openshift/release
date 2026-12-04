@@ -254,9 +254,25 @@ if [[ -e "$SHARED_DIR/nutanix_worker_create_started" ]]; then
       exit 1
     fi
     record="$SHARED_DIR/nutanix_worker_create-$vm_name.json"
-    # The submitter creates this file before calling Prism. No file means it
-    # never attempted to create this worker.
-    [[ -e "$record" ]] || continue
+    if [[ ! -e "$record" ]]; then
+      # A missing record does not prove the create was never submitted: the
+      # marker is written before any per-worker record, and a submission can
+      # still be outstanding or its record lost when cleanup runs. Fall back
+      # to the name/MAC/subnet ownership check.
+      if uuid=$(find_owned_worker_uuid "$vm_name"); then
+        if [[ -n "$uuid" ]]; then
+          jq -n --arg uuid "$uuid" '{recoveredVmUUID: $uuid}' > "$record.tmp"
+          mv "$record.tmp" "$record"
+          record_vm_uuid "$uuid"
+          continue
+        fi
+        # No owned VM was found, but the create may still be outstanding; an
+        # empty listing is inconclusive, so keep the discovery image.
+        echo "No create record and no owned VM for $vm_name; its create may still be outstanding."
+      fi
+      worker_cleanup_incomplete=true
+      continue
+    fi
     if uuid=$(jq -er '.recoveredVmUUID | strings | select(test("^[0-9a-fA-F-]{36}$"))' "$record" 2>/dev/null); then
       record_vm_uuid "$uuid"
       continue
@@ -269,6 +285,10 @@ if [[ -e "$SHARED_DIR/nutanix_worker_create_started" ]]; then
       if wait_for_worker_create "$task_uuid"; then
         # Use the VM UUID from Prism's response even if the list has not
         # caught up. A failed create can also leave a partially created VM.
+        # Persist the terminal result so cleanup retries can re-verify VM
+        # absence without the historical task being queryable.
+        jq -n --arg uuid "$uuid" '{recoveredVmUUID: $uuid}' > "$record.tmp"
+        mv "$record.tmp" "$record"
         record_vm_uuid "$uuid"
         continue
       fi
