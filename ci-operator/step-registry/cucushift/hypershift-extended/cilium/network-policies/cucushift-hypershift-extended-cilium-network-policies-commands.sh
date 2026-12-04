@@ -20,8 +20,16 @@ if [[ "$OCP_MAJOR" -eq 4 && "$OCP_MINOR" -le 21 ]]; then
     exit 0
 fi
 
-echo "Waiting for CiliumNetworkPolicy CRD to be available..."
-timeout 30m bash -c 'until oc get crd ciliumnetworkpolicies.cilium.io &>/dev/null; do sleep 10; done'
+# The API server advertises the resource after observing Established=True.
+# Query cilium.io/v2 directly to check the resource oc apply needs and bypass
+# the local discovery cache.
+echo "Waiting for cilium.io/v2 CiliumNetworkPolicy in API discovery..."
+timeout 30m bash <<'EOF'
+until discovery=$(oc get --raw /apis/cilium.io/v2 2>/dev/null) &&
+    [[ ${discovery} =~ \"name\"[[:space:]]*:[[:space:]]*\"ciliumnetworkpolicies\" ]]; do
+    sleep 10
+done
+EOF
 
 # Required for OCP 4.22: See https://redhat.atlassian.net/browse/OCPBUGS-85607
 oc apply -f - <<'EOF'
