@@ -47,7 +47,7 @@ echo "ZTP policies path: ${ZTP_POLICIES_PATH}"
 ansible-playbook ./playbooks/ran/deploy-spoke-sno.yaml \
     -i ./inventories/ocp-deployment/build-inventory.py \
     --extra-vars "kubeconfig=${KUBECONFIG_PATH} \
-        spoke_clusters='${TARGET_SPOKE_CLUSTER}' \
+        spoke_clusters='[\"${TARGET_SPOKE_CLUSTER}\"]' \
         ztp_git_repo_url=${ZTP_GIT_REPO} \
         ztp_clusters_git_path=${ZTP_CLUSTERS_PATH} \
         ztp_policies_git_path=${ZTP_POLICIES_PATH} \

@@ -34,6 +34,26 @@ resources:
       cpu: 100m
       memory: 200Mi
 tests:
+- as: rosa-hcp-minimum-supported-version-prod
+  cron: 0 1 * * 1
+  steps:
+    allow_best_effort_post_steps: true
+    cluster_profile: rosa-e2e-01
+    env:
+      CHANNEL_GROUP: eus
+      CLUSTER_SECTOR: canary
+      ENABLE_BILLING_ACCOUNT: "yes"
+      HOSTED_CP: "true"
+      LABEL_FILTER: Platform:HCP && !Access:MC
+      OCM_LOGIN_ENV: production
+      REGION: us-east-1
+      REPLICAS: "3"
+    pre:
+    - ref: rosa-cluster-discover-minimum-version
+    - chain: rosa-aws-sts-hcp-provision
+    - ref: rosa-cluster-wait-ready-nodes
+    workflow: rosa-e2e-hcp
+  timeout: 4h0m0s
 - as: rosa-hcp-e2e-aws-vpc-cni-staging
   capabilities:
   - intranet

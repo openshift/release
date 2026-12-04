@@ -136,6 +136,11 @@ function wait_until() {
   local timeout_seconds="$2"
   local check_interval="$3"
   local condition_command="$4"
+  # Require the condition to hold for this many seconds before declaring
+  # success. Protects against conditions that are only transiently true
+  # (see wait_for_kataconfig). 0 keeps the check-when-polled behavior of
+  # the short waits (existence checks, rollout complete, ...).
+  local stability_seconds="${5:-0}"
 
   local max_iterations=$((timeout_seconds / check_interval))
   local progress_interval=$((60 / check_interval))
@@ -143,14 +148,33 @@ function wait_until() {
 
   echo ">>> Waiting for ${description} (timeout: ${timeout_seconds}s, interval: ${check_interval}s)..." >&2
 
+  local stable_since=-1
   for (( i = 1; i <= max_iterations; i++ )); do
     if eval "${condition_command}" 2>/dev/null; then
-      echo ">>> ${description} - SUCCESS (after $((i * check_interval))s)" >&2
-      return 0
+      if (( stability_seconds == 0 )); then
+        echo ">>> ${description} - SUCCESS (after $((i * check_interval))s)" >&2
+        return 0
+      fi
+      if (( stable_since < 0 )); then
+        stable_since=${SECONDS}
+        echo ">>> ${description} - condition met, confirming it holds for ${stability_seconds}s..." >&2
+      elif (( SECONDS - stable_since >= stability_seconds )); then
+        echo ">>> ${description} - SUCCESS (condition held for ${stability_seconds}s)" >&2
+        return 0
+      fi
+    elif (( stable_since >= 0 )); then
+      # The condition was met and then lost: it was a passing window, not a
+      # settled state. Start over.
+      echo ">>> ${description} - condition was met but did not hold, waiting again..." >&2
+      stable_since=-1
     fi
 
     if [[ $((i % progress_interval)) -eq 0 ]]; then
-      echo ">>> Still waiting for ${description} (${i}/${max_iterations}, $((i * check_interval))s elapsed)..." >&2
+      if (( stable_since >= 0 )); then
+        echo ">>> ${description} - condition holding, $((SECONDS - stable_since))s/${stability_seconds}s confirmed..." >&2
+      else
+        echo ">>> Still waiting for ${description} (${i}/${max_iterations}, $((i * check_interval))s elapsed)..." >&2
+      fi
     fi
 
     [[ ${i} -lt ${max_iterations} ]] && sleep "${check_interval}"
@@ -823,9 +847,18 @@ function wait_for_kataconfig() {
   kataconfig_name=$(oc get kataconfig -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || echo "")
   echo ">>> KataConfig name: ${kataconfig_name}"
 
-  # Wait for KataConfig InProgress condition to be False (7200s / 2h)
+  # Wait for the KataConfig InProgress condition to be False, and to stay
+  # False (7200s / 2h timeout, 300s stability window). The condition is not
+  # monotonic: when the podvm image creation job fails, the operator resets
+  # InProgress at the end of that reconcile, and the next reconcile
+  # (retriggered by the deleted job and the crash-looping cloud-api-adaptor
+  # pods) recreates the job and sets InProgress back to True. A single False
+  # reading can therefore be a passing window in a failing loop rather than
+  # the final state, so the condition must hold before the KataConfig is
+  # called ready.
   if ! wait_until "KataConfig ready (InProgress=False)" 7200 30 \
-    "[[ \"\$(oc get kataconfig '${kataconfig_name}' -o jsonpath='{.status.conditions[?(@.type==\"InProgress\")].status}' 2>/dev/null)\" == \"False\" ]]"; then
+    "[[ \"\$(oc get kataconfig '${kataconfig_name}' -o jsonpath='{.status.conditions[?(@.type==\"InProgress\")].status}' 2>/dev/null)\" == \"False\" ]]" \
+    300; then
     echo ">>> ERROR: KataConfig not ready after 2 hours"
     oc get kataconfig "${kataconfig_name}" -o yaml || true
     oc get nodes || true

@@ -99,6 +99,7 @@ CONFIG = {
         'us-west-2': 20,
     },
     'rosa-e2e-01-quota-slice': {
+        'us-east-1': 5,
         'us-west-2': 5,
         'us-east-2': 5
     },
@@ -557,9 +558,7 @@ CONFIG = {
     'powervs-sno-quota-slice': {
         'dal14': 2,
     },
-    'powervs-ops-quota-slice': {
-        'lon06': 2,
-    },
+    'powervs-ops-quota-slice': {},
     'powervs-multi-1-quota-slice': {
         'lon04': 2,
     },
@@ -895,6 +894,9 @@ for i in range(2):
 
 for i in range(4):
     CONFIG['powervs-10-quota-slice']['dal14-powervs-10-quota-slice-{}'.format(i)] = 1
+
+for i in range(2):
+    CONFIG['powervs-ops-quota-slice']['lon06-powervs-ops-quota-slice-{}'.format(i)] = 1
 
 for i in range(300):
     CONFIG['aro-hcp-test-msi-containers-dev']['aro-hcp-test-msi-containers-dev-{}'.format(i)] = 1

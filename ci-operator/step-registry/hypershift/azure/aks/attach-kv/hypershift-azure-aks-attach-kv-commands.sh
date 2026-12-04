@@ -230,16 +230,24 @@ role_assignment_exists() {
   return 0
 }
 
-ensure_role_assignment() {
+role_assignment_name() {
   local object_id="${1}"
   local role="${2}"
   local scope="${3}"
   local assignment_hash
-  local assignment_name
 
   assignment_hash="$(printf '%s\0%s\0%s' "${object_id}" "${role}" "${scope}" | sha256sum)"
   assignment_hash="${assignment_hash%% *}"
-  assignment_name="${assignment_hash:0:8}-${assignment_hash:8:4}-${assignment_hash:12:4}-${assignment_hash:16:4}-${assignment_hash:20:12}"
+  printf '%s-%s-%s-%s-%s\n' "${assignment_hash:0:8}" "${assignment_hash:8:4}" "${assignment_hash:12:4}" "${assignment_hash:16:4}" "${assignment_hash:20:12}"
+}
+
+ensure_role_assignment() {
+  local object_id="${1}"
+  local role="${2}"
+  local scope="${3}"
+  local assignment_name
+
+  assignment_name="$(role_assignment_name "${object_id}" "${role}" "${scope}")"
 
   run_az_mutation_with_reconcile \
     "role assignment creation" \
@@ -282,11 +290,16 @@ CLUSTER="$(<"${SHARED_DIR}/cluster-name")"
 
 AZURE_KEY_VAULT_AUTHORIZED_OBJECT_ID=$(run_az_with_retry "AKS cluster lookup" az aks show -n "$CLUSTER" -g "$RESOURCE_GROUP" | jq .addonProfiles.azureKeyvaultSecretsProvider.identity.objectId -r)
 
+KV_RESOURCE_GROUP_SCOPE="/subscriptions/${AZURE_AUTH_SUBSCRIPTION_ID}/resourceGroups/${KV_RG_NAME}"
 echo "Granting the AKS clusters azureKeyvaultSecretsProvider ServicePrincipal permissions to the KeyVault Resource Group"
 ensure_role_assignment \
   "$AZURE_KEY_VAULT_AUTHORIZED_OBJECT_ID" \
   "Key Vault Secrets User" \
-  "/subscriptions/${AZURE_AUTH_SUBSCRIPTION_ID}/resourceGroups/${KV_RG_NAME}"
+  "$KV_RESOURCE_GROUP_SCOPE"
+
+role_assignment_name "$AZURE_KEY_VAULT_AUTHORIZED_OBJECT_ID" "Key Vault Secrets User" "$KV_RESOURCE_GROUP_SCOPE" > "${SHARED_DIR}/kv-role-assignment-name"
+echo "$KV_RESOURCE_GROUP_SCOPE" > "${SHARED_DIR}/kv-role-assignment-scope"
+echo "$AZURE_KEY_VAULT_AUTHORIZED_OBJECT_ID" > "${SHARED_DIR}/kv-object-id"
 
 echo "Granting ServicePrincipal permissions to the KeyVault"
 SP_ID=$(run_az_with_retry "service principal lookup" az ad sp show --id "$AZURE_AUTH_CLIENT_ID" --query id -o tsv)

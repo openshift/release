@@ -281,7 +281,7 @@ tests:
   steps:
     cluster_profile: oex-aws-qe
     env:
-      CASE_LABEL_FILTER: (day1-post,day2)&&!Exclude&&!feature-machinepool-image-type
+      CASE_LABEL_FILTER: (day1-post,day2)&&!Exclude&&!expensive
       CHANNEL_GROUP: stable
       CLUSTER_PROFILE: rosa-hcp-ad
       QE_USAGE: rosa-hcp-advanced-f3
@@ -308,7 +308,7 @@ tests:
   steps:
     cluster_profile: oex-aws-qe
     env:
-      CASE_LABEL_FILTER: (day1-post,day2)&&!Exclude&&!feature-machinepool-image-type
+      CASE_LABEL_FILTER: (day1-post,day2)&&!Exclude&&!expensive
       CHANNEL_GROUP: stable
       CLUSTER_PROFILE: rosa-hcp-pl
       QE_USAGE: rosa-hcp-private-f3
@@ -335,11 +335,38 @@ tests:
   steps:
     cluster_profile: oex-aws-qe
     env:
-      CASE_LABEL_FILTER: (day1-post,day2)&&!Exclude
+      CASE_LABEL_FILTER: (day1-post,day2)&&!Exclude&&!expensive
       CHANNEL_GROUP: stable
       CLUSTER_PROFILE: rosa-hcp-ad
       COMPUTE_MACHINE_TYPE: m6g.xlarge
       QE_USAGE: rosa-hcp-arm-f7
+      REGION: us-west-2
+      RHCS_CLUSTER_NAME_SUFFIX: f7
+      RHCS_URL: https://api.stage.openshift.com
+      WAIT_OPERATORS: "true"
+    test:
+    - ref: rhcs-e2e-tests
+    workflow: rhcs-aws-sts
+- as: rosa-hcp-expensive-f7
+  cron: 38 2 1,8,15,22,29 * *
+  reporter_config:
+    channel: C0CK2PVJLBD
+    job_states_to_report:
+    - success
+    - failure
+    - aborted
+    - error
+    report_template: '{{if eq .Status.State "success"}} :slack-green: Job *{{.Spec.Job}}*
+      ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs> {{else}} :slack-yellow:
+      Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs>
+      {{end}}'
+  steps:
+    cluster_profile: oex-aws-qe
+    env:
+      CASE_LABEL_FILTER: expensive&&!Exclude
+      CHANNEL_GROUP: stable
+      CLUSTER_PROFILE: rosa-hcp-ad
+      QE_USAGE: rosa-hcp-expensive-f7
       REGION: us-west-2
       RHCS_CLUSTER_NAME_SUFFIX: f7
       RHCS_URL: https://api.stage.openshift.com

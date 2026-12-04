@@ -1,0 +1,21 @@
+workflow:
+  as: openshift-image-based-install-published-seed
+  documentation: |-
+    Run an Image-based Install from a seed image that a seedgen job already published.
+
+    This is the openshift-image-based-install workflow without the seed cluster: no seed VM is installed and no seed image is
+    built, so the seed gather steps are left out too. A must-gather of the installed cluster is collected instead.
+    Set SEED_IMAGE_TAG to the floating tag of the seed to install from.
+  steps:
+    allow_best_effort_post_steps: true
+    pre:
+    - chain: openshift-image-based-infra-aws-ec2
+    - ref: ipi-install-rbac
+    - ref: openshift-image-based-upgrade-metal-config
+    - ref: openshift-image-based-install-published-seed
+    test:
+    - ref: openshift-image-based-install
+    post:
+    - ref: openshift-image-based-infra-sos
+    - ref: openshift-image-based-install-gather
+    - ref: openshift-image-based-infra-aws-deprovision

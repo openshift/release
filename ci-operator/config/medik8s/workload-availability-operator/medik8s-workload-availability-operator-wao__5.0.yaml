@@ -3,6 +3,10 @@ base_images:
     name: claude-ai-helpers
     namespace: ci
     tag: latest
+  upi-installer:
+    name: "5.0"
+    namespace: ocp
+    tag: upi-installer
 build_root:
   image_stream_tag:
     name: builder
@@ -217,7 +221,7 @@ tests:
       OO_INDEX: ci-index
     env:
       BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
-      E2E_ENABLE_COMPONENTS: nhc
+      E2E_ENABLE_COMPONENTS: nhc snr
       ECO_DUMP_FAILED_TESTS: "true"
       ECO_TEST_FEATURES: nhc-operator
       ECO_TEST_LABELS: '!component:olm && !tier:upgrade && !tier:upgrade-operator
@@ -262,7 +266,7 @@ tests:
       OO_INDEX: ci-index
     env:
       BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
-      E2E_ENABLE_COMPONENTS: nhc
+      E2E_ENABLE_COMPONENTS: nhc snr
       ECO_DUMP_FAILED_TESTS: "true"
       ECO_TEST_FEATURES: nhc-operator
       ECO_TEST_LABELS: '!component:olm && !tier:upgrade && !tier:upgrade-operator
@@ -402,6 +406,7 @@ tests:
         && !tier:fresh-install && !tier:upgrade-cluster && !tier:interop && !disruption:destructive
         && !tier:preview'
       ECO_TEST_VERBOSE: "true"
+      INSTALL_NAMESPACE: openshift-workload-availability
       OO_CHANNEL: stable
       OO_INSTALL_NAMESPACE: openshift-workload-availability
       OO_PACKAGE: workload-availability-operator
@@ -413,9 +418,16 @@ tests:
     - ref: medik8s-analyze-e2e-failure
     - chain: ipi-aws-post
     test:
+    - ref: medik8s-aws-credentials
     - as: e2e-far
       cli: latest
       commands: |
+        set -o errexit -o nounset -o pipefail
+        oc label --overwrite "namespace/${OO_INSTALL_NAMESPACE}" \
+          security.openshift.io/scc.podSecurityLabelSync=false \
+          pod-security.kubernetes.io/enforce=privileged \
+          pod-security.kubernetes.io/audit=privileged \
+          pod-security.kubernetes.io/warn=privileged
         make e2e-tests
       env:
       - name: ECO_DUMP_FAILED_TESTS
@@ -423,6 +435,7 @@ tests:
       - name: ECO_TEST_LABELS
       - name: ECO_TEST_VERBOSE
       - name: E2E_ENABLE_COMPONENTS
+      - name: OO_INSTALL_NAMESPACE
       - name: WORKLOAD_IMAGE
       from: src
       resources:
@@ -447,6 +460,7 @@ tests:
         && !tier:fresh-install && !tier:upgrade-cluster && !tier:interop && !disruption:destructive
         && !tier:preview'
       ECO_TEST_VERBOSE: "true"
+      INSTALL_NAMESPACE: openshift-workload-availability
       OO_CHANNEL: stable
       OO_INSTALL_NAMESPACE: openshift-workload-availability
       OO_PACKAGE: workload-availability-operator
@@ -458,9 +472,16 @@ tests:
     - ref: medik8s-analyze-e2e-failure
     - chain: ipi-aws-post
     test:
+    - ref: medik8s-aws-credentials
     - as: e2e-far
       cli: latest
       commands: |
+        set -o errexit -o nounset -o pipefail
+        oc label --overwrite "namespace/${OO_INSTALL_NAMESPACE}" \
+          security.openshift.io/scc.podSecurityLabelSync=false \
+          pod-security.kubernetes.io/enforce=privileged \
+          pod-security.kubernetes.io/audit=privileged \
+          pod-security.kubernetes.io/warn=privileged
         make e2e-tests
       env:
       - name: ECO_DUMP_FAILED_TESTS
@@ -468,6 +489,7 @@ tests:
       - name: ECO_TEST_LABELS
       - name: ECO_TEST_VERBOSE
       - name: E2E_ENABLE_COMPONENTS
+      - name: OO_INSTALL_NAMESPACE
       - name: WORKLOAD_IMAGE
       from: src
       resources:
