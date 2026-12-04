@@ -48,13 +48,14 @@ ref:
     would search a log group nothing is written to, and the per-group specs
     would validate nothing); nothing is created before that check passes.
 
-    On success the step records feature_flags.log_forwarding=true and
-    log_forwarder_log_group in the provisioner-to-validator SHARED_DIR contract
-    (${SHARED_DIR}/cluster-metadata.json, ROSAENG-67580) — the validation tail
-    exports them as FEATURE_LOG_FORWARDING / LOG_FORWARDER_LOG_GROUP so the
-    Feature:LogForwarding specs self-select. The fields are additive; heads
-    that do not run this step are unaffected. The step must run AFTER
-    rosa-e2e-rosa-cli-publish-contract, which rebuilds cluster-metadata.json.
+    On success the step records feature_flags.log_forwarding=true in the
+    provisioner-to-validator SHARED_DIR contract (${SHARED_DIR}/cluster-metadata.json,
+    ROSAENG-67580) so the Feature:LogForwarding specs self-select via
+    FEATURE_LOG_FORWARDING. The delivery spec derives the CloudWatch destination
+    from the forwarder's own configuration via the OCM API, so no destination
+    is recorded. The field is additive; heads that do not run this step are
+    unaffected. The step must run AFTER rosa-e2e-rosa-cli-publish-contract,
+    which rebuilds cluster-metadata.json.
 
     Requires ${SHARED_DIR}/cluster-id, cluster-metadata.json (for the region)
     and OCM credentials in the cluster profile (SSO client credentials

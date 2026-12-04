@@ -29,11 +29,11 @@ workflow:
     - ref: rosa-cluster-wait-ready-nodes
     # Configure control-plane log forwarding (ROSAENG-76366): CloudWatch log
     # group + CustomerLogDistribution IAM role + rosa create log-forwarder
-    # (all supported log groups), recording feature_flags.log_forwarding and
-    # log_forwarder_log_group in cluster-metadata.json so the validation specs
-    # self-select via FEATURE_LOG_FORWARDING / LOG_FORWARDER_LOG_GROUP. Must
-    # run after rosa-e2e-rosa-cli-publish-contract, which rebuilds
-    # cluster-metadata.json and would drop the fields.
+    # (all supported log groups), recording feature_flags.log_forwarding in
+    # cluster-metadata.json so the validation specs self-select via
+    # FEATURE_LOG_FORWARDING. Must run after
+    # rosa-e2e-rosa-cli-publish-contract, which rebuilds
+    # cluster-metadata.json and would drop the field.
     - ref: rosa-conf-log-forwarding
     # Platform-plane access: bp-kubeconfig / mc-kubeconfig / sc-kubeconfig via
     # backplane (ROSAENG-67580).
@@ -41,8 +41,9 @@ workflow:
     test:
     # Each plane runs only its own Feature:LogForwarding specs: the customer
     # step validates the forwarder configuration via the OCM API and the
-    # audit-marker delivery to CloudWatch (strict audit shape: the api log
-    # group payload is confirmed on staging); the platform step validates the
+    # audit-marker delivery to CloudWatch (the destination is derived from the
+    # forwarder's own configuration; the audit record shape is asserted
+    # strictly, confirmed on staging); the platform step validates the
     # forwarder status with every forwarded log group resolved. The SRE Splunk
     # spec skips until a CI-readable destination exists (ROSA-678 Phase 3).
     - ref: rosa-e2e-validate-customer
