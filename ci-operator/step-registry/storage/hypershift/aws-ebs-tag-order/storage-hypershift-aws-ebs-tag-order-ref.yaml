@@ -66,7 +66,10 @@ ref:
     records the controller Deployment generation, revision, spec hash, --extra-tags and ReplicaSets. A reversal that
     does not reach the guest Infrastructure in order is INCONCLUSIVE rather than a pass. Fresh 1Gi PVCs in a test-owned
     namespace and StorageClass show the tags on new EBS volumes; the volumes are read with the HyperShift CI AWS
-    identity, and only volumes whose tags name the test PV, PVC and namespace are ever deleted directly.
+    identity, and the only volume ever deleted directly is one backing a PV bound exactly to a test PVC whose tags
+    name that PV, PVC, namespace and cluster. Test PVCs, the namespace and the StorageClass are created with this
+    run's owner label and deleted only with a UID precondition after that label is confirmed; anything whose
+    ownership cannot be proven is left in place and reported.
 
     Test tags, PVCs, the namespace and the StorageClass are removed on exit, including on failure or interruption;
     the workflow's dump and destroy steps are unchanged. Scrubbed per-phase records are written to

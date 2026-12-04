@@ -48,10 +48,18 @@ ERR_LINE=""
 TAGS_DIRTY=false
 SC_CREATED=false
 NS_CREATED=false
+NS_UID=""
+SC_UID=""
+CONTROLLER_LAST_READ=""
+OWNED_PROBLEM=""
+OWNED_RETRYABLE=false
+VOLUME_DETAIL=""
 CLEANUP_OK=true
 CLEANUP_PROBLEMS=""
+# pending until the exit cleanup verified the test-owned objects: verified, failed or not-needed.
+CLEANUP_STATE="pending"
 declare -a PVCS=()
-declare -A PVC_PV=() PVC_VOL=() PVC_DONE=()
+declare -A PVC_PV=() PVC_VOL=() PVC_DONE=() PVC_UID=()
 declare -A CASE_STATUS=() CASE_MESSAGE=()
 readonly CASE_ORDER=(digest preflight baseline propagation no-rollout positive-control restore cleanup)
 declare -A CASE_TITLE=(
@@ -94,7 +102,8 @@ guest() {
 }
 
 oc_error_category() {
-  if grep -qiE 'not ?found' "${WORK}/oc.err" 2> /dev/null; then
+  # Only the apiserver NotFound status proves absence; other errors may merely mention "not found".
+  if grep -qF '(NotFound)' "${WORK}/oc.err" 2> /dev/null; then
     echo notfound
   elif grep -qiE 'forbidden|unauthorized' "${WORK}/oc.err" 2> /dev/null; then
     echo forbidden
@@ -295,9 +304,10 @@ wait_propagated() {
 
 readonly JQ_VOLUME='
   def vtags: (.Tags // []) | map({key: .Key, value: .Value}) | from_entries;
-  def owned($pv; $pvc; $ns): vtags as $t
-    | $t["CSIVolumeName"] == $pv and $t["kubernetes.io/created-for/pvc/name"] == $pvc
-      and $t["kubernetes.io/created-for/pvc/namespace"] == $ns;
+  def owned($pv; $pvc; $ns; $infra): vtags as $t
+    | $pv != "" and $t["CSIVolumeName"] == $pv and $t["kubernetes.io/created-for/pvc/name"] == $pvc
+      and $t["kubernetes.io/created-for/pvc/namespace"] == $ns
+      and $t["kubernetes.io/cluster/" + $infra] == "owned";
 '
 
 readonly JQ_SNAPSHOT='
@@ -401,11 +411,15 @@ newer_than() {
 }
 
 # controller_timeout MODE SNAPSHOT WHAT concludes after wait_controller timed out:
-# FAIL when the Deployment never got the expected --extra-tags, INCONCLUSIVE when
-# it did but the rollout did not settle.
+# INCONCLUSIVE when the latest read failed (the last snapshot is stale or missing)
+# or when the Deployment got the expected --extra-tags but did not settle; FAIL
+# only when the latest read is current and lacks the expected --extra-tags.
 controller_timeout() {
   note "controllerAtTimeout" "$(scrub_snapshot "$2" 2> /dev/null || echo null)"
-  if [[ -s "$2" ]] && tags_match "$1" "$2"; then
+  if [[ "${CONTROLLER_LAST_READ}" != ok || ! -s "$2" ]]; then
+    inconclusive "the controller Deployment could not be read at the end of the ${ROLLOUT_TIMEOUT}s wait, so its current $3 --extra-tags are unknown"
+  fi
+  if tags_match "$1" "$2"; then
     inconclusive "the controller got the $3 --extra-tags but its rollout did not settle within ${ROLLOUT_TIMEOUT}s"
   fi
   fail "the controller Deployment did not get the $3 --extra-tags within ${ROLLOUT_TIMEOUT}s"
@@ -416,9 +430,11 @@ controller_timeout() {
 # for STABLE_SAMPLES consecutive samples.
 wait_controller() {
   local mode="$1" base="$2" out="$3" deadline stable=0 previous="" current
+  CONTROLLER_LAST_READ=""
   deadline=$(( $(now) + ROLLOUT_TIMEOUT ))
   while (( $(now) < deadline )); do
     if controller_snapshot "${WORK}/snap.json"; then
+      CONTROLLER_LAST_READ=ok
       cp "${WORK}/snap.json" "${out}"
       if jq -e "${JQ_SNAPSHOT} settled" "${WORK}/snap.json" > /dev/null && tags_match "${mode}" "${WORK}/snap.json" &&
          { [[ -z "${base}" ]] || newer_than "${base}" "${WORK}/snap.json"; }; then
@@ -436,6 +452,11 @@ wait_controller() {
         stable=0
         previous=""
       fi
+    else
+      # An unobserved interval cannot count towards consecutive stable samples.
+      CONTROLLER_LAST_READ=failed
+      stable=0
+      previous=""
     fi
     nap "${SAMPLE_INTERVAL}"
   done
@@ -515,11 +536,11 @@ check_volume_tags() {
     note "volume-${pvc}" "$(jq -n -c --arg s "${state}" --arg v "$(volume_ref "${PVC_VOL[${pvc}]}")" '{volume: $v, describe: $s}')"
     return "${RC_NOT_DESCRIBED}"
   fi
-  jq -c --arg pvc "${pvc}" --arg ns "${TEST_NAMESPACE}" --arg pv "${PVC_PV[${pvc}]}" \
+  jq -c --arg pvc "${pvc}" --arg ns "${TEST_NAMESPACE}" --arg pv "${PVC_PV[${pvc}]}" --arg infra "${INFRA_ID}" \
     --arg vref "$(volume_ref "${PVC_VOL[${pvc}]}")" --arg mode "${expectation}" \
     --arg ka "${KEY_A}" --arg kb "${KEY_B}" --arg va "${VALUE_A}" --arg vb "${VALUE_B}" --arg vc "${VALUE_A_CHANGED}" \
     --argjson other "$(jq -c --arg p "${KEY_PREFIX}" "${JQ_SNAPSHOT}"' [pairs[] | select(.key | startswith($p) | not)]' "${WORK}/controller-current.json")" "${JQ_VOLUME}"'
-    vtags as $t | owned($pv; $pvc; $ns) as $owned
+    vtags as $t | owned($pv; $pvc; $ns; $infra) as $owned
     | (if $mode == "added" then $t[$ka] == $va and $t[$kb] == $vb
        else $t[$ka] == $vc and ($t | has($kb) | not) end) as $met
     | {pvc: $pvc, pv: $pv, volume: $vref, state: .State, ownershipProven: $owned, expectation: $mode,
@@ -534,9 +555,11 @@ check_volume_tags() {
 
 ensure_test_storage() {
   if [[ "${NS_CREATED}" != true ]]; then
+    jq -n --arg name "${TEST_NAMESPACE}" --arg l "${OWNER_LABEL}" --arg token "${RUN_TOKEN}" \
+      '{apiVersion: "v1", kind: "Namespace", metadata: {name: $name, labels: {($l): $token}}}' > "${WORK}/ns.json"
+    # Marked before the call; cleanup deletes it only after proving this run's label and UID.
     NS_CREATED=true
-    guest create namespace "${TEST_NAMESPACE}" > /dev/null
-    guest label namespace "${TEST_NAMESPACE}" "${OWNER_LABEL}=${RUN_TOKEN}" > /dev/null
+    NS_UID="$(guest create -f "${WORK}/ns.json" -o jsonpath='{.metadata.uid}')"
   fi
   if [[ "${SC_CREATED}" != true ]]; then
     guest get storageclass gp3-csi -o json > "${WORK}/gp3.json"
@@ -549,7 +572,7 @@ ensure_test_storage() {
        provisioner: $p, parameters: ($g[0].parameters // {}),
        reclaimPolicy: "Delete", volumeBindingMode: "Immediate", allowVolumeExpansion: false}' > "${WORK}/sc.json"
     SC_CREATED=true
-    guest create -f "${WORK}/sc.json" > /dev/null
+    SC_UID="$(guest create -f "${WORK}/sc.json" -o jsonpath='{.metadata.uid}')"
   fi
 }
 
@@ -566,8 +589,9 @@ provision_volume() {
   # Tracked before the call so that cleanup covers a create the server applied.
   PVC_PV[${pvc}]=""
   PVC_VOL[${pvc}]=""
+  PVC_UID[${pvc}]=""
   PVCS+=("${pvc}")
-  guest create -f "${WORK}/pvc.json" > /dev/null || return "${RC_API_ERROR}"
+  PVC_UID[${pvc}]="$(guest create -f "${WORK}/pvc.json" -o jsonpath='{.metadata.uid}')" || return "${RC_API_ERROR}"
   deadline=$(( $(now) + VOLUME_TIMEOUT ))
   while (( $(now) < deadline )); do
     phase="$(guest -n "${TEST_NAMESPACE}" get pvc "${pvc}" -o jsonpath='{.status.phase}' 2> /dev/null || true)"
@@ -582,19 +606,98 @@ provision_volume() {
   fi
   PVC_PV[${pvc}]="$(guest -n "${TEST_NAMESPACE}" get pvc "${pvc}" -o jsonpath='{.spec.volumeName}')" || return "${RC_API_ERROR}"
   guest get pv "${PVC_PV[${pvc}]}" -o json > "${WORK}/pv.json" || return "${RC_API_ERROR}"
-  jq -e --arg p "${EBS_PROVISIONER}" '.spec.csi.driver == $p and (.spec.csi.volumeHandle | test("^vol-[0-9a-f]+$"))' \
-    "${WORK}/pv.json" > /dev/null || return "${RC_NOT_OWNED}"
+  pv_bound_to "${WORK}/pv.json" "${pvc}" || return "${RC_NOT_OWNED}"
   PVC_VOL[${pvc}]="$(jq -r '.spec.csi.volumeHandle' "${WORK}/pv.json")"
   log "PVC ${pvc} is bound to ${PVC_PV[${pvc}]} on volume $(volume_ref "${PVC_VOL[${pvc}]}")"
   return 0
 }
 
-# wait_claim_gone PVC PV UNTIL waits until the PVC and its PV no longer exist.
+pvc_path() {
+  printf '/api/v1/namespaces/%s/persistentvolumeclaims/%s' "${TEST_NAMESPACE}" "$1"
+}
+
+pv_path() {
+  printf '/api/v1/persistentvolumes/%s' "$1"
+}
+
+readonly JQ_CLAIM='
+  def bound_to($ns; $n; $uid): .spec.claimRef.namespace == $ns and .spec.claimRef.name == $n
+    and ($uid == "" or .spec.claimRef.uid == $uid);
+'
+
+# object_state PATH prints present (the object is in obj.json), absent (confirmed
+# NotFound) or unknown (any other read error, never treated as absent).
+object_state() {
+  if guest get --raw "$1" > "${WORK}/obj.json"; then
+    echo present
+  elif [[ "$(oc_error_category)" == notfound ]]; then
+    echo absent
+  else
+    echo unknown
+  fi
+}
+
+# pv_bound_to PVJSON PVC is true when the PV is an EBS CSI volume whose claimRef
+# names exactly this test PVC (and its UID when it was recorded).
+pv_bound_to() {
+  jq -e --arg p "${EBS_PROVISIONER}" --arg ns "${TEST_NAMESPACE}" --arg n "$2" --arg uid "${PVC_UID[$2]:-}" "${JQ_CLAIM}"'
+    .spec.csi.driver == $p and (.spec.csi.volumeHandle | test("^vol-[0-9a-f]+$")) and bound_to($ns; $n; $uid)' \
+    "$1" > /dev/null
+}
+
+# delete_owned PATH WHAT UID deletes one object only when it carries this run's
+# owner label and, when UID is known, that UID; the observed UID is sent as a
+# server-side precondition. It returns 0 when the object is absent, terminating or
+# its deletion was accepted. Unreadable or unproven ownership is never deleted;
+# the reason is left in OWNED_PROBLEM and OWNED_RETRYABLE says whether a later
+# attempt may succeed (never for an ownership refusal or a precondition conflict).
+delete_owned() {
+  local path="$1" what="$2" want_uid="$3" state uid reason
+  OWNED_PROBLEM=""
+  OWNED_RETRYABLE=false
+  state="$(object_state "${path}")"
+  case "${state}" in
+    absent) return 0 ;;
+    unknown)
+      reason="$(oc_error_category)"
+      OWNED_PROBLEM="${what} could not be read (${reason}); not deleted"
+      [[ "${reason}" == unreachable || "${reason}" == error ]] && OWNED_RETRYABLE=true
+      return 1
+      ;;
+  esac
+  uid="$(jq -r --arg l "${OWNER_LABEL}" --arg t "${RUN_TOKEN}" \
+    'if (.metadata.labels // {})[$l] == $t then .metadata.uid // "" else "" end' "${WORK}/obj.json")"
+  if [[ -z "${uid}" || ( -n "${want_uid}" && "${uid}" != "${want_uid}" ) ]]; then
+    OWNED_PROBLEM="${what} exists but is not proven to belong to this run; not deleted"
+    return 1
+  fi
+  if jq -e '.metadata.deletionTimestamp != null' "${WORK}/obj.json" > /dev/null; then
+    return 0
+  fi
+  jq -n --arg uid "${uid}" '{kind: "DeleteOptions", apiVersion: "v1", preconditions: {uid: $uid}}' \
+    > "${WORK}/delete-options.json"
+  if guest delete --raw "${path}" -f "${WORK}/delete-options.json" > /dev/null; then
+    return 0
+  fi
+  reason="$(oc_error_category)"
+  # A failed DELETE counts only if a fresh read shows the object gone or terminating.
+  state="$(object_state "${path}")"
+  if [[ "${state}" == absent ]] ||
+     { [[ "${state}" == present ]] && jq -e '.metadata.deletionTimestamp != null' "${WORK}/obj.json" > /dev/null; }; then
+    return 0
+  fi
+  OWNED_PROBLEM="deleting ${what} failed (${reason})"
+  [[ "${reason}" == unreachable || "${reason}" == error ]] && OWNED_RETRYABLE=true
+  return 1
+}
+
+# wait_claim_gone PVC PV UNTIL waits until the PVC and, when known, its PV are
+# confirmed absent. Read errors count as unknown and keep the wait going.
 wait_claim_gone() {
   local pvc="$1" pv="$2" until="$3"
   while :; do
-    if ! guest -n "${TEST_NAMESPACE}" get pvc "${pvc}" > /dev/null 2>&1 &&
-       { [[ -z "${pv}" ]] || ! guest get pv "${pv}" > /dev/null 2>&1; }; then
+    if [[ "$(object_state "$(pvc_path "${pvc}")")" == absent ]] &&
+       { [[ -z "${pv}" ]] || [[ "$(object_state "$(pv_path "${pv}")")" == absent ]]; }; then
       return 0
     fi
     (( $(now) < until )) || return 1
@@ -602,16 +705,65 @@ wait_claim_gone() {
   done
 }
 
-# delete_volume PVC DEADLINE deletes a test PVC and proves that its PV and EBS
-# volume are gone. If the volume is still available once the CSI driver has had
-# min(300s, VOLUME_TIMEOUT/2) to delete it, it deletes, as a bounded fallback,
-# only that exact EBS volume and only when its tags name this test's PV, PVC
-# and namespace.
+# recover_binding PVC records the PV and EBS volume of a test PVC whose binding
+# was not recorded, from the PVC itself or from the single PV whose claimRef names
+# exactly this PVC, and only after verifying that binding.
+recover_binding() {
+  local pvc="$1" pv=""
+  if [[ "$(object_state "$(pvc_path "${pvc}")")" == present ]]; then
+    pv="$(jq -r '.spec.volumeName // empty' "${WORK}/obj.json")"
+  fi
+  if [[ -z "${pv}" ]] && guest get pv -o json > "${WORK}/pvs.json"; then
+    pv="$(jq -r --arg ns "${TEST_NAMESPACE}" --arg n "${pvc}" --arg uid "${PVC_UID[${pvc}]:-}" "${JQ_CLAIM}"'
+      [.items[] | select(bound_to($ns; $n; $uid)) | .metadata.name]
+      | if length == 1 then .[0] else empty end' "${WORK}/pvs.json")"
+  fi
+  [[ -n "${pv}" ]] || return 1
+  [[ "$(object_state "$(pv_path "${pv}")")" == present ]] || return 1
+  pv_bound_to "${WORK}/obj.json" "${pvc}" || return 1
+  PVC_PV[${pvc}]="${pv}"
+  PVC_VOL[${pvc}]="$(jq -r '.spec.csi.volumeHandle' "${WORK}/obj.json")"
+  log "recovered the binding of PVC ${pvc} to ${pv} on volume $(volume_ref "${PVC_VOL[${pvc}]}")"
+}
+
+# owned_volumes_by_tags PVC prints, as a sorted JSON array, the EBS volumes that
+# carry this run's PVC, namespace and cluster tags (read-only DescribeVolumes).
+owned_volumes_by_tags() {
+  aws ec2 describe-volumes --region "${HC_REGION}" --output json \
+    --filters "Name=tag:kubernetes.io/created-for/pvc/namespace,Values=${TEST_NAMESPACE}" \
+              "Name=tag:kubernetes.io/created-for/pvc/name,Values=$1" \
+              "Name=tag:kubernetes.io/cluster/${INFRA_ID},Values=owned" \
+    --query 'Volumes[?State!=`deleted`].VolumeId' 2> "${WORK}/aws.err" | jq -c 'sort'
+}
+
+# delete_volume PVC DEADLINE deletes a test PVC and proves that the PVC, its PV
+# and its EBS volume are gone; absence counts only on a confirmed NotFound. A
+# binding that was not recorded is recovered first. Without an exact binding,
+# volumes carrying this run's tags are looked up and any match is reported as
+# unproven, never deleted. As a bounded fallback it deletes an EBS volume only
+# when the PVC deletion was accepted, the volume is still available once the CSI
+# driver had min(300s, VOLUME_TIMEOUT/2) since then, it backs the exactly bound
+# PV, and its tags name that PV, this PVC, this namespace and this cluster.
 delete_volume() {
-  local pvc="$1" deadline="$2" pv="${PVC_PV[$1]}" vol="${PVC_VOL[$1]}" state="no volume" soft gone=false fallback=false
-  guest -n "${TEST_NAMESPACE}" delete pvc "${pvc}" --ignore-not-found --wait=false > /dev/null 2>&1 || true
-  soft=$(( VOLUME_TIMEOUT / 2 < 300 ? VOLUME_TIMEOUT / 2 : 300 ))
-  soft=$(( $(now) + soft ))
+  local pvc="$1" deadline="$2" pv vol state="unknown" soft gone=false fallback=false tagged="null" detail="" grace
+  [[ -n "${PVC_VOL[${pvc}]}" ]] || recover_binding "${pvc}" || true
+  pv="${PVC_PV[${pvc}]}"
+  vol="${PVC_VOL[${pvc}]}"
+  grace=$(( VOLUME_TIMEOUT / 2 < 300 ? VOLUME_TIMEOUT / 2 : 300 ))
+  # Request deletion of the PVC, retrying transient failures; an ownership refusal
+  # or a precondition conflict is never retried.
+  while ! delete_owned "$(pvc_path "${pvc}")" "PVC ${pvc}" "${PVC_UID[${pvc}]:-}"; do
+    detail="${OWNED_PROBLEM}"
+    if [[ "${OWNED_RETRYABLE}" != true ]] || (( $(now) + grace >= deadline )); then
+      VOLUME_DETAIL="${detail}"
+      note "cleanup-${pvc}" "$(jq -n -c --arg pvc "${pvc}" --arg d "${detail}" '{pvc: $pvc, deletionRequested: false, problem: $d}')"
+      return 1
+    fi
+    nap 10
+  done
+  detail=""
+  # The CSI driver gets its grace period from the moment the deletion was accepted.
+  soft=$(( $(now) + grace ))
   (( soft < deadline )) || soft="${deadline}"
   wait_claim_gone "${pvc}" "${pv}" "${soft}" || true
   if [[ -n "${vol}" ]]; then
@@ -619,8 +771,8 @@ delete_volume() {
       state="$(volume_state "${vol}")"
       [[ "${state}" == "notfound" ]] && break
       if [[ "${fallback}" == false && "${state}" == "present" ]] && (( $(now) >= soft )) &&
-         jq -e --arg pv "${pv}" --arg pvc "${pvc}" --arg ns "${TEST_NAMESPACE}" "${JQ_VOLUME}"'
-           .State == "available" and owned($pv; $pvc; $ns)' "${WORK}/vol.json" > /dev/null; then
+         jq -e --arg pv "${pv}" --arg pvc "${pvc}" --arg ns "${TEST_NAMESPACE}" --arg infra "${INFRA_ID}" "${JQ_VOLUME}"'
+           .State == "available" and owned($pv; $pvc; $ns; $infra)' "${WORK}/vol.json" > /dev/null; then
         log "volume $(volume_ref "${vol}") was not deleted by the CSI driver; deleting that exact test-owned volume"
         fallback=true
         aws ec2 delete-volume --region "${HC_REGION}" --volume-id "${vol}" > /dev/null 2> "${WORK}/aws.err" ||
@@ -629,13 +781,34 @@ delete_volume() {
       (( $(now) < deadline )) || break
       nap 15
     done
+  else
+    # No exact binding: no volume is deleted here, but none may remain either.
+    while :; do
+      if tagged="$(owned_volumes_by_tags "${pvc}")"; then
+        if [[ "${tagged}" == "[]" ]]; then
+          state="notfound"
+          break
+        fi
+        state="present without an exact PV binding"
+      else
+        tagged="null"
+        state="unknown ($(aws_error_category))"
+      fi
+      (( $(now) < deadline )) || break
+      nap 15
+    done
   fi
   wait_claim_gone "${pvc}" "${pv}" "${deadline}" && gone=true
+  [[ "${gone}" == true ]] || detail="the PVC or its PV is not confirmed absent"
+  [[ "${state}" == "notfound" ]] || detail="${detail:+${detail}; }EBS volume ${state}"
+  VOLUME_DETAIL="${detail}"
   note "cleanup-${pvc}" "$(jq -n -c --arg pvc "${pvc}" --arg pv "${pv}" \
-    --arg v "$( [[ -n "${vol}" ]] && volume_ref "${vol}" || echo none)" --arg s "${state}" \
-    --argjson gone "${gone}" --argjson fb "${fallback}" \
-    '{pvc: $pvc, pv: $pv, volume: $v, claimAndVolumeObjectDeleted: $gone, ebsVolume: $s, exactVolumeFallbackDelete: $fb}')"
-  if [[ "${gone}" == true && ( -z "${vol}" || "${state}" == "notfound" ) ]]; then
+    --arg v "$( [[ -n "${vol}" ]] && volume_ref "${vol}" || echo none)" --arg s "${state}" --arg d "${detail}" \
+    --argjson gone "${gone}" --argjson fb "${fallback}" --argjson tagged "${tagged}" \
+    '{pvc: $pvc, deletionRequested: true, pv: $pv, volume: $v, claimAndVolumeObjectDeleted: $gone, ebsVolume: $s,
+      exactVolumeFallbackDelete: $fb, unboundOwnedVolumes: (if $tagged == null then null else ($tagged | length) end),
+      problem: $d}')"
+  if [[ "${gone}" == true && "${state}" == "notfound" ]]; then
     PVC_DONE[${pvc}]=true
     log "PVC ${pvc}, its PV and its EBS volume are deleted"
     return 0
@@ -685,26 +858,34 @@ restore_tags() {
 }
 
 cleanup() {
-  local deadline pvc
+  local deadline volume_deadline reserve=0 pvc
   deadline=$(( $(now) + CLEANUP_TIMEOUT ))
+  if [[ "${TAGS_DIRTY}" == true ]]; then
+    # Tag restoration keeps its own share of the budget, whatever the volume waits take.
+    reserve=$(( CLEANUP_TIMEOUT / 3 < 240 ? CLEANUP_TIMEOUT / 3 : 240 ))
+  fi
+  volume_deadline=$(( deadline - reserve ))
   for pvc in "${PVCS[@]}"; do
     [[ "${PVC_DONE[${pvc}]:-false}" == true ]] && continue
-    delete_volume "${pvc}" "${deadline}" || cleanup_problem "deletion of PVC ${pvc}, its PV or its EBS volume was not proven"
+    delete_volume "${pvc}" "${volume_deadline}" ||
+      cleanup_problem "deletion of PVC ${pvc}, its PV or its EBS volume was not proven (${VOLUME_DETAIL:-no detail})"
   done
   if [[ "${TAGS_DIRTY}" == true ]]; then
     restore_tags "${deadline}"
   fi
   if [[ "${SC_CREATED}" == true ]]; then
-    guest delete storageclass -l "${OWNER_LABEL}=${RUN_TOKEN}" --ignore-not-found > /dev/null 2>&1 ||
-      cleanup_problem "could not delete StorageClass ${TEST_STORAGECLASS}"
+    delete_owned "/apis/storage.k8s.io/v1/storageclasses/${TEST_STORAGECLASS}" "StorageClass ${TEST_STORAGECLASS}" "${SC_UID}" ||
+      cleanup_problem "${OWNED_PROBLEM}"
   fi
   if [[ "${NS_CREATED}" == true ]]; then
-    guest delete namespace "${TEST_NAMESPACE}" --ignore-not-found --wait=false > /dev/null 2>&1 ||
-      cleanup_problem "could not delete namespace ${TEST_NAMESPACE}"
+    delete_owned "/api/v1/namespaces/${TEST_NAMESPACE}" "namespace ${TEST_NAMESPACE}" "${NS_UID}" ||
+      cleanup_problem "${OWNED_PROBLEM}"
   fi
   if [[ "${CLEANUP_OK}" == true ]]; then
-    record_case cleanup passed "all test-owned objects were deleted and tags restored"
+    CLEANUP_STATE=verified
+    record_case cleanup passed "test PVCs, PVs and EBS volumes are confirmed deleted, tags restored, and deletion of the test StorageClass and namespace was accepted"
   else
+    CLEANUP_STATE=failed
     record_case cleanup failed "FAIL: ${CLEANUP_PROBLEMS}"
   fi
 }
@@ -720,6 +901,10 @@ write_junit() {
       tests=$(( tests + 1 ))
       status="${CASE_STATUS[${id}]:-skipped}"
       message="$(xml_escape "${CASE_MESSAGE[${id}]:-not reached}")"
+      if [[ "${id}" == cleanup && "${CLEANUP_STATE}" == pending ]]; then
+        status=failed
+        message="cleanup has not been verified (the step ended before cleanup completed)"
+      fi
       printf '  <testcase classname="aws-ebs-tag-order" name="%s">\n' "$(xml_escape "${CASE_TITLE[${id}]}")"
       case "${status}" in
         passed) printf '    <system-out>%s</system-out>\n' "${message}" ;;
@@ -734,7 +919,9 @@ write_junit() {
     printf '<testsuite name="aws-ebs-tag-order" tests="%d" failures="%d">\n' "${tests}" "${failures}"
     cat "${WORK}/cases.xml"
     printf '</testsuite>\n'
-  } > "${ARTIFACT_DIR}/junit_aws_ebs_tag_order.xml"
+  } > "${ARTIFACT_DIR}/junit_aws_ebs_tag_order.xml.tmp" &&
+    mv "${ARTIFACT_DIR}/junit_aws_ebs_tag_order.xml.tmp" "${ARTIFACT_DIR}/junit_aws_ebs_tag_order.xml" ||
+    rm -f "${ARTIFACT_DIR}/junit_aws_ebs_tag_order.xml.tmp"
 }
 
 write_summary() {
@@ -745,16 +932,20 @@ write_summary() {
   done
   jq -n --arg result "${RESULT}" --arg reason "${REASON}" --arg source "${TAG_ORDER_SOURCE_DESCRIPTION:-}" \
     --arg digest "${EXPECTED_DIGEST:-}" --arg token "${RUN_TOKEN:-}" --argjson cases "${cases}" \
-    --argjson cleanupOk "${CLEANUP_OK}" --arg cleanupProblems "${CLEANUP_PROBLEMS}" \
-    --argjson settle "${SETTLE_SECONDS}" --argjson interval "${SAMPLE_INTERVAL}" '
-    {result: $result, reason: $reason, sourceUnderTest: $source, operatorImageDigest: $digest,
-     runToken: $token, checks: $cases, cleanupProven: $cleanupOk, cleanupProblems: $cleanupProblems,
+    --arg cleanupState "${CLEANUP_STATE}" --arg cleanupProblems "${CLEANUP_PROBLEMS}" \
+    --arg settle "${SETTLE_SECONDS}" --arg interval "${SAMPLE_INTERVAL}" '
+    ($cleanupState == "pending" and $result == "PASS") as $unverified
+    | {result: (if $unverified then "INCONCLUSIVE" else $result end),
+     reason: (if $unverified then "the regression checks passed but cleanup has not been verified yet" else $reason end),
+     sourceUnderTest: $source, operatorImageDigest: $digest, runToken: $token, checks: $cases,
+     cleanupStatus: $cleanupState, cleanupProven: ($cleanupState == "verified" or $cleanupState == "not-needed"),
+     cleanupProblems: $cleanupProblems,
      limitations: [
        "No rollout during the \($settle)s window after the reversed order reached the operator input is bounded evidence, sampled every \($interval)s; the window is bracketed by rollouts for real tag changes before and after it.",
        "The patched source commit is enforced by the image build of this job; this step checks that the running operator image digest equals that build.",
        "Tag removal is only checked on volumes provisioned after the change; tags on existing volumes are not removed by the operator.",
        "On the shared management cluster only the HostedCluster of this job was patched and its control plane namespace read."]}' \
-    > "${OUT}/summary.json"
+    > "${OUT}/summary.json.tmp" && mv "${OUT}/summary.json.tmp" "${OUT}/summary.json" || rm -f "${OUT}/summary.json.tmp"
 }
 
 on_signal() {
@@ -779,11 +970,16 @@ on_exit() {
     record_case "${CASE}" failed "INCONCLUSIVE: ${REASON}"
   fi
   if [[ -n "${WORK:-}" && -n "${KEY_PREFIX:-}" ]]; then
-    # Preliminary results survive a SIGKILL at the end of the grace period.
+    # Preliminary results survive a SIGKILL at the end of the grace period; until
+    # cleanup is verified they never report a pass or proven cleanup.
+    CLEANUP_STATE=pending
     write_summary
     write_junit
     PHASE="cleanup"
     cleanup
+  else
+    # Nothing test-owned exists before the run token is derived.
+    CLEANUP_STATE=not-needed
   fi
   if [[ "${CLEANUP_OK}" != true && "${RESULT}" == PASS ]]; then
     RESULT=FAIL
@@ -1012,7 +1208,7 @@ main() {
 
   local v
   for v in PROPAGATION_TIMEOUT ROLLOUT_TIMEOUT SETTLE_SECONDS SAMPLE_INTERVAL STABLE_SAMPLES VOLUME_TIMEOUT CLEANUP_TIMEOUT; do
-    [[ "${!v}" =~ ^[1-9][0-9]*$ ]] || inconclusive "${v} must be a positive integer"
+    [[ "${!v}" =~ ^[1-9][0-9]*$ ]] || inconclusive "TAG_ORDER_${v} must be a positive integer"
   done
   (( CLEANUP_TIMEOUT <= 720 )) || inconclusive "TAG_ORDER_CLEANUP_TIMEOUT must not exceed 720 seconds (the grace period is 15m)"
 
