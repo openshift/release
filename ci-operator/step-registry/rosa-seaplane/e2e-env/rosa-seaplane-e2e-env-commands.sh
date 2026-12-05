@@ -44,22 +44,32 @@ elif [[ -r "${SHARED_DIR}/rosa-seaplane-sha" ]]; then
   echo "Using rosa-seaplane-sha: ${PLATFORM_SHA}"
 else
   # Standing environments (int/stage) are not provisioned by this workflow
-  # and supply neither shared file. Pins MUST resolve from the deployed
-  # commit: fail when no explicit ref is configured — silently falling
-  # back to main could run tests that do not match what is deployed.
-  if [[ -z "${ROSA_REGIONAL_PLATFORM_REF:-}" ]]; then
-    echo "ERROR: no provisioned rosa-seaplane commit found and ROSA_REGIONAL_PLATFORM_REF is unset — set it to the deployed commit SHA (required for standing environments)" >&2
-    exit 1
+  # and supply neither shared file. An explicit full-SHA
+  # ROSA_REGIONAL_PLATFORM_REF pins resolution to an exact deployed commit;
+  # otherwise the ROSA_SEAPLANE_GIT_REF branch HEAD is resolved (accepted
+  # trade-off: tests may run briefly newer than what is deployed during a
+  # rollout).
+  if [[ -n "${ROSA_REGIONAL_PLATFORM_REF:-}" ]]; then
+    # An explicit full commit SHA is required: a mutable branch name would
+    # resolve pins from the branch HEAD, which can drift from what is
+    # actually deployed.
+    if [[ ! "${ROSA_REGIONAL_PLATFORM_REF}" =~ ^[0-9a-f]{40}$ ]]; then
+      echo "ERROR: ROSA_REGIONAL_PLATFORM_REF must be a full 40-char commit SHA for standing environments (got '${ROSA_REGIONAL_PLATFORM_REF}')" >&2
+      exit 1
+    fi
+    PLATFORM_SHA="${ROSA_REGIONAL_PLATFORM_REF}"
+    echo "Using ROSA_REGIONAL_PLATFORM_REF=${PLATFORM_SHA} for pin resolution (standing environment)"
+  else
+    PLATFORM_SHA="$(git ls-remote "${PLATFORM_URL}" "refs/heads/${ROSA_SEAPLANE_GIT_REF:-main}" | cut -f1)"
+    if [[ ! "${PLATFORM_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+      echo "ERROR: could not resolve HEAD of ${ROSA_SEAPLANE_GIT_REF:-main} in ${PLATFORM_URL} (got '${PLATFORM_SHA}')" >&2
+      exit 1
+    fi
+    echo "Resolved rosa-seaplane ${ROSA_SEAPLANE_GIT_REF:-main} HEAD for pin resolution (standing environment): ${PLATFORM_SHA}"
   fi
-  # An explicit full commit SHA is required for standing environments: a
-  # mutable branch name would resolve pins from the branch HEAD, which can
-  # drift from what is actually deployed.
-  if [[ ! "${ROSA_REGIONAL_PLATFORM_REF}" =~ ^[0-9a-f]{40}$ ]]; then
-    echo "ERROR: ROSA_REGIONAL_PLATFORM_REF must be a full 40-char commit SHA for standing environments (got '${ROSA_REGIONAL_PLATFORM_REF}')" >&2
-    exit 1
-  fi
-  PLATFORM_SHA="${ROSA_REGIONAL_PLATFORM_REF}"
-  echo "Using ROSA_REGIONAL_PLATFORM_REF=${PLATFORM_SHA} for pin resolution (standing environment)"
+  # Persist so rosa-seaplane-e2e-run clones the platform hooks at the same
+  # commit the pins were read from.
+  echo "${PLATFORM_SHA}" > "${SHARED_DIR}/rosa-seaplane-sha"
 fi
 
 # ---------------------------------------------------------------------------

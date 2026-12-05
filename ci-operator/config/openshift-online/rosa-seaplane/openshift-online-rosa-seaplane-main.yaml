@@ -109,6 +109,20 @@ tests:
         requests:
           cpu: 100m
           memory: 200Mi
+- as: nightly-integration-v2
+  cron: 0 8 * * *
+  steps:
+    pre:
+    - ref: rosa-seaplane-e2e-env-int
+    test:
+    - ref: rosa-seaplane-e2e-run-int
+- as: nightly-stage-v2
+  cron: 0 8 * * *
+  steps:
+    pre:
+    - ref: rosa-seaplane-e2e-env-stage
+    test:
+    - ref: rosa-seaplane-e2e-run-stage
 - always_run: false
   as: on-demand-e2e
   steps:
@@ -116,6 +130,10 @@ tests:
     - ref: rosa-seaplane-resolve-ocp-image
     - ref: rosa-seaplane-provision
     workflow: rosa-seaplane-ephemeral-e2e
+- always_run: false
+  as: on-demand-e2e-v2
+  steps:
+    workflow: rosa-seaplane-ephemeral-e2e-v2
 zz_generated_metadata:
   branch: main
   org: openshift-online
