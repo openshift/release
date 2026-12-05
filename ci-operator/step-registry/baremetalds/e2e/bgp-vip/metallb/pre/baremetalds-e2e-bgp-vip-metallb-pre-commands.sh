@@ -167,13 +167,74 @@ require_bgp_vip_neighbor() {
     exit 1
   fi
 }
+copy_bgp_vip_secret() {
+  # Copy the bgp-vip authentication Secret into the MetalLB namespace under
+  # the same name. The MetalLB BGPPeer API requires the password Secret in the
+  # MetalLB namespace; frr-k8s resolves password Secrets by name from its own
+  # namespace, so the bgp-vip Secret stays the source of truth and the merge
+  # sees the same password.
+  #
+  # Server-side apply keeps the Secret data out of the client-side
+  # last-applied-configuration annotation. The ownership marker prevents this
+  # step from adopting an unrelated Secret with the same name. Destination
+  # lookup errors other than NotFound abort instead of being treated as an
+  # absent Secret. A failed mirror pipeline returns before the annotation
+  # cleanup; callers abort before rendering a BGPPeer.
+  local src_ns=$1 name=$2 marker=baremetalds-bgp-vip-metallb-fixture current dest_err
+  set +x
+  if ! oc get secret -n metallb-system "$name" -o jsonpath='{.metadata.name}' >/dev/null 2>/dev/null; then
+    dest_err=$(oc get secret -n metallb-system "$name" 2>&1 >/dev/null || true)
+    if grep -qi 'not found' <<<"$dest_err"; then
+      : # absent; create below
+    else
+      echo "failed to look up Secret metallb-system/$name; refusing to overwrite it" >&2
+      return 1
+    fi
+  else
+    current=$(oc get secret -n metallb-system "$name" \
+      -o jsonpath='{.metadata.labels.app\.kubernetes\.io/managed-by}' 2>/dev/null || true)
+    if [ "$current" != "$marker" ]; then
+      echo "refusing to overwrite Secret metallb-system/$name: it is not managed by the bgp-vip MetalLB fixture" >&2
+      return 1
+    fi
+  fi
+  if ! oc get secret -n "$src_ns" "$name" -o json 2>/dev/null \
+      | jq --arg ns metallb-system --arg marker "$marker" --arg src "$src_ns/$name" '
+          .metadata.namespace = $ns
+          | .metadata.labels["app.kubernetes.io/managed-by"] = $marker
+          | .metadata.annotations = {"network.operator.openshift.io/bgp-vip-metalb-mirror-source": $src}
+          | del(.metadata.uid, .metadata.resourceVersion,
+                .metadata.creationTimestamp, .metadata.managedFields,
+                .metadata.ownerReferences)' \
+      | oc apply --server-side --force-conflicts --field-manager="$marker" -f - >/dev/null 2>/dev/null; then
+    echo "failed to mirror the bgp-vip password Secret $src_ns/$name into metallb-system" >&2
+    return 1
+  fi
+  # Remove the annotation left by an older client-side mirror; the Secret data
+  # stays in data and is never copied into metadata.
+  oc annotate secret -n metallb-system "$name" \
+    kubectl.kubernetes.io/last-applied-configuration- >/dev/null 2>/dev/null || true
+  return 0
+}
+
 peer_spec() {
   # emit the BGPPeer spec fields that must mirror the bgp-vip neighbor $1
-  local addr=$1 v
-  # the password is a secret-shaped value: encode it as a JSON string (a
-  # valid YAML double-quoted scalar) so quotes/backslashes cannot break or
-  # alter it
-  v=$(bgp_vip_neighbor "$addr" password);      [ -n "$v" ] && echo "  password: $(jq -Rn --arg v "$v" '$v')"
+  local addr=$1 v secret_name secret_ns
+  secret_name=$(bgp_vip_neighbor "$addr" passwordSecret.name)
+  secret_ns=$(bgp_vip_neighbor "$addr" passwordSecret.namespace)
+  if [ -n "$secret_name" ]; then
+    # 5.2 renders the BGP password as a basic-auth Secret; mirror the Secret
+    # reference instead of materializing its value in the BGPPeer.
+    copy_bgp_vip_secret "${secret_ns:-openshift-frr-k8s}" "$secret_name" || return 1
+    echo "  passwordSecret:"
+    echo "    name: $secret_name"
+    echo "    namespace: metallb-system"
+  else
+    # Preserve the inline password path for sources that expose one, and the
+    # unauthenticated path when neither is set. The inline value is encoded as
+    # a JSON string and the enclosing oc apply runs with tracing disabled.
+    v=$(bgp_vip_neighbor "$addr" password);    [ -n "$v" ] && echo "  password: $(jq -Rn --arg v "$v" '$v')"
+  fi
   v=$(bgp_vip_neighbor "$addr" ebgpMultiHop);  [ -n "$v" ] && echo "  ebgpMultiHop: $v"
   v=$(bgp_vip_neighbor "$addr" holdTime);      [ -n "$v" ] && echo "  holdTime: $v"
   v=$(bgp_vip_neighbor "$addr" keepaliveTime); [ -n "$v" ] && echo "  keepaliveTime: $v"
@@ -185,6 +246,14 @@ peer_spec() {
 }
 oc get frrconfiguration -n openshift-frr-k8s bgp-vip >/dev/null
 require_bgp_vip_neighbor 192.168.111.1
+# Render the peer specs and mirror the Secret before opening the manifest. A
+# failed mirror must abort here, not leave a BGPPeer that references a Secret
+# that was never created.
+set +x
+peer1_spec=$(peer_spec 192.168.111.1) || {
+  echo "failed to mirror the IPv4 MetalLB peer Secret; refusing to apply an unauthenticated BGPPeer" >&2
+  exit 1
+}
 # A v6 ToR neighbor exists only when dev-scripts rendered one into the
 # install-config (dual-stack + openshift-metal3/dev-scripts#1945). Mirror
 # it when it is declared; otherwise do not create a tor-v6 BGPPeer at all —
@@ -192,15 +261,17 @@ require_bgp_vip_neighbor 192.168.111.1
 # session attempt, and the verify step keys its expectations off the
 # neighbors that actually exist.
 tor_v6_peer=""
+peer6_spec=""
 if [ -n "$(bgp_vip_neighbor fd2e:6f44:5dd8:c956::1 address)" ]; then
   echo "bgp-vip declares the IPv6 ToR neighbor: mirroring it on a tor-v6 BGPPeer"
   tor_v6_peer=yes
+  peer6_spec=$(peer_spec fd2e:6f44:5dd8:c956::1) || {
+    echo "failed to mirror the IPv6 MetalLB peer Secret; refusing to apply an unauthenticated BGPPeer" >&2
+    exit 1
+  }
 else
   echo "bgp-vip declares no IPv6 ToR neighbor: MetalLB will peer over IPv4 only"
 fi
-# the expansions below put the password into the manifest; keep it out of the
-# traced job log
-set +x
 oc apply -f - <<YAML
 apiVersion: metallb.io/v1beta1
 kind: IPAddressPool
@@ -224,7 +295,7 @@ spec:
   peerAddress: 192.168.111.1
   peerASN: 64513
   myASN: 64512
-$(peer_spec 192.168.111.1)
+${peer1_spec}
 ---
 $(if [ -n "${tor_v6_peer}" ]; then cat <<PEER6
 apiVersion: metallb.io/v1beta2
@@ -236,7 +307,7 @@ spec:
   peerAddress: fd2e:6f44:5dd8:c956::1
   peerASN: 64513
   myASN: 64512
-$(peer_spec fd2e:6f44:5dd8:c956::1)
+${peer6_spec}
 ---
 PEER6
 fi)
