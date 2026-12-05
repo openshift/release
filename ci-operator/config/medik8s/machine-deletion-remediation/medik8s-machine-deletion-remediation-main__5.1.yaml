@@ -15,10 +15,6 @@ base_images:
     name: builder
     namespace: konveyor
     tag: ubi9-v1.27
-  upi-installer:
-    name: "5.0"
-    namespace: ocp
-    tag: upi-installer
 binary_build_commands: make manager
 build_root:
   from_repository: true
@@ -27,7 +23,7 @@ images:
   - dockerfile_path: Dockerfile
     from: base
     optional: true
-    to: node-healthcheck-operator
+    to: machine-deletion-remediation
   - dockerfile_literal: |
       FROM system-tests-builder AS go-builder
       FROM quay.io/operator-framework/operator-sdk:v1.42.2 AS operator-sdk
@@ -40,13 +36,13 @@ images:
       COPY --from=yq /usr/bin/yq /usr/local/bin/yq
       ENV GOROOT=/opt/app-root/src/go
       ENV PATH=/opt/app-root/src/go/bin:$PATH
-      COPY nhc-src/ /opt/nhc-ci-src/
+      COPY mdr-src/ /opt/mdr-ci-src/
     from: nested-podman
     inputs:
       src:
         paths:
-        - destination_dir: nhc-src/
-          source_path: /go/src/github.com/medik8s/node-healthcheck-operator/.
+        - destination_dir: mdr-src/
+          source_path: /go/src/github.com/medik8s/machine-deletion-remediation/.
       system-tests-builder:
         as:
         - system-tests-builder
@@ -57,33 +53,21 @@ images:
       FROM nested-podman
       USER 0
       RUN dnf install -y git make skopeo jq findutils tar gzip gettext && dnf clean all
-      # OpenShift assigns an arbitrary UID; keep /etc/passwd group-writable so the
-      # e2e step can register that UID (required by OpenSSH client).
-      RUN chmod g=u /etc/passwd
       COPY --from=go-builder /opt/app-root/src/go /opt/app-root/src/go
       COPY --from=operator-sdk /usr/local/bin/operator-sdk /usr/local/bin/operator-sdk
       ENV GOROOT=/opt/app-root/src/go
       ENV PATH=/opt/app-root/src/go/bin:$PATH
-      COPY nhc-src/ /opt/nhc-ci-src/
+      COPY mdr-src/ /opt/mdr-ci-src/
     from: nested-podman
     inputs:
       src:
         paths:
-        - destination_dir: nhc-src/
-          source_path: /go/src/github.com/medik8s/node-healthcheck-operator/.
+        - destination_dir: mdr-src/
+          source_path: /go/src/github.com/medik8s/machine-deletion-remediation/.
       system-tests-builder:
         as:
         - system-tests-builder
     to: pr-test-runner
-operator:
-  bundles:
-  - as: my-bundle
-    dockerfile_path: bundle.ci.Dockerfile
-    optional: true
-    skip_building_index: true
-  substitutions:
-  - pullspec: quay.io/medik8s/node-healthcheck-operator:.*
-    with: pipeline:node-healthcheck-operator
 prowgen:
   enable_secrets_store_csi_driver: true
 releases:
@@ -92,7 +76,7 @@ releases:
       architecture: amd64
       product: ocp
       stream: nightly
-      version: "5.0"
+      version: "5.1"
 resources:
   '*':
     limits:
@@ -102,30 +86,7 @@ resources:
       memory: 500Mi
 tests:
 - always_run: false
-  as: e2e-system-tests-nhc-upstream-pr-upgrade
-  capabilities:
-  - nested-podman
-  cron: 0 6 * * *
-  optional: true
-  presubmit: true
-  skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$
-  steps:
-    cluster_profile: openshift-org-aws
-    env:
-      BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
-      ECO_DUMP_FAILED_TESTS: "true"
-      SOURCE_OPERATOR: nhc
-      TEST_NAME: e2e-system-tests-nhc-upstream-pr-upgrade
-      TEST_STEPS: medik8s-source-upgrade
-    post:
-    - ref: medik8s-analyze-e2e-failure
-    - chain: ipi-aws-post
-    - ref: send-results-to-reportportal
-    test:
-    - ref: medik8s-source-upgrade
-    workflow: ipi-aws
-- always_run: false
-  as: e2e-system-tests-nhc-pr-aws
+  as: e2e-system-tests-mdr-pr-aws
   capabilities:
   - nested-podman
   - intranet
@@ -136,19 +97,17 @@ tests:
     env:
       BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
       ECO_IS_DOWNSTREAM: "false"
-      ECO_TEST_FEATURES: nhc-operator
+      ECO_TEST_FEATURES: mdr-operator
       ECO_TEST_LABELS: '!tier:upgrade && !tier:upgrade-operator && !tier:fresh-install
         && !tier:upgrade-cluster && !tier:interop && !tier:preview'
       ECO_TEST_VERBOSE: "true"
-      SOURCE_OPERATOR: nhc
-      TEST_NAME: e2e-system-tests-nhc-pr-aws
+      SOURCE_OPERATOR: mdr
+      TEST_NAME: e2e-system-tests-mdr-pr-aws
       TEST_STEPS: e2e-test
     post:
     - ref: medik8s-analyze-e2e-failure
-    - chain: ipi-aws-post
     test:
     - ref: medik8s-source-build-and-install
-    - ref: ssh-bastion
     - as: e2e-test
       cli: latest
       commands: |
@@ -157,19 +116,9 @@ tests:
         : "${ARTIFACT_DIR:?ci-operator must provide ARTIFACT_DIR}"
         exec > >(tee "$ARTIFACT_DIR/e2e-test.log") 2>&1
 
-        # Same pattern as ssh-bastion: OpenSSH requires the random OpenShift UID in /etc/passwd.
-        if ! whoami &> /dev/null; then
-          if [[ -w /etc/passwd ]]; then
-            echo "${USER_NAME:-default}:x:$(id -u):0:${USER_NAME:-default} user:${HOME}:/sbin/nologin" >> /etc/passwd
-          else
-            echo "/etc/passwd is not writeable, and user matching this uid is not found."
-            exit 1
-          fi
-        fi
-
-        export GOPATH=/tmp/nhc-go
+        export GOPATH=/tmp/mdr-go
         export GOMODCACHE="$GOPATH/pkg/mod"
-        export GOCACHE=/tmp/nhc-go-build-cache
+        export GOCACHE=/tmp/mdr-go-build-cache
         mkdir -p "$GOMODCACHE" "$GOCACHE"
 
         if [[ -f "${SHARED_DIR}/workload_image" ]]; then
@@ -188,7 +137,7 @@ tests:
         export ECO_REPORTS_DUMP_DIR="${ARTIFACT_DIR}/reports"
         mkdir -p "$ECO_REPORTS_DUMP_DIR"
 
-        echo '==> Run system-tests (nhc-operator)'
+        echo '==> Run system-tests (mdr-operator)'
         make -C /tmp/system-tests run-tests
       env:
       - name: ECO_TEST_FEATURES
@@ -201,8 +150,31 @@ tests:
           cpu: "2"
           memory: 4Gi
     workflow: ipi-aws
+- always_run: false
+  as: e2e-system-tests-mdr-upstream-pr-upgrade
+  capabilities:
+  - nested-podman
+  cron: 0 10 * * *
+  optional: true
+  presubmit: true
+  skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
+      ECO_DUMP_FAILED_TESTS: "true"
+      SOURCE_OPERATOR: mdr
+      TEST_NAME: e2e-system-tests-mdr-upstream-pr-upgrade
+      TEST_STEPS: medik8s-source-upgrade
+    post:
+    - ref: medik8s-analyze-e2e-failure
+    - chain: ipi-aws-post
+    - ref: send-results-to-reportportal
+    test:
+    - ref: medik8s-source-upgrade
+    workflow: ipi-aws
 zz_generated_metadata:
   branch: main
   org: medik8s
-  repo: node-healthcheck-operator
-  variant: "5.0"
+  repo: machine-deletion-remediation
+  variant: "5.1"
