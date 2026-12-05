@@ -1,0 +1,28 @@
+ref:
+  as: baremetalds-nodeip-single-stack-verify
+  from: cli
+  commands: baremetalds-nodeip-single-stack-verify-commands.sh
+  timeout: 30m0s
+  grace_period: 2m0s
+  resources:
+    requests:
+      cpu: 10m
+      memory: 100Mi
+  documentation: |-
+    Verifies that nodeip-configuration kept a single-stack cluster on dual-stack hosts in the
+    cluster's IP family (node-ip --single-stack). Meant for clusters installed with dev-scripts
+    IP_STACK=v4 or v6 and HOST_IP_STACK=v4v6, so that every node also has an address and a default
+    route of the other family.
+
+    The cluster family is read from network.config/cluster status.clusterNetwork; the step fails
+    if the cluster is dual-stack. Read-only: it uses `oc debug node/...` to read files on the host.
+    For every node it requires:
+    - the node actually has a default route of the other family, otherwise the topology does not
+      exercise the filter and the step fails instead of passing vacuously;
+    - every status.addresses InternalIP is of the cluster family;
+    - KUBELET_NODE_IP and KUBELET_NODE_IPS in
+      /etc/systemd/system/kubelet.service.d/20-nodenet.conf hold only cluster-family addresses;
+    - /run/nodeip-configuration/ipv4 (IPv6 clusters) or /run/nodeip-configuration/ipv6 (IPv4
+      clusters) does not exist.
+
+    Per-node evidence is written to ${ARTIFACT_DIR}/nodeip-single-stack-verify/.
