@@ -1,0 +1,64 @@
+ref:
+  as: openshift-lvm-operator-docs-approve
+  from_image:
+    namespace: ci
+    name: edge-tooling-ai-helpers
+    tag: latest
+  commands: openshift-lvm-operator-docs-approve-commands.sh
+  timeout: 15m0s
+  grace_period: 2m0s
+  credentials:
+  - collection: redhat-et
+    group: microshift-dev-access-keys
+    mount_path: /var/run/microshift-dev-access-keys
+  env:
+  - name: JIRA_TOKEN
+    default: ""
+    documentation: |-
+      Jira Cloud API token (redhat.atlassian.net, where issues.redhat.com
+      now redirects to). Combined with JIRA_EMAIL for Basic auth. In CI both
+      values are read from the mounted microshift-dev-access-keys credential
+      group (files 'jira_token' and 'jira_username') - the same credentials
+      the microshift/lvms CI doctor steps use. Without credentials the
+      Jira-dependent checks are reported as NOT VERIFIED and the run fails.
+  - name: JIRA_EMAIL
+    default: ""
+    documentation: Account email that goes with JIRA_TOKEN (local runs).
+  - name: VALE_STYLES
+    default: /usr/local/share/vale/styles
+    documentation: |-
+      Path to the vendored vale styles used by the grammar/spelling/style
+      check. The default is where the edge-tooling-ai-helpers image
+      installs the Red Hat documentation style package
+      (redhat-documentation/vale-at-red-hat). The check runs entirely
+      locally - no release-note text is sent anywhere.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  documentation: |-
+    Read-only validation of z-stream release PRs (releases/*.yaml, Z > 0)
+    for openshift/lvm-operator on the release-management branch. The job
+    never writes to GitHub or Jira; applying the docs-approved label stays
+    manual.
+
+    Checks for bundle (rhba) releases: CVEs exist in the Red Hat
+    security data API and are not repeated from earlier releases of the
+    same stream, fixed OCPBUGS issues exist in Jira, are Verified or
+    Closed/Done (release-owner rule: QE-done or post-errata, and not
+    already shipped in another release), carry the LVMS component, are targeted at the stream via Target
+    Version/fixVersions (summaries are unreliable - cloned bugs keep old titles), and the CVE set matches the CVEs referenced by the
+    fixed bugs, no open CVE trackers remain unaccounted for (advisory),
+    and the hand-written release note description is consistent with the
+    structured CVE list and checked locally with vale against the Red
+    Hat documentation style package (spelling/terminology findings fail
+    the run; style suggestions are advisory; no network calls).
+
+    Structural fields (namespace, releasePlan, snapshot) are not checked
+    here - the required release-dry-run presubmit validates them against
+    the real Konflux cluster. Catalog-only releases carry no
+    docs-relevant content and pass trivially.
+
+    PRs that are not z-stream release PRs are skipped (exit 0). A
+    required check that cannot run (for example missing Jira
+    credentials) fails the run as NOT VERIFIED rather than passing.
