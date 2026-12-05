@@ -125,6 +125,22 @@ else
   }
 fi
 
+step_marker "Check for the abort file"
+if [[ "${JOB_TYPE:-}" == "periodic" ]] && hv_ssh "test -f /home/kni/abort"; then
+  echo "ERROR: /home/kni/abort exists on the hypervisor; aborting periodic cluster setup."
+  exit 1
+fi
+
+# A leftover /home/kni/skip-cluster-install file on the hypervisor reuses the
+# existing cluster instead of installing it again; the setup still fetches the
+# kubeconfig and cluster information, so the test step can run against the
+# cluster as-is.
+step_marker "Check for the skip-cluster-install file"
+if hv_ssh "test -f /home/kni/skip-cluster-install"; then
+  echo "INFO: /home/kni/skip-cluster-install exists on the hypervisor; skipping the OpenShift install and reusing the existing cluster."
+  SKIP_OCP_INSTALL=true
+fi
+
 # Session lock shared by the PTP phases. The owning pod refreshes a heartbeat
 # while its phase runs; a lock whose container is gone or whose heartbeat
 # stopped is reclaimed, so a cancelled job does not block the next one.
@@ -233,13 +249,6 @@ cat << EOF > ~/ocp-install.yml
   gather_facts: false
   tasks:
 
-  - name: Check if abort file exists
-    stat:
-      path: /home/kni/abort
-    register: file_info
-    failed_when: file_info.stat.exists
-    when: job_type == "periodic"
-
   - name: Remove last run
     shell: kcli delete plan --yes ${PLAN_NAME}
     ignore_errors: yes
@@ -252,6 +261,7 @@ cat << EOF > ~/ocp-install.yml
     shell: kcli create plan --force --paramfile /home/kni/params_${CLUSTER_NAME}.yaml ${PLAN_NAME} $KCLI_PARAM
     args:
       chdir: ~/kcli-openshift4-baremetal
+    no_log: true
 
   - name: Try to grab file to see if the installation has finished
     shell: >-
@@ -306,13 +316,6 @@ cat << EOF > ~/fetch-kubeconfig.yml
   gather_facts: false
   tasks:
 
-  - name: Check if abort file exists
-    stat:
-      path: /home/kni/abort
-    register: file_info
-    failed_when: file_info.stat.exists
-    when: job_type == "periodic"
-
   - name: Copy kubeconfig from installer VM
     shell: kcli scp root@${CLUSTER_NAME}-installer:/root/ocp/auth/kubeconfig /home/kni/.kube/config_${CLUSTER_NAME}
 
@@ -327,6 +330,7 @@ cat << EOF > ~/fetch-kubeconfig.yml
       src: /home/kni/.kube/config_${CLUSTER_NAME}
       dest: /runner/cluster-setup/kubeconfig
       flat: yes
+    no_log: true
 
   - name: Save original kubeconfig before modification
     copy:
@@ -334,6 +338,7 @@ cat << EOF > ~/fetch-kubeconfig.yml
       dest: /runner/cluster-setup/kubeconfig.original
       remote_src: false
     delegate_to: localhost
+    no_log: true
 
   - name: Modify local copy of kubeconfig
     replace:
@@ -515,7 +520,7 @@ else
   step_marker "Skip the OpenShift install (SKIP_OCP_INSTALL=true)"
 fi
 step_marker "Fetch the cluster kubeconfig"
-if ! ansible-playbook -i /runner/cluster-setup/inventory /runner/cluster-setup/fetch-kubeconfig.yml -e job_type="${JOB_TYPE:-}" -vv; then
+if ! ansible-playbook -i /runner/cluster-setup/inventory /runner/cluster-setup/fetch-kubeconfig.yml -e job_type="${JOB_TYPE:-}"; then
   echo "ERROR: fetch-kubeconfig playbook failed; PTP e2e cannot run without a kubeconfig"
   status=1
 fi
