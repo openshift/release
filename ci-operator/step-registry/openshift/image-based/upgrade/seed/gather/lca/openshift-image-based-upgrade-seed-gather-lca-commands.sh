@@ -29,6 +29,20 @@ export KUBECONFIG=${seed_kubeconfig}
 
 oc adm must-gather --image=${LCA_PULL_REF} --dest-dir=\$gather_dir
 
+# The LCA must-gather copies the node's whole /etc, private keys included. Drop the files that
+# hold keys, tokens, pull secrets or password hashes, and keep a list of what was dropped.
+# Symlinks go too: their targets mean something else in the CI pod.
+sudo find \$gather_dir -type d -name host-etc -prune | while read -r etc_copy; do
+  sudo find "\${etc_copy}" -type l -delete
+  {
+    sudo find "\${etc_copy}" -type f \( -path '*/secrets/*' -o -name 'shadow*' -o -name 'gshadow*' \)
+    sudo grep -rlE -e 'PRIVATE KEY-----' -e 'client-key-data' -e 'eyJhbGciOi' -e '"auths?" *:' "\${etc_copy}" || true
+  } | sort -u | sudo tee "\${etc_copy}-removed-files.txt" > /dev/null
+  sudo cat "\${etc_copy}-removed-files.txt" | while read -r secret_file; do
+    sudo rm -f "\${secret_file}"
+  done
+done
+
 echo "compressing must gather contents..."
 sudo tar cvaf must-gather-lca-${SEED_VM_NAME}.tar.gz \$gather_dir
 EOF
@@ -43,3 +57,9 @@ ssh "${SSHOPTS[@]}" $ssh_host_ip "${remote_workdir}/gather_seed_lca.sh"
 
 echo "Pulling must gather data from the host..."
 scp "${SSHOPTS[@]}" $ssh_host_ip:$remote_workdir/must-gather-lca-${SEED_VM_NAME}.tar.gz ${ARTIFACT_DIR}
+
+# The leak filter on the CI bucket replaces a whole file when anything in it matches a secret
+# pattern. Unpack the archive so that a match costs one file instead of the whole must-gather.
+tar -xzf "${ARTIFACT_DIR}/must-gather-lca-${SEED_VM_NAME}.tar.gz" -C "${ARTIFACT_DIR}"
+chmod -R u+rwX,go+rX "${ARTIFACT_DIR}/must-gather-lca-${SEED_VM_NAME}"
+rm -f "${ARTIFACT_DIR}/must-gather-lca-${SEED_VM_NAME}.tar.gz"
