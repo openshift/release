@@ -568,6 +568,247 @@ if [[ "$STORAGE_ENCRYPTION" == "true" ]]; then
   record_cluster "encryption" "kms_key_arn" $kms_key_arn
 fi
 
+# ---------------------------------------------------------------------------
+# Service-cluster lookup evidence (diagnostics only).
+#
+# When no provision shard can be found, the hosted-control-plane block below
+# exits before any cluster is created, so a failed run leaves no durable record
+# of what the two service-cluster lookups actually returned. The helpers here
+# summarise the lookups the step has *already* performed into one small
+# artifact under ARTIFACT_DIR, rewritten after every observation so that an
+# early bailout, or a later provisioning failure, cannot lose it.
+#
+# They issue no request of their own, never retry, and never change which
+# provision shard is selected. The only one that affects control flow is
+# abort_on_failed_shard_lookup, which re-raises the exact status the original
+# single `ocm get ... | jq ...` pipeline would have produced; every other
+# helper returns 0 whatever happens to it. The classification uses only values
+# the step already holds: the exit status of the `ocm get`, the exit status of
+# the `jq` extraction run over its output, how much output the command
+# produced, and the extracted references. No response is re-parsed.
+#
+# Every recorded value is a fixed token from a closed set, a boolean, an
+# integer count or JSON null. Search parameters, response bodies, command
+# errors, and sector, region, account, cluster or provision shard identifiers
+# are deliberately never recorded. The evidence describes only what this
+# client observed; it says nothing about the state of the service side.
+#
+# Capturing the response does put it in a shell variable, so this block must
+# not be run under `set -x`: see the xtrace guidance in AGENTS.md. Nothing
+# here expands the response into a command argument.
+#
+# The helpers are defined here, next to their only caller, rather than beside
+# the general-purpose functions at the top of the step.
+# ---------------------------------------------------------------------------
+SHARD_LOOKUP_EVIDENCE_NAME="rosa-shard-lookup-evidence.json"
+# Hard cap on the recorded lookups, so the artifact stays bounded whatever the
+# retry count becomes. The loop below runs two queries per attempt, so the cap
+# is not reached while MAX_SHARD_RETRIES is 5. lookups_total always reports
+# the full count, so a future truncation stays visible to a reader.
+SHARD_LOOKUP_EVIDENCE_MAX_LOOKUPS=10
+shard_lookup_entries=""
+shard_lookup_total=0
+shard_lookup_attempts=0
+shard_lookup_fallback="false"
+shard_lookup_phase="service_cluster_lookup"
+shard_lookup_outcome="in_progress"
+
+# Write the artifact under ARTIFACT_DIR. Best effort by design: every
+# destination problem is skipped with a log line and never fails the step.
+# Only the last two guards are reachable from here, because the step already
+# writes payload-tag into ARTIFACT_DIR long before the lookups; the first two
+# keep the helper safe if it is ever called from somewhere else.
+write_shard_lookup_evidence() {
+  local artifact_dir="${ARTIFACT_DIR:-}"
+
+  if [[ -z "${artifact_dir}" ]]; then
+    log "Skipping ${SHARD_LOOKUP_EVIDENCE_NAME}: ARTIFACT_DIR is not set"
+    return 0
+  fi
+  if [[ ! -d "${artifact_dir}" || ! -w "${artifact_dir}" ]]; then
+    log "Skipping ${SHARD_LOOKUP_EVIDENCE_NAME}: ARTIFACT_DIR is not a writable directory"
+    return 0
+  fi
+
+  local evidence_path="${artifact_dir}/${SHARD_LOOKUP_EVIDENCE_NAME}"
+  # Refuse to write through a symlink or over anything that is not a plain file.
+  if [[ -L "${evidence_path}" || ( -e "${evidence_path}" && ! -f "${evidence_path}" ) ]]; then
+    log "Skipping ${SHARD_LOOKUP_EVIDENCE_NAME}: destination is not a regular file"
+    return 0
+  fi
+
+  # Rendered with printf rather than jq: every value is a closed-set token, a
+  # boolean or an integer, so there is nothing to escape. Rendering in one
+  # shot also keeps the write status meaningful.
+  local evidence_json
+  printf -v evidence_json '{
+  "schema": "rosa-shard-lookup-evidence/v1",
+  "step": "rosa-cluster-provision",
+  "scope": "client_lookup_only",
+  "phase": "%s",
+  "outcome": "%s",
+  "max_attempts": %s,
+  "attempts_started": %s,
+  "maintenance_fallback_executed": %s,
+  "lookups": [%s
+  ],
+  "lookups_total": %s
+}
+' \
+    "${shard_lookup_phase}" "${shard_lookup_outcome}" "${MAX_SHARD_RETRIES:-0}" \
+    "${shard_lookup_attempts}" "${shard_lookup_fallback}" \
+    "${shard_lookup_entries}" "${shard_lookup_total}"
+
+  # Stage next to the destination and rename, so a partial write can never
+  # surface as a malformed artifact. rename(2) replaces a symlink rather than
+  # following it, so the write cannot be raced onto the guard's target either.
+  local staged=""
+  staged=$(mktemp "${artifact_dir}/.${SHARD_LOOKUP_EVIDENCE_NAME}.XXXXXX" 2>/dev/null) || staged=""
+  if [[ -z "${staged}" ]]; then
+    log "Skipping ${SHARD_LOOKUP_EVIDENCE_NAME}: could not stage the artifact in ARTIFACT_DIR"
+    return 0
+  fi
+  # Whatever stopped the write usually also stops the unlink, and the step
+  # runs under `errexit`, so the cleanup has to be best effort as well: a
+  # staging file left behind is a cosmetic problem, a failed `rm` that killed
+  # the step would not be.
+  if ! printf '%s' "${evidence_json}" > "${staged}" 2>/dev/null; then
+    rm -f "${staged}" 2>/dev/null || true
+    log "Skipping ${SHARD_LOOKUP_EVIDENCE_NAME}: could not write the artifact"
+    return 0
+  fi
+  # mktemp creates the staging file 0600; the artifact carries no secrets and
+  # is collected by the job's artifact uploader, so give it the usual mode.
+  chmod 0644 "${staged}" 2>/dev/null || true
+  if ! mv -f "${staged}" "${evidence_path}" 2>/dev/null; then
+    rm -f "${staged}" 2>/dev/null || true
+    log "Skipping ${SHARD_LOOKUP_EVIDENCE_NAME}: could not place the artifact"
+  fi
+  return 0
+}
+
+# Append one rendered lookup entry, up to the bound, and rewrite the artifact
+# immediately so that a later bailout cannot lose it.
+append_shard_lookup_entry() {
+  shard_lookup_total=$(( shard_lookup_total + 1 ))
+  if (( shard_lookup_total <= SHARD_LOOKUP_EVIDENCE_MAX_LOOKUPS )); then
+    shard_lookup_entries+="${shard_lookup_entries:+,}"$'\n'"    $1"
+  fi
+  write_shard_lookup_evidence
+  return 0
+}
+
+# Record one already-executed service-cluster lookup, from its two exit
+# statuses, the length of the output the command produced, and the references
+# the step extracted. The response body itself is deliberately not a parameter.
+#
+# The outcome tokens form a closed set and separate the cases that a reader
+# otherwise cannot tell apart from an empty psList alone:
+#   command_failed       the `ocm get` itself exited non-zero
+#   empty_response       it succeeded but printed nothing at all
+#   unreadable_response  the extraction failed, so the response was not JSON or
+#                        carried no readable items array
+#   empty_result         the extraction succeeded and yielded no reference at
+#                        all, as an empty items array does
+#   no_usable_references every listed service cluster yielded a null reference
+#   candidates           at least one usable provision shard reference
+#
+# A lookup that ended the step reports null counts: the step never reached the
+# point of acting on anything the response may have carried.
+record_shard_lookup() {
+  local attempt="$1" query="$2" get_status="$3" extract_status="$4"
+  local response_length="$5" references="$6"
+  local line outcome entry
+  local total_references=0 usable_references=0 saw_references="false"
+
+  if [[ -n "${references}" ]]; then
+    while IFS= read -r line; do
+      [[ -n "${line}" ]] || continue
+      total_references=$(( total_references + 1 ))
+      # `jq -r` renders an absent id as the literal "null", which the step
+      # would go on to use as if it were a provision shard reference.
+      [[ "${line}" == "null" ]] || usable_references=$(( usable_references + 1 ))
+    done <<< "${references}"
+  fi
+  (( total_references == 0 )) || saw_references="true"
+
+  if (( get_status != 0 )); then
+    outcome="command_failed"
+  elif (( response_length == 0 )); then
+    outcome="empty_response"
+  elif (( extract_status != 0 )); then
+    outcome="unreadable_response"
+  elif (( total_references == 0 )); then
+    outcome="empty_result"
+  elif (( usable_references == 0 )); then
+    outcome="no_usable_references"
+  else
+    outcome="candidates"
+  fi
+
+  if (( get_status != 0 || extract_status != 0 )); then
+    total_references="null"
+    usable_references="null"
+    saw_references="false"
+  fi
+
+  printf -v entry \
+    '{"attempt": %s, "query": "%s", "executed": true, "outcome": "%s", "get_exit_code": %s, "extract_exit_code": %s, "shard_references": %s, "usable_shard_references": %s, "step_saw_references": %s}' \
+    "${attempt}" "${query}" "${outcome}" "${get_status}" "${extract_status}" \
+    "${total_references}" "${usable_references}" "${saw_references}"
+  append_shard_lookup_entry "${entry}"
+  return 0
+}
+
+# Record a lookup the step deliberately did not run, so that an absent entry is
+# never mistaken for a lookup that returned nothing.
+record_skipped_shard_lookup() {
+  local attempt="$1" query="$2" entry
+  printf -v entry \
+    '{"attempt": %s, "query": "%s", "executed": false, "outcome": "skipped", "get_exit_code": null, "extract_exit_code": null, "shard_references": null, "usable_shard_references": null, "step_saw_references": false}' \
+    "${attempt}" "${query}"
+  append_shard_lookup_entry "${entry}"
+  return 0
+}
+
+# Re-raise a failed lookup with the status `pipefail` would have produced for
+# the original single `ocm get ... | jq ...` pipeline, once the evidence has
+# been written. `pipefail` reports the rightmost non-zero status, so the
+# extraction wins when both halves failed.
+abort_on_failed_shard_lookup() {
+  local get_status="$1" extract_status="$2" status=0
+  if (( extract_status != 0 )); then
+    status="${extract_status}"
+  elif (( get_status != 0 )); then
+    status="${get_status}"
+  fi
+  (( status != 0 )) || return 0
+  shard_lookup_outcome="aborted"
+  write_shard_lookup_evidence
+  exit "${status}"
+}
+
+# Run one service-cluster lookup for the given status token, set psList from
+# it, and record what happened.
+#
+# The `ocm get` and the `jq` extraction are the two halves of the single
+# pipeline this lookup has always been; splitting them only makes the response
+# and both exit statuses observable. The combined status is re-raised exactly
+# as `pipefail` would have, so a failure still ends the step here, with the
+# same status, and after the same single request.
+run_shard_lookup() {
+  local attempt="$1" query="$2"
+  local response="" get_status=0 extract_status=0
+
+  response=$(ocm get /api/osd_fleet_mgmt/v1/service_clusters --parameter search="sector is '${CLUSTER_SECTOR}' and region is '${CLOUD_PROVIDER_REGION}' and status in ('${query}')") || get_status=$?
+  # Fed by here-string rather than as an argument, so the response is never
+  # expanded into a command line.
+  psList=$(jq -r '.items[].provision_shard_reference.id' <<< "${response}") || extract_status=$?
+  record_shard_lookup "${attempt}" "${query}" "${get_status}" "${extract_status}" \
+    "${#response}" "${psList}"
+  abort_on_failed_shard_lookup "${get_status}" "${extract_status}"
+}
+
 HYPERSHIFT_SWITCH=""
 if [[ "$HOSTED_CP" == "true" ]]; then
   HYPERSHIFT_SWITCH="--hosted-cp"
@@ -576,11 +817,15 @@ if [[ "$HOSTED_CP" == "true" ]]; then
     SHARD_RETRY_DELAY=30
     psList=""
     for attempt in $(seq 1 ${MAX_SHARD_RETRIES}); do
-      psList=$(ocm get /api/osd_fleet_mgmt/v1/service_clusters --parameter search="sector is '${CLUSTER_SECTOR}' and region is '${CLOUD_PROVIDER_REGION}' and status in ('ready')" | jq -r '.items[].provision_shard_reference.id')
+      shard_lookup_attempts=${attempt}
+      run_shard_lookup "${attempt}" "ready"
       if [[ -z "$psList" ]]; then
         echo "no ready provision shard found, trying to find maintenance status provision shard"
         # try to find maintenance mode SC, currently osdfm api doesn't support status in ('ready', 'maintenance') query.
-        psList=$(ocm get /api/osd_fleet_mgmt/v1/service_clusters --parameter search="sector is '${CLUSTER_SECTOR}' and region is '${CLOUD_PROVIDER_REGION}' and status in ('maintenance')" | jq -r '.items[].provision_shard_reference.id')
+        shard_lookup_fallback="true"
+        run_shard_lookup "${attempt}" "maintenance"
+      else
+        record_skipped_shard_lookup "${attempt}" "maintenance"
       fi
       if [[ -n "$psList" ]]; then
         break
@@ -591,12 +836,17 @@ if [[ "$HOSTED_CP" == "true" ]]; then
       fi
     done
     if [[ -z "$psList" ]]; then
+      shard_lookup_outcome="exhausted"
+      write_shard_lookup_evidence
       echo "No available provision shard after ${MAX_SHARD_RETRIES} attempts!"
       echo "Sector: ${CLUSTER_SECTOR}, Region: ${CLOUD_PROVIDER_REGION}"
       echo "Debug: querying OSDFM API directly..."
       ocm get /api/osd_fleet_mgmt/v1/service_clusters --parameter search="sector is '${CLUSTER_SECTOR}'" || true
       exit 1
     fi
+    shard_lookup_outcome="references_found"
+    shard_lookup_phase="provision_shard_selection"
+    write_shard_lookup_evidence
 
     PROVISION_SHARD_ID=""
     for ps in $psList ; do
@@ -616,6 +866,8 @@ if [[ "$HOSTED_CP" == "true" ]]; then
       HYPERSHIFT_SWITCH="${HYPERSHIFT_SWITCH}  --properties ${ADDITIONAL_PROPERTIES}"
     fi
     record_cluster "properties" "provision_shard_id" ${PROVISION_SHARD_ID}
+    shard_lookup_phase="provision_shard_selected"
+    write_shard_lookup_evidence
   fi
 
   ENABLE_BYOVPC="true"
