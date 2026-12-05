@@ -157,7 +157,9 @@ chain:
       if [ -f "${SHARED_DIR}/ds-vars.conf" ] ; then
         source "${SHARED_DIR}/ds-vars.conf"
       fi
-      if [ -f "${SHARED_DIR}/packet-conf.sh" ] ; then
+      # Only disconnected image mirroring requires access to the host over SSH.
+      # Load before CLUSTER_TYPE is replaced: legacy packet-conf.sh validates it.
+      if [[ "${DISCONNECTED}" == "true" && -f "${SHARED_DIR}/packet-conf.sh" ]]; then
         source "${SHARED_DIR}/packet-conf.sh"
       fi
 
