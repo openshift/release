@@ -1,0 +1,42 @@
+ref:
+  as: telco5g-ptp-verify-deps
+  from: src
+  commands: telco5g-ptp-verify-deps-commands.py
+  run_as_script: true
+  env:
+  - name: COMPAT
+    default: ""
+    documentation: |-
+      Set the go -compat argument passed to 'go mod tidy'
+  - name: CHECK_MOD_LIST
+    default: "true"
+    documentation: |-
+      Whether go mod list check should be run.
+  - name: GOWORK
+    default: ""
+    documentation: |-
+      Set to 'off' if go.work exists, but go mod vendor should be used instead.
+  - name: VERIFY_DEPS_DIR
+    default: ""
+    documentation: |-
+      Optional repository-relative directory containing the go module to
+      verify. When set, the step changes into this directory before running.
+      Useful for monorepos that vendor multiple Go modules.
+  - name: CHECK_GOPROXY_AVAILABILITY
+    default: "false"
+    documentation: |-
+      Master switch for the Go module proxy availability check (ART-26147).
+      This check is OPT-IN: the default is "false", so it is OFF for all
+      consumers of this step. PTP repositories enable it explicitly by setting
+      CHECK_GOPROXY_AVAILABILITY=true on their verify-deps test. When "true",
+      before building, the step verifies that pinned Go module pseudo-versions
+      in go.mod are actually resolvable on the Go module proxy.
+  resources:
+    requests:
+      cpu: 10m
+      memory: 100Mi
+  documentation: |-
+    Verifies that the "vendor/" directory of the tested repo is correct.
+    Fork of the common go/verify-deps step for the PTP monorepo; identical to
+    it except that VERIFY_DEPS_DIR may point at the Go module to verify inside
+    the repository (e.g. pkg/linuxptp-daemon).

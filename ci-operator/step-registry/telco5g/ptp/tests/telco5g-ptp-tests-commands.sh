@@ -29,19 +29,40 @@ if [[ "${RUN_ON_HYPERVISOR:-false}" != "true" ]]; then
   # When the launcher runs on the hypervisor itself (local phase commands),
   # run the same commands locally instead of over SSH.
   if [[ "${HYPERVISOR_LOCAL:-false}" == "true" ]]; then
-    hv_ssh() { bash -c "$*"; }
+    hv_ssh() {
+      local hv_timeout="${HV_SSH_TIMEOUT:-300}"
+      if (( hv_timeout > 0 )); then
+        timeout "${hv_timeout}" bash -c "$*"
+      else
+        bash -c "$*"
+      fi
+    }
   else
     CLUSTER_HV_IP="$(cat "$SHARED_DIR/hv-ip" 2>/dev/null || echo 10.6.34.246)"
-    BASTION_IP="$(cat /var/run/bastion-ip/bastionip)"
-    BASTION_USER="$(cat /var/run/bastion-user/bastionuser)"
+    # Bastion credentials are optional: environments without them (e.g. the
+    # lab runners with direct network access to the hypervisor) fall back to a
+    # direct SSH connection, mirroring the cluster-setup step.
+    BASTION_IP=""
+    BASTION_USER=""
+    if [[ -r /var/run/bastion-ip/bastionip ]]; then BASTION_IP="$(cat /var/run/bastion-ip/bastionip)"; fi
+    if [[ -r /var/run/bastion-user/bastionuser ]]; then BASTION_USER="$(cat /var/run/bastion-user/bastionuser)"; fi
     SSH_PKEY="${HOME}/key"
     cp /var/run/ci-key/cikey "$SSH_PKEY"
     chmod 600 "$SSH_PKEY"
-    COMMON_SSH_ARGS="-o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no -o ServerAliveInterval=30"
+    HV_SSH_TIMEOUT="${HV_SSH_TIMEOUT:-300}"
+    COMMON_SSH_ARGS="-o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ConnectTimeout=10 -o TCPKeepAlive=yes"
     hv_ssh() {
-      ssh -i "${SSH_PKEY}" ${COMMON_SSH_ARGS} -C -o BatchMode=yes \
-        -o "ProxyCommand=ssh -i ${SSH_PKEY} ${COMMON_SSH_ARGS} -o BatchMode=yes -W %h:%p -q ${BASTION_USER}@${BASTION_IP}" \
-        "kni@${CLUSTER_HV_IP}" "$@"
+      local -a common_ssh_args=()
+      read -r -a common_ssh_args <<< "${COMMON_SSH_ARGS}"
+      local -a ssh_args=(-i "${SSH_PKEY}" "${common_ssh_args[@]}" -C -o BatchMode=yes)
+      if [[ -n "${BASTION_IP}" && -n "${BASTION_USER}" ]]; then
+        ssh_args+=(-o "ProxyCommand=ssh -i ${SSH_PKEY} ${COMMON_SSH_ARGS} -o BatchMode=yes -W %h:%p -q ${BASTION_USER}@${BASTION_IP}")
+      fi
+      if (( HV_SSH_TIMEOUT > 0 )); then
+        timeout "${HV_SSH_TIMEOUT}" ssh "${ssh_args[@]}" "kni@${CLUSTER_HV_IP}" "$@"
+      else
+        ssh "${ssh_args[@]}" "kni@${CLUSTER_HV_IP}" "$@"
+      fi
     }
   fi
 
@@ -107,7 +128,7 @@ if [[ "${RUN_ON_HYPERVISOR:-false}" != "true" ]]; then
   session_heartbeat_start() {
     (
       while true; do
-        hv_ssh "date +%s > ${SESSION_HEARTBEAT}" >/dev/null 2>&1 || true
+        HV_SSH_TIMEOUT=30 hv_ssh "date +%s > ${SESSION_HEARTBEAT}" >/dev/null 2>&1 || true
         sleep 20
       done
     ) &
@@ -425,7 +446,7 @@ RELAY
   # IfPTPCaps.GnssDevice is populated even when UBX binary records come first.
   export L2_DISCOVERY_IMAGE="${L2_DISCOVERY_IMAGE:-quay.io/redhat-cne/l2discovery:v18}"
   {
-    for var in T5CI_VERSION T5CI_JOB_TYPE T5CI_DEPLOY_UPSTREAM E2E_TESTS_CONFIG L2_DISCOVERY_IMAGE PTP_OPERATOR_IMAGE LINUXPTP_DAEMON_IMAGE KUBE_RBAC_PROXY_IMAGE SIDECAR_EVENT_IMAGE TEST_REPO TEST_BRANCH PTP_REPO PTP_UNDER_TEST_BRANCH DAEMON_REPO DAEMON_BRANCH CEP_REPO CEP_BRANCH SKIP_INTERFACES COLLECT_POD_LOGS PTP_LOG_LEVEL PTP_TEST_MODES NAMESPACE JOB_NAME JOB_SPEC BUILD_ID PROW_JOB_ID; do
+    for var in T5CI_VERSION T5CI_JOB_TYPE T5CI_DEPLOY_UPSTREAM E2E_TESTS_CONFIG L2_DISCOVERY_IMAGE PTP_OPERATOR_IMAGE LINUXPTP_DAEMON_IMAGE KUBE_RBAC_PROXY_IMAGE SIDECAR_EVENT_IMAGE EVENT_PROXY_IMAGE PTP_OPERATOR_INSTALL OO_BUNDLE OO_INSTALL_NAMESPACE OO_INSTALL_MODE OO_INSTALL_TIMEOUT_MINUTES OO_SECURITY_CONTEXT TEST_REPO TEST_BRANCH PTP_REPO PTP_UNDER_TEST_BRANCH DAEMON_REPO DAEMON_BRANCH CEP_REPO CEP_BRANCH SKIP_INTERFACES COLLECT_POD_LOGS PTP_LOG_LEVEL PTP_TEST_MODES NAMESPACE JOB_NAME JOB_SPEC BUILD_ID PROW_JOB_ID; do
       if [[ -n "${!var:-}" ]]; then
         printf 'export %s=%q\n' "$var" "${!var}"
       fi
@@ -549,9 +570,8 @@ elif [[ "$T5CI_VERSION" == 4.19 ]]; then
 else
   # 4.20+
   export CONSUMER_IMG="${CONSUMER_IMG:-quay.io/redhat-cne/cloud-event-consumer:latest}"
-  # tbc is supported on 4.20+ but is not part of the default CI run; select it
-  # explicitly with PTP_TEST_MODES when needed.
-  TEST_MODES=("tgm" "tgmoc" "tgmbc" "dualfollower" "dualnicbc" "dualnicbcha" "bc" "oc")
+  # 4.20+ includes tbc in the default CI run.
+  TEST_MODES=("tgm" "tgmoc" "tgmbc" "dualfollower" "dualnicbc" "dualnicbcha" "tbc")
 fi
 
 # Allow a caller (local run or a targeted debug job) to restrict the modes.
@@ -947,13 +967,22 @@ fi
 step_marker "Pre-flight checks"
 echo "************ Checking node readiness ************"
 oc get nodes -owide
-NOT_READY_NODES=$(oc get nodes -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' | grep -v "True$" || true)
-if [[ -n "${NOT_READY_NODES}" ]]; then
-  echo "[ERROR] The following nodes are not Ready:"
-  echo "${NOT_READY_NODES}"
-  echo "[ERROR] All nodes must be Ready before starting PTP tests. Aborting."
-  exit 1
-fi
+NODE_READY_TIMEOUT_SECONDS="${NODE_READY_TIMEOUT_SECONDS:-600}"
+NODE_READY_DEADLINE=$((SECONDS + NODE_READY_TIMEOUT_SECONDS))
+while :; do
+  NOT_READY_NODES=$(oc get nodes -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' | grep -v "True$" || true)
+  if [[ -z "${NOT_READY_NODES}" ]]; then
+    break
+  fi
+  if (( SECONDS >= NODE_READY_DEADLINE )); then
+    echo "[ERROR] The following nodes are not Ready after ${NODE_READY_TIMEOUT_SECONDS}s:"
+    echo "${NOT_READY_NODES}"
+    echo "[ERROR] All nodes must be Ready before starting PTP tests. Aborting."
+    exit 1
+  fi
+  echo "[INFO] Waiting for nodes to become Ready (${NOT_READY_NODES}); $((NODE_READY_DEADLINE - SECONDS))s remaining"
+  sleep 10
+done
 TOTAL_NODES=$(oc get nodes --no-headers | wc -l)
 if [[ "${TOTAL_NODES}" -eq 0 ]]; then
   echo "[ERROR] No nodes found in the cluster. Aborting."
@@ -965,10 +994,16 @@ echo "***************************************************"
 # ---------------------------------------------------------------------------
 # Build and deploy PTP operator
 # ---------------------------------------------------------------------------
-step_marker "Build and deploy PTP operator"
+step_marker "Deploy the PTP operator"
 echo "[INFO] T5CI_VERSION=${T5CI_VERSION} PTP_REPO=${PTP_REPO} PTP_UNDER_TEST_BRANCH=${PTP_UNDER_TEST_BRANCH}"
-echo "[INFO] DEPLOY_UPSTREAM=${T5CI_DEPLOY_UPSTREAM:-false} EVENT_API=${EVENT_API_VERSION} TEST_MODES=${TEST_MODES[*]}"
+echo "[INFO] DEPLOY_UPSTREAM=${T5CI_DEPLOY_UPSTREAM:-false} PTP_OPERATOR_INSTALL=${PTP_OPERATOR_INSTALL:-build} EVENT_API=${EVENT_API_VERSION} TEST_MODES=${TEST_MODES[*]}"
 
+temp_dir=$(mktemp -d -t cnf-XXXXX)
+cd "$temp_dir" || exit 1
+
+# The conformance suite invokes go from scripts/run-tests.sh in both the
+# in-cluster build path and the OLM path, so source the toolchain before the
+# install branch.
 if [[ "$T5CI_VERSION" =~ 4.1[2-5]+ ]]; then
   source "$HOME"/golang-1.20
 else
@@ -983,8 +1018,95 @@ export GOPATH="$HOME/go"
 export GOCACHE="$HOME/.cache/go-build"
 export GOMODCACHE="$GOPATH/pkg/mod"
 
-temp_dir=$(mktemp -d -t cnf-XXXXX)
-cd "$temp_dir" || exit 1
+if [[ "${PTP_OPERATOR_INSTALL:-build}" == "olm" ]]; then
+  step_marker "Download operator-sdk"
+  osdk="${HOME}/bin/operator-sdk"
+  if [[ ! -x "${osdk}" ]]; then
+    mkdir -p "${HOME}/bin"
+    echo "[INFO] Downloading operator-sdk v1.39.2"
+    if command -v curl >/dev/null 2>&1; then
+      curl -fsSL -o "${osdk}" "https://github.com/operator-framework/operator-sdk/releases/download/v1.39.2/operator-sdk_linux_amd64"
+    else
+      wget -q -O "${osdk}" "https://github.com/operator-framework/operator-sdk/releases/download/v1.39.2/operator-sdk_linux_amd64"
+    fi
+    chmod +x "${osdk}"
+  fi
+  "${osdk}" version
+  if [[ -z "${OO_BUNDLE:-}" ]]; then
+    echo "[ERROR] OO_BUNDLE is required for PTP_OPERATOR_INSTALL=olm."
+    exit 1
+  fi
+  install_ns="${OO_INSTALL_NAMESPACE:-openshift-ptp}"
+  install_mode="${OO_INSTALL_MODE:-OwnNamespace}"
+  install_timeout="${OO_INSTALL_TIMEOUT_MINUTES:-20}"
+  security_context="${OO_SECURITY_CONTEXT:-restricted}"
+  step_marker "Reset the PTP namespace"
+  oc delete namespace "${install_ns}" --ignore-not-found --wait=true --timeout=600s || {
+    echo "[WARNING] Timed out deleting ${install_ns}; deleting OLM resources explicitly."
+    oc delete subscription,operatorgroup,csv --all -n "${install_ns}" --ignore-not-found || true
+    oc delete namespace "${install_ns}" --ignore-not-found --wait=true --timeout=300s || true
+  }
+  for _ in $(seq 1 120); do
+    oc get namespace "${install_ns}" >/dev/null 2>&1 || break
+    sleep 5
+  done
+  oc create namespace "${install_ns}" >/dev/null
+  oc label namespace "${install_ns}" \
+    pod-security.kubernetes.io/enforce=privileged \
+    pod-security.kubernetes.io/audit=privileged \
+    pod-security.kubernetes.io/warn=privileged \
+    security.openshift.io/scc.podSecurityLabelSync=true --overwrite >/dev/null
+  # The in-cluster deploy creates a cluster-scoped webhook that survives the
+  # namespace reset and points at webhook-service. The OLM CSV webhook points
+  # at ptp-operator-service, so the stale one breaks PtpOperatorConfig
+  # admission with a certificate name mismatch.
+  oc delete validatingwebhookconfiguration ptpconfig-validating-webhook-configuration --ignore-not-found
+  step_marker "Run the PTP bundle"
+  "${osdk}" run bundle "${OO_BUNDLE}" -n "${install_ns}" --verbose \
+    --install-mode="${install_mode}" \
+    --timeout="${install_timeout}m" \
+    --security-context-config="${security_context}"
+
+  if [[ "${USE_CEPV2:-false}" == "true" ]]; then
+    if [[ -z "${SIDECAR_EVENT_IMAGE:-}" ]]; then
+      echo "[ERROR] CEPv2 install requires SIDECAR_EVENT_IMAGE."
+      exit 1
+    fi
+    # OLM owns the operator Deployment and reverts direct env edits. Set the
+    # env through the Subscription so the operator selects its CEPv2 template
+    # (command + --api-port/--store-path args, no --metrics-addr) on the first
+    # PtpOperatorConfig reconcile.
+    step_marker "Configure CEPv2 on the operator Subscription"
+    subscription="$(oc -n "${install_ns}" get subscription \
+      -l "operators.coreos.com/ptp-operator.${install_ns}" \
+      -o jsonpath='{.items[0].metadata.name}')"
+    oc -n "${install_ns}" patch subscription "${subscription}" --type=merge \
+      -p "{\"spec\":{\"config\":{\"env\":[{\"name\":\"EVENT_PROXY_IMAGE\",\"value\":\"${SIDECAR_EVENT_IMAGE}\"}]}}}"
+    oc -n "${install_ns}" rollout status deployment/ptp-operator --timeout=300s
+  fi
+
+  step_marker "Create the PtpOperatorConfig"
+  cat <<EOF | oc apply -f -
+apiVersion: ptp.openshift.io/v1
+kind: PtpOperatorConfig
+metadata:
+  name: default
+  namespace: ${install_ns}
+spec:
+  daemonNodeSelector:
+    node-role.kubernetes.io/worker: ""
+EOF
+else
+
+# Build each component from its own module, exactly as in its standalone repo.
+# The ptp-network-operator monorepo ships pkg/go.work for cross-component
+# dependency resolution, but leaving the workspace on makes `make deploy'
+# (-> `make manifests' -> controller-gen) load pkg/linuxptp-daemon in workspace
+# mode and fail on the nested module's vendor tree. Disabling the workspace
+# keeps the operator target scoped to the root go.mod and lets the daemon use
+# its own go.mod/vendor. This applies only to the in-cluster build; the
+# conformance repo keeps its own workspace settings.
+export GOWORK=off
 
 # deploy ptp
 echo "deploying ptp-operator on branch ${PTP_UNDER_TEST_BRANCH}"
@@ -1055,20 +1177,26 @@ if [[ "${T5CI_DEPLOY_UPSTREAM:-false}" == "true" ]]; then
     LINUXPTP_DAEMON_IMAGE=${DAEMON_IMG} \
     SIDECAR_EVENT_IMAGE=${SIDECAR_IMG}
 else
-  # Downstream: forward any image overrides provided by the job config. Each
-  # override replaces the operator's packaged quay.io/openshift origin default
-  # (e.g. with the promoted payload image in the ocp namespace). Unset overrides
-  # leave the packaged default untouched.
-  deploy_args=("IMG=${IMG}")
+  # Downstream runs deploy the operator image built in-cluster from PTP_REPO,
+  # unless PTP_OPERATOR_IMAGE points at a prebuilt image (e.g. the promoted
+  # payload image or the branch bundle image). Unset overrides leave the
+  # operator's packaged quay.io defaults in place.
+  deploy_args=(IMG="${IMG}")
   [[ -n "${LINUXPTP_DAEMON_IMAGE:-}" ]] && deploy_args+=("LINUXPTP_DAEMON_IMAGE=${LINUXPTP_DAEMON_IMAGE}")
   [[ -n "${KUBE_RBAC_PROXY_IMAGE:-}" ]] && deploy_args+=("KUBE_RBAC_PROXY_IMAGE=${KUBE_RBAC_PROXY_IMAGE}")
   [[ -n "${SIDECAR_EVENT_IMAGE:-}" ]] && deploy_args+=("SIDECAR_EVENT_IMAGE=${SIDECAR_EVENT_IMAGE}")
+  # EVENT_PROXY_IMAGE signals the operator to deploy CEPv2; only forward it for
+  # 5.1+ where the job injects the branch's cloud-event-proxy image.
+  if [[ "${USE_CEPV2:-false}" == "true" && -n "${EVENT_PROXY_IMAGE:-}" ]]; then
+    deploy_args+=(EVENT_PROXY_IMAGE="${EVENT_PROXY_IMAGE}")
+  fi
   make deploy "${deploy_args[@]}"
+fi
 fi
 
 step_marker "Wait for the linuxptp-daemon rollout"
 # wait until the linuxptp-daemon pods are ready
-retry_with_timeout 400 5 kubectl rollout status daemonset linuxptp-daemon -nopenshift-ptp --timeout=300s
+retry_with_timeout 400 5 oc rollout status daemonset linuxptp-daemon -nopenshift-ptp --timeout=300s
 
 # ---------------------------------------------------------------------------
 # Enable PTP events on the cluster
@@ -1080,13 +1208,13 @@ else
   oc patch ptpoperatorconfigs.ptp.openshift.io default -nopenshift-ptp --patch '{"spec":{"ptpEventConfig":{"enableEventPublisher":true, "apiVersion":"'"${EVENT_API_VERSION}"'"}, "daemonNodeSelector": {"node-role.kubernetes.io/worker":""}}}' --type=merge
 fi
 
-retry_with_timeout 400 5 kubectl rollout status daemonset linuxptp-daemon -nopenshift-ptp --timeout=300s
+retry_with_timeout 400 5 oc rollout status daemonset linuxptp-daemon -nopenshift-ptp --timeout=300s
 
 # ---------------------------------------------------------------------------
 # Clone test code and run conformance tests
 # ---------------------------------------------------------------------------
 step_marker "Clone test code and run conformance tests"
-cd -
+cd "$temp_dir"
 echo "running conformance tests from ${TEST_REPO} branch ${TEST_BRANCH}"
 git clone "${TEST_REPO}" -b "${TEST_BRANCH}" ptp-operator-conformance-test
 
@@ -1154,16 +1282,16 @@ export PTP_TEST_CONFIG_FILE=${SHARED_DIR}/test-config.yaml
 # Run test suites for each mode
 # ---------------------------------------------------------------------------
 step_marker "Wait for the PTP operator and linuxptp-daemon to become ready"
-if ! kubectl rollout status deployment/ptp-operator -n openshift-ptp --timeout=300s; then
+if ! oc rollout status deployment/ptp-operator -n openshift-ptp --timeout=300s; then
   echo "[ERROR] PTP operator deployment did not become ready"
-  kubectl get deployment,daemonset,pods -n openshift-ptp -o wide || true
-  kubectl describe deployment/ptp-operator -n openshift-ptp || true
+  oc get deployment,daemonset,pods -n openshift-ptp -o wide || true
+  oc describe deployment/ptp-operator -n openshift-ptp || true
   exit 1
 fi
-if ! kubectl rollout status daemonset/linuxptp-daemon -n openshift-ptp --timeout=300s; then
+if ! oc rollout status daemonset/linuxptp-daemon -n openshift-ptp --timeout=300s; then
   echo "[ERROR] linuxptp-daemon daemonset did not become ready"
-  kubectl get deployment,daemonset,pods -n openshift-ptp -o wide || true
-  kubectl describe daemonset/linuxptp-daemon -n openshift-ptp || true
+  oc get deployment,daemonset,pods -n openshift-ptp -o wide || true
+  oc describe daemonset/linuxptp-daemon -n openshift-ptp || true
   exit 1
 fi
 echo "[INFO] --- PTP operator and linuxptp-daemon are ready ---"
@@ -1280,11 +1408,25 @@ TEST_SCRIPT
   step_marker "Start the PTP test container"
   hv_ssh "cd ~/runner && nohup bash -c 'podman run --rm --replace --name telco5g-ptp-tests --net=host --userns=keep-id --entrypoint /bin/bash -v ~/runner/output:/output:Z -v ~/runner:/runner:Z -e RUN_ON_HYPERVISOR=true -e SHARED_DIR=/runner/shared -e ARTIFACT_DIR=/runner/artifacts -w /runner registry.ci.openshift.org/ci/telco-runner:latest /runner/shared/telco5g-ptp-tests-commands.sh; rc=\$?; echo \$rc > ~/runner/test.exitcode; rm -f ~/runner/test.pid' > ~/runner/tests-output.log 2>&1 & echo \$! > ~/runner/test.pid"
 
+  step_marker "Stream the PTP test log"
+  HV_SSH_TIMEOUT=0 hv_ssh "tail -n +1 -f ~/runner/tests-output.log" 2>/dev/null | tee -a "$ARTIFACT_DIR/tests-output.log" &
+  stream_pid=$!
+
   step_marker "Wait for the PTP test run to finish"
+  PTP_HV_WAIT_TIMEOUT_SECONDS="${PTP_HV_WAIT_TIMEOUT_SECONDS:-10800}"
+  hv_wait_deadline=$((SECONDS + PTP_HV_WAIT_TIMEOUT_SECONDS))
   while hv_ssh "test -e ~/runner/test.pid"; do
+    if (( SECONDS > hv_wait_deadline )); then
+      echo "ERROR: the hypervisor test run did not finish within ${PTP_HV_WAIT_TIMEOUT_SECONDS}s; killing the test container"
+      hv_ssh "podman rm -f telco5g-ptp-tests >/dev/null 2>&1 || true"
+      break
+    fi
     echo "Waiting for the hypervisor test run..."
     sleep 30
   done
+
+  kill "$stream_pid" 2>/dev/null || true
+  wait "$stream_pid" 2>/dev/null || true
 
   relay_stop
   if hv_ssh "test -f ~/runner/log-relay.log"; then
