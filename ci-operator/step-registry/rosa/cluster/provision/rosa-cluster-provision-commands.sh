@@ -668,8 +668,12 @@ write_shard_lookup_evidence() {
     log "Skipping ${SHARD_LOOKUP_EVIDENCE_NAME}: could not stage the artifact in ARTIFACT_DIR"
     return 0
   fi
+  # Whatever stopped the write usually also stops the unlink, and the step
+  # runs under `errexit`, so the cleanup has to be best effort as well: a
+  # staging file left behind is a cosmetic problem, a failed `rm` that killed
+  # the step would not be.
   if ! printf '%s' "${evidence_json}" > "${staged}" 2>/dev/null; then
-    rm -f "${staged}"
+    rm -f "${staged}" 2>/dev/null || true
     log "Skipping ${SHARD_LOOKUP_EVIDENCE_NAME}: could not write the artifact"
     return 0
   fi
@@ -677,7 +681,7 @@ write_shard_lookup_evidence() {
   # is collected by the job's artifact uploader, so give it the usual mode.
   chmod 0644 "${staged}" 2>/dev/null || true
   if ! mv -f "${staged}" "${evidence_path}" 2>/dev/null; then
-    rm -f "${staged}"
+    rm -f "${staged}" 2>/dev/null || true
     log "Skipping ${SHARD_LOOKUP_EVIDENCE_NAME}: could not place the artifact"
   fi
   return 0

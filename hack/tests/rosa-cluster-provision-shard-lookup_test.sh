@@ -51,6 +51,20 @@ fail() {
   exit 1
 }
 
+# The CI image for this test (openshift/ci:ci_shellcheck_latest) ships neither
+# cmp(1) nor diff(1), so file comparisons are done with bash builtins only.
+# Reading with `read -d ''` consumes the whole file, trailing newlines
+# included, which keeps the comparison byte-exact rather than line-wise. A
+# bash variable cannot hold a NUL, so the comparison stops at one; everything
+# compared here is argv log lines and rendered JSON, which never contain one.
+FILE_RAW=""
+read_file_raw() {
+  FILE_RAW=""
+  [[ -f "$1" ]] || return 0
+  IFS= read -r -d '' FILE_RAW < "$1" || true
+  return 0
+}
+
 assert_contains() {
   local file="$1" expected="$2"
   [[ -f "${file}" ]] || fail "expected file ${file} to exist"
@@ -107,8 +121,14 @@ assert_service_cluster_calls() {
       "${TEST_SECTOR}" "${TEST_REGION}" "${query}" >> "${expected_file}"
   done
   grep -F "status in (" "${CASE_DIR}/state/ocm-argv" > "${CASE_DIR}/actual-sc-argv" || true
-  diff -u "${expected_file}" "${CASE_DIR}/actual-sc-argv" \
-    || fail "the service-cluster lookup calls changed"
+  local expected_raw actual_raw
+  read_file_raw "${expected_file}"; expected_raw="${FILE_RAW}"
+  read_file_raw "${CASE_DIR}/actual-sc-argv"; actual_raw="${FILE_RAW}"
+  if [[ "${expected_raw}" != "${actual_raw}" ]]; then
+    printf -- '--- expected service-cluster calls ---\n%s--- actual service-cluster calls ---\n%s' \
+      "${expected_raw}" "${actual_raw}" >&2
+    fail "the service-cluster lookup calls changed"
+  fi
 }
 
 # The artifact is hand-rendered JSON with a fixed v1 schema, and the CI image
@@ -185,7 +205,10 @@ assert_valid_evidence() {
 assert_strict_matcher_rejects_damage() {
   local file="$1" damaged="${TEST_ROOT}/damaged.json"
   sed 's/"outcome": "\([a-z_]*\)"/"outcome": "unexpected_token"/' "${file}" > "${damaged}"
-  if cmp -s "${file}" "${damaged}"; then
+  local original_raw damaged_raw
+  read_file_raw "${file}"; original_raw="${FILE_RAW}"
+  read_file_raw "${damaged}"; damaged_raw="${FILE_RAW}"
+  if [[ "${original_raw}" == "${damaged_raw}" ]]; then
     fail "could not damage ${file} for the negative matcher check"
   fi
   if matches_evidence_schema "${damaged}"; then
@@ -376,13 +399,30 @@ printf '%s\n' "$*" >> "${MOCK_STATE_DIR}/sleep-argv"
 exit "${MOCK_SLEEP_STATUS:-0}"
 EOF
 
-  # mktemp is only intercepted to exercise the staging failure path; every
+  # mktemp is only intercepted to exercise the staging failure paths; every
   # other call is delegated to the real binary found on the standard PATH.
+  # MOCK_MKTEMP_STAGED hands back a staging path the case prepared itself,
+  # relative to the directory the step asked for, so a case can decide what
+  # kind of filesystem object the step finds there.
   cat > "${mock_dir}/mktemp" <<'EOF'
 #!/bin/bash
-if [[ "${MOCK_MKTEMP_FAIL:-false}" == "true" && "$*" == *"rosa-shard-lookup-evidence"* ]]; then
-  echo "mktemp: refusing to create the staging file" >&2
-  exit 1
+if [[ "$*" == *"rosa-shard-lookup-evidence"* ]]; then
+  if [[ "${MOCK_MKTEMP_FAIL:-false}" == "true" ]]; then
+    echo "mktemp: refusing to create the staging file" >&2
+    exit 1
+  fi
+  if [[ -n "${MOCK_MKTEMP_STAGED:-}" ]]; then
+    # Only the bare "<dir>/<template>XXXXXX" shape the step uses can be
+    # rewritten this way. Fail loudly rather than hand back a bad path if the
+    # step ever starts calling mktemp differently.
+    template="${!#}"
+    if [[ $# -ne 1 || "${template}" != */*XXXXXX ]]; then
+      echo "mktemp mock: unexpected staging invocation: $*" >&2
+      exit 64
+    fi
+    printf '%s\n' "${template%/*}/${MOCK_MKTEMP_STAGED}"
+    exit 0
+  fi
 fi
 PATH=/usr/local/bin:/usr/bin:/bin exec mktemp "$@"
 EOF
@@ -433,6 +473,7 @@ run_step() {
     MOCK_FIXTURES_MAINTENANCE="${maintenance_fixtures}" \
     MOCK_TOPOLOGY="${CASE_TOPOLOGY:-dedicated}" \
     MOCK_MKTEMP_FAIL="${CASE_MKTEMP_FAIL:-false}" \
+    MOCK_MKTEMP_STAGED="${CASE_MKTEMP_STAGED:-}" \
     MOCK_SLEEP_STATUS="${CASE_SLEEP_STATUS:-0}" \
     MOCK_CREATE_STATUS="${CREATE_SENTINEL_STATUS}" \
     MOCK_AWS_ACCOUNT_ID="${SECRET_ACCOUNT}" \
@@ -780,6 +821,82 @@ test_destination_not_a_regular_file() {
   echo "PASS: ${CASE_NAME}"
 }
 
+# 13. and 14. Both artifact write failure paths clean up the staging file
+#     before giving up, and on both of them that cleanup can itself fail --
+#     the same filesystem problem that stopped the write usually also stops
+#     the unlink. The step runs under `errexit`, and the helper is called as a
+#     plain command, so a failing cleanup would propagate and kill a step that
+#     is only collecting diagnostics. Both cases therefore pin the whole
+#     provisioning flow, not just the log line: the lookups, the selected
+#     shard and the exit status must be exactly what they are without the
+#     artifact.
+#
+# 13. The write itself fails and the staging file cannot be removed. A staging
+#     path that is a non-empty directory produces both at once, and does so
+#     for any user.
+make_staging_path_a_directory() {
+  mkdir -p "$1/artifacts/.staged-as-directory"
+  printf 'keep\n' > "$1/artifacts/.staged-as-directory/keep"
+}
+test_staging_write_failure_is_best_effort() {
+  CASE_MKTEMP_STAGED=".staged-as-directory"
+  run_step "staging-write-unremovable" "two-candidates" "empty-items" make_staging_path_a_directory
+  CASE_MKTEMP_STAGED=""
+  assert_reached_cluster_creation
+  assert_service_cluster_calls ready
+  assert_contains "${CREATE_LOG}" "--properties provision_shard_id:${SHARD_ID}-1"
+  assert_missing "${EVIDENCE}" "no artifact is left behind when the write fails"
+  assert_contains "${CASE_DIR}/stderr" "could not write the artifact"
+  [[ -d "${CASE_DIR}/artifacts/.staged-as-directory" ]] \
+    || fail "the unremovable staging path should still be there"
+  echo "PASS: ${CASE_NAME}"
+}
+
+# 14. The write succeeds but the rename fails, and the staging file cannot be
+#     removed either. A staging file inside a read-only directory produces
+#     both: the file is still writable, but it can be neither unlinked from
+#     its directory by `mv` nor by `rm`. A privileged user bypasses the
+#     directory mode, so the case probes for the condition first and reports
+#     a skip rather than passing vacuously.
+staging_removal_can_be_blocked() {
+  local probe="${TEST_ROOT}/rm-probe"
+  rm -rf "${probe}"
+  mkdir -p "${probe}/locked"
+  : > "${probe}/locked/staged"
+  chmod 0555 "${probe}/locked"
+  # The status this function returns: 0 only when the probe file survived.
+  local status=0
+  if rm -f "${probe}/locked/staged" 2>/dev/null; then
+    status=1
+  fi
+  # Restore the mode before the cleanup, or the probe directory outlives it.
+  chmod 0755 "${probe}/locked"
+  rm -rf "${probe}"
+  return "${status}"
+}
+make_staging_path_unremovable() {
+  mkdir -p "$1/artifacts/locked"
+  : > "$1/artifacts/locked/staged"
+  chmod 0555 "$1/artifacts/locked"
+}
+test_staging_place_failure_is_best_effort() {
+  if ! staging_removal_can_be_blocked; then
+    echo "NOTE: this user can remove files from a read-only directory, skipping staging-place-unremovable"
+    return 0
+  fi
+  CASE_MKTEMP_STAGED="locked/staged"
+  run_step "staging-place-unremovable" "two-candidates" "empty-items" make_staging_path_unremovable
+  CASE_MKTEMP_STAGED=""
+  assert_reached_cluster_creation
+  assert_service_cluster_calls ready
+  assert_contains "${CREATE_LOG}" "--properties provision_shard_id:${SHARD_ID}-1"
+  assert_missing "${EVIDENCE}" "no artifact is left behind when the rename fails"
+  assert_contains "${CASE_DIR}/stderr" "could not place the artifact"
+  [[ -f "${CASE_DIR}/artifacts/locked/staged" ]] \
+    || fail "the unremovable staging file should still be there"
+  echo "PASS: ${CASE_NAME}"
+}
+
 test_candidates_on_first_attempt
 test_maintenance_fallback
 test_exhausted_retries
@@ -792,5 +909,7 @@ test_incremental_write_survives_death_mid_loop
 test_destination_is_a_symlink
 test_staging_failure
 test_destination_not_a_regular_file
+test_staging_write_failure_is_best_effort
+test_staging_place_failure_is_best_effort
 
 echo "PASS: rosa cluster provision shard lookup evidence tests"
