@@ -61,5 +61,24 @@ ref:
     TERM/INT stop further controller operations with exit status 143/130.
     Bash may defer handling until a foreground command returns; cancellation
     does not undo cluster creation already submitted. Provisioning exhaustion,
-    error, and cancellation append allowlisted summaries to
+    error, deferral, and cancellation append allowlisted summaries to
     provisioning-outcomes.jsonl, without installer logs or failure descriptions.
+    Those summaries carry the documented OCM status conditions dns_ready,
+    oidc_ready and configuration_mode, each reported only as a known value,
+    "unavailable", or "unsupported".
+
+    Provisioning waits are budgeted against this step's timeout: the step
+    stops creating and polling with time left for the health, replacement,
+    decommission and reporting phases, and starts a cluster deletion only when
+    that deletion's own removal confirmation still fits before the timeout, so
+    a run that spends its provisioning budget defers its deletions to the next
+    reconcile. Deferred work is reported as DEFERRED and is not an installer
+    failure. A submitted install whose lease entry was registered stays
+    provisioning, and the next reconcile resumes it instead of creating
+    another. When the lookup straight after the submission returns no cluster
+    ID there is no lease entry to register, and the next reconcile adopts that
+    same install from OCM by name, so a missing ConfigMap is not by itself a
+    failed submission. A run whose budget settings are not whole numbers of
+    seconds from 1 to 31536000, or whose reserves do not fit in the timeout,
+    exits 2 before touching any cluster; the accepted settings are read as
+    decimal, so a leading zero is not an octal prefix.
