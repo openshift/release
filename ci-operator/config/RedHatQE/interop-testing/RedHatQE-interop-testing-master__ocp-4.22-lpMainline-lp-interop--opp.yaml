@@ -103,7 +103,7 @@ tests:
     test "${rc}" -eq 0
     test -s "${ARTIFACT_DIR}/junit_ote-interop-image.xml"
     grep -q '<testsuite' "${ARTIFACT_DIR}/junit_ote-interop-image.xml"
-    python3 -c 'import sys, xml.etree.ElementTree as ET; root = ET.parse(sys.argv[1]).getroot(); assert any(el.tag == "testsuite" for el in root.iter()), "expected a testsuite element"; tcs = list(root.iter("testcase")); assert tcs, "expected at least one testcase"; assert all(tc.find("failure") is None and tc.find("error") is None and tc.find("skipped") is None for tc in tcs), "unexpected failed, errored, or skipped testcase without a cluster: all informing wiring tests must pass without a cluster"' "${ARTIFACT_DIR}/junit_ote-interop-image.xml"
+    python3 -c 'import sys, xml.etree.ElementTree as ET; root = ET.parse(sys.argv[1]).getroot(); suites = list(root.iter("testsuite")); assert suites, "expected a testsuite element"; tcs = [tc for s in suites for tc in s.iter("testcase")]; assert tcs, "expected at least one testcase inside a testsuite"; assert all(tc.find("failure") is None and tc.find("error") is None and tc.find("skipped") is None for tc in tcs), "unexpected failed, errored, or skipped testcase without a cluster: all informing wiring tests must pass without a cluster"' "${ARTIFACT_DIR}/junit_ote-interop-image.xml"
   container:
     from: ote-interop
 - as: cr--full-stack--aws
