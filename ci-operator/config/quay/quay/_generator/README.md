@@ -75,7 +75,7 @@ new file (`...__aws-ocp423-e2e-install.yaml`):
         ocp: ["4.22", "4.23"]
 ```
 
-**Add a cloud.** Extend `clouds` (`aws`, `aws-metal`, `gcp`, `azure`, `libvirt`). Each cloud
+**Add a cloud.** Extend `clouds` (`aws`, `aws-metal`, `gcp`, `azure`, `libvirt`, `powervs`). Each cloud
 gets its own file and its default storage (`STORAGE_BY_CLOUD` in `model.py`).
 
 **Add a stable-catalog job next to a nightly one.** `source` is not part of the
@@ -169,9 +169,9 @@ Per job, `quay[].jobs[]`:
 | `kind` | `periodic` (default) or `presubmit` (renders `templates/presubmit/` where present). |
 | `cron` | Periodic only, required: `daily` or `nightly` (both `@daily`), `weekly` (`@weekly`), or a raw 5-field cron used verbatim. Changes timing only, never the test name. |
 | `source` | Periodic only, required except for `standalone-ha`, which rejects it: `nightly` (ART FBC catalog, `QUAY_INDEX_IMAGE_REPO`; `e2e-install` and `upgrade` also set `PLAYWRIGHT_REF_MODE: strict`) or `stable` (`redhat-operators`). |
-| `clouds` | `aws`, `aws-metal`, `gcp`, `azure`, `libvirt`. |
+| `clouds` | `aws`, `aws-metal`, `gcp`, `azure`, `libvirt`, `powervs`. |
 | `ocp` | OCP versions, as strings (`"4.22"`). |
-| `arches` | `amd64`, `arm64`, `s390x`; defaults to `[global_defaults.arch]`. |
+| `arches` | `amd64`, `arm64`, `s390x`, `ppc64le`; defaults to `[global_defaults.arch]`. |
 | `variant` | `layout: variant` only: replaces the derived variant in the filename and job names (`aws-standalone-ha`). Lowercase words joined by `-`. |
 | `as` | Test name. Default `{cloud}-{storage}-{source}` (periodic), `{cloud}-{storage}` (presubmit), or `e2e` for `standalone-ha`. Two rows in one file with the same name fail with `duplicate as`; set `as` on one of them. |
 | `env` | Job env; overrides branch env key by key. |
@@ -240,6 +240,8 @@ fields (`test`, `source`, `arch`, `layout`, `storage`, `fips`, `sts`,
   `quay-deprovision` skips bucket teardown.
 - **`libvirt` / `s390x`**: S3 storage; the `s390x` cell installs through the
   IBM Z libvirt workflow (`quay-tests-libvirt-s390x`).
+- **`powervs` / `ppc64le`**: S3 storage; the `ppc64le` cell installs through the
+  `ipi-powervs` workflow on the `powervs-ops` cluster profile.
 - **`aws-metal`**: S3 storage and the standard AWS IPI workflow with physical
   `c5.metal` workers. Control-plane nodes remain regular virtual machines.
 - **`arches`**: `releases.latest` stays `amd64` for build tooling; the arch

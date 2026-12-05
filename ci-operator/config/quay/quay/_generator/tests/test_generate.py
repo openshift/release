@@ -387,6 +387,31 @@ def test_redhat_318_libvirt_s390x_cell() -> None:
     assert post_refs[-1] == "upi-libvirt-cleanup-post"
     assert "ipi-aws-post" not in post_refs
 
+def test_redhat_318_powervs_ppc64le_cell() -> None:
+    results, _retired = generate_all()
+    by_name = {filename: config for _group, filename, config in results}
+    filename = "quay-quay-redhat-3.18__powervs-ppc64le-ocp422-e2e-install.yaml"
+    assert filename in by_name
+    config = by_name[filename]
+    test = config["tests"][0]
+    assert test["as"] == "powervs-s3-nightly"
+    assert test["cron"] == "0 8 * * 2"
+    assert test["steps"]["cluster_profile"] == "powervs-ops"
+    assert test["steps"]["workflow"] == "ipi-powervs"
+    assert test["steps"]["dependencies"] == {
+        "OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE": "release:ppc64le-latest"
+    }
+    assert test["steps"]["env"]["ARCH"] == "ppc64le"
+    assert test["steps"]["env"]["BRANCH"] == "4.22"
+    assert config["releases"]["ppc64le-latest"]["candidate"]["architecture"] == "ppc64le"
+    assert config["releases"]["latest"]["candidate"]["architecture"] == "amd64"
+    assert set(config["base_images"]) == {"upi-installer"}
+    test_refs = [step["ref"] for step in test["steps"]["test"] if "ref" in step]
+    assert "quay-deploy-aws-s3" in test_refs
+    post_refs = [step.get("ref") or step.get("chain") for step in test["steps"]["post"]]
+    assert post_refs[-1] == "ipi-powervs-post"
+    assert config["zz_generated_metadata"]["variant"] == "powervs-ppc64le-ocp422-e2e-install"
+
 
 def test_redhat_50_aws_metal_cell() -> None:
     results, _retired = generate_all()
@@ -1408,7 +1433,7 @@ def test_arches_rejects_unsupported_value() -> None:
             "clouds": ["aws"],
             "ocp": ["4.22"],
             "test": "e2e-install",
-            "arches": ["ppc64le"],
+            "arches": ["not-an-arch"],
         }
     )
     with pytest.raises(ValueError, match="unsupported values"):
@@ -1429,12 +1454,12 @@ def test_arches_rejects_duplicates() -> None:
     with pytest.raises(ValueError, match="must not contain duplicates"):
         expand_cells(matrix)
 
-
 def test_missing_arch_layer_raises() -> None:
-    cell = _phase0_cell(arch="ppc64le")
-    with pytest.raises(ValueError, match="failed to render template arches/ppc64le.yaml.j2"):
+    cell = _phase0_cell(arch="not-an-arch")
+    with pytest.raises(
+        ValueError, match=r"failed to render template arches/not-an-arch\.yaml\.j2"
+    ):
         build_config(cell, GENERATOR_DIR / "templates")
-
 
 def test_missing_cloud_arch_overlay_raises() -> None:
     cell = _phase0_cell(cloud="gcp", arch="arm64")
@@ -1449,7 +1474,7 @@ def test_list_includes_arch_header_and_values(capsys: object) -> None:
     lines = out.splitlines()
     arch_idx = lines[0].split().index("ARCH")
     arches = {line.split()[arch_idx] for line in lines[1:]}
-    assert arches == {"amd64", "arm64", "s390x"}
+    assert arches == {"amd64", "arm64", "ppc64le", "s390x"}
 
 
 MASTER_ARM64_NAME = "quay-quay-master__arm64.yaml"

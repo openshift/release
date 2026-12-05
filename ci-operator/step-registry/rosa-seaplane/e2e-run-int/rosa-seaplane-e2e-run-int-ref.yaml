@@ -1,0 +1,53 @@
+ref:
+  as: rosa-seaplane-e2e-run-int
+  from_image:
+    namespace: ci
+    name: rosa-regional-platform-ci
+    tag: latest
+  commands: rosa-seaplane-e2e-run-int-commands.sh
+  grace_period: 15m
+  timeout: 7200s
+  resources:
+    requests:
+      cpu: "4"
+      memory: 8Gi
+  credentials:
+  - collection: cluster-secrets-rosa-regional-platform-int
+    group: integration-creds
+    mount_path: /var/run/rosa-credentials
+  env:
+  - name: AWS_CONFIG_FILE
+    default: "/var/run/rosa-credentials/aws_config"
+    documentation: |-
+      Path to the AWS CLI config file with named profiles from the mounted
+      credential secret.
+  - name: ROSA_REGIONAL_PLATFORM_REF
+    default: "main"
+    documentation: |-
+      Git ref of openshift-online/rosa-seaplane to clone for the platform
+      hooks (before-suites.sh / after-suites.sh). Only used when the
+      environment resolution step did not pin a commit; the pinned commit
+      wins.
+  - name: E2E_SUITES
+    default: "api zoa rosa-cli monitoring"
+    documentation: |-
+      Space-separated list of e2e suites to run. Defaults to all suites.
+      An unknown suite fails the step immediately, listing the available
+      suites discovered from the checked-out suite repos.
+  - name: E2E_SUITE_ENV
+    default: ""
+    documentation: |-
+      Optional pass-through to narrow down inside suites, one KEY=VALUE per
+      line (e.g. ROSA_LABEL_FILTER=hyperfleet-sanity). Applied after
+      e2e.env, so it wins over the environment defaults.
+  - name: E2E_SUITE_TIMEOUT
+    default: "1h"
+    documentation: |-
+      Per-suite timeout (timeout(1) format). A suite that exceeds it is
+      counted as a normal failure and the environment dump still runs.
+  documentation: |-
+    Standing-integration variant of rosa-seaplane-e2e-run: the generic
+    parallel e2e suite runner, run with the integration environment's
+    credentials mounted. Sized for running the default suite set in
+    parallel (~4 CPU / 8Gi). See rosa-seaplane-e2e-run for the full
+    contract; the commands are shared (symlinked) with it.

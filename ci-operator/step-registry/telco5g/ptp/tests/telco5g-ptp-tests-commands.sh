@@ -425,7 +425,7 @@ RELAY
   # IfPTPCaps.GnssDevice is populated even when UBX binary records come first.
   export L2_DISCOVERY_IMAGE="${L2_DISCOVERY_IMAGE:-quay.io/redhat-cne/l2discovery:v18}"
   {
-    for var in T5CI_VERSION T5CI_JOB_TYPE T5CI_DEPLOY_UPSTREAM E2E_TESTS_CONFIG EVENT_PROXY_IMAGE L2_DISCOVERY_IMAGE TEST_REPO TEST_BRANCH PTP_REPO PTP_UNDER_TEST_BRANCH DAEMON_REPO DAEMON_BRANCH CEP_REPO CEP_BRANCH SKIP_INTERFACES COLLECT_POD_LOGS PTP_LOG_LEVEL PTP_TEST_MODES NAMESPACE JOB_NAME JOB_SPEC BUILD_ID PROW_JOB_ID; do
+    for var in T5CI_VERSION T5CI_JOB_TYPE T5CI_DEPLOY_UPSTREAM E2E_TESTS_CONFIG L2_DISCOVERY_IMAGE PTP_OPERATOR_IMAGE LINUXPTP_DAEMON_IMAGE KUBE_RBAC_PROXY_IMAGE SIDECAR_EVENT_IMAGE TEST_REPO TEST_BRANCH PTP_REPO PTP_UNDER_TEST_BRANCH DAEMON_REPO DAEMON_BRANCH CEP_REPO CEP_BRANCH SKIP_INTERFACES COLLECT_POD_LOGS PTP_LOG_LEVEL PTP_TEST_MODES NAMESPACE JOB_NAME JOB_SPEC BUILD_ID PROW_JOB_ID; do
       if [[ -n "${!var:-}" ]]; then
         printf 'export %s=%q\n' "$var" "${!var}"
       fi
@@ -473,8 +473,8 @@ step_marker "Load the PTP test configuration"
 export T5CI_VERSION="${T5CI_VERSION:-5.0}"
 
 # --- cloud-event-proxy (CEP) build/deploy method (version-dependent) ---
-# 5.1+ : CEPv2 is built from linuxptp-daemon/Dockerfile.cep and deployed via the
-#        EVENT_PROXY_IMAGE env var (the standalone cloud-event-proxy repo is gone).
+# 5.1+ : CEPv2 is built from linuxptp-daemon/Dockerfile.cep (the standalone
+#        cloud-event-proxy repo is gone) and deployed via SIDECAR_EVENT_IMAGE.
 # <5.1 : CEPv1 is built from the standalone cloud-event-proxy repo and deployed
 #        via the SIDECAR_EVENT_IMAGE env var.
 USE_CEPV2=false
@@ -775,7 +775,10 @@ EOF
 # ---------------------------------------------------------------------------
 # Build PTP images: create namespace, RBAC, builder pod, wait for completion.
 # ---------------------------------------------------------------------------
-build_images() {
+# Recreate the openshift-ptp namespace with privileged PSA labels and copy the
+# cluster pull-secret into it. Required for both the in-cluster builder pod and
+# for `make deploy` when the operator image is pulled from an external registry.
+prepare_ptp_namespace() {
   oc delete namespace openshift-ptp || true
   oc create namespace openshift-ptp -o yaml | oc label -f - \
     pod-security.kubernetes.io/enforce=privileged \
@@ -784,6 +787,10 @@ build_images() {
   oc get secret pull-secret --namespace=openshift-config -oyaml \
     | grep -v '^\s*namespace:\s' | oc apply --namespace=openshift-ptp -f -
   echo "$KUBECONFIG"
+}
+
+build_images() {
+  prepare_ptp_namespace
 
   retry_with_timeout 400 5 oc -n openshift-ptp get sa builder
 
@@ -988,8 +995,18 @@ export REGISTRY="image-registry.openshift-image-registry.svc:5000"
 export IMG="${REGISTRY}/openshift-ptp/ptp-operator:${T5CI_VERSION}"
 export DAEMON_IMG="${REGISTRY}/openshift-ptp/linuxptp-daemon:${T5CI_VERSION}"
 export SIDECAR_IMG="${REGISTRY}/openshift-ptp/cloud-event-proxy:${T5CI_VERSION}"
-step_marker "Build the PTP images via the builder pod"
-build_images
+# Downstream runs can point the operator at an externally built image (e.g. the
+# promoted payload image in the ocp namespace) via PTP_OPERATOR_IMAGE. In that
+# case there is nothing to build in the lab (the daemon/sidecar builds already
+# no-op downstream), so skip the builder pod and only prepare the namespace.
+if [[ "${T5CI_DEPLOY_UPSTREAM:-false}" == "false" && -n "${PTP_OPERATOR_IMAGE:-}" ]]; then
+  export IMG="${PTP_OPERATOR_IMAGE}"
+  step_marker "Use prebuilt ptp-operator image ${IMG} (skipping in-cluster build)"
+  prepare_ptp_namespace
+else
+  step_marker "Build the PTP images via the builder pod"
+  build_images
+fi
 echo "[INFO] --- Build complete ---"
 
 step_marker "Download the latest oc client"
@@ -1033,28 +1050,20 @@ grep -r "imagePullPolicy: IfNotPresent" --files-with-matches | awk '{print  "sed
 
 # deploy ptp-operator
 if [[ "${T5CI_DEPLOY_UPSTREAM:-false}" == "true" ]]; then
-  if [[ "${USE_CEPV2:-false}" == "true" ]]; then
-    # 5.1+: setting EVENT_PROXY_IMAGE signals the operator to deploy CEPv2.
-    # The operator prefers SIDECAR_EVENT_IMAGE when it is set, and env.yaml
-    # carries a quay default whose binary layout does not match the operator's
-    # /usr/local/bin/cloud-event-proxy command. Pass both so the built image wins.
-    make deploy \
-      IMG=${IMG} \
-      LINUXPTP_DAEMON_IMAGE=${DAEMON_IMG} \
-      SIDECAR_EVENT_IMAGE=${SIDECAR_IMG} \
-      EVENT_PROXY_IMAGE=${SIDECAR_IMG}
-  else
-    make deploy \
-      IMG=${IMG} \
-      LINUXPTP_DAEMON_IMAGE=${DAEMON_IMG} \
-      SIDECAR_EVENT_IMAGE=${SIDECAR_IMG}
-  fi
+  make deploy \
+    IMG=${IMG} \
+    LINUXPTP_DAEMON_IMAGE=${DAEMON_IMG} \
+    SIDECAR_EVENT_IMAGE=${SIDECAR_IMG}
 else
-  if [[ -n "${EVENT_PROXY_IMAGE:-}" ]]; then
-    make deploy IMG=${IMG} EVENT_PROXY_IMAGE=${EVENT_PROXY_IMAGE}
-  else
-    make deploy IMG=${IMG}
-  fi
+  # Downstream: forward any image overrides provided by the job config. Each
+  # override replaces the operator's packaged quay.io/openshift origin default
+  # (e.g. with the promoted payload image in the ocp namespace). Unset overrides
+  # leave the packaged default untouched.
+  deploy_args=("IMG=${IMG}")
+  [[ -n "${LINUXPTP_DAEMON_IMAGE:-}" ]] && deploy_args+=("LINUXPTP_DAEMON_IMAGE=${LINUXPTP_DAEMON_IMAGE}")
+  [[ -n "${KUBE_RBAC_PROXY_IMAGE:-}" ]] && deploy_args+=("KUBE_RBAC_PROXY_IMAGE=${KUBE_RBAC_PROXY_IMAGE}")
+  [[ -n "${SIDECAR_EVENT_IMAGE:-}" ]] && deploy_args+=("SIDECAR_EVENT_IMAGE=${SIDECAR_EVENT_IMAGE}")
+  make deploy "${deploy_args[@]}"
 fi
 
 step_marker "Wait for the linuxptp-daemon rollout"
