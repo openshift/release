@@ -193,8 +193,7 @@ if [[ ${#REHEARSAL_FLAGS[@]} -gt 0 ]]; then
 fi
 
 if grep -q "has no changes" "${RELEASE_OUTPUT}"; then
-  log "bundle: ${BUNDLE} has no changes"
-  notify "⚠️ Image digest updater completed with no changes for the ${BUNDLE} bundle. Please check prow at ${PROW_JOB_URL}"
+  log "bundle: ${BUNDLE} has no changes; nothing to publish"
   exit 0
 fi
 
