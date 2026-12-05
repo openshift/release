@@ -5,7 +5,9 @@ ref:
   resources:
     requests:
       cpu: 1000m
-      memory: 500Mi
+      # go mod vendor of a Kubernetes module needs more than 500Mi.
+      # Step refs cannot override resources per consumer, so this is shared.
+      memory: 2Gi
   credentials:
     - collection: ovnk-secrets
       group: openshift-pr-manager-app-private-key
@@ -41,6 +43,15 @@ ref:
       default: ""
       documentation: |-
         The minumum number of new commits needed in order to create a new sync PR
+    - name: VENDOR_AFTER_MERGE
+      default: "false"
+      documentation: |-
+        When true, and the merge is clean, run go mod tidy and go mod vendor at the
+        repo root and commit go.mod, go.sum, and vendor/. Also compare the go version
+        in go.mod with the golang tag in .ci-operator.yaml, Dockerfile.openshift, and
+        Dockerfile.test.openshift. A mismatch opens a draft PR and holds it; the job
+        does not rewrite builder image tags. Repos with openshift/go.mod still run the
+        OpenShift test-extension sync and should leave this false.
     - name: GITHUB_APP_ID
       default: "1460951"
       documentation: |-
