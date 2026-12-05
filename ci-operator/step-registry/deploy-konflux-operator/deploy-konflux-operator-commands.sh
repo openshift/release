@@ -37,6 +37,27 @@ if [[ -n "${REGISTRY_PROXY_HOST:-}" && -z "${REGISTRY_PROXY_PORT:-}" ]]; then
     exit 1
 fi
 
+# Written by deploy-konflux-operator-select-previous-minor-fbc; keep identical to its copy there.
+PREVIOUS_MINOR_FBC_TAGS_FILE=konflux-previous-minor-fbc-tags
+PREVIOUS_MINOR_FBC_TAGS_PATH="${SHARED_DIR}/${PREVIOUS_MINOR_FBC_TAGS_FILE}"
+
+# In operator-name mode the selection, if present, replaces the tags derived from
+# the cluster version; explicit FBC tags never use it. Presence is decided once,
+# here: anything at the path, including a dangling symlink, counts as present,
+# so an unusable file is rejected instead of ignored, and a file that disappears
+# later fails validation. The file type and readability are checked before any
+# cluster change; the contents are validated against the cluster version before
+# any FBC target is set or catalog is accessed.
+PREVIOUS_MINOR_FBC_TAGS_PRESENT=false
+if [[ -n "${KONFLUX_TARGET_OPERATORS:-}" ]] &&
+   [[ -e "${PREVIOUS_MINOR_FBC_TAGS_PATH}" || -L "${PREVIOUS_MINOR_FBC_TAGS_PATH}" ]]; then
+    PREVIOUS_MINOR_FBC_TAGS_PRESENT=true
+    if [[ ! -f "${PREVIOUS_MINOR_FBC_TAGS_PATH}" || ! -r "${PREVIOUS_MINOR_FBC_TAGS_PATH}" || ! -s "${PREVIOUS_MINOR_FBC_TAGS_PATH}" ]]; then
+        echo "ERROR: ${PREVIOUS_MINOR_FBC_TAGS_PATH} exists but is not a non-empty readable regular file"
+        exit 1
+    fi
+fi
+
 function set_proxy () {
     if test -s "${SHARED_DIR}/proxy-conf.sh" ; then
         echo "setting the proxy"
@@ -364,9 +385,16 @@ log "SUCCESS" "Successfully connected to cluster"
 
 # Detect cluster version
 log "INFO" "Detecting OpenShift version..."
-VERSION=$(oc get clusterversion version -o jsonpath='{.status.desired.version}' 2>/dev/null | cut -d. -f1-2)
+CLUSTER_VERSION=$(oc get clusterversion version -o jsonpath='{.status.desired.version}' 2>/dev/null)
+VERSION=$(cut -d. -f1-2 <<< "$CLUSTER_VERSION")
 [[ -z "$VERSION" ]] && { log "ERROR" "Could not detect cluster version"; exit 1; }
 log "SUCCESS" "Detected OpenShift version: $VERSION"
+
+# VALID_OPERATORS, PREVIOUS_MINOR_FBC_TAGS_FILE, get_fbc_tag,
+# parse_target_operators and previous_minor_version must stay identical to
+# their copies in deploy-konflux-operator-select-previous-minor-fbc-commands.sh,
+# which writes the file validated by load_previous_minor_fbc_tags. Step scripts
+# cannot share files.
 
 # Helper function to update cluster pull-secret with auth credentials
 # Helper function to get FBC tag for operator
@@ -382,6 +410,113 @@ get_fbc_tag() {
         local-storage) echo "ocp__${ver}__ose-local-storage-rhel9-operator" ;;
         *) echo "" ;;
     esac
+}
+
+# Parse a comma-separated operator list into PARSED_OPERATORS. Rejects empty
+# entries, whitespace, unknown operators and duplicates.
+parse_target_operators() {
+    local input=$1
+    local op
+    local -A seen=()
+
+    PARSED_OPERATORS=()
+    if [[ ! "$input" =~ ^[a-z-]+(,[a-z-]+)*$ ]]; then
+        echo "ERROR: KONFLUX_TARGET_OPERATORS must be a comma-separated list of operator names without spaces or empty entries" >&2
+        return 1
+    fi
+    IFS=',' read -ra PARSED_OPERATORS <<< "$input"
+    for op in "${PARSED_OPERATORS[@]}"; do
+        if [[ " $VALID_OPERATORS " != *" $op "* ]]; then
+            echo "ERROR: Invalid operator in KONFLUX_TARGET_OPERATORS: $op (valid operators: $VALID_OPERATORS)" >&2
+            return 1
+        fi
+        if [[ -n "${seen[$op]:-}" ]]; then
+            echo "ERROR: Duplicate operator in KONFLUX_TARGET_OPERATORS: $op" >&2
+            return 1
+        fi
+        seen[$op]=1
+    done
+}
+
+# Print MAJOR.MINOR-1 for a ClusterVersion version such as 5.2.0 or
+# 5.2.0-0.nightly-2026-12-01-000000. Fails for any other format and for minor
+# version 0, so the selection never crosses into the previous major version.
+previous_minor_version() {
+    local version=$1
+    local major minor
+
+    if [[ ! "$version" =~ ^([1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+        echo "ERROR: Cluster version '$version' is not a MAJOR.MINOR.PATCH version" >&2
+        return 1
+    fi
+    major=${BASH_REMATCH[1]}
+    minor=${BASH_REMATCH[2]}
+    if [[ "$minor" -eq 0 ]]; then
+        echo "ERROR: Cluster version $version has minor version 0; there is no previous minor version in major version $major" >&2
+        return 1
+    fi
+    echo "${major}.$((minor - 1))"
+}
+
+# Load the FBC tags written by deploy-konflux-operator-select-previous-minor-fbc
+# into SELECTED_FBC_TAGS. Only called when the file was present when the step
+# started, and it must still be usable. The file is read as data and never
+# sourced. It must be a non-empty readable regular file and every line must be
+# OPERATOR=TAG; the operators must be exactly those requested, each listed
+# once, and each tag must be the exact previous minor tag for the cluster
+# version.
+load_previous_minor_fbc_tags() {
+    local file="${PREVIOUS_MINOR_FBC_TAGS_PATH}"
+    local previous_version line op tag line_number=0
+    local -A expected_tags=()
+
+    parse_target_operators "$OPERATOR" || return 1
+    previous_version=$(previous_minor_version "$CLUSTER_VERSION") || return 1
+    for op in "${PARSED_OPERATORS[@]}"; do
+        expected_tags[$op]=$(get_fbc_tag "$op" "$previous_version")
+    done
+
+    if [[ ! -f "$file" || ! -r "$file" || ! -s "$file" ]]; then
+        log "ERROR" "$file is not a non-empty readable regular file"
+        return 1
+    fi
+    # read drops NUL bytes and would hide them; reject such files instead.
+    if [[ "$(tr -d '\000' < "$file" | wc -c)" -ne "$(wc -c < "$file")" ]]; then
+        log "ERROR" "$file contains NUL bytes"
+        return 1
+    fi
+
+    SELECTED_FBC_TAGS=()
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line_number=$((line_number + 1))
+        if [[ ! "$line" =~ ^([a-z-]+)=([A-Za-z0-9._-]+)$ ]]; then
+            log "ERROR" "Line $line_number of $file is not OPERATOR=TAG"
+            return 1
+        fi
+        op=${BASH_REMATCH[1]}
+        tag=${BASH_REMATCH[2]}
+        if [[ -z "${expected_tags[$op]+set}" ]]; then
+            log "ERROR" "$file selects a tag for $op, which is not in KONFLUX_TARGET_OPERATORS"
+            return 1
+        fi
+        if [[ -n "${SELECTED_FBC_TAGS[$op]+set}" ]]; then
+            log "ERROR" "$file lists $op more than once"
+            return 1
+        fi
+        if [[ "$tag" != "${expected_tags[$op]}" ]]; then
+            log "ERROR" "$file selects $tag for $op; expected ${expected_tags[$op]}, the previous minor tag for cluster version $CLUSTER_VERSION"
+            return 1
+        fi
+        SELECTED_FBC_TAGS[$op]=$tag
+    done < "$file"
+
+    for op in "${PARSED_OPERATORS[@]}"; do
+        if [[ -z "${SELECTED_FBC_TAGS[$op]+set}" ]]; then
+            log "ERROR" "$file has no tag for $op"
+            return 1
+        fi
+    done
+    log "SUCCESS" "Validated previous minor $previous_version FBC tags in $file"
 }
 
 # Helper function to set FBC target
@@ -600,11 +735,23 @@ declare -A OPERATOR_INSTALL_MODES
 # Unified deployment configuration
 # DEPLOYMENT_KEYS array will contain either operator names or FBC tags
 declare -a DEPLOYMENT_KEYS=()
+declare -A SELECTED_FBC_TAGS=()
 
 if [[ ${#OPERATORS[@]} -gt 0 ]]; then
-    # Operator mode: derive FBC tags from operator names
+    # Operator mode: derive FBC tags from operator names, or use the validated
+    # previous minor tags if deploy-konflux-operator-select-previous-minor-fbc
+    # left them in SHARED_DIR. There is no fallback to another tag if the
+    # selected catalog cannot be mirrored, rendered or deployed.
+    if [[ "$PREVIOUS_MINOR_FBC_TAGS_PRESENT" == true ]]; then
+        load_previous_minor_fbc_tags || exit 1
+    fi
     for op in "${OPERATORS[@]}"; do
-        fbc_tag=$(get_fbc_tag "$op" "$VERSION")
+        if [[ "$PREVIOUS_MINOR_FBC_TAGS_PRESENT" == true ]]; then
+            fbc_tag="${SELECTED_FBC_TAGS[$op]}"
+            log "WARNING" "Using previous minor FBC tag $fbc_tag for $op on a $CLUSTER_VERSION cluster; compatibility is not verified"
+        else
+            fbc_tag=$(get_fbc_tag "$op" "$VERSION")
+        fi
         DEPLOYMENT_KEYS+=("$op")
         OPERATOR_CATALOG_NAMES[$op]="${op}-konflux"
         set_fbc_target "$op" "$fbc_tag"

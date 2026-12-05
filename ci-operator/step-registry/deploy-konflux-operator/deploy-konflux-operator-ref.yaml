@@ -35,6 +35,14 @@ ref:
   - name: KONFLUX_TARGET_OPERATORS
     documentation: |-
       Comma separated list of operators to install (i.e "sriov,metallb,nmstate"). Mutually exclusive with KONFLUX_TARGET_FBC_TAGS.
+      The FBC tags are derived from the cluster's MAJOR.MINOR version, unless ${SHARED_DIR}/konflux-previous-minor-fbc-tags
+      exists. That file is written by the deploy-konflux-operator-select-previous-minor-fbc step when it runs earlier in
+      the job; its previous minor tags are then deployed instead. The file is read as data, never sourced, and must be a
+      non-empty readable regular file that lists exactly these operators, each once, each with the exact previous minor
+      tag for the cluster version; otherwise the step fails before any catalog is used. The step also fails if a selected
+      catalog cannot be mirrored, rendered or deployed; it does not fall back to another tag. The previous minor's
+      operators are not verified to be compatible with the cluster version. The file is ignored with
+      KONFLUX_TARGET_FBC_TAGS.
   - name: KONFLUX_TARGET_FBC_TAGS
     documentation: |-
       Comma separated list of FBC tags to use for the operators (i.e "ocp__4.21__metallb-rhel9-operator,ocp__4.21__ose-local-storage-rhel9-operator"). Mutually exclusive with KONFLUX_TARGET_OPERATORS.

@@ -157,6 +157,14 @@ tests:
     env:
       AWS_INSTALL_USE_MINIMAL_PERMISSIONS: "true"
       EXTRA_MG_ARGS: --host-network
+    pre:
+    - chain: ipi-conf-aws
+    - chain: aws-provision-iam-user-minimal-permission
+    - ref: ovn-conf
+    - ref: ovn-conf-ipsec-manifest
+    - chain: ipi-install
+    - ref: deploy-konflux-operator-select-previous-minor-fbc
+    - ref: deploy-konflux-operator
     workflow: openshift-e2e-aws-ovn-serial-ipsec
 - always_run: false
   as: e2e-metal-ipi-ovn-ipv6
@@ -590,6 +598,15 @@ tests:
   pipeline_skip_if_only_changed: ^(docs|\.vscode)/|\.md$|^(\.gitignore|\.gitattributes|\.golangci\.yaml|OWNERS|OWNERS_ALIASES|LICENSE|sample-.*\.yaml)$
   steps:
     cluster_profile: equinix-ocp-metal
+    pre:
+    - ref: baremetalds-devscripts-conf-featureset
+    - ref: baremetalds-devscripts-conf-extranetwork
+    - chain: baremetalds-ofcir-pre
+    - ref: ovn-shared-to-local-gateway-mode-migration
+    - ref: deploy-konflux-operator-select-previous-minor-fbc
+    - ref: deploy-konflux-operator
+    - ref: baremetalds-e2e-ovn-bgp-pre
+    - ref: baremetalds-e2e-ovn-debug-enable-console
     workflow: baremetalds-e2e-ovn-bgp-dualstack-local-gw
 - always_run: false
   as: e2e-metal-ipi-core-networking-dualstack-bgp-lgw-ote
@@ -599,6 +616,15 @@ tests:
     cluster_profile: equinix-ocp-metal
     env:
       TEST_SUITE: ovn-kubernetes/conformance/parallel
+    pre:
+    - ref: baremetalds-devscripts-conf-featureset
+    - ref: baremetalds-devscripts-conf-extranetwork
+    - chain: baremetalds-ofcir-pre
+    - ref: ovn-shared-to-local-gateway-mode-migration
+    - ref: deploy-konflux-operator-select-previous-minor-fbc
+    - ref: deploy-konflux-operator
+    - ref: baremetalds-e2e-ovn-bgp-pre
+    - ref: baremetalds-e2e-ovn-debug-enable-console
     workflow: baremetalds-e2e-ovn-bgp-dualstack-local-gw
 - always_run: false
   as: e2e-metal-ipi-ovn-dualstack-bgp-local-gw-techpreview
@@ -609,6 +635,15 @@ tests:
     cluster_profile: equinix-ocp-metal
     env:
       FEATURE_SET: TechPreviewNoUpgrade
+    pre:
+    - ref: baremetalds-devscripts-conf-featureset
+    - ref: baremetalds-devscripts-conf-extranetwork
+    - chain: baremetalds-ofcir-pre
+    - ref: ovn-shared-to-local-gateway-mode-migration
+    - ref: deploy-konflux-operator-select-previous-minor-fbc
+    - ref: deploy-konflux-operator
+    - ref: baremetalds-e2e-ovn-bgp-pre
+    - ref: baremetalds-e2e-ovn-debug-enable-console
     workflow: baremetalds-e2e-ovn-bgp-dualstack-local-gw
 - always_run: false
   as: e2e-metal-ipi-ovn-dualstack-no-overlay-ote-techpreview
