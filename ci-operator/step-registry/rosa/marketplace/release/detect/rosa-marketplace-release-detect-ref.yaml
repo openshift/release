@@ -10,13 +10,16 @@ ref:
   env:
   - name: OCM_LOGIN_ENV
     default: production
-    documentation: OCM environment queried for each accepted OCP nightly X.Y release.
+    documentation: OCM environment used to detect ROSA readiness; production OCM is independent of the staging Marketplace AWS target.
+  - name: OCM_LOGIN_TIMEOUT_SECONDS
+    default: "30"
+    documentation: Maximum time allowed for OCM login before the detector fails.
   credentials:
   - namespace: ci
     bundle: cluster-secrets-rosa-e2e-01
     mount_path: /etc/rosa-credentials
   documentation: |-
     Reads accepted OCP nightly streams and queries OCM for a ROSA-enabled
-    version of each X.Y. It reports every missing X.Y and hands off the newest
-    missing version. Invalid OCM responses fail closed; a missing version
+    version of each X.Y, newest first. It stops at the first missing X.Y and
+    hands off that version. Invalid OCM responses fail closed; a missing version
     writes ready and one X.Y to SHARED_DIR.
