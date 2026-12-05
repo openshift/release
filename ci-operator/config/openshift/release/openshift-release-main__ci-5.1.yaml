@@ -429,11 +429,18 @@ tests:
   steps:
     cluster_profile: openshift-org-azure
     env:
+      AZURE_MULTIDISK_CONTROL_PLANE_DISKS: |
+        etcd:etcddisk:512:0:Premium_LRS:
       FAIL_ON_CORE_DUMP: "true"
       TEST_TYPE: upgrade-conformance
     observers:
       enable:
       - observers-resource-watch
+    pre:
+    - chain: ipi-conf-azure-multidisk
+    - ref: ovn-conf
+    - chain: ipi-install-stableinitial
+    - ref: ipi-azure-rbac
     workflow: openshift-upgrade-azure-ovn
 - as: e2e-azure-ovn-upgrade-rhcos9-techpreview
   interval: 168h
