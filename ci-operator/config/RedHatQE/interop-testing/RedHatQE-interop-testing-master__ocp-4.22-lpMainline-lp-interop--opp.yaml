@@ -93,7 +93,8 @@ tests:
     names="$(ote--interop list tests --component acm:layered-product:interop-test --output names)"
     test -n "${names}"
     # JUnit contract: without a cluster the informing wiring tests must pass,
-    # and the suite must emit a report with no failed or errored entries.
+    # and the suite must emit a testsuite report whose testcases all pass
+    # (no failed, errored, or skipped entries).
     set +e
     ote--interop run-suite label//SMOKE --junit-path "${ARTIFACT_DIR}/junit_ote-interop-image.xml"
     rc=$?
@@ -102,7 +103,7 @@ tests:
     test "${rc}" -eq 0
     test -s "${ARTIFACT_DIR}/junit_ote-interop-image.xml"
     grep -q '<testsuite' "${ARTIFACT_DIR}/junit_ote-interop-image.xml"
-    python3 -c 'import sys, xml.etree.ElementTree as ET; root = ET.parse(sys.argv[1]).getroot(); tcs = list(root.iter("testcase")); assert tcs, "expected at least one testcase"; assert all(tc.find("failure") is None and tc.find("error") is None for tc in tcs), "unexpected failed or errored testcase without a cluster: all informing wiring tests must pass without a cluster"' "${ARTIFACT_DIR}/junit_ote-interop-image.xml"
+    python3 -c 'import sys, xml.etree.ElementTree as ET; root = ET.parse(sys.argv[1]).getroot(); assert any(el.tag == "testsuite" for el in root.iter()), "expected a testsuite element"; tcs = list(root.iter("testcase")); assert tcs, "expected at least one testcase"; assert all(tc.find("failure") is None and tc.find("error") is None and tc.find("skipped") is None for tc in tcs), "unexpected failed, errored, or skipped testcase without a cluster: all informing wiring tests must pass without a cluster"' "${ARTIFACT_DIR}/junit_ote-interop-image.xml"
   container:
     from: ote-interop
 - as: cr--full-stack--aws
