@@ -31,16 +31,24 @@ if [[ "${HYPERVISOR_LOCAL:-false}" == "true" ]]; then
   hv_ssh() { bash -c "$*"; }
 else
   CLUSTER_HV_IP="$(cat "$SHARED_DIR/hv-ip" 2>/dev/null || echo 10.6.34.246)"
-  BASTION_IP="$(cat /var/run/bastion-ip/bastionip)"
-  BASTION_USER="$(cat /var/run/bastion-user/bastionuser)"
+  # Bastion credentials are optional: environments without them fall back to a
+  # direct SSH connection, mirroring the cluster-setup step.
+  BASTION_IP=""
+  BASTION_USER=""
+  if [[ -r /var/run/bastion-ip/bastionip ]]; then BASTION_IP="$(cat /var/run/bastion-ip/bastionip)"; fi
+  if [[ -r /var/run/bastion-user/bastionuser ]]; then BASTION_USER="$(cat /var/run/bastion-user/bastionuser)"; fi
   SSH_PKEY="${HOME}/key"
   cp /var/run/ci-key/cikey "$SSH_PKEY"
   chmod 600 "$SSH_PKEY"
   COMMON_SSH_ARGS="-o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no -o ServerAliveInterval=30"
   hv_ssh() {
-    ssh -i "${SSH_PKEY}" ${COMMON_SSH_ARGS} -C -o BatchMode=yes \
-      -o "ProxyCommand=ssh -i ${SSH_PKEY} ${COMMON_SSH_ARGS} -o BatchMode=yes -W %h:%p -q ${BASTION_USER}@${BASTION_IP}" \
-      "kni@${CLUSTER_HV_IP}" "$@"
+    local -a common_ssh_args=()
+    read -r -a common_ssh_args <<< "${COMMON_SSH_ARGS}"
+    local -a ssh_args=(-i "${SSH_PKEY}" "${common_ssh_args[@]}" -C -o BatchMode=yes)
+    if [[ -n "${BASTION_IP}" && -n "${BASTION_USER}" ]]; then
+      ssh_args+=(-o "ProxyCommand=ssh -i ${SSH_PKEY} ${COMMON_SSH_ARGS} -o BatchMode=yes -W %h:%p -q ${BASTION_USER}@${BASTION_IP}")
+    fi
+    ssh "${ssh_args[@]}" "kni@${CLUSTER_HV_IP}" "$@"
   }
 fi
 
