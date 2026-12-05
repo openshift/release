@@ -44,6 +44,78 @@ log(){
     echo -e "\033[1m$(date "+%d-%m-%YT%H:%M:%S") " "${*}\033[0m" >&2
 }
 
+# Capture why the Package Operator pods — including the bootstrap pod — are not
+# running when the readiness gate below fails. A pod rejected with
+# FailedScheduling is only explainable together with the node side of that
+# decision, so the scheduling metadata of the nodes is recorded as well.
+#
+# Both projections are narrow by construction. Full Pod and Node objects are
+# never written, and no container specs, images, env, volumes, image pull
+# secrets, container statuses, node status addresses, provider IDs or capacity
+# data reach the artifact. What is recorded is the scheduling contract and the
+# scheduler's verdict on it: pod name and owner, phase/reason/message and
+# conditions, the placement fields (nodeName, nodeSelector, node affinity,
+# tolerations), and per node the name, the well-known labels a selector or
+# affinity term can match, taints, unschedulable and Ready. Node names and
+# topology labels are therefore retained: they are the keys that join this
+# artifact to the pods, the namespace events and the scheduler's messages.
+# Kubernetes status and condition messages are kept verbatim because they are
+# the verdict itself; they may name a container, but carry no secret material.
+#
+# Every command fails open and the call sites guard the function as well — a
+# diagnostic problem must never change the outcome of the step. The reads are
+# bounded by a request timeout so an unreachable API server cannot stall the
+# failure the step is already on its way to reporting.
+collect_pko_scheduling_diagnostics() {
+    if [[ -z "${ARTIFACT_DIR:-}" ]]; then
+        return 0
+    fi
+    local pko_ns="openshift-package-operator"
+    local pod_artifact="${ARTIFACT_DIR}/pko-pod-scheduling.json"
+    local node_artifact="${ARTIFACT_DIR}/node-scheduling.json"
+    log "Collecting PKO pod and node scheduling diagnostics"
+    oc get pods -n "${pko_ns}" -o json --request-timeout=15s 2>/dev/null \
+        | jq '[.items[] | {
+            name: .metadata.name,
+            ownerReferences: [(.metadata.ownerReferences // [])[] | {kind, name}],
+            phase: .status.phase,
+            reason: .status.reason,
+            message: .status.message,
+            conditions: [(.status.conditions // [])[] | {type, status, reason, message, lastTransitionTime}],
+            nodeName: .spec.nodeName,
+            nodeSelector: .spec.nodeSelector,
+            nodeAffinity: .spec.affinity.nodeAffinity,
+            tolerations: .spec.tolerations
+          }]' > "${pod_artifact}" 2>/dev/null || true
+    # A zero-byte file is not valid JSON and would be misread as "no pods" —
+    # a namespace with no pods yields "[]" — so drop it and say why.
+    if [[ ! -s "${pod_artifact}" ]]; then
+        rm -f "${pod_artifact}" || true
+        log "WARNING: could not collect PKO pod scheduling state (${pod_artifact##*/})"
+    fi
+    # Node labels are reduced to the well-known keys a nodeSelector or node
+    # affinity term can match (role, hostname, os/arch, topology), which keeps
+    # owner, machine, instance and other cluster-specific labels out of the
+    # artifact.
+    oc get nodes -o json --request-timeout=15s 2>/dev/null \
+        | jq '[.items[] | {
+            name: .metadata.name,
+            labels: ((.metadata.labels // {}) | with_entries(select(
+                (.key | startswith("node-role.kubernetes.io/")) or
+                (.key | startswith("topology.kubernetes.io/")) or
+                (.key == "kubernetes.io/hostname") or
+                (.key == "kubernetes.io/os") or
+                (.key == "kubernetes.io/arch")))),
+            taints: [(.spec.taints // [])[] | {key, value, effect}],
+            unschedulable: (.spec.unschedulable // false),
+            ready: ([(.status.conditions // [])[] | select(.type == "Ready") | {status, reason}] | first)
+          }]' > "${node_artifact}" 2>/dev/null || true
+    if [[ ! -s "${node_artifact}" ]]; then
+        rm -f "${node_artifact}" || true
+        log "WARNING: could not collect node scheduling metadata (${node_artifact##*/})"
+    fi
+}
+
 # Use shared kubeconfig from provision step if available
 if [[ -n "${SHARED_DIR:-}" && -f "${SHARED_DIR}/kubeconfig" ]]; then
     export KUBECONFIG="${SHARED_DIR}/kubeconfig"
@@ -155,6 +227,7 @@ if [[ -s /tmp/ci-registry-creds.json ]]; then
         if [[ -z "${PKO_READY}" ]]; then
             log "ERROR: PKO readiness could not be verified — no ClusterPackage condition was updated after restart baseline ${PKO_RESTART_BASELINE}"
             log "ERROR: PKO controllers may not be reconciling. Check PKO pod logs for errors."
+            collect_pko_scheduling_diagnostics || true
             for cp in ${EXISTING_CPS}; do
                 oc get clusterpackage "${cp}" -o yaml 2>/dev/null || true
             done
@@ -163,6 +236,7 @@ if [[ -s /tmp/ci-registry-creds.json ]]; then
     else
         log "ERROR: PKO readiness could not be verified — no existing ClusterPackages found to validate post-restart reconciliation"
         log "ERROR: At least one ClusterPackage must exist on the cluster for the readiness gate to confirm PKO is operational"
+        collect_pko_scheduling_diagnostics || true
         exit 1
     fi
 
