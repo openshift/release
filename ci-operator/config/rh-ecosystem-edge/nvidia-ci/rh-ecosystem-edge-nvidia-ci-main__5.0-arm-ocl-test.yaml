@@ -1,0 +1,105 @@
+build_root:
+  image_stream_tag:
+    name: release
+    namespace: openshift
+    tag: rhel-8-release-golang-1.18-openshift-4.12
+prowgen:
+  enable_secrets_store_csi_driver: true
+releases:
+  latest:
+    candidate:
+      architecture: arm64
+      product: ocp
+      stream: nightly
+      version: "5.0"
+resources:
+  '*':
+    limits:
+      memory: 2Gi
+    requests:
+      cpu: 2000m
+      memory: 2Gi
+tests:
+- always_run: false
+  as: e2e-aws-arm-ocl-test
+  steps:
+    cluster_profile: aws-edge-infra
+    env:
+      BASE_DOMAIN: edge-sro.rhecoeng.com
+      COMPUTE_NODE_REPLICAS: "1"
+      CONTROL_PLANE_REPLICAS: "1"
+      CUSTOM_OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: quay.io/openshift-release-dev/ocp-release:5.0.0-aarch64
+      OCP_ARCH: arm64
+      OVS_DOCA_CLUSTER_HOLD_MINUTES: "720"
+    post:
+    - chain: ipi-aws-post
+    pre:
+    - chain: ipi-aws-pre
+    test:
+    - as: publish-cluster-access
+      cli: latest
+      commands: |
+        # Copy cluster credentials into the job artifacts so the cluster can
+        # be reached manually during the hold-cluster step below. Controlled
+        # by OVS_DOCA_CLUSTER_HOLD_MINUTES: 0 skips the hold and this
+        # publication with it. Artifacts sync to GCS continuously.
+        if [ "${OVS_DOCA_CLUSTER_HOLD_MINUTES}" -le 0 ]; then
+          echo "OVS_DOCA_CLUSTER_HOLD_MINUTES=0: no hold requested, skipping credential publication."
+          exit 0
+        fi
+        for f in kubeconfig kubeadmin-password; do
+          if [ -s "${SHARED_DIR}/${f}" ]; then
+            cp "${SHARED_DIR}/${f}" "${ARTIFACT_DIR}/${f}"
+            echo "published ${f} to job artifacts"
+          else
+            echo "${f} not found in SHARED_DIR"
+          fi
+        done
+      env:
+      - default: "0"
+        name: OVS_DOCA_CLUSTER_HOLD_MINUTES
+      from: cli
+      resources:
+        requests:
+          cpu: 10m
+          memory: 100Mi
+    - as: hold-cluster
+      cli: latest
+      commands: |
+        # Hold the cluster up for manual experimentation (MachineOSConfig
+        # on-cluster layering test). The deprovision/post chain only starts
+        # after this step finishes.
+        if [ "${OVS_DOCA_CLUSTER_HOLD_MINUTES}" -le 0 ]; then
+          echo "OVS_DOCA_CLUSTER_HOLD_MINUTES=0: no hold requested, releasing cluster to deprovision."
+          exit 0
+        fi
+        echo "Cluster up for ${OVS_DOCA_CLUSTER_HOLD_MINUTES} minutes for MachineOSConfig testing."
+        echo ""
+        echo "To work on the cluster:"
+        echo "  1. Download kubeconfig from job artifacts (Artifacts tab)"
+        echo "  2. export KUBECONFIG=\$PWD/kubeconfig"
+        echo "  3. Create the push secret, apply MachineOSConfig, watch the build"
+        echo ""
+        END=$(( $(date +%s) + OVS_DOCA_CLUSTER_HOLD_MINUTES * 60 ))
+        while [ "$(date +%s)" -lt "$END" ]; do
+          REMAIN=$(( ( END - $(date +%s) + 59 ) / 60 ))
+          echo "[$(date -u +%H:%M:%S)] cluster still up, ~${REMAIN} min remaining"
+          INTERVAL=$(( END - $(date +%s) ))
+          if [ "$INTERVAL" -gt 300 ]; then INTERVAL=300; fi
+          sleep "$INTERVAL"
+        done
+        echo "[$(date -u +%H:%M:%S)] hold complete, releasing cluster to deprovision"
+      env:
+      - default: "0"
+        name: OVS_DOCA_CLUSTER_HOLD_MINUTES
+      from: cli
+      timeout: 13h
+      resources:
+        requests:
+          cpu: 10m
+          memory: 100Mi
+zz_generated_metadata:
+  branch: main
+  org: rh-ecosystem-edge
+  repo: nvidia-ci
+  variant: 5.0-arm-ocl-test
