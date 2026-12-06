@@ -23,6 +23,8 @@ The validator checks:
   midstream and public upstream. The default Dockerfile is `Dockerfile`.
 - Image and bundle repositories under their own components in stage and production RPAs.
 - Production FBC catalog availability for configured `OCP_TARGET_VERSIONS`.
+- For LP applications, reject `{{ labels.version }}` templates in stage/prod
+  RPA tags for selected image and bundle components.
 
 Disabled images are skipped. WIP findings are nonblocking. Images marked
 `for_release: false` are excluded from RPA checks. A failed access check is
@@ -32,12 +34,30 @@ reported as an error rather than treated as evidence that a resource is missing.
 
 Each branch configuration sets `KONFLUX_APPLICATION` to select its stage and
 production RPAs. Set this explicitly because rehearsals target the release PR
-rather than a metadata PR.
+rather than a metadata PR. The validator automatically checks LP tag policy for
+applications whose names do not start with `openshift-`. For selected image and
+bundle components, it rejects tags containing `{{ labels.version }}` (with optional
+whitespace) in RPA mapping defaults, component tags and repository tags. Other
+well-formed tags can pass; the validator does not require particular assembly or
+incrementer templates. Separate stage-auto RPAs are excluded from this tag check.
+No shipment files or additional CI arguments are required. OCP applications
+retain the existing schema, source, dependency, RPA and catalog checks without
+this LP tag policy.
 
-The step fetches `ART_TOOLS_REF` (default `main`) outside the metadata checkout,
-logs the checked-out commit, and uses its locked dependencies through `uv run`. Python `-I` prevents metadata PR
-modules from shadowing the trusted validator. `RELEASE_DATA_REF` selects the
-release-data revision (default `main`). The runtime uses internal CA trust and
+LP image source checks also audit explicit final-stage Containerfile labels
+against build-data on the resolved target/fallback/public branch (ART-26639).
+Component and image/bundle delivery-name mismatches are warnings, recorded in
+`validation.json`, and do not fail the job. Template comparisons are skipped.
+The audit shares the source-check client and file cache and follows the same
+changed-component policy; `--schema-only` skips it.
+
+The default `ART_TOOLS_REF` is `shruti-rh:art-26604-lp-advisory-tags`.
+Jobs may override it with a commit or a mutable ref such as a branch. The selected
+ref determines which validator the job runs.
+The step fetches the configured `ART_TOOLS_REF` outside the metadata checkout,
+logs the checked-out commit, and uses its locked dependencies through `uv run`.
+Python `-I` prevents metadata PR modules from shadowing the trusted validator.
+`RELEASE_DATA_REF` selects the release-data revision (default `main`). The runtime uses internal CA trust and
 intranet capability and writes `validation.json` to the job artifacts.
 
 For each `OCP_TARGET_VERSIONS` entry, the validator inspects the production
@@ -62,7 +82,10 @@ specific `public_upstreams` mapping supplies it. Public branch overrides apply
 only to the public source. Missing or inaccessible sources remain errors.
 
 `ART_TOOLS_REF` accepts a branch, tag or commit from `openshift-eng/art-tools`,
-or `owner:ref` for a fork. It defaults to `main`.
+or `owner:ref` for a fork. The default is the mutable branch
+`shruti-rh:art-26604-lp-advisory-tags`. Jobs may override `ART_TOOLS_REF` with
+another branch, tag or commit. The selected ref determines which validator the
+job runs; the checked-out commit is logged for each run.
 
 ## Local testing
 
