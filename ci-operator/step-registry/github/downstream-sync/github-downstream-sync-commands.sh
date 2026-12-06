@@ -954,11 +954,14 @@ $CONFLICTED_FILES"
   CONFLICT=true
 fi
 
-# Skip go mod tidy and test sync if there are conflicts - they should be run after manual resolution
+# Post-merge module sync runs only on a clean merge.
+# Repos with openshift/go.mod (OVN-Kubernetes) refresh that module and test annotations.
+# Repos that set VENDOR_AFTER_MERGE (whereabouts) re-vendor the root module instead.
+# A missing openshift/ module is a skip, not a failure.
 if [[ "${CONFLICT:-false}" == "true" ]]; then
-  echo "⚠️  Skipping go mod tidy and test sync due to merge conflicts"
+  echo "⚠️  Skipping post-merge module and test sync due to merge conflicts"
   echo "   These should be run manually after resolving conflicts"
-else
+elif [[ -f openshift/go.mod ]]; then
   echo "🔧 Syncing openshift/go.mod with upstream dependencies…"
   pushd openshift > /dev/null
   if go mod tidy; then
@@ -983,57 +986,124 @@ in sync with transitive dependencies from go-controller and test/e2e."
     echo "   ⚠️  go mod tidy failed in openshift/"
     GO_MOD_FAILED=true
   fi
-fi
 
-if [[ "${GO_MOD_FAILED:-false}" != "true" ]] && [[ "${CONFLICT:-false}" != "true" ]]; then
-  echo "🧪 Syncing test annotations with upstream changes…"
-  pushd openshift > /dev/null
-  if go mod vendor; then
-    popd > /dev/null
-    if ./openshift/hack/update-tests-annotation.sh; then
-      if ! git diff --quiet openshift/test/generated/zz_generated.annotations.go; then
-        echo "   📝 Changes detected in test annotations, committing…"
-        git add openshift/test/generated/zz_generated.annotations.go
-        git commit -m "sync test annotations with upstream changes
+  if [[ "${GO_MOD_FAILED:-false}" != "true" ]]; then
+    echo "🧪 Syncing test annotations with upstream changes…"
+    pushd openshift > /dev/null
+    if go mod vendor; then
+      popd > /dev/null
+      if ./openshift/hack/update-tests-annotation.sh; then
+        if ! git diff --quiet openshift/test/generated/zz_generated.annotations.go; then
+          echo "   📝 Changes detected in test annotations, committing…"
+          git add openshift/test/generated/zz_generated.annotations.go
+          git commit -m "sync test annotations with upstream changes
 
 - go mod vendor
 - ./openshift/hack/update-tests-annotation.sh
 
 Automated sync after downstream merge to keep test annotations
 in sync with upstream test modifications and rules.go changes."
-        echo "   ✅ Test annotations synced successfully"
-        TEST_ANNOTATIONS_SYNCED=true
+          echo "   ✅ Test annotations synced successfully"
+          TEST_ANNOTATIONS_SYNCED=true
+        else
+          echo "   ℹ️  No changes needed in test annotations"
+        fi
+
+        # Validate test lists after successful annotation sync
+        echo "🔍 Validating test lists…"
+        set +e
+        VALIDATION_OUTPUT=$(./openshift/hack/validate-test-lists.sh 2>&1)
+        VALIDATION_EXIT=$?
+        set -e
+        if [[ $VALIDATION_EXIT -eq 1 ]]; then
+          echo "   ⚠️  Test list validation failed"
+          TEST_LIST_MISMATCH=true
+
+          ORPHANED_TESTS=$(echo "$VALIDATION_OUTPUT" | sed -n '/ORPHANED_TESTS_START/,/ORPHANED_TESTS_END/p' | sed '1d;$d') || true
+          NEW_TESTS=$(echo "$VALIDATION_OUTPUT" | sed -n '/NEW_TESTS_START/,/NEW_TESTS_END/p' | sed '1d;$d') || true
+        elif [[ $VALIDATION_EXIT -ne 0 ]]; then
+          printf '%s\n' "$VALIDATION_OUTPUT" >&2
+          echo "   ⚠️  Test validation script failed unexpectedly (exit $VALIDATION_EXIT)"
+          TEST_VALIDATION_FAILED=true
+        fi
       else
-        echo "   ℹ️  No changes needed in test annotations"
-      fi
-
-      # Validate test lists after successful annotation sync
-      echo "🔍 Validating test lists…"
-      set +e
-      VALIDATION_OUTPUT=$(./openshift/hack/validate-test-lists.sh 2>&1)
-      VALIDATION_EXIT=$?
-      set -e
-      if [[ $VALIDATION_EXIT -eq 1 ]]; then
-        echo "   ⚠️  Test list validation failed"
-        TEST_LIST_MISMATCH=true
-
-        ORPHANED_TESTS=$(echo "$VALIDATION_OUTPUT" | sed -n '/ORPHANED_TESTS_START/,/ORPHANED_TESTS_END/p' | sed '1d;$d') || true
-        NEW_TESTS=$(echo "$VALIDATION_OUTPUT" | sed -n '/NEW_TESTS_START/,/NEW_TESTS_END/p' | sed '1d;$d') || true
-      elif [[ $VALIDATION_EXIT -ne 0 ]]; then
-        printf '%s\n' "$VALIDATION_OUTPUT" >&2
-        echo "   ⚠️  Test validation script failed unexpectedly (exit $VALIDATION_EXIT)"
-        TEST_VALIDATION_FAILED=true
+        echo "   ⚠️  Test annotation sync failed"
+        TEST_ANNOTATIONS_FAILED=true
       fi
     else
+      popd > /dev/null
       echo "   ⚠️  Test annotation sync failed"
       TEST_ANNOTATIONS_FAILED=true
     fi
+  fi
+else
+  echo "ℹ️  No openshift/go.mod; skipping OpenShift test-extension sync"
+fi
+
+if [[ "${CONFLICT:-false}" != "true" && "${VENDOR_AFTER_MERGE:-false}" == "true" ]]; then
+  echo "📦 Vendoring module dependencies…"
+  # Downstream commits vendor/ after upstream dropped it. If the merge
+  # restores an ignore rule, git add would silently drop the tree.
+  if git check-ignore -q -- vendor; then
+    echo "   ⚠️  vendor/ is gitignored; refusing to open a PR without it"
+    VENDOR_IGNORED=true
+  elif go mod tidy && go mod vendor; then
+    git add -A -- go.mod go.sum vendor
+    if ! git diff --cached --quiet; then
+      echo "   📝 Changes detected in go.mod, go.sum, or vendor/, committing…"
+      git commit -m "sync vendor with upstream dependencies
+
+- go mod tidy
+- go mod vendor
+
+Automated sync after downstream merge. Downstream image builds use -mod vendor."
+      echo "   ✅ vendor synced successfully"
+      VENDOR_SYNCED=true
+    else
+      echo "   ℹ️  No changes needed in go.mod, go.sum, or vendor/"
+    fi
   else
-    popd > /dev/null
-    echo "   ⚠️  Test annotation sync failed"
-    TEST_ANNOTATIONS_FAILED=true
+    echo "   ⚠️  go mod tidy or go mod vendor failed"
+    VENDOR_FAILED=true
+  fi
+
+  echo "🔎 Comparing go.mod Go version with OpenShift builder tags…"
+  GO_VERSION=$(awk '/^go / { print $2; exit }' go.mod)
+  GO_MM=$(printf '%s' "${GO_VERSION}" | cut -d. -f1,2)
+  BUILDER_FILES=(.ci-operator.yaml Dockerfile.openshift)
+  if [[ -f Dockerfile.test.openshift ]]; then
+    BUILDER_FILES+=(Dockerfile.test.openshift)
+  fi
+  MISMATCHED_BUILDER_FILES=""
+  if [[ -z "${GO_MM}" || "${GO_MM}" != *.* ]]; then
+    echo "   ⚠️  Could not parse a Go version from go.mod"
+    GO_BUILDER_MISMATCH=true
+    MISMATCHED_BUILDER_FILES=$(printf '%s\n' "${BUILDER_FILES[@]}")
+  else
+    for bfile in "${BUILDER_FILES[@]}"; do
+      if [[ ! -f "${bfile}" ]] || ! grep -Eq "golang-${GO_MM}([^0-9]|$)" "${bfile}"; then
+        echo "   ⚠️  ${bfile} does not reference golang-${GO_MM} (go.mod has go ${GO_VERSION})"
+        MISMATCHED_BUILDER_FILES+="${bfile}"$'\n'
+        GO_BUILDER_MISMATCH=true
+      fi
+    done
+  fi
+  MISMATCHED_BUILDER_FILES="${MISMATCHED_BUILDER_FILES%$'\n'}"
+  if [[ "${GO_BUILDER_MISMATCH:-false}" != "true" ]]; then
+    echo "   ✅ Builder tags match go ${GO_VERSION}"
   fi
 fi
+
+manual_resolution_required() {
+  [[ "${CONFLICT:-false}" == "true" || \
+     "${GO_MOD_FAILED:-false}" == "true" || \
+     "${TEST_ANNOTATIONS_FAILED:-false}" == "true" || \
+     "${TEST_LIST_MISMATCH:-false}" == "true" || \
+     "${TEST_VALIDATION_FAILED:-false}" == "true" || \
+     "${VENDOR_FAILED:-false}" == "true" || \
+     "${VENDOR_IGNORED:-false}" == "true" || \
+     "${GO_BUILDER_MISMATCH:-false}" == "true" ]]
+}
 
 echo "📤 Pushing branch to origin…"
 GIT_AUTH_HEADER=$(printf 'x-access-token:%s' "${GITHUB_TOKEN}" | openssl base64 -A)
@@ -1051,6 +1121,9 @@ fi
 if [[ "${TEST_ANNOTATIONS_SYNCED:-false}" == "true" ]]; then
   PR_BODY="${PR_BODY}"$'\n\n'"**Note:** This PR includes an automated sync of test annotations with upstream test changes (\`go mod vendor\` + \`update-tests-annotation.sh\`)."
 fi
+if [[ "${VENDOR_SYNCED:-false}" == "true" ]]; then
+  PR_BODY="${PR_BODY}"$'\n\n'"**Note:** This PR includes an automated sync of \`vendor/\` (\`go mod tidy\` and \`go mod vendor\`)."
+fi
 if [[ "${CONFLICT:-false}" == "true" ]]; then
   PR_BODY="${PR_BODY}"$'\n\n'"**⚠️  Merge Conflicts Detected**"$'\n\n'"The following files have conflicts:"$'\n\n'"<details><summary>Click to expand conflicted files</summary>"$'\n\n'"<pre>${CONFLICTED_FILES}</pre></details>"
   if [[ -n "${CONFLICT_SNIPPETS:-}" ]]; then
@@ -1061,20 +1134,43 @@ if [[ "${CONFLICT:-false}" == "true" ]]; then
   fi
   PR_BODY="${PR_BODY}"$'\n\n'"[View full upstream diff](${COMPARE_URL})"
   PR_BODY="${PR_BODY}"$'\n\n'"**Automated steps skipped due to conflicts:**"
-  PR_BODY="${PR_BODY}"$'\n'"- \`cd openshift && go mod tidy\`"
-  PR_BODY="${PR_BODY}"$'\n'"- \`go mod vendor && ./openshift/hack/update-tests-annotation.sh\`"
-  PR_BODY="${PR_BODY}"$'\n'"- \`./openshift/hack/validate-test-lists.sh\`"
+  if [[ -f openshift/go.mod ]]; then
+    PR_BODY="${PR_BODY}"$'\n'"- \`cd openshift && go mod tidy\`"
+    PR_BODY="${PR_BODY}"$'\n'"- \`go mod vendor && ./openshift/hack/update-tests-annotation.sh\`"
+    PR_BODY="${PR_BODY}"$'\n'"- \`./openshift/hack/validate-test-lists.sh\`"
+  elif [[ "${VENDOR_AFTER_MERGE:-false}" == "true" ]]; then
+    PR_BODY="${PR_BODY}"$'\n'"- \`go mod tidy && go mod vendor\`"
+    PR_BODY="${PR_BODY}"$'\n'"- Go builder tag check against \`.ci-operator.yaml\`, \`Dockerfile.openshift\`, and \`Dockerfile.test.openshift\`"
+  fi
   PR_BODY="${PR_BODY}"$'\n\n'"**Resolution steps:**"
   PR_BODY="${PR_BODY}"$'\n'"\`\`\`bash"
   PR_BODY="${PR_BODY}"$'\n'"git clone https://github.com/${DOWNSTREAM_REPO} && cd \$(basename ${DOWNSTREAM_REPO})"
   PR_BODY="${PR_BODY}"$'\n'"git checkout ${BRANCH}"
   PR_BODY="${PR_BODY}"$'\n'"# resolve conflicts in the files listed above, then:"
   PR_BODY="${PR_BODY}"$'\n'"git add <resolved-files> && git commit"
-  PR_BODY="${PR_BODY}"$'\n'"cd openshift && go mod tidy && cd .."
-  PR_BODY="${PR_BODY}"$'\n'"go mod vendor && ./openshift/hack/update-tests-annotation.sh"
-  PR_BODY="${PR_BODY}"$'\n'"./openshift/hack/validate-test-lists.sh"
+  if [[ -f openshift/go.mod ]]; then
+    PR_BODY="${PR_BODY}"$'\n'"cd openshift && go mod tidy && cd .."
+    PR_BODY="${PR_BODY}"$'\n'"go mod vendor && ./openshift/hack/update-tests-annotation.sh"
+    PR_BODY="${PR_BODY}"$'\n'"./openshift/hack/validate-test-lists.sh"
+  elif [[ "${VENDOR_AFTER_MERGE:-false}" == "true" ]]; then
+    PR_BODY="${PR_BODY}"$'\n'"# Keep vendor/ tracked if upstream gitignores it."
+    PR_BODY="${PR_BODY}"$'\n'"go mod tidy && go mod vendor"
+    PR_BODY="${PR_BODY}"$'\n'"git add go.mod go.sum vendor && git commit -m 'sync vendor'"
+    PR_BODY="${PR_BODY}"$'\n'"# If go.mod's go version does not match the builder tags, bump these"
+    PR_BODY="${PR_BODY}"$'\n'"# files to an existing OpenShift builder tag. Do not invent a tag:"
+    PR_BODY="${PR_BODY}"$'\n'"#   .ci-operator.yaml  Dockerfile.openshift  Dockerfile.test.openshift"
+  fi
   PR_BODY="${PR_BODY}"$'\n'"git push origin ${BRANCH}"
   PR_BODY="${PR_BODY}"$'\n'"\`\`\`"
+fi
+if [[ "${VENDOR_IGNORED:-false}" == "true" ]]; then
+  PR_BODY="${PR_BODY}"$'\n\n'"**⚠️  vendor/ is gitignored**"$'\n\n'"Downstream image builds use \`-mod vendor\`. Restore the carry that stops ignoring \`vendor/\` in \`.gitignore\`, then run \`go mod tidy && go mod vendor\` and commit \`vendor/\`."
+fi
+if [[ "${VENDOR_FAILED:-false}" == "true" ]]; then
+  PR_BODY="${PR_BODY}"$'\n\n'"**⚠️  Vendoring failed**"$'\n\n'"Run \`go mod tidy && go mod vendor\` and commit \`go.mod\`, \`go.sum\`, and \`vendor/\`."
+fi
+if [[ "${GO_BUILDER_MISMATCH:-false}" == "true" ]]; then
+  PR_BODY="${PR_BODY}"$'\n\n'"**⚠️  Go builder image tags do not match go.mod**"$'\n\n'"\`go.mod\` requests Go \`${GO_VERSION:-unknown}\`. Update these files to an existing OpenShift builder tag for that Go release. This job does not choose the tag:"$'\n\n'"<pre>${MISMATCHED_BUILDER_FILES}</pre>"
 fi
 if [[ "${TEST_LIST_MISMATCH:-false}" == "true" ]]; then
   PR_BODY="${PR_BODY}"$'\n\n'"**⚠️  Test List Validation Failed**"
@@ -1085,8 +1181,8 @@ if [[ "${TEST_LIST_MISMATCH:-false}" == "true" ]]; then
     PR_BODY="${PR_BODY}"$'\n\n'"New tests (exist but not in tests.go):"$'\n\n'"<details><summary>Click to expand</summary>"$'\n\n'"<pre>${NEW_TESTS}</pre></details>"
   fi
 fi
-# Make it a draft if we detected conflicts or go mod failures (keeps Prow from auto-running presubmits).
-DRAFT=$( [[ "${CONFLICT:-false}" == "true" || "${GO_MOD_FAILED:-false}" == "true" || "${TEST_ANNOTATIONS_FAILED:-false}" == "true" || "${TEST_LIST_MISMATCH:-false}" == "true" || "${TEST_VALIDATION_FAILED:-false}" == "true" ]] && echo true || echo false )
+# Make it a draft if we detected conflicts or post-merge failures (keeps Prow from auto-running presubmits).
+DRAFT=$( manual_resolution_required && echo true || echo false )
 # Build the PR JSON $PAYLOAD
 PAYLOAD=$(
   jq -nc \
@@ -1113,7 +1209,7 @@ if [[ -z "$PR_NUM" || "$PR_NUM" == "null" ]]; then
 fi
 echo "🔖 Opened PR #${PR_NUM}"
 
-if [[ "${CONFLICT:-false}" == "true" || "${GO_MOD_FAILED:-false}" == "true" || "${TEST_ANNOTATIONS_FAILED:-false}" == "true" || "${TEST_LIST_MISMATCH:-false}" == "true" || "${TEST_VALIDATION_FAILED:-false}" == "true" ]]; then
+if manual_resolution_required; then
   FAILURES=()
 
   [[ "${CONFLICT:-false}" == "true" ]] && FAILURES+=("CONFLICT")
@@ -1121,6 +1217,9 @@ if [[ "${CONFLICT:-false}" == "true" || "${GO_MOD_FAILED:-false}" == "true" || "
   [[ "${TEST_ANNOTATIONS_FAILED:-false}" == "true" ]] && FAILURES+=("TEST ANNOTATIONS FAILED")
   [[ "${TEST_LIST_MISMATCH:-false}" == "true" ]] && FAILURES+=("TEST LIST MISMATCH")
   [[ "${TEST_VALIDATION_FAILED:-false}" == "true" ]] && FAILURES+=("TEST VALIDATION FAILED")
+  [[ "${VENDOR_FAILED:-false}" == "true" ]] && FAILURES+=("VENDOR FAILED")
+  [[ "${VENDOR_IGNORED:-false}" == "true" ]] && FAILURES+=("VENDOR IGNORED")
+  [[ "${GO_BUILDER_MISMATCH:-false}" == "true" ]] && FAILURES+=("GO BUILDER MISMATCH")
 
   TITLE_PREFIX="${FAILURES[0]}"
   for failure in "${FAILURES[@]:1}"; do
@@ -1134,6 +1233,9 @@ if [[ "${CONFLICT:-false}" == "true" || "${GO_MOD_FAILED:-false}" == "true" || "
   [[ "${TEST_ANNOTATIONS_FAILED:-false}" == "true" ]] && HOLD_BODY+=$'\n'"1. Run: \`go mod vendor && ./openshift/hack/update-tests-annotation.sh\`"
   [[ "${TEST_LIST_MISMATCH:-false}" == "true" ]] && HOLD_BODY+=$'\n'"1. Update \`openshift/test/tests.go\` with orphaned/new tests"
   [[ "${TEST_VALIDATION_FAILED:-false}" == "true" ]] && HOLD_BODY+=$'\n'"1. Check validation script output for errors"
+  [[ "${VENDOR_FAILED:-false}" == "true" ]] && HOLD_BODY+=$'\n'"1. Run: \`go mod tidy && go mod vendor\` and commit \`go.mod\`, \`go.sum\`, and \`vendor/\`"
+  [[ "${VENDOR_IGNORED:-false}" == "true" ]] && HOLD_BODY+=$'\n'"1. Stop ignoring \`vendor/\` in \`.gitignore\`, then run \`go mod tidy && go mod vendor\`"
+  [[ "${GO_BUILDER_MISMATCH:-false}" == "true" ]] && HOLD_BODY+=$'\n'"1. Bump the OpenShift builder golang tags in: ${MISMATCHED_BUILDER_FILES//$'\n'/, }"
   HOLD_BODY+=$'\n'"1. Mark PR as ready for review"
   HOLD_BODY+=$'\n'"1. \`/unhold\`"
 
