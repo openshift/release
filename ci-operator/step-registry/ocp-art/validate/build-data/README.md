@@ -63,6 +63,8 @@ only to the public source. Missing or inaccessible sources remain errors.
 
 `ART_TOOLS_REF` accepts a branch, tag or commit from `openshift-eng/art-tools`,
 or `owner:ref` for a fork. It defaults to `main`.
+When overriding this ref for Pyxis rehearsals, use a revision that accepts
+`--pyxis-root`; older validators exit before writing `validation.json`.
 
 ## Local testing
 
@@ -117,3 +119,18 @@ matching branches receive protection independently of job onboarding. After
 branchprotector reconciles, verify `allow_force_pushes.enabled: false` and
 `enforce_admins.enabled: true` using GitHub's branch-protection API. No force-push
 attempt is needed. Rehearsal does not apply branch protection.
+
+## LP Pyxis validation
+
+LP branch configurations set `VALIDATE_PYXIS: "true"` to check image and bundle
+delivery repositories for the expected product stream in `content_stream_tags`.
+The step clones `pyxis-repo-configs` and logs its revision. This check defaults
+to disabled, so OCP jobs using the shared workflow do not run Pyxis validation.
+
+Prow may list OCP jobs as affected because the validator step is shared. That
+list does not mean Pyxis is enabled for OCP. Select an LP job explicitly when
+rehearsing this check, for example:
+
+```text
+/pj-rehearse pull-ci-openshift-eng-ocp-build-data-quay-5.1-art-build-data-validation
+```
