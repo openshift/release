@@ -210,6 +210,43 @@ else
     COMPONENTS_CLAUSE="components: ${TRIAGE_COMPONENTS}"
 fi
 
+# Components that opted out of AI triage (devel policy only). Comma-separated, because component names
+# contain spaces. There is deliberately no Gangway override: an opt-out changes only through a reviewed PR.
+LIST_REGRESSIONS="/opt/ai-helpers/plugins/teams/skills/list-regressions/list_regressions.py"
+TRIAGE_REGRESSION="/opt/ai-helpers/plugins/ci/skills/triage-regression/triage_regression.py"
+SCOPE_FILE=""
+OPTOUT_SECTION_DONE=false
+EXCLUDE_COMPONENTS_ARR=()
+EXCLUDE_CLAUSE=""
+IFS=',' read -r -a EXCLUDE_COMPONENTS_RAW <<< "${TRIAGE_EXCLUDE_COMPONENTS:-}"
+for component in ${EXCLUDE_COMPONENTS_RAW[@]+"${EXCLUDE_COMPONENTS_RAW[@]}"}; do
+    component="${component#"${component%%[![:space:]]*}"}"
+    component="${component%"${component##*[![:space:]]}"}"
+    if [[ -n "${component}" ]]; then
+        EXCLUDE_COMPONENTS_ARR+=("${component}")
+    fi
+done
+if [[ "${TRIAGE_POLICY}" == "ga" || "${TRIAGE_ANALYSIS}" == "quick" ]] && (( ${#EXCLUDE_COMPONENTS_ARR[@]} > 0 )); then
+    echo "Notice: TRIAGE_EXCLUDE_COMPONENTS only applies to the devel policy; ignoring it for this run."
+    EXCLUDE_COMPONENTS_ARR=()
+fi
+if (( ${#EXCLUDE_COMPONENTS_ARR[@]} > 0 )); then
+    # Normalised list for the ai-helpers write guard (triage_regression.py reads it from the environment).
+    TRIAGE_EXCLUDE_COMPONENTS="$(IFS=','; printf '%s' "${EXCLUDE_COMPONENTS_ARR[*]}")"
+    export TRIAGE_EXCLUDE_COMPONENTS
+    EXCLUDE_COMPONENTS_DISPLAY="${TRIAGE_EXCLUDE_COMPONENTS//,/, }"
+    # Never run with an opt-out the installed ai-helpers cannot honour (older image, or an AI_HELPERS_REPO
+    # override without the support). Checked after the optional replacement above, on the copies in use.
+    if ! python3 "${LIST_REGRESSIONS}" --help 2>/dev/null | grep -q -- '--exclude-components' \
+        || ! python3 "${TRIAGE_REGRESSION}" --capabilities 2>/dev/null | jq -e '.exclude_components == true' >/dev/null; then
+        echo "ERROR: TRIAGE_EXCLUDE_COMPONENTS is set (${EXCLUDE_COMPONENTS_DISPLAY}), but the ai-helpers copy in /opt/ai-helpers does not support component opt-outs. Refusing to run without them."
+        exit 1
+    fi
+    EXCLUDE_CLAUSE=" These Component Readiness components opted out of AI triage: ${EXCLUDE_COMPONENTS_DISPLAY}. Pass --exclude-components with exactly this list to the skill and, for every listing, run 'python3 ${LIST_REGRESSIONS} --view <view> [--components ...] --exclude-components <each opted-out component as its own quoted argument>' (this replaces any instruction to run it with only --view). A regression whose own Sippy component is opted out is out of scope like a closed one, wherever it surfaces (listings, refreshes, related-triage siblings, members of existing triages, the stale-triage sweep): never inventory, cluster, deep-dive, sweep or report it as a leftover, never assign it to a subagent, and never add it to a triage record. A regression filed under any other component stays in scope even when its root cause belongs to an opted-out component. Write triage records only with 'python3 ${TRIAGE_REGRESSION}' (the ci:triage-regression skill): it refuses opted-out regressions; when it refuses, drop the named IDs and never write them another way."
+else
+    unset TRIAGE_EXCLUDE_COMPONENTS
+fi
+
 echo "Starting claude bulk-triage-regressions run"
 if [[ "${TRIAGE_POLICY}" == "ga" ]]; then
     echo "Views: ${TRIAGE_VIEWS}"
@@ -218,6 +255,9 @@ else
     echo "View: ${TRIAGE_VIEW}"
 fi
 echo "Components: ${TRIAGE_COMPONENTS_DISPLAY}"
+if (( ${#EXCLUDE_COMPONENTS_ARR[@]} > 0 )); then
+    echo "Opted-out components: ${EXCLUDE_COMPONENTS_DISPLAY}"
+fi
 echo "Model: ${CLAUDE_MODEL}"
 
 # Existing-only mode: pass --existing-only to the skill and narrow the JIRA
@@ -294,9 +334,34 @@ render_summary_html() {
         || echo "Warning: could not render ${SUMMARY_HTML}."
 }
 
+append_optout_section() {
+    # Runner-written report section listing the opted-out components and what was skipped for them. Runs
+    # once, and only extends a report the agent actually produced (it must not create one).
+    if [[ "${OPTOUT_SECTION_DONE:-true}" != "false" || ! -s "${SCOPE_FILE:-}" || ! -s "${WORKDIR:-}/${REPORT_FILE:-}" ]]; then
+        return 0
+    fi
+    OPTOUT_SECTION_DONE=true
+    local section
+    section="$(jq -r '"
+---
+
+## Opted-out components
+
+_Appended by the CI harness. These Component Readiness components opted out of AI triage (TRIAGE_EXCLUDE_COMPONENTS): their regressions in view \(.view) were not analysed or triaged by this run. Counts are from the start of the run._
+
+| Opted-out component | Open regressions skipped | Of which untriaged |
+|---|---|---|
+" + ([.excluded_components | to_entries[] | "| \(.key) | \(.value.open) | \(.value.open_untriaged) |"] | join("\n")) + "\n"
+        + ([.excluded_components | to_entries[] | select(.value.total == 0)
+            | "\n**Warning:** `\(.key)` matches no regression in this view, open or closed. Check the spelling against the Sippy component name."] | join(""))' \
+        "${SCOPE_FILE}")" || { echo "Warning: could not build the opted-out components section."; return 0; }
+    printf '%s\n' "${section}" >> "${WORKDIR}/${REPORT_FILE}"
+}
+
 # Ensure the report and session logs are copied to artifacts even if the script exits early
 copy_reports() {
     if [[ -d "${WORKDIR:-}" ]]; then
+        append_optout_section || true
         echo "Copying reports to artifact directory..."
         find "${WORKDIR}" -maxdepth 1 -name "*.md" -exec cp {} "${ARTIFACT_DIR}/" \; || true
         render_summary_html || true
@@ -628,13 +693,50 @@ agentic_ci() {
     return $rc
 }
 
+# Scripted scope for a run with opted-out components: the open regressions the agent may work on, and what
+# was skipped per opted-out component (for the report). A failed listing fails the run instead of letting
+# the agent start without a scope.
+if (( ${#EXCLUDE_COMPONENTS_ARR[@]} > 0 )); then
+    echo "Computing the triage scope without the opted-out components..."
+    LIST_ARGS=(--view "${TRIAGE_VIEW}")
+    if [[ "${TRIAGE_COMPONENTS_DISPLAY}" != "all" ]]; then
+        read -r -a INCLUDE_COMPONENTS_ARR <<< "${TRIAGE_COMPONENTS}"
+        LIST_ARGS+=(--components "${INCLUDE_COMPONENTS_ARR[@]}")
+    fi
+    LIST_ARGS+=(--exclude-components "${EXCLUDE_COMPONENTS_ARR[@]}")
+    if ! python3 "${LIST_REGRESSIONS}" "${LIST_ARGS[@]}" > "${WORKDIR}/scope-listing.json"; then
+        echo "ERROR: could not list regressions for ${TRIAGE_VIEW}; not starting the agent without a scope."
+        exit 1
+    fi
+    if ! jq -e --arg view "${TRIAGE_VIEW}" '
+            if (.excluded_components | type) != "object" or (.components | type) != "object" then
+                error("unexpected listing output")
+            else {
+                view: $view,
+                excluded_components: .excluded_components,
+                open_untriaged_regression_ids: ([.components[].open[] | select((.triages // []) | length == 0) | .id] | sort),
+                open_triaged_regression_ids: ([.components[].open[] | select((.triages // []) | length > 0) | .id] | sort)
+            } end' "${WORKDIR}/scope-listing.json" > "${WORKDIR}/scope.json"; then
+        echo "ERROR: could not build scope.json from the regression listing."
+        exit 1
+    fi
+    rm -f "${WORKDIR}/scope-listing.json"
+    SCOPE_FILE="${WORKDIR}/scope.json"
+    cp "${SCOPE_FILE}" "${ARTIFACT_DIR}/scope.json"
+    jq -r '.excluded_components | to_entries[]
+        | "Opted out: \(.key): \(.value.open) open regression(s) skipped, \(.value.open_untriaged) untriaged"
+          + (if .value.total == 0 then " (WARNING: matches no regression in this view; check the spelling)" else "" end)' "${SCOPE_FILE}"
+    echo "In scope: $(jq -r '.open_untriaged_regression_ids | length' "${SCOPE_FILE}") open untriaged, $(jq -r '.open_triaged_regression_ids | length' "${SCOPE_FILE}") open triaged regression(s)."
+    EXCLUDE_CLAUSE="${EXCLUDE_CLAUSE} The runner already computed the scope at the start of the run: ${SCOPE_FILE} lists the open regression IDs in scope (open_untriaged_regression_ids is the batch, open_triaged_regression_ids are the stale-triage sweep candidates). Regressions that open later join only through a listing run with the same --exclude-components."
+fi
+
 SYSTEM_PROMPT="You are a diligent senior OpenShift release engineer on Component Readiness triage duty.
 
 **CRITICAL**: You have many ci skills at your disposal. You MUST load the relevant skills using the Skill tool BEFORE you begin any work. Do NOT improvise or guess. This applies equally to subagents: instruct every subagent to review its available skills and load the appropriate ones before beginning its investigation.
 
 **WRITE SCOPE — READ CAREFULLY**: You have write credentials for both Sippy and JIRA. Sippy: a DPCR bearer token is in the environment variable \$DPCR_TOKEN — you ARE authorized to create and update Component Readiness triage records (via the ci:triage-regression skill — pass it as --token \"\$DPCR_TOKEN\") and to run the authenticated reevaluate symptom probe in dry-run (detection) mode; use \$DPCR_TOKEN directly rather than running 'oc login'. JIRA: you act as the openshift-qse JIRA service account, authenticated with an OAuth client credential (\$JIRA_CLIENT_ID / \$JIRA_CLIENT_SECRET / \$JIRA_CLOUD_ID) that the ai-helpers scripts pick up from the environment. Basic auth and direct REST calls to redhat.atlassian.net do NOT work with it: verify access with 'python3 /opt/ai-helpers/plugins/ci/scripts/jira_auth.py check' and send any direct JIRA REST call through 'python3 /opt/ai-helpers/plugins/ci/scripts/jira_auth.py request <METHOD> /rest/api/3/... [--data-file body.json]'. You act as this account ${JIRA_WRITE_SCOPE} Every JIRA issue or comment you create MUST end with the AI-attribution footer as its own visually marked block (an ADF rule followed by a note panel containing 'AI-generated content: filed by AI as part of Component Readiness triage duty. Please verify before acting on it.'); after add-jira-triage-link runs, verify that footer is still the final block. You are NOT authorized to: transition, resolve, or close JIRA issues; set release blockers; or create/modify Sippy labels or symptoms — capture each of those as a recommendation in the report. Do NOT post anything to Slack or anywhere else."
 
-PROMPT="Load and follow the ci:bulk-triage-regressions skill for view '${TRIAGE_VIEW}' covering ${COMPONENTS_CLAUSE}. Execute Phases 1-5 fully${EXISTING_ONLY_FLAG}. You ARE authorized to create or extend Sippy triage records (use \$DPCR_TOKEN), ${JIRA_BUG_SCOPE}to comment on existing bugs, and to append the Component Readiness triage link to each bug (ci:add-jira-triage-link) — every JIRA issue or comment you create must carry the AI-attribution footer. Record a recommendation in the report instead of performing the action for: release blockers, new Sippy symptoms/labels, and any JIRA transition/resolve/close (these need human confirmation).
+PROMPT="Load and follow the ci:bulk-triage-regressions skill for view '${TRIAGE_VIEW}' covering ${COMPONENTS_CLAUSE}. Execute Phases 1-5 fully${EXISTING_ONLY_FLAG}. You ARE authorized to create or extend Sippy triage records (use \$DPCR_TOKEN), ${JIRA_BUG_SCOPE}to comment on existing bugs, and to append the Component Readiness triage link to each bug (ci:add-jira-triage-link) — every JIRA issue or comment you create must carry the AI-attribution footer. Record a recommendation in the report instead of performing the action for: release blockers, new Sippy symptoms/labels, and any JIRA transition/resolve/close (these need human confirmation).${EXCLUDE_CLAUSE}
 
 Write the complete duty report as GitHub-flavored markdown to ${WORKDIR}/${REPORT_FILE}. The report must contain: the untriaged-regression inventory table, the bucket list with member regression IDs and evidence (error signatures, failure stage, representative run links, suspect PRs), the recommended disposition per bucket (extend triage <id> / link to <JIRA> / file new bug against <component> with a draft summary), deliberately-untriaged leftovers with reasons, and cross-cutting observations. Every claim must cite artifact paths or run URLs.${EXISTING_ONLY_REPORT}"
 
