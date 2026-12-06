@@ -54,6 +54,37 @@ their subnet's DHCP settings. Run-owned Route53 records resolve the hosted API
 and apps names to the private API addresses and Nutanix ingress VIP. A proxied
 Route request uses Squid's DNS lookup on the baremetal host.
 
+## Conformance monitor exclusions
+
+The workflow disables two Origin monitor groups while the relevant clients
+cannot use the proxy to reach private API endpoints.
+
+- `apiserver-incluster-availability` creates `internal-lb-monitor` pods that try
+  to reach the hosted API directly from the workers. Both pollers fail before
+  collecting samples. Re-enable this monitor once a rehearsal with the Origin
+  fix confirms the pollers use the configured proxy and produce samples.
+  [OCPBUGS-138703](https://redhat.atlassian.net/browse/OCPBUGS-138703) and
+  [openshift/origin#31910](https://github.com/openshift/origin/pull/31910)
+- `legacy-node-invariants` reports excessive restart backoff events from
+  `klusterlet-addon-workmgr` and `managed-serviceaccount-addon-agent`. Both
+  pods time out connecting directly to the management API. Origin's
+  `--disable-monitor` selects whole groups, so this exclusion also removes
+  disk pressure, image pull, and scheduling checks. Re-enable the group
+  once a rehearsal confirms the two add-ons can use the proxy and no
+  longer trigger the restart backoff check.
+  [ACM-50151](https://redhat.atlassian.net/browse/ACM-50151)
+
+## Rehearsing with a patched Agent image
+
+To validate an `assisted-installer-agent` fix before it ships in MCE, set
+`MCE_AGENT_IMAGE` in the test's `steps.env` on the rehearsal branch. Use a
+pullable image reference, preferably pinned by digest, and ensure the
+management cluster has the registry credentials if the image is private.
+The AgentServiceConfig step supplies the image through the
+`assisted-service-agent-image-override` ConfigMap and waits for the
+Assisted Service rollout before the workflow creates the InfraEnv.
+Standard runs leave the setting empty and use the Agent image selected by MCE.
+
 ## Accessing Prism Central UI
 
 1. Ask Jim McCann in `#triage-ocp-nutanix-ci` to invite you to the Red Hat network via Twingate.

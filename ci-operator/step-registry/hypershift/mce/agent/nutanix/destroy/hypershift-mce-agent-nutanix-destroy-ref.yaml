@@ -23,8 +23,10 @@ ref:
     default: "/ansible-files"
     documentation: Path to agent-qe-infra/ansible-files; defaults to the same location used by the worker step.
   documentation: >-
-    Deletes run-labeled Agents, InfraEnv, NMStateConfigs, and pull secret. Recovers exact
-    worker VM names from this run's MAC reservations and the discovery image name from
-    its InfraEnv when provisioning did not record their UUIDs, then verifies deletion.
+    Deletes run-labeled Agents, InfraEnv, NMStateConfigs, and pull secret. Waits for
+    recorded Prism worker create tasks to finish and verifies worker VM deletion
+    before deleting the discovery image. Recovers legacy VM UUIDs by exact run-owned
+    name. Retains the discovery image and state if worker creation or deletion
+    cannot be verified.
     Retains the private Nutanix context until gateway cleanup completes. CI-operator
     releases the quota-slice lease when the workflow ends, even if cleanup fails.
