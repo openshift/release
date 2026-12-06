@@ -1,0 +1,27 @@
+ref:
+  as: deploy-konflux-operator-select-previous-minor-fbc
+  from: cli
+  timeout: 10m
+  grace_period: 1m
+  commands: deploy-konflux-operator-select-previous-minor-fbc-commands.sh
+  resources:
+    requests:
+      cpu: 10m
+      memory: 100Mi
+  env:
+  - name: KONFLUX_TARGET_OPERATORS
+    documentation: |-
+      Comma separated list of operators (i.e "sriov,metallb,nmstate"), without spaces, empty entries or duplicates.
+      Must match KONFLUX_TARGET_OPERATORS of the deploy-konflux-operator step.
+  documentation: |-
+    Select the Konflux FBC tag of the previous minor OpenShift version for each operator in
+    KONFLUX_TARGET_OPERATORS. Run it after the cluster is installed and before deploy-konflux-operator, which
+    then deploys the selected tags in operator-name mode instead of the tags for the cluster's MAJOR.MINOR
+    version. Adding this step to a job is what enables the previous minor tags. The step reads
+    status.desired.version of the ClusterVersion, keeps the major version and selects minor version minus one
+    (for example ocp__5.1__kubernetes-nmstate-rhel9-operator on a 5.2 cluster), whether or not a tag for the
+    cluster's own minor version is published. It does not check that the selected tags exist. It fails if the
+    version is not MAJOR.MINOR.PATCH with an optional pre-release or build suffix (such as
+    5.2.0-0.nightly-2026-12-01-000000), if the minor version is 0, or if an operator is invalid or repeated. The
+    selection is written to ${SHARED_DIR}/konflux-previous-minor-fbc-tags, one OPERATOR=TAG line per operator.
+    The previous minor's operators are not verified to be compatible with the cluster version.
