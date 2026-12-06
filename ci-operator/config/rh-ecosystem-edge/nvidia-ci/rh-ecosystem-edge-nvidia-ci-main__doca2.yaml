@@ -63,6 +63,72 @@ tests:
     cluster_profile: metal-nno-doca2
     workflow: nno-signed-e2e
   timeout: 8h0m0s
+- always_run: false
+  as: nno-ocp-install-smoke
+  capabilities:
+  - intranet
+  optional: true
+  reporter_config:
+    channel: '#wg-nvidia-gpu-nno-operator-ci'
+    job_states_to_report:
+    - failure
+    - error
+    - aborted
+  restrict_network_access: false
+  steps:
+    allow_skip_on_success: true
+    cluster_profile: metal-nno-doca2
+    env:
+      DPF_ALLOW_SHARED_RELEASE_PAYLOAD: "true"
+      DPF_DEPLOY_MAKE_TARGET: create-base-cluster
+      DPF_REQUIRE_SHARED_OPENSHIFT_VERSION: "true"
+      REDFISH_INSECURE: "true"
+    post:
+    - ref: gather-must-gather
+    pre:
+    - as: request-release-payload
+      commands: |-
+        set -euo pipefail
+        printf '%s\n' '4.22.24' > "${SHARED_DIR}/dpf-openshift-version"
+        printf '%s\n' 'quay.io/openshift-release-dev/ocp-release@sha256:aff4ef1a7e4a7d2e95617a55f1b6206c058e83dbcdfc41df08e44459ee14e981' > "${SHARED_DIR}/dpf-release-payload"
+      from: dpf-ci
+      resources:
+        requests:
+          cpu: 100m
+          memory: 100Mi
+    test:
+    - ref: dpf-hypervisor-secure-boot-disable
+    - ref: dpf-hypervisor-deploy-cluster
+    - ref: dpf-hypervisor-load-kubeconfig
+    - as: verify-installed-release
+      cli: latest
+      commands: |-
+        set -euo pipefail
+        export PATH="/cli:${PATH}"
+        export KUBECONFIG="${SHARED_DIR}/kubeconfig"
+        expected_version=$(<"${SHARED_DIR}/dpf-openshift-version")
+        expected_payload=$(<"${SHARED_DIR}/dpf-release-payload")
+        expected_kernel='5.14.0-687.69.1.el9_8.x86_64'
+        oc wait --for='jsonpath={.status.history[0].state}=Completed' clusterversion/version --timeout=20m
+        oc get clusterversion version -o 'jsonpath={.status.history[0].version}{" "}{.status.history[0].state}{" "}{.status.history[0].image}{"\n"}' | tee "${ARTIFACT_DIR}/installed-release.txt"
+        read -r installed_version state installed_payload < "${ARTIFACT_DIR}/installed-release.txt"
+        if [[ "${installed_version}" != "${expected_version}" || "${state}" != Completed || "${installed_payload##*@}" != "${expected_payload##*@}" ]]; then
+          echo 'ERROR: Installed release differs from the requested version or payload digest.'
+          exit 1
+        fi
+        oc wait --for=condition=Ready nodes -l node-role.kubernetes.io/worker --timeout=20m
+        oc get nodes -l node-role.kubernetes.io/worker --no-headers -o 'custom-columns=NAME:.metadata.name,KERNEL:.status.nodeInfo.kernelVersion' | tee "${ARTIFACT_DIR}/worker-kernels.txt"
+        if ! awk -v kernel="${expected_kernel}" '$2 != kernel { mismatch = 1 } END { exit (NR < 2 || mismatch) }' "${ARTIFACT_DIR}/worker-kernels.txt"; then
+          echo "ERROR: Expected at least two Ready workers with kernel ${expected_kernel}."
+          exit 1
+        fi
+      from: dpf-ci
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
+      timeout: 45m0s
+  timeout: 6h0m0s
 - as: nno-signed-auto
   capabilities:
   - intranet
