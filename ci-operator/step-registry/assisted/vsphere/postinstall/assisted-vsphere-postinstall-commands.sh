@@ -12,6 +12,33 @@ export KUBECONFIG=${SHARED_DIR}/kubeconfig
 
 /usr/local/bin/fix_uid.sh
 ssh -F "${SHARED_DIR}/ssh_config" "root@ci_machine" "find \${KUBECONFIG} -type f -exec cat {} \;" > "${KUBECONFIG}"
+
+# When using an external LB (UMLB), the kubeconfig's API server URL
+# resolves to the external DNS hostname, which is not in the API server
+# certificate SANs. Rewrite the server URL to the LB IP address (from
+# vips.txt line 1) which the cert may cover, or fall back to skipping
+# TLS verification as a CI-only workaround.
+if [ -f "${SHARED_DIR}/external_lb" ]; then
+  echo "$(date -u --rfc-3339=seconds) - External LB detected, adjusting kubeconfig for TLS compatibility"
+  if [ -f "${SHARED_DIR}/vips.txt" ]; then
+    lb_ip=$(head -1 "${SHARED_DIR}/vips.txt")
+    current_server=$(oc config view --minify -o jsonpath='{.clusters[0].cluster.server}')
+    echo "  Current API server: ${current_server}"
+    echo "  LB IP from vips.txt: ${lb_ip}"
+    # Try rewriting server URL to the LB IP
+    oc config set-cluster "$(oc config view --minify -o jsonpath='{.clusters[0].name}')" \
+      --server="https://${lb_ip}:6443"
+    echo "  Rewrote kubeconfig server to https://${lb_ip}:6443"
+  fi
+  # If the cert still doesn't cover the LB IP, skip TLS verification
+  # as a CI-only workaround
+  if ! oc get nodes --request-timeout=10s >/dev/null 2>&1; then
+    echo "  LB IP not in cert SANs either, enabling insecure-skip-tls-verify"
+    oc config set-cluster "$(oc config view --minify -o jsonpath='{.clusters[0].name}')" \
+      --insecure-skip-tls-verify=true
+  fi
+fi
+
 oc get nodes
 
 # Backup
