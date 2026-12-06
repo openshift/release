@@ -38,6 +38,7 @@ repository (built into the `src` image). The test binary uses `oc` (injected via
 |---|---|---|
 | `SANDBOX_RUNTIME_CLASS` | `"kata"` | RuntimeClass to test (`kata`, `kata-remote`, or `default`) |
 | `SANDBOX_TEST_TIMEOUT` | `"30m"` | Go test timeout |
+| `SANDBOX_DEFAULT_TIMEOUT` | `"60s"` | Per-operation watch timeout. Set to `240s` for kata-remote where pod VM provisioning takes 60-80s on AWS and 2-3 min on Azure. |
 | `SANDBOX_TEST_PATTERN` | `"TestRuntimeClassLifecycle\|TestRuntimeClassStartupComparison"` | Go test `-run` pattern filter |
 
 ## Workflows
