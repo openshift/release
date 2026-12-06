@@ -4,15 +4,21 @@ workflow:
     ARM MNO workflow for CNF RAN testing.
     Pre: deploy seed hub (kni-qe-131) and target hub (kni-qe-130) at VERSION, install operators on both,
     mirror operators and OCP release images to target bastion's disconnected registry,
-    Test: Compute, Network and PTP tests.
+    Test: Compute (best effort while an aarch64 TuneD degradation is tracked
+    upstream), Network and PTP tests.
     Post: notify Slack, trigger next job in chain.
   steps:
+    env:
+      # The collector publishes the renamed Ginkgo JUnit per suite here; the
+      # verify step's default (/tmp/test_reports/junit) is only written by
+      # older collector versions and holds stale files otherwise.
+      JUNIT_REPORT_DIR: /tmp/eco_gotests_junit
     pre:
     # - ref: telcov10n-functional-cnf-ran-create-inventory
     # hub setup — kni-qe-130 deployed at VERSION
     - ref: telcov10n-functional-cnf-ran-hub-deploy
     - ref: telcov10n-functional-cnf-ran-hub-config
-    # mirror spoke clusters 
+    # mirror spoke clusters
     - ref: telcov10n-functional-cnf-ran-mirror-ocp-arch
     - ref: telcov10n-functional-cnf-ran-mirror-spoke-operators
     # Setup Masters VMs
@@ -20,6 +26,14 @@ workflow:
     # deploy spoke cluster via ZTP
     - ref: telcov10n-functional-cnf-ran-deploy-spoke-mno
     test:
-    # Run Compute Tests
+    # Run Compute Tests. Best effort: the TuneD cpu-partitioning profile is
+    # degraded on the ARM workers (kvm is built into the aarch64 kernel, so
+    # modinfo kvm fails in the TuneD container — tracked upstream) and that
+    # failure must not block the PTP go tests.
     - ref: telcov10n-functional-cnf-ran-arm-nto-tests
-
+      best_effort: true
+    # Run Go Tests: PTP
+    - ref: telcov10n-functional-cnf-ran-arm-ptp-tests
+    # Verify the go tests JUnit reports on the bastion — the reports exceed
+    # the SHARED_DIR secret size limit
+    - ref: telcov10n-verify-junit-reports-bastion

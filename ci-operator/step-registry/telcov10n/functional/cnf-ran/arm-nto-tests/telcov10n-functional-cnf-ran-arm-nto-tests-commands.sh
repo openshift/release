@@ -65,6 +65,21 @@ export CNF_TESTS_IMAGE=cnf-tests-4-20:on-pr-2751
 export PERF_TEST_PROFILE=openshift-node-performance-profile
 export ROLE_WORKER_CNF=worker
 
+# Authenticate podman for the PPC specs, which pull the release payload NTO
+# image (quay.io/openshift-release-dev/ocp-vX-art-dev) on the bastion: stage
+# the hub's pull secret as a podman authfile so the quay.io pull succeeds.
+# KUBECONFIG still points at the hub here.
+oc get secret pull-secret -n openshift-config \
+  -o jsonpath='{.data.\.dockerconfigjson}' | base64 -d > /tmp/eco-ci-podman-auth.json
+chmod 600 /tmp/eco-ci-podman-auth.json
+
+if [ ! -s /tmp/eco-ci-podman-auth.json ]; then
+  echo "ERROR: failed to fetch the hub pull secret"
+  exit 1
+fi
+
+export REGISTRY_AUTH_FILE=/tmp/eco-ci-podman-auth.json
+
 export PATH="/home/telcov10n/go/bin:/usr/local/go/bin:$PATH"
 export KUBECONFIG="${SPOKE_KUBECONFIG_PATH}"
 export BUSY_CPUS_IMAGE="${CNF_TESTS_IMAGE}"
