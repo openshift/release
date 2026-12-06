@@ -225,6 +225,11 @@ users=""
 STDOUT_FILE="${WORK_DIR}/response-stdout"
 STDERR_FILE="${WORK_DIR}/response-stderr"
 previous_success_seconds=""
+# USER_COUNT is job configuration and is expanded unquoted into seq, so a value
+# such as "2 3" makes seq step rather than count and the loop variable stops
+# tracking how many requests were sent. Count the requests that were actually
+# issued, and keep ${i} for the username it names.
+request_count=0
 for i in $(seq 1 ${USER_COUNT});
 do
   username="testuser-${i}"
@@ -242,6 +247,7 @@ do
   # is still the status of the whole pipeline, as it was when the command ran
   # unredirected.
   post_status=0
+  request_count=$((request_count + 1))
   request_started_seconds="${SECONDS}"
   echo "${payload}" | jq -c | ocm post "/api/clusters_mgmt/v1/clusters/${CLUSTER_ID}/identity_providers/${IDP_ID}/htpasswd_users" >"${STDOUT_FILE}" 2>"${STDERR_FILE}" || post_status=$?
   request_finished_seconds="${SECONDS}"
@@ -255,7 +261,7 @@ do
     if [[ -n "${previous_success_seconds}" ]]; then
       gap_seconds=$((request_started_seconds - previous_success_seconds))
     fi
-    record_post_failure "${i}" "${post_status}" \
+    record_post_failure "${request_count}" "${post_status}" \
       "$((request_finished_seconds - request_started_seconds))" "${gap_seconds}" \
       "${STDOUT_FILE}" "${STDERR_FILE}"
     exit "${post_status}"

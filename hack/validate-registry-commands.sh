@@ -76,6 +76,21 @@ behavioral_test_paths=(
   "hack/tests/github-downstream-sync-commands_test.sh"
   "hack/tests/osd-ccs-conf-idp-htpasswd-multi-users-commands_test.sh"
 )
+# Commands each behavioral test needs on PATH, in the same order, as a space
+# separated list. A test that mocks every external command it reaches needs
+# nothing; one that runs a step script calling a real tool needs that tool.
+# The tools come from the validation image built by
+# clusters/app.ci/supplemental-ci-images/validation-images/shellcheck. That
+# image is rebuilt after a merge, so a test whose tool was only just added
+# there is reported as skipped rather than failed until the rebuild lands.
+behavioral_test_requirements=(
+  ""
+  "jq"
+)
+if [[ "${#behavioral_test_requirements[@]}" -ne "${#behavioral_test_paths[@]}" ]]; then
+  echo "ERROR: every behavioral test needs a requirements entry, even an empty one" >&2
+  exit 1
+fi
 behavioral_test_dir="${base_dir}/hack/tests"
 created_behavioral_tests=()
 created_behavioral_test_dir=false
@@ -91,7 +106,8 @@ cleanup_behavioral_tests() {
 }
 trap cleanup_behavioral_tests EXIT
 
-for behavioral_test_path in "${behavioral_test_paths[@]}"; do
+for behavioral_test_index in "${!behavioral_test_paths[@]}"; do
+  behavioral_test_path="${behavioral_test_paths[${behavioral_test_index}]}"
   behavioral_test="${base_dir}/${behavioral_test_path}"
 
   if ! git -C "${base_dir}" cat-file -e "HEAD:${behavioral_test_path}"; then
@@ -112,5 +128,19 @@ for behavioral_test_path in "${behavioral_test_paths[@]}"; do
   fi
 
   shellcheck -S warning "${behavioral_test}"
+
+  # Report a tool this image does not carry yet by name, so a skipped test is
+  # visible in the job log instead of being reported as a test failure.
+  missing_requirements=()
+  for required_command in ${behavioral_test_requirements[${behavioral_test_index}]}; do
+    if ! command -v "${required_command}" >/dev/null 2>&1; then
+      missing_requirements+=("${required_command}")
+    fi
+  done
+  if [[ "${#missing_requirements[@]}" -gt 0 ]]; then
+    echo "SKIP: ${behavioral_test_path} needs ${missing_requirements[*]}, which this validation image does not provide."
+    continue
+  fi
+
   "${behavioral_test}"
 done

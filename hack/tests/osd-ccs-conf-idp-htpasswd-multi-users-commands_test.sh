@@ -320,8 +320,10 @@ test_first_request_failure_has_no_previous_success_gap() {
 }
 
 # The recorded duration must be the real elapsed time of the failed request.
-# The gap to the preceding success is only separated by the loop body, so it is
-# necessarily 0 in an offline run; it is pinned by type and sign elsewhere.
+# The gap to the preceding success is measured from a different pair of
+# timestamps and the runner may pause for any length of time between the two
+# requests, so the two intervals have no guaranteed ordering. Each is therefore
+# pinned on its own rather than against the other.
 test_failed_request_duration_is_measured() {
   local case_dir artifact
   case_dir=$(new_case request-duration)
@@ -331,8 +333,10 @@ test_failed_request_duration_is_measured() {
 
   artifact="${case_dir}/artifacts/${ARTIFACT_NAME}"
   assert_json "${artifact}" '.classification' 'idp_update_in_progress'
+  assert_json "${artifact}" '.failed_request_seconds | type' 'number'
   assert_json "${artifact}" '.failed_request_seconds >= 1' 'true'
-  assert_json "${artifact}" '.seconds_since_previous_success < .failed_request_seconds' 'true'
+  assert_json "${artifact}" '.seconds_since_previous_success | type' 'number'
+  assert_json "${artifact}" '.seconds_since_previous_success >= 0' 'true'
 }
 
 # USER_COUNT comes from the job configuration. A value that is not a plain
@@ -350,6 +354,33 @@ test_non_numeric_user_count_is_not_trusted() {
   assert_json "${artifact}" '.requested_user_count' 'null'
   assert_json "${artifact}" '.classification' 'idp_update_in_progress'
   assert_json "${artifact}" '.failed_request_ordinal' '1'
+}
+
+# USER_COUNT is expanded unquoted into seq, so "2 3" is read as a stride rather
+# than a count: seq emits 1 and 3, and the loop variable is no longer the number
+# of requests that were sent. The counters in the artifact must describe the
+# requests, not the loop variable.
+test_counters_follow_requests_not_the_loop_index() {
+  local case_dir artifact usernames
+  case_dir=$(new_case seq-stride)
+  RUN_USER_COUNT="2 3" RUN_FAIL_ON_REQUEST=2 \
+    RUN_FAILURE_RESPONSE="$(known_error_response "${SAMPLE_OPERATION_ID}")" \
+    run_script seq_stride "${case_dir}"
+
+  artifact="${case_dir}/artifacts/${ARTIFACT_NAME}"
+  assert_status "$(cat "${case_dir}/exit-status")" 1 "seq stride user count"
+  # Guard the fixture itself: the stride really has to skip testuser-2, or the
+  # case would be an ordinary two-user run and would prove nothing.
+  assert_post_count "${case_dir}" 2
+  usernames=$(jq -r '.username' "${case_dir}/state/post-bodies" | tr '\n' ',')
+  [[ "${usernames}" == "testuser-1,testuser-3," ]] ||
+    fail "expected the stride to send testuser-1 and testuser-3, got '${usernames}'"
+  # Two requests were attempted and one of them succeeded, whatever the loop
+  # variable happened to be when the second one failed.
+  assert_json "${artifact}" '.failed_request_ordinal' '2'
+  assert_json "${artifact}" '.succeeded_request_count' '1'
+  assert_json "${artifact}" '.requested_user_count' 'null'
+  assert_json "${artifact}" '.classification' 'idp_update_in_progress'
 }
 
 # The step comments that @tsv escaping stops a hostile reason from forging the
@@ -605,6 +636,7 @@ test_known_conflict_on_stdout_is_classified
 test_first_request_failure_has_no_previous_success_gap
 test_failed_request_duration_is_measured
 test_non_numeric_user_count_is_not_trusted
+test_counters_follow_requests_not_the_loop_index
 test_field_forgery_is_rejected
 test_unrecognized_output_is_unknown unknown_code \
   '{"kind":"Error","id":"500","code":"CLUSTERS-MGMT-500","reason":"Internal server error","operation_id":"123e4567-e89b-42d3-a456-426614174000"}'
