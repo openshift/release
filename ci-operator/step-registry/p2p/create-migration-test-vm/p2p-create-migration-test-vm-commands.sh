@@ -28,7 +28,7 @@ fi
 
 typeset -i spokeIndex="${CNV_TEST_VM_SPOKE_INDEX}"
 typeset -i vmCount="${CNV_TEST_VM_COUNT}"
-typeset cclmDebugMode="${P2P_CCLM_DEBUG_MODE}"
+typeset cclmDebugMode="${P2P__CCLM__DEBUG_MODE}"
 
 (( vmCount >= 1 )) \
     || { printf 'ERROR: CNV_TEST_VM_COUNT must be a positive integer (got: %s)\n' "${CNV_TEST_VM_COUNT}" >&2; false; }

@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# Verify post-migration VM state produced by p2p-mtv-execute-live-migration.
+# Verify post-migration VM state produced by interop-acm-cclm-acm-virt-bundle-execute--return.
 #
 # Checks (all hard-fail; recorded as JUnit cases):
 # destination VMIs Running; destination VM runStrategy==Always (OCPBUGS-101771);
@@ -30,41 +30,41 @@ fi
 [[ -n "${KUBECONFIG}" ]]
 [[ -r "${KUBECONFIG}" ]]
 
-typeset -i vmCount="${MTV_TEST_VM_COUNT}"
-typeset -i sourceSpokeIndex="${MTV_SOURCE_SPOKE_INDEX}"
-typeset -i destSpokeIndex="${MTV_DEST_SPOKE_INDEX}"
-typeset sourceKubeconfig="${MTV_SOURCE_SPOKE_KUBECONFIG}"
-typeset destKubeconfig="${MTV_DEST_SPOKE_KUBECONFIG}"
-typeset targetNs="${MTV_TEST_VM_TARGET_NAMESPACE}"
-typeset vmSshVerify="${MTV_VM_SSH_VERIFY}"
-typeset vmGuestExec="${MTV_VM_GUEST_EXEC}"
-typeset -i sshWaitSeconds="${MTV_VM_SSH_WAIT_SECONDS}"
-typeset sshUser="${MTV_VM_SSH_USER}"
+typeset -i vmCount="${MTV__TEST_VM_COUNT}"
+typeset -i sourceSpokeIndex="${MTV__SOURCE_SPOKE_INDEX}"
+typeset -i destSpokeIndex="${MTV__DEST__SPOKE_INDEX}"
+typeset sourceKubeconfig="${MTV__SOURCE_SPOKE_KUBECONFIG}"
+typeset destKubeconfig="${MTV__DEST__SPOKE_KUBECONFIG}"
+typeset targetNs="${MTV__TEST_VM_TARGET_NAMESPACE}"
+typeset vmSshVerify="${MTV__VM_SSH_VERIFY}"
+typeset vmGuestExec="${MTV__VM_GUEST_EXEC}"
+typeset -i sshWaitSeconds="${MTV__VM_SSH_WAIT_SECONDS}"
+typeset sshUser="${MTV__VM_SSH_USER}"
 typeset virtctlBin="" sshKeyFile="" sshReady=false
-typeset migrationSuffix="${MTV_MIGRATION_SUFFIX:-}"
+typeset migrationSuffix="${MTV__MIGRATION_SUFFIX:-}"
 typeset diagDir=""
-typeset pvcCheck="${MTV_PVC_CHECK:-true}"
+typeset pvcCheck="${MTV__PVC_CHECK:-true}"
 # Unset-only defaults (${VAR-default}): an explicit empty value disables that
 # dest-vs-env assertion, matching the ref.yaml opt-out contract. :- would
 # replace empty with the default and make the documented skip impossible.
-typeset rootdiskSize="${MTV_VM_ROOTDISK_SIZE-32Gi}"
-typeset rootdiskAccessMode="${MTV_VM_ROOTDISK_ACCESS_MODE-ReadWriteMany}"
-typeset rootdiskVolumeMode="${MTV_VM_ROOTDISK_VOLUME_MODE-Block}"
+typeset rootdiskSize="${MTV__VM_ROOTDISK_SIZE-32Gi}"
+typeset rootdiskAccessMode="${MTV__VM_ROOTDISK_ACCESS_MODE-ReadWriteMany}"
+typeset rootdiskVolumeMode="${MTV__VM_ROOTDISK_VOLUME_MODE-Block}"
 
 (( vmCount >= 1 )) \
-  || { printf 'ERROR: MTV_TEST_VM_COUNT must be a positive integer (got: %s)\n' "${MTV_TEST_VM_COUNT}" >&2; false; }
+  || { printf 'ERROR: MTV__TEST_VM_COUNT must be a positive integer (got: %s)\n' "${MTV__TEST_VM_COUNT}" >&2; false; }
 
 # Temp file accumulating tab-separated JUnit records (PASS/FAIL/WARN\tname\telapsed\t[msg]).
 typeset -r junitFile="${TMPDIR:-/tmp}/cclm-verify${migrationSuffix}-junit-$$.tsv"
 
 # VmName — return the VM name for a 1-based index.
-# When vmCount=1 returns MTV_TEST_VM_NAME unchanged (backward compat).
+# When vmCount=1 returns MTV__TEST_VM_NAME unchanged (backward compat).
 function VmName () {
   typeset -i idx="${1:?}"; (($#)) && shift
   if (( vmCount == 1 )); then
-    printf '%s' "${MTV_TEST_VM_NAME}"
+    printf '%s' "${MTV__TEST_VM_NAME}"
   else
-    printf '%s-%d' "${P2P_HS_SPOKE_VM_PREFIX:-test-vm}" "${idx}"
+    printf '%s-%d' "${P2P__HS__SPOKE_VM_PREFIX:-test-vm}" "${idx}"
   fi
   true
 }
@@ -159,9 +159,9 @@ function DumpDiagnostics () {
     failed: .status.migrationState.failed,
     failureReason: .status.migrationState.failureReason}]'
 
-  HubOc get plan,migration -n "${MTV_PROVIDER_NAMESPACE}" 2>&1 \
+  HubOc get plan,migration -n "${MTV__PROVIDER_NAMESPACE}" 2>&1 \
     | RedactOutput > "${diagDir}/hub-mtv-resources.txt" || true
-  HubOc get events -n "${MTV_PROVIDER_NAMESPACE}" --sort-by='.lastTimestamp' 2>&1 \
+  HubOc get events -n "${MTV__PROVIDER_NAMESPACE}" --sort-by='.lastTimestamp' 2>&1 \
     | RedactOutput > "${diagDir}/hub-mtv-events.txt" || true
 
   typeset -i k
@@ -170,7 +170,7 @@ function DumpDiagnostics () {
     vn="$(VmName "${k}")"
     # custom-columns omits VMI IP and node name (default printer includes both).
     SourceOc get "virtualmachine/${vn}" "virtualmachineinstance/${vn}" \
-      -n "${MTV_TEST_VM_NAMESPACE}" \
+      -n "${MTV__TEST_VM_NAMESPACE}" \
       -o custom-columns=KIND:.kind,NAME:.metadata.name,PHASE:.status.phase \
       2>&1 \
       | RedactOutput > "${diagDir}/source-vm-${vn}.txt" || true
@@ -180,15 +180,15 @@ function DumpDiagnostics () {
       2>&1 \
       | RedactOutput > "${diagDir}/dest-vm-${vn}.txt" || true
   done
-  { SourceOc get vmim -n "${MTV_TEST_VM_NAMESPACE}" -o json | jq "${vmimFilter}"; } 2>&1 \
+  { SourceOc get vmim -n "${MTV__TEST_VM_NAMESPACE}" -o json | jq "${vmimFilter}"; } 2>&1 \
     | RedactOutput > "${diagDir}/source-vmim.json" || true
   { DestOc get vmim -n "${targetNs}" -o json | jq "${vmimFilter}"; } 2>&1 \
     | RedactOutput > "${diagDir}/dest-vmim.json" || true
   DestOc get pods -n "${targetNs}" 2>&1 \
     | RedactOutput > "${diagDir}/dest-pods.txt" || true
-  SourceOc get pods -n "${MTV_CNV_NAMESPACE}" 2>&1 \
+  SourceOc get pods -n "${MTV__CNV_NAMESPACE}" 2>&1 \
     | RedactOutput > "${diagDir}/source-cnv-pods.txt" || true
-  DestOc get pods -n "${MTV_CNV_NAMESPACE}" 2>&1 \
+  DestOc get pods -n "${MTV__CNV_NAMESPACE}" 2>&1 \
     | RedactOutput > "${diagDir}/dest-cnv-pods.txt" || true
   DestOc get datavolume,pvc -n "${targetNs}" 2>&1 \
     | RedactOutput > "${diagDir}/dest-storage.txt" || true
@@ -261,7 +261,7 @@ function VerifySourceVmimNotFailed () {
 
   for (( i = 1; i <= vmCount; i++ )); do
     vmName="$(VmName "${i}")"
-    srcVmimPhase="$(VmimPhase "${sourceKubeconfig}" "${MTV_TEST_VM_NAMESPACE}" "${vmName}")" || {
+    srcVmimPhase="$(VmimPhase "${sourceKubeconfig}" "${MTV__TEST_VM_NAMESPACE}" "${vmName}")" || {
       printf 'ERROR: failed to query source VMIM for %s\n' "${vmName}" >&2
       return 1
     }
@@ -277,10 +277,10 @@ function VerifySourceVmimNotFailed () {
 # Uses cross-VM probing: VM[i] is probed from VM[(i+1)%N]'s virt-launcher, so
 # the anchor pod differs from the target VM (avoids hairpin NAT in masquerade mode).
 # Skipped (SKIP JUnit record, rc=77) for vmCount=1 (no peer), non-live plans, or
-# when MTV_VM_SSH_VERIFY=false. Hard fail: missing IP or unreachable port fails the step.
+# when MTV__VM_SSH_VERIFY=false. Hard fail: missing IP or unreachable port fails the step.
 function VerifyAllVmsSsh () {
   [[ "${vmSshVerify}" == "true" ]] || return 77
-  [[ "${MTV_PLAN_TYPE}" == "live" ]] || return 77
+  [[ "${MTV__PLAN_TYPE}" == "live" ]] || return 77
   (( vmCount > 1 )) || return 77
 
   typeset -a vmNamesArr=()
@@ -389,7 +389,7 @@ function InstallVirtctl () {
   mkdir -p "${binDir}"
   ( set +x
     typeset host
-    host="$(DestOc get route hyperconverged-cluster-cli-download -n "${MTV_CNV_NAMESPACE}" \
+    host="$(DestOc get route hyperconverged-cluster-cli-download -n "${MTV__CNV_NAMESPACE}" \
       -o jsonpath='{.spec.host}')" || exit 1
     [[ -n "${host}" ]] || exit 1
     curl -kfsSL "https://${host}/amd64/linux/virtctl.tar.gz" | tar -xz -C "${binDir}"
@@ -400,9 +400,9 @@ function InstallVirtctl () {
 
 # PrepareSshAccess — key from SHARED_DIR (written by p2p-create-cclm-test-vms) + virtctl.
 function PrepareSshAccess () {
-  typeset srcKey="${SHARED_DIR}/${MTV_VM_SSH_KEY_NAME}"
+  typeset srcKey="${SHARED_DIR}/${MTV__VM_SSH_KEY_NAME}"
   [[ -s "${srcKey}" ]] || {
-    printf 'ERROR: VM SSH key %s not found in SHARED_DIR\n' "${MTV_VM_SSH_KEY_NAME}" >&2
+    printf 'ERROR: VM SSH key %s not found in SHARED_DIR\n' "${MTV__VM_SSH_KEY_NAME}" >&2
     return 1
   }
   sshKeyFile="/tmp/cclm-verify-ssh-key-$$"
@@ -444,11 +444,11 @@ function VmSshChecked () {
 }
 
 # WaitDestSshReady — gate in-guest checks until every destination VM accepts an SSH login.
-# MTV_VM_SSH_WAIT_SECONDS is one budget shared by all VMs (cloud-init may still be finishing);
+# MTV__VM_SSH_WAIT_SECONDS is one budget shared by all VMs (cloud-init may still be finishing);
 # it must stay below the step timeout so JUnit and diagnostics are still written on failure.
-# Skipped (return 77) when both MTV_VM_DATA_INTEGRITY and MTV_VM_GUEST_EXEC are false.
+# Skipped (return 77) when both MTV__VM_DATA_INTEGRITY and MTV__VM_GUEST_EXEC are false.
 function WaitDestSshReady () {
-  if [[ "${MTV_VM_DATA_INTEGRITY}" != 'true' && "${vmGuestExec}" != 'true' ]]; then
+  if [[ "${MTV__VM_DATA_INTEGRITY}" != 'true' && "${vmGuestExec}" != 'true' ]]; then
     return 77
   fi
   PrepareSshAccess || return 1
@@ -483,7 +483,7 @@ function WaitDestSshReady () {
 # This function reads back that file on the destination over SSH and compares it to
 # the expected VM name. Any VM whose marker is missing or different fails the step.
 function VerifyVmDataIntegrity () {
-  [[ "${MTV_VM_DATA_INTEGRITY}" == "true" ]] || return 77
+  [[ "${MTV__VM_DATA_INTEGRITY}" == "true" ]] || return 77
   [[ "${sshReady}" == "true" ]] || {
     printf 'ERROR: destination SSH not ready; data integrity not checked\n' >&2
     return 1
@@ -533,7 +533,7 @@ function VerifyVmDataIntegrity () {
 # Pod lookup uses two strategies to handle label differences after CCLM migration:
 # 1. kubevirt.io/domain= label (standard KubeVirt label; may be absent post-CCLM).
 # 2. Pod name prefix virt-launcher-<vmname>- (fallback; matches proven GetSourceVirtLauncherPod
-#    pattern used in p2p-mtv-execute-hub-spoke-migration-commands.sh).
+#    pattern used in interop-acm-cclm-acm-virt-bundle-hub-spoke-commands.sh).
 # All pods are fetched once with kubevirt.io=virt-launcher to scope the snapshot.
 function CollectDestLaunchers () {
   typeset -n _names="${1:?}"; (($#)) && shift
@@ -590,7 +590,7 @@ function CollectDestLaunchers () {
 
 # VerifyGuestDiskIo — write, fsync, checksum, and remove a scratch file inside each guest.
 # Proves the migrated root disk is writable and readable after CCLM (not just VMI Running).
-# Skipped (SKIP JUnit record, rc=77) when MTV_VM_GUEST_EXEC=false (e.g. cirros VMs).
+# Skipped (SKIP JUnit record, rc=77) when MTV__VM_GUEST_EXEC=false (e.g. cirros VMs).
 function VerifyGuestDiskIo () {
   [[ "${vmGuestExec}" == "true" ]] || return 77
   [[ "${sshReady}" == "true" ]] || {
@@ -614,7 +614,7 @@ function VerifyGuestDiskIo () {
 
 # VerifyGuestNetwork — ping a peer VM IP from inside each guest (guest-level reachability).
 # Distinct from the SSH TCP probe which runs in the virt-launcher pod, not the guest.
-# Skipped (SKIP JUnit record, rc=77) for vmCount=1 (no peer) or when MTV_VM_GUEST_EXEC=false.
+# Skipped (SKIP JUnit record, rc=77) for vmCount=1 (no peer) or when MTV__VM_GUEST_EXEC=false.
 function VerifyGuestNetwork () {
   [[ "${vmGuestExec}" == "true" ]] || return 77
   (( vmCount > 1 )) || return 77
@@ -653,7 +653,7 @@ function VerifyGuestNetwork () {
 # VerifyPvcAttachment — verify the destination VM spec references the expected rootdisk PVC as a
 # volume. Guards against Forklift silently detaching the PVC from the VM spec during migration
 # while the VMI still appears Running (the VM would fail to restart after a pod crash).
-# Skipped (rc=77) when MTV_PVC_CHECK=false.
+# Skipped (rc=77) when MTV__PVC_CHECK=false.
 function VerifyPvcAttachment () {
   [[ "${pvcCheck}" == "true" ]] || return 77
 
@@ -708,10 +708,10 @@ function VerifyPvcAttachment () {
 # VerifyPvcIntegrity — verify destination rootdisk PVC is Bound and that spec
 # metadata survived migration. When the source PVC still exists, compare
 # requested size, accessModes, and volumeMode to the destination. Always also
-# assert dest against the create-time env (P2P_HS_VM_DISK_SIZE / RWX Block);
+# assert dest against the create-time env (P2P__HS__VM_DISK_SIZE / RWX Block);
 # source PVCs are deleted after some hub-spoke legs. Observed capacity is
 # logged for human review (provisioners may round up).
-# Skipped (rc=77) when MTV_PVC_CHECK=false.
+# Skipped (rc=77) when MTV__PVC_CHECK=false.
 function VerifyPvcIntegrity () {
   [[ "${pvcCheck}" == "true" ]] || return 77
 
@@ -758,7 +758,7 @@ function VerifyPvcIntegrity () {
       # is a hard fail — do not treat it as absent and skip the comparison.
       typeset srcPvcJson=""
       typeset -i srcLookupRc=0
-      srcPvcJson="$(SourceOc get "pvc/${pvcName}" -n "${MTV_TEST_VM_NAMESPACE}" \
+      srcPvcJson="$(SourceOc get "pvc/${pvcName}" -n "${MTV__TEST_VM_NAMESPACE}" \
         -o json --ignore-not-found)" || srcLookupRc=$?
       if (( srcLookupRc != 0 )); then
         printf 'ERROR: source PVC %s lookup failed (rc=%d); not treating as absent\n' \
@@ -796,14 +796,14 @@ function VerifyPvcIntegrity () {
       fi
 
       # Size check — compare requested storage as Kubernetes quantities (bytes),
-      # not strings: dest may be "34359738368" while MTV_VM_ROOTDISK_SIZE is "32Gi".
+      # not strings: dest may be "34359738368" while MTV__VM_ROOTDISK_SIZE is "32Gi".
       if [[ -n "${rootdiskSize}" ]]; then
         typeset requestedSize requestedBytes expectedBytes
         requestedSize="$(printf '%s' "${pvcJson}" | OcWithRedactedStderr jq -r '.spec.resources.requests.storage // ""')"
         requestedBytes="$(KubeQuantityToBytes "${requestedSize}")" || requestedBytes=""
         expectedBytes="$(KubeQuantityToBytes "${rootdiskSize}")" || expectedBytes=""
         if [[ -z "${requestedBytes}" || -z "${expectedBytes}" || "${requestedBytes}" != "${expectedBytes}" ]]; then
-          printf 'ERROR: PVC %s requested storage=%s, expected %s (MTV_VM_ROOTDISK_SIZE)\n' \
+          printf 'ERROR: PVC %s requested storage=%s, expected %s (MTV__VM_ROOTDISK_SIZE)\n' \
             "${pvcName}" "${requestedSize}" "${rootdiskSize}" >&2
           (( ++failed ))
         fi
@@ -815,7 +815,7 @@ function VerifyPvcIntegrity () {
         hasMode="$(printf '%s' "${pvcJson}" | OcWithRedactedStderr jq -r --arg m "${rootdiskAccessMode}" \
           'any(.spec.accessModes[]?; . == $m)')"
         if [[ "${hasMode}" != "true" ]]; then
-          printf 'ERROR: PVC %s accessModes missing %s (MTV_VM_ROOTDISK_ACCESS_MODE)\n' \
+          printf 'ERROR: PVC %s accessModes missing %s (MTV__VM_ROOTDISK_ACCESS_MODE)\n' \
             "${pvcName}" "${rootdiskAccessMode}" >&2
           (( ++failed ))
         fi
@@ -826,7 +826,7 @@ function VerifyPvcIntegrity () {
         typeset volMode
         volMode="$(printf '%s' "${pvcJson}" | OcWithRedactedStderr jq -r '.spec.volumeMode // ""')"
         if [[ "${volMode}" != "${rootdiskVolumeMode}" ]]; then
-          printf 'ERROR: PVC %s volumeMode=%s, expected %s (MTV_VM_ROOTDISK_VOLUME_MODE)\n' \
+          printf 'ERROR: PVC %s volumeMode=%s, expected %s (MTV__VM_ROOTDISK_VOLUME_MODE)\n' \
             "${pvcName}" "${volMode}" "${rootdiskVolumeMode}" >&2
           (( ++failed ))
         fi
@@ -925,7 +925,7 @@ function WriteJunit () {
 trap - ERR
 
 ResolveSpokeKubeconfigs
-targetNs="${targetNs:-${MTV_TEST_VM_NAMESPACE}}"
+targetNs="${targetNs:-${MTV__TEST_VM_NAMESPACE}}"
 
 typeset -i verifyStepRc=0
 (
