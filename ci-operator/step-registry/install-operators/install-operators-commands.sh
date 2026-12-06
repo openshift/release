@@ -19,6 +19,67 @@ DEFAULT_OPERATOR_SOURCE_DISPLAY="Red Hat Operators"
 DEFAULT_OPERATOR_CHANNEL="!default"
 DEFAULT_OPERATOR_INSTALL_NAMESPACE="openshift-operators"
 
+collect_operator_install_diagnostics() {
+    local operator_name="$1"
+    local operator_source="$2"
+    local operator_install_namespace="$3"
+    local diagnostics_dir="${ARTIFACT_DIR:-/tmp/artifacts}/operator-install-diagnostics"
+    local safe_operator_name="${operator_name//[^a-zA-Z0-9_.-]/_}"
+    local safe_operator_source="${operator_source//[^a-zA-Z0-9_.-]/_}"
+
+    mkdir -p "${diagnostics_dir}"
+
+    run_diagnostic() {
+        local name="$1"
+        shift
+        local output="${diagnostics_dir}/${name}"
+        echo "Collecting ${name}: $*" >&2
+        if "$@" >"${output}" 2>&1; then
+            echo "Saved ${output}" >&2
+        else
+            local status=$?
+            echo "Command exited with ${status}; saved ${output}" >&2
+        fi
+    }
+
+    run_diagnostic marketplace-catalogsources.yaml oc get catalogsources \
+        --namespace openshift-marketplace -o yaml
+    run_diagnostic marketplace-pods.txt oc get pods \
+        --namespace openshift-marketplace -o wide
+    run_diagnostic marketplace-events.txt oc get events \
+        --namespace openshift-marketplace --sort-by='.lastTimestamp'
+    run_diagnostic "${safe_operator_source}-catalogsource.yaml" oc get catalogsource \
+        "${operator_source}" --namespace openshift-marketplace -o yaml
+    run_diagnostic "${safe_operator_source}-catalogsource-description.txt" oc describe catalogsource \
+        "${operator_source}" --namespace openshift-marketplace
+    run_diagnostic "${safe_operator_name}-packagemanifest.yaml" oc get packagemanifest \
+        "${operator_name}" -o yaml
+    run_diagnostic "${safe_operator_name}-namespace-resources.yaml" oc get \
+        subscription,installplan,csv,operatorgroup,all --namespace "${operator_install_namespace}" -o yaml
+    run_diagnostic "${safe_operator_name}-namespace-events.txt" oc get events \
+        --namespace "${operator_install_namespace}" --sort-by='.lastTimestamp'
+    run_diagnostic olm-resources.txt oc get deployment,daemonset,pod,service,endpoints \
+        --namespace openshift-operator-lifecycle-manager -o wide
+    run_diagnostic olm-events.txt oc get events \
+        --namespace openshift-operator-lifecycle-manager --sort-by='.lastTimestamp'
+
+    for deployment in catalog-operator olm-operator packageserver; do
+        run_diagnostic "${deployment}.log" oc logs "deployment/${deployment}" \
+            --namespace openshift-operator-lifecycle-manager --all-containers=true \
+            --prefix=true --since=30m
+        run_diagnostic "${deployment}-previous.log" oc logs "deployment/${deployment}" \
+            --namespace openshift-operator-lifecycle-manager --all-containers=true \
+            --prefix=true --previous
+    done
+
+    run_diagnostic marketplace-operator.log oc logs deployment/marketplace-operator \
+        --namespace openshift-marketplace --all-containers=true --prefix=true --since=30m
+    run_diagnostic marketplace-operator-previous.log oc logs deployment/marketplace-operator \
+        --namespace openshift-marketplace --all-containers=true --prefix=true --previous
+
+    echo "Operator installation diagnostics saved under ${diagnostics_dir}" >&2
+}
+
 # Read each operator in the JSON provided to an item in a BASH array.
 readarray -t OPERATOR_ARRAY < <(jq --compact-output '.[]' <<< "$OPERATORS")
 
@@ -241,6 +302,10 @@ EOF
             echo
             echo "CSV ${CSV} Describe"
             oc describe csv "${CSV}" -n "${operator_install_namespace}"
+        fi
+        if [[ "${INSTALL_OPERATORS_DIAGNOSTICS:-false}" == "true" ]]; then
+            collect_operator_install_diagnostics "${operator_name}" "${operator_source}" \
+                "${operator_install_namespace}"
         fi
         if [[ "${operator_skip_checking}" == "true" ]]; then
             echo "'${operator_name}' installation failed, but maybe not all needed CRDs are available yet... continue"
