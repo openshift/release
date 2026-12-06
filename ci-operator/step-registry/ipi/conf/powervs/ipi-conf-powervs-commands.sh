@@ -158,6 +158,15 @@ if [[ -z "${LEASED_RESOURCE}" ]]; then
   exit 1
 fi
 
+# Temporary configuration for PowerVS 5.1 runs during interim migration until DHCP set-up across remaining regions.
+# Overrides Lease to use syd05 in case of 5.1 directly
+# Remove this change after required set up is completed and runs are moved back to default
+if [[ "${BRANCH}" == "5.1" ]]; then
+  echo "Overriding LEASED_RESOURCE=${LEASED_RESOURCE} with POWERVS_ZONE_OVERRIDE=syd05"
+  LEASED_RESOURCE="syd05"
+  CLUSTER_NAME="p-${LEASED_RESOURCE}-${CLUSTER_NAME_MODIFIER}"
+fi
+
 PLATFORM_ARGS_COMPUTE=( "sysType" "${POWERVS_SYS_TYPE}" )
 PLATFORM_ARGS_WORKER=( "sysType" "${POWERVS_SYS_TYPE}" )
 POWERVS_ZONE=${LEASED_RESOURCE}
@@ -532,6 +541,16 @@ fi
 if [ -n "${PERSISTENT_VPC}" ]; then
 cat >> "${CONFIG}" << EOF
     vpcName: ${PERSISTENT_VPC}
+EOF
+fi
+
+# Releases 5.1 and later use the DHCPServer network type for PowerVS, default being DHCPSubnet
+# Overriding default DHCPSubnet to older DHCPServer network type.
+# See https://github.com/openshift/installer/pull/11030
+if printf '%s\n' "${BRANCH}" | awk -F. '{ if ($1 > 5 || ($1 == 5 && $2 >= 1)) { exit 0 } else { exit 1 } }'; then
+  echo "Adding 'networkType: DHCPServer' to install-config.yaml"
+  cat >> "${CONFIG}" << EOF
+    networkType: DHCPServer
 EOF
 fi
 
