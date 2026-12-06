@@ -294,6 +294,14 @@ spec:
       virtController: 8
       virtApi: 8
       virtOperator: 8
+  resourceRequirements:
+    storageWorkloads:
+      limits:
+        memory: 4Gi
+        cpu: "2"
+      requests:
+        memory: 1Gi
+        cpu: "500m"
 EOF
 
 oc wait hyperconverged -n openshift-cnv kubevirt-hyperconverged --for=condition=Available --timeout=15m
