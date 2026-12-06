@@ -249,13 +249,14 @@ rosa list log-forwarders -c "${CLUSTER_ID}"
 
 # ---- Record the contract for the validation tail ----
 # The step runs after rosa-e2e-rosa-cli-publish-contract (which rebuilds
-# cluster-metadata.json), so the field is merged into the published copy.
+# cluster-metadata.json), so the fields are merged into the published copy.
 # Additive to the ROSAENG-67580 schema: validators ignore unknown fields, so
-# heads that do not run this step are unaffected. The delivery spec derives
-# the CloudWatch destination from the forwarder's own configuration via the
-# OCM API, so no destination needs to be recorded — only the feature flag
-# that gates the specs.
-jq '.feature_flags.log_forwarding = true' "${META}" > "${META}.tmp" && mv "${META}.tmp" "${META}"
-log "Recorded feature_flags.log_forwarding in cluster-metadata.json"
+# heads that do not run this step are unaffected. The destination is recorded
+# because the negative (stopped-delivery) spec runs after the forwarder is
+# deleted and cannot derive it from the forwarder's OCM configuration.
+jq --arg group "${LOG_GROUP}" \
+  '.feature_flags.log_forwarding = true | .log_forwarder_log_group = $group' \
+  "${META}" > "${META}.tmp" && mv "${META}.tmp" "${META}"
+log "Recorded feature_flags.log_forwarding and log_forwarder_log_group in cluster-metadata.json"
 
 log "Control-plane log forwarding configured successfully"

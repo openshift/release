@@ -46,8 +46,11 @@ workflow:
     # strictly, confirmed on staging); the platform step validates the
     # forwarder status with every forwarded log group resolved. The SRE Splunk
     # spec skips until a CI-readable destination exists (ROSA-678 Phase 3).
-    - ref: rosa-e2e-validate-customer
+    # Platform BEFORE customer: the customer pass ends with the negative
+    # stopped-delivery spec, which deletes the log forwarder — the platform
+    # status spec must see it first.
     - ref: rosa-e2e-validate-platform
+    - ref: rosa-e2e-validate-customer
     post:
     # Delete the log forwarder while the cluster still exists (it is
     # cluster-scoped OCM config), plus the IAM role and log group the standard
@@ -79,11 +82,16 @@ workflow:
     This is NOT ClusterLogForwarder on the guest cluster, which only covers
     workload logs: control-plane audit records are carried by the "api" log
     group. The customer plane validates the forwarder configuration via the
-    OCM API and proves delivery end-to-end (a uniquely named marker namespace
-    whose audit records must arrive in the CloudWatch log group, with the
-    audit record shape asserted); the platform plane validates the forwarder
-    status with every forwarded log group resolved. The SRE Splunk destination
-    spec skips until a CI-readable destination exists (ROSA-678 Phase 3 /
+    OCM API, per-group stream delivery, and proves audit delivery end-to-end
+    (a uniquely named marker namespace whose audit records must arrive in the
+    CloudWatch log group, with the audit record shape asserted); the platform
+    plane validates the forwarder status with every forwarded log group
+    resolved. The customer pass ends with the negative stopped-delivery spec
+    (Feature:LogForwarding && Positivity:Negative): it deletes the forwarder
+    (deletion is the disable) and verifies nothing is delivered anymore — a
+    marker created after the deletion must never arrive, and no
+    post-deletion events may arrive either. The SRE Splunk destination spec
+    skips until a CI-readable destination exists (ROSA-678 Phase 3 /
     SREP-3483).
 
     The platform plane requires corp-network reachability: run this workflow
