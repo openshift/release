@@ -40,6 +40,186 @@ log(){
     echo -e "\033[1m$(date "+%d-%m-%YT%H:%M:%S") " "${*}\033[0m" >&2
 }
 
+# ---------------------------------------------------------------------------
+# Version lookup evidence (diagnostics only).
+#
+# When no version can be selected the step exits before the payload-tag
+# artifact is written, so a failed run leaves no durable record of which
+# lookup was attempted. The helpers below emit one small, bounded artifact on
+# that failure path. They perform no additional catalog queries, never change
+# selection or exit behaviour, and never retry.
+#
+# Everything written is either a fixed token from a closed set or a version
+# string that matched a strict pattern. Endpoints, account identities, command
+# output, raw errors and catalog contents are deliberately never recorded.
+# The evidence describes only what this client observed; it says nothing about
+# whether a version was ever published or reconciled on the service side.
+# ---------------------------------------------------------------------------
+VERSION_LOOKUP_EVIDENCE_NAME="rosa-version-lookup-evidence.json"
+# Upper bound on the entries recorded in either list, so that a long
+# CHANNEL_GROUP cannot grow the artifact. Both lists report their full length
+# alongside, so truncation is always visible to a reader.
+VERSION_LOOKUP_EVIDENCE_MAX_ENTRIES=8
+# Longest accepted version reference, as a second bound on what can be copied.
+VERSION_LOOKUP_EVIDENCE_MAX_VERSION_LENGTH=64
+# Scratch file collecting per-channel outcomes. find_version_in_channel runs in
+# a command substitution, so a shell variable would not survive back here.
+version_lookup_evidence_scratch=""
+
+# Echo a channel group name when it is one of the OCM channel groups, else "other".
+sanitize_channel_token() {
+  case "${1:-}" in
+    stable|candidate|nightly|fast|eus) echo "$1" ;;
+    *) echo "other" ;;
+  esac
+}
+
+# Echo the search mode when it is one this step implements, else "other".
+sanitize_mode_token() {
+  case "${1:-}" in
+    latest|pattern|exact) echo "$1" ;;
+    *) echo "other" ;;
+  esac
+}
+
+# Echo a version reference only when it matches a strict release pattern, so
+# that no unvalidated text can reach the artifact. Unset becomes "none" and
+# anything unrecognised becomes "invalid". Every accepted form is bounded in
+# length; none of them can contain a quote, a backslash or a newline.
+sanitize_version_token() {
+  local candidate="${1:-}"
+  if [[ -z "${candidate}" ]]; then
+    echo "none"
+  elif (( ${#candidate} > VERSION_LOOKUP_EVIDENCE_MAX_VERSION_LENGTH )); then
+    echo "invalid"
+  elif [[ "${candidate}" =~ ^[0-9]{1,2}\.[0-9]{1,3}(\.[0-9]{1,3})?(-(ec|rc|fc)\.[0-9]{1,3})?$ ]]; then
+    echo "${candidate}"
+  elif [[ "${candidate}" =~ ^[0-9]{1,2}\.[0-9]{1,3}\.[0-9]{1,3}-0\.nightly(-[a-z0-9]{1,8}){0,2}-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}$ ]]; then
+    echo "${candidate}"
+  else
+    echo "invalid"
+  fi
+}
+
+# Append one channel attempt as "<channel-token> <outcome-token>". Both values
+# come from closed sets, so the record needs no escaping and cannot carry
+# arbitrary text. Best effort: never fails the caller.
+record_version_lookup_attempt() {
+  local channel="$1" outcome="$2"
+  [[ -n "${version_lookup_evidence_scratch}" ]] || return 0
+  printf '%s %s\n' "$(sanitize_channel_token "${channel}")" "${outcome}" \
+    >> "${version_lookup_evidence_scratch}" 2>/dev/null || true
+  return 0
+}
+
+# Write the artifact under ARTIFACT_DIR. Best effort by design: an unset,
+# missing, unwritable or non-regular (including symlinked) destination is
+# skipped with a log line and never fails the step.
+write_version_lookup_evidence() {
+  local target_version="$1" search_type="$2"
+  local artifact_dir="${ARTIFACT_DIR:-}"
+
+  if [[ -z "${artifact_dir}" ]]; then
+    log "Skipping ${VERSION_LOOKUP_EVIDENCE_NAME}: ARTIFACT_DIR is not set"
+    return 0
+  fi
+  if [[ ! -d "${artifact_dir}" || ! -w "${artifact_dir}" ]]; then
+    log "Skipping ${VERSION_LOOKUP_EVIDENCE_NAME}: ARTIFACT_DIR is not a writable directory"
+    return 0
+  fi
+
+  local evidence_path="${artifact_dir}/${VERSION_LOOKUP_EVIDENCE_NAME}"
+  # Refuse to write through a symlink or over anything that is not a plain file.
+  if [[ -L "${evidence_path}" || ( -e "${evidence_path}" && ! -f "${evidence_path}" ) ]]; then
+    log "Skipping ${VERSION_LOOKUP_EVIDENCE_NAME}: destination is not a regular file"
+    return 0
+  fi
+
+  local hosted_cp_filter="false" upgrade_filter="false" ec_filter="false"
+  if [[ "${HOSTED_CP}" == "true" ]]; then
+    hosted_cp_filter="true"
+  fi
+  if [[ "${AVAILABLE_UPGRADE}" == "yes" ]]; then
+    upgrade_filter="true"
+  fi
+  # The engineering-candidate filter is only applied for latest/pattern searches.
+  if [[ "${EC_BUILD}" == "true" && ( "${search_type}" == "latest" || "${search_type}" == "pattern" ) ]]; then
+    ec_filter="true"
+  fi
+
+  local channels_json="" group channels_total=0
+  for group in "${CHANNEL_GROUP_ARRAY[@]}"; do
+    channels_total=$(( channels_total + 1 ))
+    (( channels_total <= VERSION_LOOKUP_EVIDENCE_MAX_ENTRIES )) || continue
+    channels_json+="${channels_json:+, }\"$(sanitize_channel_token "${group}")\""
+  done
+
+  local attempts_json="" channel outcome attempts_total=0
+  if [[ -n "${version_lookup_evidence_scratch}" && -f "${version_lookup_evidence_scratch}" ]]; then
+    while read -r channel outcome; do
+      attempts_total=$(( attempts_total + 1 ))
+      (( attempts_total <= VERSION_LOOKUP_EVIDENCE_MAX_ENTRIES )) || continue
+      attempts_json+="${attempts_json:+,}
+    {\"channel\": \"${channel}\", \"outcome\": \"${outcome}\"}"
+    done < "${version_lookup_evidence_scratch}"
+  fi
+
+  # Rendered with printf rather than jq: every value is a closed-set token, a
+  # pattern-validated version or an integer, so no escaping or extra tooling is
+  # needed. Rendering in one shot keeps the write status meaningful.
+  local evidence_json
+  printf -v evidence_json '{
+  "schema": "rosa-version-lookup-evidence/v1",
+  "step": "rosa-cluster-provision",
+  "scope": "client_lookup_only",
+  "recorded_at": "%s",
+  "request": {
+    "mode": "%s",
+    "requested_version": "%s",
+    "channel_groups": [%s],
+    "channel_groups_total": %s,
+    "filters": {
+      "hosted_cp": %s,
+      "available_upgrade": %s,
+      "ec_build": %s
+    }
+  },
+  "attempts": [%s
+  ],
+  "attempts_total": %s,
+  "result": "no_version_selected"
+}
+' \
+    "$(date -u "+%Y-%m-%dT%H:%M:%SZ")" \
+    "$(sanitize_mode_token "${search_type}")" \
+    "$(sanitize_version_token "${target_version}")" \
+    "${channels_json}" "${channels_total}" \
+    "${hosted_cp_filter}" "${upgrade_filter}" "${ec_filter}" \
+    "${attempts_json}" "${attempts_total}"
+
+  # Stage next to the destination and rename, so a partial write can never
+  # surface as a malformed artifact and the symlink check cannot be raced.
+  local staged=""
+  staged=$(mktemp "${artifact_dir}/.${VERSION_LOOKUP_EVIDENCE_NAME}.XXXXXX" 2>/dev/null) || staged=""
+  if [[ -z "${staged}" ]]; then
+    log "Skipping ${VERSION_LOOKUP_EVIDENCE_NAME}: could not stage the artifact in ARTIFACT_DIR"
+    return 0
+  fi
+  if ! printf '%s' "${evidence_json}" > "${staged}" 2>/dev/null; then
+    rm -f "${staged}"
+    log "Skipping ${VERSION_LOOKUP_EVIDENCE_NAME}: could not write the artifact"
+    return 0
+  fi
+  # mktemp creates the staging file 0600; the artifact carries no secrets and
+  # is collected by the job's artifact uploader, so give it the usual mode.
+  chmod 0644 "${staged}" 2>/dev/null || true
+  if ! mv -f "${staged}" "${evidence_path}" 2>/dev/null; then
+    rm -f "${staged}"
+    log "Skipping ${VERSION_LOOKUP_EVIDENCE_NAME}: could not place the artifact"
+  fi
+  return 0
+}
+
 get_channel_versions() {
   local channel="$1"
   local cmd="rosa list versions --channel-group ${channel} -o json"
@@ -64,9 +244,19 @@ find_version_in_channel() {
   log "Checking ${channel} channel${target_version:+ for ${search_type} version ${target_version}}..."
 
   local channel_versions
-  channel_versions=$(get_channel_versions "${channel}")
+  local lookup_status=0
+  # The status is captured for diagnostics only; the control flow below is
+  # unchanged, a failed lookup still falls through to the empty-result branch.
+  channel_versions=$(get_channel_versions "${channel}") || lookup_status=$?
+
+  # Separate "the lookup or its parsing failed" from "the lookup succeeded and
+  # returned nothing" from "it returned versions but none matched".
+  local outcome="no_match"
+  (( lookup_status == 0 )) || outcome="lookup_error"
 
   if [[ -z "${channel_versions}" ]]; then
+    (( lookup_status != 0 )) || outcome="empty_result"
+    record_version_lookup_attempt "${channel}" "${outcome}"
     log "No versions found in ${channel} channel"
     return 1
   fi
@@ -98,6 +288,7 @@ find_version_in_channel() {
     echo "$found_version"
     return 0
   else
+    record_version_lookup_attempt "${channel}" "${outcome}"
     case "${search_type}" in
       "latest") log "No suitable version found in ${channel} channel" ;;
       "pattern") log "Version pattern ${target_version} not found in ${channel} channel" ;;
@@ -114,15 +305,21 @@ search_across_channels() {
 
   IFS=',' read -r -a CHANNEL_GROUP_ARRAY <<< "${CHANNEL_GROUP// /}"
 
+  # Collect per-channel outcomes out of the command substitutions below.
+  version_lookup_evidence_scratch=$(mktemp 2>/dev/null) || version_lookup_evidence_scratch=""
+
   for GROUP in "${CHANNEL_GROUP_ARRAY[@]}"; do
     if found_version=$(find_version_in_channel "${GROUP}" "${target_version}" "${search_type}"); then
       OPENSHIFT_VERSION="$found_version"
       CHANNEL_GROUP="${GROUP}"
       log "Proceeding with ${GROUP} channel group"
+      [[ -z "${version_lookup_evidence_scratch}" ]] || rm -f "${version_lookup_evidence_scratch}"
       return 0
     fi
   done
 
+  write_version_lookup_evidence "${target_version}" "${search_type}"
+  [[ -z "${version_lookup_evidence_scratch}" ]] || rm -f "${version_lookup_evidence_scratch}"
   log "Error: No versions found in any of the specified channel groups: ${CHANNEL_GROUP_ARRAY[*]}"
   exit 1
 }
