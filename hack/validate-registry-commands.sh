@@ -70,40 +70,79 @@ fi
 
 find "${registry_dir}" -name "*.sh" -print0 | xargs -0 -n1 shellcheck -S warning
 
-# The downstream-sync behavioral tests intentionally live outside the step
-# registry because registry validation only accepts registered step files.
-downstream_sync_test_path="hack/tests/github-downstream-sync-commands_test.sh"
-downstream_sync_test="${base_dir}/${downstream_sync_test_path}"
-downstream_sync_test_dir="${base_dir}/hack/tests"
-created_downstream_sync_test=false
-created_downstream_sync_test_dir=false
+# Behavioral tests for individual step scripts intentionally live outside the
+# step registry because registry validation only accepts registered step files.
+behavioral_test_paths=(
+  "hack/tests/github-downstream-sync-commands_test.sh"
+  "hack/tests/osd-ccs-conf-idp-htpasswd-multi-users-commands_test.sh"
+)
+# Tools a behavioral test needs on PATH that the validation image built by
+# clusters/app.ci/supplemental-ci-images/validation-images/shellcheck does not
+# carry yet, as a space separated list keyed by test path. A test runs a step
+# script, so it needs whatever that script calls for real; mocking the tool
+# would delete the behavior under test. While a listed tool is missing the test
+# is reported as a named skip instead of failing on the first call to it.
+#
+# This list is transitional and each entry is meant to be deleted: once the
+# rebuilt image provides the tool, drop its entry so the test is mandatory
+# again. Nothing else makes the test optional, so an empty list here means
+# every behavioral test must run and pass.
+declare -A behavioral_test_pending_tools=(
+  ["hack/tests/osd-ccs-conf-idp-htpasswd-multi-users-commands_test.sh"]="jq"
+)
+behavioral_test_dir="${base_dir}/hack/tests"
+created_behavioral_tests=()
+created_behavioral_test_dir=false
 
-cleanup_downstream_sync_test() {
-  if [[ "${created_downstream_sync_test}" == true ]]; then
-    rm -f "${downstream_sync_test}"
-  fi
-  if [[ "${created_downstream_sync_test_dir}" == true ]]; then
-    rmdir "${downstream_sync_test_dir}" 2>/dev/null || true
+cleanup_behavioral_tests() {
+  local created_test
+  for created_test in ${created_behavioral_tests[@]+"${created_behavioral_tests[@]}"}; do
+    rm -f "${created_test}"
+  done
+  if [[ "${created_behavioral_test_dir}" == true ]]; then
+    rmdir "${behavioral_test_dir}" 2>/dev/null || true
   fi
 }
-trap cleanup_downstream_sync_test EXIT
+trap cleanup_behavioral_tests EXIT
 
-if ! git -C "${base_dir}" cat-file -e "HEAD:${downstream_sync_test_path}"; then
-  echo "ERROR: ${downstream_sync_test_path} does not exist in HEAD" >&2
-  exit 1
-fi
+for behavioral_test_path in "${behavioral_test_paths[@]}"; do
+  behavioral_test="${base_dir}/${behavioral_test_path}"
 
-# Prow derives sparse-checkout paths from the base branch configuration, so a
-# test added by the PR can exist in HEAD while still being absent from disk.
-if [[ ! -e "${downstream_sync_test}" ]]; then
-  if [[ ! -d "${downstream_sync_test_dir}" ]]; then
-    mkdir -p "${downstream_sync_test_dir}"
-    created_downstream_sync_test_dir=true
+  if ! git -C "${base_dir}" cat-file -e "HEAD:${behavioral_test_path}"; then
+    echo "ERROR: ${behavioral_test_path} does not exist in HEAD" >&2
+    exit 1
   fi
-  created_downstream_sync_test=true
-  git -C "${base_dir}" show "HEAD:${downstream_sync_test_path}" > "${downstream_sync_test}"
-  chmod 0755 "${downstream_sync_test}"
-fi
 
-shellcheck -S warning "${downstream_sync_test}"
-"${downstream_sync_test}"
+  # Prow derives sparse-checkout paths from the base branch configuration, so a
+  # test added by the PR can exist in HEAD while still being absent from disk.
+  if [[ ! -e "${behavioral_test}" ]]; then
+    if [[ ! -d "${behavioral_test_dir}" ]]; then
+      mkdir -p "${behavioral_test_dir}"
+      created_behavioral_test_dir=true
+    fi
+    created_behavioral_tests+=("${behavioral_test}")
+    git -C "${base_dir}" show "HEAD:${behavioral_test_path}" > "${behavioral_test}"
+    chmod 0755 "${behavioral_test}"
+  fi
+
+  shellcheck -S warning "${behavioral_test}"
+
+  # Name the tool this image does not carry yet, so a skipped test is visible
+  # in the job log instead of being reported as a test failure. A tool that is
+  # not listed as pending is not checked for here: its absence still fails the
+  # test, which is what should happen to an unexpected missing dependency.
+  # The pending tool list is expanded unquoted on purpose, to split it.
+  missing_tools=()
+  for pending_tool in ${behavioral_test_pending_tools["${behavioral_test_path}"]:-}; do
+    if ! command -v "${pending_tool}" >/dev/null 2>&1; then
+      missing_tools+=("${pending_tool}")
+    fi
+  done
+  if [[ "${#missing_tools[@]}" -gt 0 ]]; then
+    echo "SKIP: ${behavioral_test_path} needs ${missing_tools[*]}, which the validation image does not provide yet."
+    echo "      Remove its entry from behavioral_test_pending_tools once the rebuilt image carries it."
+    continue
+  fi
+
+  "${behavioral_test}"
+done
