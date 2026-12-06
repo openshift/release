@@ -1,6 +1,8 @@
 build_root:
-  project_image:
-    dockerfile_path: ci/Containerfile
+  image_stream_tag:
+    name: rosa-regional-platform-ci
+    namespace: ci
+    tag: latest
 images:
   items:
   - dockerfile_path: ci/Containerfile
@@ -50,6 +52,18 @@ tests:
   commands: ./ci/run-unit-tests.sh
   container:
     from: src
+- as: ci-image-checks
+  commands: |-
+    ./ci/terraform-validate.sh
+    ./ci/helm-lint.sh
+    ./ci/check-docs.sh
+    ./ci/check-e2e-pins.sh
+    ./ci/check-rendered-files.sh
+    ./ci/run-unit-tests.sh
+  container:
+    clone: true
+    from: rosa-regional-platform-ci
+  run_if_changed: ^ci/Containerfile$
 - as: nightly-ephemeral
   cron: 0 4 * * *
   steps:
