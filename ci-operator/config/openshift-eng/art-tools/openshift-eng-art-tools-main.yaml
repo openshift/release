@@ -1,8 +1,8 @@
 build_root:
   image_stream_tag:
-    name: release
-    namespace: openshift
-    tag: rhel-9-release-golang-1.23-openshift-4.20
+    name: art-tools-build-root
+    namespace: ci
+    tag: python-3.11
 resources:
   '*':
     limits:
@@ -10,6 +10,13 @@ resources:
     requests:
       cpu: 100m
       memory: 200Mi
+  unit-tests:
+    limits:
+      cpu: "2"
+      memory: 4Gi
+    requests:
+      cpu: "2"
+      memory: 2Gi
 tests:
 - as: art-pre-commit-check
   optional: true
@@ -22,6 +29,21 @@ tests:
       PROJECT_NAME: openshift-eng/art-tools
       SNYK_CODE_ADDITIONAL_ARGS: --severity-threshold=high
     workflow: openshift-ci-security
+- as: unit-tests
+  commands: |
+    set -euo pipefail
+    export HOME=/tmp/art-tools-home
+    export UV_PYTHON_DOWNLOADS=never
+    export ARTIFACT_DIR="${ARTIFACT_DIR:-/tmp/artifacts}"
+    mkdir -p "$HOME" "$ARTIFACT_DIR"
+    # UBI's inherited virtualenv must not be used by install.sh (uv sync --active).
+    unset VIRTUAL_ENV
+    make venv PYTHON_VERSION=3.11
+    make test
+    make audit || echo "WARNING: Dependency audit failed (non-blocking)."
+  container:
+    from: src
+  optional: true
 zz_generated_metadata:
   branch: main
   org: openshift-eng
