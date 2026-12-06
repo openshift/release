@@ -117,8 +117,8 @@ tests:
           exit 1
         fi
         oc wait --for=condition=Ready nodes -l node-role.kubernetes.io/worker --timeout=20m
-        oc get nodes -l node-role.kubernetes.io/worker --no-headers -o 'custom-columns=NAME:.metadata.name,KERNEL:.status.nodeInfo.kernelVersion' | tee "${ARTIFACT_DIR}/worker-kernels.txt"
-        if ! awk -v kernel="${expected_kernel}" '$2 != kernel { mismatch = 1 } END { exit (NR < 2 || mismatch) }' "${ARTIFACT_DIR}/worker-kernels.txt"; then
+        oc get nodes -l node-role.kubernetes.io/worker -o 'jsonpath={range .items[*]}{.metadata.name}{" "}{.status.conditions[?(@.type=="Ready")].status}{" "}{.status.nodeInfo.kernelVersion}{"\n"}{end}' | tee "${ARTIFACT_DIR}/worker-kernels.txt"
+        if ! awk -v kernel="${expected_kernel}" '$2 != "True" || $3 != kernel { mismatch = 1 } END { exit (NR < 2 || mismatch) }' "${ARTIFACT_DIR}/worker-kernels.txt"; then
           echo "ERROR: Expected at least two Ready workers with kernel ${expected_kernel}."
           exit 1
         fi
