@@ -24,36 +24,16 @@ function wait_for_network() {
 }
 
 function check_pod_status() {
-    INTERVAL=30
-    CNT=10
-    while [ $((CNT)) -gt 0 ]; do
-        READY=false
-        while read -r i
-        do
-            pod_name=$(echo "${i}" | awk '{print $1}')
-            pod_phase=$(echo "${i}" | awk '{print $3}')
-            if [[ "${pod_phase}" == "Running" ]]; then
-                READY=true
-            else
-                echo "Waiting for Pod ${pod_name} to be ready"
-                READY=false
-            fi
-        done <<< "$(oc -n "${IPV6_NAMESPACE}" get pods "${IPV6_POD}" --no-headers)"
+    if oc wait -n "${IPV6_NAMESPACE}" --for=condition=Ready "pod/${IPV6_POD}" --timeout=300s; then
+        echo "Pod ${IPV6_POD} has successfully been deployed"
+        return 0
+    fi
 
-        if [[ "${READY}" == "true" ]]; then
-            echo "Pod ${IPV6_POD} has successfully been deployed"
-            return 0
-        else
-            sleep "${INTERVAL}"
-            CNT=$((CNT))-1
-        fi
-
-        if [[ $((CNT)) -eq 0 ]]; then
-            echo "Pod ${IPV6_POD} did not successfully deploy"
-            oc -n "${IPV6_NAMESPACE}" get pods
-            return 1
-        fi
-    done
+    echo "Pod ${IPV6_POD} did not successfully deploy"
+    oc get pod -n "${IPV6_NAMESPACE}" "${IPV6_POD}" -o yaml
+    oc describe pod -n "${IPV6_NAMESPACE}" "${IPV6_POD}"
+    oc logs -n "${IPV6_NAMESPACE}" "${IPV6_POD}"
+    return 1
 }
 
 # For disconnected or otherwise unreachable environments, we want to
@@ -96,13 +76,12 @@ wait_for_network
 WORKER_IPV6_PORTS=$(openstack port list --network "${ADDITIONAL_NETWORK}" --tags cluster-api-provider-openstack -c Name -f value)
 
 for i in $(seq 1 2); do
+    PORT_NAME=$(echo $WORKER_IPV6_PORTS | cut -f $i -d " ")
+    openstack port set --no-security-group --disable-port-security $PORT_NAME
 
-PORT_NAME=$(echo $WORKER_IPV6_PORTS | cut -f $i -d " ")
-openstack port set --no-security-group --disable-port-security $PORT_NAME
-
-WORKER_NAME=$(echo $WORKERS | cut -f $i -d " ")
-echo $WORKER_NAME
-IPV6_POD=$(
+    WORKER_NAME=$(echo $WORKERS | cut -f $i -d " ")
+    echo $WORKER_NAME
+    IPV6_POD=$(
     oc create -f - -o jsonpath='{.metadata.name}' <<EOF
 apiVersion: v1
 kind: Pod
@@ -119,6 +98,12 @@ spec:
       type: RuntimeDefault
   containers:
   - image: quay.io/kuryr/demo
+    readinessProbe:
+      httpGet:
+        path: /
+        port: 8080
+      initialDelaySeconds: 5
+      periodSeconds: 10
     securityContext:
       allowPrivilegeEscalation: false
       capabilities:
@@ -128,20 +113,51 @@ spec:
     name: demo
 EOF
 )
-echo "Created ipv6 Pod ${IPV6_POD}"
-check_pod_status
+    echo "Created ipv6 Pod ${IPV6_POD}"
+    check_pod_status
 done
 
-POD1_IPV6_ADDRESS=$(oc rsh -n "${IPV6_NAMESPACE}" pod-1 ip -6 addr show dev net1 scope global |  awk '/inet6/{print $2}' | cut -f1 -d"/")
+POD1_IPV6_ADDRESS=""
+for _ in $(seq 1 12); do
+    POD1_ADDRESSES=$(oc rsh -n "${IPV6_NAMESPACE}" pod-1 ip -6 addr show dev net1 scope global || true)
+    POD1_IPV6_ADDRESS=$(echo "${POD1_ADDRESSES}" | awk '/inet6/{print $2}' | cut -f1 -d"/")
+    if [[ -n "${POD1_IPV6_ADDRESS}" ]]; then
+        break
+    fi
+    echo "Waiting for IPv6 address on Pod pod-1"
+    sleep 10
+done
 
-echo "Attempting to connect to ${POD1_IPV6_ADDRESS}"
+if [[ -z "${POD1_IPV6_ADDRESS}" ]]; then
+    echo "IPv6 address not found for Pod pod-1 after two minutes"
+    echo "POD addresses:"
+    echo "${POD1_ADDRESSES:-}"
+    echo "Pod Info:"
+    oc get pod -n "${IPV6_NAMESPACE}" pod-1 -o yaml
+    oc describe pod -n "${IPV6_NAMESPACE}" pod-1
+    exit 1
+fi
 
-CONNECTION_OUTPUT=$(oc rsh -n "${IPV6_NAMESPACE}" "${IPV6_POD}" curl ["${POD1_IPV6_ADDRESS}"]:8080)
-echo $CONNECTION_OUTPUT
-if [[ "${CONNECTION_OUTPUT}" == *"HELLO"* ]]; then
-    echo "Successfuly connected from Pod-2 to Pod-1"
-else
-    echo "Unable to connect from Pod-2 to Pod-1"
+FAILED=true
+for i in $(seq 1 10); do
+    echo "Attempting to connect to '${POD1_IPV6_ADDRESS}' #$i ..."
+
+    CONNECTION_OUTPUT=$(oc rsh -n "${IPV6_NAMESPACE}" "${IPV6_POD}" curl -v -g --max-time 30 "http://[${POD1_IPV6_ADDRESS}]:8080/" 2>&1 || true)
+    echo "curl connection output: '$CONNECTION_OUTPUT'"
+    if [[ "${CONNECTION_OUTPUT}" == *"HELLO"* ]]; then
+        echo "Successfully connected from Pod-2 to Pod-1"
+        FAILED=false
+        break
+    else
+        echo "Unable to connect from Pod-2 to Pod-1"
+    fi
+
+    sleep 5
+done
+
+if [[ ${FAILED} == "true" ]]; then
+    # For debugging
+    sleep 3600
 fi
 
 echo "Cleaning ${IPV6_NAMESPACE} namespace"
@@ -149,5 +165,9 @@ oc delete namespace "${IPV6_NAMESPACE}"
 
 echo "Removing additionalNetworks from network.operator"
 oc patch network.operator cluster --patch '{"spec":{"additionalNetworks": []}}' --type=merge
+
+if [[ ${FAILED} == "true" ]]; then
+    exit 99
+fi
 
 echo "Successfully ran IPv6 test as additional network"
