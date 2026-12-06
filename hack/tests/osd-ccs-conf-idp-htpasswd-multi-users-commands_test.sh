@@ -323,7 +323,12 @@ test_first_request_failure_has_no_previous_success_gap() {
 # The gap to the preceding success is measured from a different pair of
 # timestamps and the runner may pause for any length of time between the two
 # requests, so the two intervals have no guaranteed ordering. Each is therefore
-# pinned on its own rather than against the other.
+# pinned on its own rather than against the other. Only the duration can be
+# pinned to a real value: the mock lengthens the request it serves, while the
+# gap spans the step's own loop body, which an offline run cannot lengthen
+# without depending on which commands that loop body happens to call. The gap
+# is held to its type and its sign here, and to null on the first request by
+# test_first_request_failure_has_no_previous_success_gap.
 test_failed_request_duration_is_measured() {
   local case_dir artifact
   case_dir=$(new_case request-duration)

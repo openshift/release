@@ -76,21 +76,20 @@ behavioral_test_paths=(
   "hack/tests/github-downstream-sync-commands_test.sh"
   "hack/tests/osd-ccs-conf-idp-htpasswd-multi-users-commands_test.sh"
 )
-# Commands each behavioral test needs on PATH, in the same order, as a space
-# separated list. A test that mocks every external command it reaches needs
-# nothing; one that runs a step script calling a real tool needs that tool.
-# The tools come from the validation image built by
-# clusters/app.ci/supplemental-ci-images/validation-images/shellcheck. That
-# image is rebuilt after a merge, so a test whose tool was only just added
-# there is reported as skipped rather than failed until the rebuild lands.
-behavioral_test_requirements=(
-  ""
-  "jq"
+# Tools a behavioral test needs on PATH that the validation image built by
+# clusters/app.ci/supplemental-ci-images/validation-images/shellcheck does not
+# carry yet, as a space separated list keyed by test path. A test runs a step
+# script, so it needs whatever that script calls for real; mocking the tool
+# would delete the behavior under test. While a listed tool is missing the test
+# is reported as a named skip instead of failing on the first call to it.
+#
+# This list is transitional and each entry is meant to be deleted: once the
+# rebuilt image provides the tool, drop its entry so the test is mandatory
+# again. Nothing else makes the test optional, so an empty list here means
+# every behavioral test must run and pass.
+declare -A behavioral_test_pending_tools=(
+  ["hack/tests/osd-ccs-conf-idp-htpasswd-multi-users-commands_test.sh"]="jq"
 )
-if [[ "${#behavioral_test_requirements[@]}" -ne "${#behavioral_test_paths[@]}" ]]; then
-  echo "ERROR: every behavioral test needs a requirements entry, even an empty one" >&2
-  exit 1
-fi
 behavioral_test_dir="${base_dir}/hack/tests"
 created_behavioral_tests=()
 created_behavioral_test_dir=false
@@ -106,8 +105,7 @@ cleanup_behavioral_tests() {
 }
 trap cleanup_behavioral_tests EXIT
 
-for behavioral_test_index in "${!behavioral_test_paths[@]}"; do
-  behavioral_test_path="${behavioral_test_paths[${behavioral_test_index}]}"
+for behavioral_test_path in "${behavioral_test_paths[@]}"; do
   behavioral_test="${base_dir}/${behavioral_test_path}"
 
   if ! git -C "${base_dir}" cat-file -e "HEAD:${behavioral_test_path}"; then
@@ -129,16 +127,20 @@ for behavioral_test_index in "${!behavioral_test_paths[@]}"; do
 
   shellcheck -S warning "${behavioral_test}"
 
-  # Report a tool this image does not carry yet by name, so a skipped test is
-  # visible in the job log instead of being reported as a test failure.
-  missing_requirements=()
-  for required_command in ${behavioral_test_requirements[${behavioral_test_index}]}; do
-    if ! command -v "${required_command}" >/dev/null 2>&1; then
-      missing_requirements+=("${required_command}")
+  # Name the tool this image does not carry yet, so a skipped test is visible
+  # in the job log instead of being reported as a test failure. A tool that is
+  # not listed as pending is not checked for here: its absence still fails the
+  # test, which is what should happen to an unexpected missing dependency.
+  # The pending tool list is expanded unquoted on purpose, to split it.
+  missing_tools=()
+  for pending_tool in ${behavioral_test_pending_tools["${behavioral_test_path}"]:-}; do
+    if ! command -v "${pending_tool}" >/dev/null 2>&1; then
+      missing_tools+=("${pending_tool}")
     fi
   done
-  if [[ "${#missing_requirements[@]}" -gt 0 ]]; then
-    echo "SKIP: ${behavioral_test_path} needs ${missing_requirements[*]}, which this validation image does not provide."
+  if [[ "${#missing_tools[@]}" -gt 0 ]]; then
+    echo "SKIP: ${behavioral_test_path} needs ${missing_tools[*]}, which the validation image does not provide yet."
+    echo "      Remove its entry from behavioral_test_pending_tools once the rebuilt image carries it."
     continue
   fi
 

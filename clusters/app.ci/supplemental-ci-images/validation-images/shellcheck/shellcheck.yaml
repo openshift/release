@@ -24,11 +24,12 @@ spec:
       pullSecret:
         name: registry-push-credentials-ci-images-mirror
     type: Docker
-  # Rebuild as soon as the Dockerfile above is applied, rather than waiting for
-  # the twice-monthly CronJob below, so a newly added tool reaches the image
-  # promptly instead of up to two weeks later.
-  triggers:
-  - type: ConfigChange
+  # No trigger rebuilds this image when the Dockerfile above changes: a
+  # ConfigChange trigger only fires while status.lastVersion is 0, and this
+  # BuildConfig has built many times, while an ImageChange trigger needs an
+  # ImageStreamTag and the base here is an external DockerImage. The published
+  # tag therefore picks up a newly added tool at the next CronJob run below, or
+  # sooner if someone runs `oc -n ci start-build shellcheck`.
 ---
 apiVersion: batch/v1
 kind: CronJob
