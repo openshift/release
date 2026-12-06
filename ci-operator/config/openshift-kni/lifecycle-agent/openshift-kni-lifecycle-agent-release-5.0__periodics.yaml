@@ -1,0 +1,31 @@
+build_root:
+  image_stream_tag:
+    name: release
+    namespace: openshift
+    tag: rhel-9-release-golang-1.26-openshift-5.1
+resources:
+  '*':
+    requests:
+      cpu: 100m
+      memory: 128Mi
+tests:
+- as: request-backports
+  cron: 17 * * * *
+  steps:
+    env:
+      BACKPORT_REPOSITORY: openshift-kni/lifecycle-agent
+      EXCLUDED_PATHS: |-
+        ^go\.(mod|sum)$
+        ^vendor/
+        ^\.tekton/
+        ^renovate\.json$
+        ^\.konflux/
+        ^bundle/
+        ^telco5g-konflux$
+    test:
+    - ref: telco5g-backport
+zz_generated_metadata:
+  branch: release-5.0
+  org: openshift-kni
+  repo: lifecycle-agent
+  variant: periodics
