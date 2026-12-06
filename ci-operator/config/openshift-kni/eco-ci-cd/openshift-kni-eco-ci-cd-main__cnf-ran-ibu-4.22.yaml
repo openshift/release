@@ -3,13 +3,20 @@ build_root:
     name: eco-ci-cd
     namespace: telcov10n-ci
     tag: eco-ci-cd
+external_images:
+  eco-ci-cd-pr:
+    name: eco-ci-cd
+    namespace: rhn_support_yliu1
+    registry: quay.io
+    tag: oc-mirror-stall
 prowgen:
   enable_secrets_store_csi_driver: false
 releases:
   latest:
-    candidate:
-      product: ocp
-      stream: nightly
+    # Rehearsal only. Use the stable 4.22 payload instead of a nightly. Do not merge.
+    release:
+      architecture: amd64
+      channel: stable
       version: "4.22"
 resources:
   '*':
@@ -37,6 +44,10 @@ tests:
         ]
       JOB_NAME: periodic-ci-openshift-kni-eco-ci-cd-main-cnf-ran-ibu-5.0-cnf-ran-ztp-tests
       JOB_TYPE: "1"
+      # Rehearsal only. Keeps this run from starting the 5.0 lane. Do not merge.
+      MULTISTAGE_PARAM_OVERRIDE_SKIP_CHAIN_TRIGGER: "true"
+      # Rehearsal only. 4.22.24 is past the 7-day hub-deploy gate. Do not merge.
+      MULTISTAGE_PARAM_OVERRIDE_RELEASE_AGE_MAX_DAYS: "14"
       REPORTER_LAUNCH_NAME: telco-ft-ran-ibu-4.22
       REPORTER_TEMPLATE_NAME: Telco 5G RAN IBU 4_22 - Telco 5G RAN IBU - <build> -
         4.22
