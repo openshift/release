@@ -107,3 +107,9 @@ fi
 
 shellcheck -S warning "${downstream_sync_test}"
 "${downstream_sync_test}"
+
+# The htpasswd multi-users retry tests live here for the same reason. They need
+# no materialising: ./hack is already one of this job's sparse-checkout paths.
+htpasswd_retry_test="${base_dir}/hack/tests/osd-ccs-conf-idp-htpasswd-multi-users-retry_test.sh"
+shellcheck -S warning "${htpasswd_retry_test}"
+"${htpasswd_retry_test}"

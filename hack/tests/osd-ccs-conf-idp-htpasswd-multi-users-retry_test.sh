@@ -1,0 +1,680 @@
+#!/bin/bash
+
+# Behavioral tests for the retry added to the osd-ccs-conf-idp-htpasswd
+# multi-users step.
+#
+# Every test runs the real step script against a stub `ocm` on PATH. Nothing
+# here reaches a cluster, an API endpoint or a credential store: the stub serves
+# a scripted response per attempt and records what it was asked to do, which is
+# what makes the per user and per attempt assertions below possible.
+
+set -o nounset
+set -o errexit
+set -o pipefail
+
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+COMMAND_SCRIPT="${SCRIPT_DIR}/../../ci-operator/step-registry/osd-ccs/conf/idp/htpasswd/multi-users/osd-ccs-conf-idp-htpasswd-multi-users-commands.sh"
+REF_FILE="${SCRIPT_DIR}/../../ci-operator/step-registry/osd-ccs/conf/idp/htpasswd/multi-users/osd-ccs-conf-idp-htpasswd-multi-users-ref.yaml"
+# The refusal this step reacts to, as a response body. Only the code and the
+# reason are reproduced from the refusal that was observed; there is no
+# operation id and nothing identifying a cluster or an environment.
+BUSY_FIXTURE="${SCRIPT_DIR}/testdata/osd-ccs-conf-idp-htpasswd-multi-users/idp-busy-409.json"
+
+# The step script parses and builds JSON with jq, and so does the stub. Mocking
+# jq away would delete the classification behaviour these tests exist to cover,
+# so a missing jq is a failure here rather than a reason to skip: the tests
+# would otherwise report success without having run.
+if ! command -v jq >/dev/null 2>&1; then
+  echo "ERROR: $(basename "${BASH_SOURCE[0]}") needs jq, which this image does not provide." >&2
+  exit 1
+fi
+if [[ ! -f "${BUSY_FIXTURE}" ]]; then
+  echo "ERROR: missing fixture ${BUSY_FIXTURE}" >&2
+  exit 1
+fi
+
+TEST_ROOT=$(mktemp -d)
+cleanup() {
+  rm -rf "${TEST_ROOT}"
+}
+trap cleanup EXIT
+
+FAILURES=0
+CURRENT_TEST=""
+
+fail() {
+  echo "FAIL: ${CURRENT_TEST}: $*" >&2
+  FAILURES=$((FAILURES + 1))
+}
+
+assert_equals() {
+  local actual="${1}" expected="${2}" description="${3}"
+  [[ "${actual}" == "${expected}" ]] || fail "${description}: expected '${expected}', got '${actual}'"
+}
+
+assert_file_contains() {
+  local file="${1}" expected="${2}" description="${3}"
+  if [[ ! -f "${file}" ]]; then
+    fail "${description}: ${file} does not exist"
+    return
+  fi
+  grep -Fq -- "${expected}" "${file}" || fail "${description}: expected '${expected}' in ${file}"
+}
+
+# A missing file would make grep report "no match" and pass vacuously, so the
+# file has to exist for the absence of the text to mean anything.
+assert_file_lacks() {
+  local file="${1}" unexpected="${2}" description="${3}"
+  if [[ ! -f "${file}" ]]; then
+    fail "${description}: ${file} does not exist"
+    return
+  fi
+  if grep -Fq -- "${unexpected}" "${file}"; then
+    fail "${description}: did not expect '${unexpected}' in ${file}"
+  fi
+}
+
+# The stub `ocm`. `ocm post` consumes the request body on stdin, records it, and
+# serves the next scripted response for that user.
+#
+# The error bodies reproduce what the shipped CLI actually emits: for any status
+# >= 400 `ocm post` writes the response body to stderr and nothing to stdout,
+# re-encoded as JSON indented by two spaces, and exits 1. A send failure instead
+# never reaches that path and prints a plain `Error: ...` line. The step script
+# has to classify all of these from stderr alone, so the stub reproduces the
+# shape rather than a convenient single line.
+write_ocm_stub() {
+  cat >"${MOCK_BIN}/ocm" <<'STUB'
+#!/bin/bash
+set -o nounset
+set -o pipefail
+
+state="${MOCK_STATE}"
+
+case "${1:-}" in
+  version)
+    echo "1.0.18"
+    exit 0
+    ;;
+  login)
+    echo "login $*" >>"${state}/calls"
+    exit 0
+    ;;
+  get)
+    echo "get ${2:-}" >>"${state}/calls"
+    if [[ "${2:-}" == */identity_providers ]]; then
+      echo '{"kind":"IdentityProviderList","items":[{"id":"idp-stub","type":"HTPasswdIdentityProvider"}]}'
+    else
+      echo '{"kind":"IdentityProvider","id":"idp-stub","type":"HTPasswdIdentityProvider"}'
+    fi
+    exit 0
+    ;;
+  post)
+    body="$(cat)"
+    username="$(printf '%s' "${body}" | jq -r '.username // "unknown"')"
+    echo "post ${username}" >>"${state}/posts"
+    printf '%s' "${body}" >>"${state}/bodies"
+    printf '\n' >>"${state}/bodies"
+
+    attempt=1
+    if [[ -f "${state}/attempts-${username}" ]]; then
+      attempt=$(( $(cat "${state}/attempts-${username}") + 1 ))
+    fi
+    echo "${attempt}" >"${state}/attempts-${username}"
+
+    response="ok"
+    if [[ -f "${state}/plan-${username}" ]]; then
+      scripted="$(sed -n "${attempt}p" "${state}/plan-${username}")"
+      if [[ -n "${scripted}" ]]; then
+        response="${scripted}"
+      fi
+    fi
+
+    # Each failure arm sets the exact bytes the real CLI would put on stderr.
+    # They are also written to last-stderr so a test can assert that the step
+    # re-emitted them unchanged, rather than merely mentioning them.
+    err_body=""
+    exit_code=1
+    case "${response}" in
+      ok)
+        echo '{"kind":"HTPasswdUser","id":"user-stub"}'
+        : >"${state}/last-stderr"
+        exit 0
+        ;;
+      # A request that succeeds can still have written to stderr. Whatever it
+      # wrote has to survive the step capturing that stream.
+      ok-with-warning)
+        echo '{"kind":"HTPasswdUser","id":"user-stub"}'
+        printf '%s\n' "W: a warning from ocm that must reach the job log" >"${state}/last-stderr"
+        printf '%s\n' "W: a warning from ocm that must reach the job log" >&2
+        exit 0
+        ;;
+      # The observed refusal, and three bodies that differ from it in exactly
+      # one way. Deriving them from the one fixture keeps the difference under
+      # test to the field each case is named for.
+      busy)
+        err_body="$(cat "${BUSY_FIXTURE}")"
+        ;;
+      conflict-other-reason)
+        err_body="$(jq '.reason = "HTPasswd user already exists"' "${BUSY_FIXTURE}")"
+        ;;
+      # The observed reason ends without a full stop. A body that differs only
+      # by that one character is a different refusal and must not be repeated.
+      conflict-reason-trailing-period)
+        err_body="$(jq '.reason += "."' "${BUSY_FIXTURE}")"
+        ;;
+      conflict-other-code)
+        err_body="$(jq '.code = "CLUSTERS-MGMT-93" | .id = "93"' "${BUSY_FIXTURE}")"
+        ;;
+      noise-then-busy)
+        # The refusal is there, but it is not the whole of stderr. Classifying
+        # only the last JSON value in the capture would call this retryable,
+        # so the unaccounted-for object deliberately comes first.
+        err_body="$(printf '%s\n' '{"kind":"Error","code":"CLUSTERS-MGMT-1","reason":"unrelated"}'; cat "${BUSY_FIXTURE}")"
+        ;;
+      transport)
+        err_body="Error: Can't send request: Post \"https://api.stub.invalid/api/clusters_mgmt/v1\": dial tcp: lookup api.stub.invalid: no such host"
+        ;;
+      # `ocm post` always exits 1, but the step promises to pass the CLI's
+      # status through rather than to synthesise one. A distinctive code is
+      # the only way to tell those two implementations apart.
+      transport-exit-7)
+        err_body="Error: Can't send request: Post \"https://api.stub.invalid\": connection refused"
+        exit_code=7
+        ;;
+      html)
+        err_body='<html><head><title>503 Service Unavailable</title></head></html>'
+        ;;
+      array)
+        err_body='[{"kind":"Error","code":"CLUSTERS-MGMT-409","reason":"Another IDP update in progress. Please try again later."}]'
+        ;;
+      empty)
+        : >"${state}/last-stderr"
+        exit 1
+        ;;
+      scalar)
+        err_body='409'
+        ;;
+      *)
+        echo "stub: unknown scripted response '${response}'" >&2
+        exit 99
+        ;;
+    esac
+
+    printf '%s\n' "${err_body}" >"${state}/last-stderr"
+    printf '%s\n' "${err_body}" >&2
+    exit "${exit_code}"
+    ;;
+esac
+
+echo "stub: unexpected invocation: $*" >&2
+exit 98
+STUB
+  chmod 0755 "${MOCK_BIN}/ocm"
+}
+
+# Prepare an isolated environment for one test and run the step script in it.
+# Returns the script's exit status in STATUS; its stdout and stderr are kept
+# separately so the tests can tell what the step reported from what the CLI did.
+setup_case() {
+  CURRENT_TEST="${1}"
+  CASE_DIR="${TEST_ROOT}/${CURRENT_TEST}"
+  MOCK_BIN="${CASE_DIR}/bin"
+  MOCK_STATE="${CASE_DIR}/state"
+  SHARED_DIR="${CASE_DIR}/shared"
+  CLUSTER_PROFILE_DIR="${CASE_DIR}/profile"
+  STEP_TMPDIR="${CASE_DIR}/tmp"
+  STDOUT_FILE="${CASE_DIR}/stdout"
+  STDERR_FILE="${CASE_DIR}/stderr"
+
+  mkdir -p "${MOCK_BIN}" "${MOCK_STATE}" "${SHARED_DIR}" "${CLUSTER_PROFILE_DIR}" "${STEP_TMPDIR}"
+  echo "stub-cluster-id" >"${SHARED_DIR}/cluster-id"
+  echo "stub-offline-token" >"${CLUSTER_PROFILE_DIR}/ocm-token"
+  : >"${MOCK_STATE}/posts"
+  : >"${MOCK_STATE}/bodies"
+  : >"${MOCK_STATE}/calls"
+  write_ocm_stub
+
+  # Reset the knobs every case sets, so one case cannot configure the next. A
+  # variable assignment that prefixes a shell function call outlives the call,
+  # so the cases below assign them plainly instead.
+  USER_COUNT=3
+  HTPASSWD_USER_MAX_ATTEMPTS=3
+  HTPASSWD_USER_RETRY_INITIAL_DELAY_SECONDS=0
+  HTPASSWD_USER_RETRY_MAX_DELAY_SECONDS=0
+}
+
+# Script the stub's answers for one user: one response name per line, the first
+# line answering the first attempt. Attempts past the last line succeed.
+plan_for_user() {
+  local username="${1}"
+  shift
+  printf '%s\n' "$@" >"${MOCK_STATE}/plan-${username}"
+}
+
+# `env -i` so the step sees nothing of this shell: no host ocm configuration,
+# no inherited credentials, and no knob left over from the surrounding run.
+build_step_invocation() {
+  STEP_INVOCATION=(
+    env -i
+    "PATH=${MOCK_BIN}:${PATH}"
+    "HOME=${CASE_DIR}"
+    "SHARED_DIR=${SHARED_DIR}"
+    "CLUSTER_PROFILE_DIR=${CLUSTER_PROFILE_DIR}"
+    "TMPDIR=${STEP_TMPDIR}"
+    "MOCK_STATE=${MOCK_STATE}"
+    "BUSY_FIXTURE=${BUSY_FIXTURE}"
+    "OCM_LOGIN_ENV=staging"
+    "USER_COUNT=${USER_COUNT}"
+    "HTPASSWD_USER_RETRY_INITIAL_DELAY_SECONDS=${HTPASSWD_USER_RETRY_INITIAL_DELAY_SECONDS}"
+    "HTPASSWD_USER_RETRY_MAX_DELAY_SECONDS=${HTPASSWD_USER_RETRY_MAX_DELAY_SECONDS}"
+  )
+  # Passed only when a case asks for a specific limit, so that the cases which
+  # leave it empty exercise the default the step ships with.
+  if [[ -n "${HTPASSWD_USER_MAX_ATTEMPTS}" ]]; then
+    STEP_INVOCATION+=("HTPASSWD_USER_MAX_ATTEMPTS=${HTPASSWD_USER_MAX_ATTEMPTS}")
+  fi
+  STEP_INVOCATION+=(bash "${COMMAND_SCRIPT}")
+}
+
+run_step() {
+  build_step_invocation
+  STATUS=0
+  "${STEP_INVOCATION[@]}" >"${STDOUT_FILE}" 2>"${STDERR_FILE}" || STATUS=$?
+}
+
+# Started as a simple command so that STEP_PID is the step's own shell and a
+# signal reaches it rather than an intermediate subshell.
+run_step_in_background() {
+  build_step_invocation
+  "${STEP_INVOCATION[@]}" >"${STDOUT_FILE}" 2>"${STDERR_FILE}" &
+  STEP_PID=$!
+}
+
+posts_for_user() {
+  grep -cFx "post ${1}" "${MOCK_STATE}/posts" || true
+}
+
+total_posts() {
+  wc -l <"${MOCK_STATE}/posts" | tr -d ' '
+}
+
+# Every password the stub was actually sent, so a test can assert that none of
+# them reached the job log.
+sent_passwords() {
+  jq -r '.password' <"${MOCK_STATE}/bodies"
+}
+
+# The step's contract is that a terminal failure leaves the log saying what it
+# always said, so stderr has to be the CLI's output exactly: not a summary of
+# it, and not the diagnostics of several attempts concatenated.
+assert_stderr_is_the_api_response() {
+  local description="${1}"
+  assert_equals "$(cat "${STDERR_FILE}")" "$(cat "${MOCK_STATE}/last-stderr")" "${description}"
+}
+
+assert_no_credentials_in_the_log() {
+  local password
+  while read -r password; do
+    [[ -n "${password}" ]] || continue
+    assert_file_lacks "${STDOUT_FILE}" "${password}" "a generated password reached stdout"
+    assert_file_lacks "${STDERR_FILE}" "${password}" "a generated password reached stderr"
+  done < <(sent_passwords)
+  assert_file_lacks "${STDOUT_FILE}" '"password"' "a request body reached stdout"
+  assert_file_lacks "${STDERR_FILE}" '"password"' "a request body reached stderr"
+}
+
+# --------------------------------------------------------------------------
+# The busy refusal is retried, and only the refused request is replayed.
+# --------------------------------------------------------------------------
+test_recovers_after_busy_refusals() {
+  setup_case "recovers-after-busy-refusals"
+  plan_for_user "testuser-2" busy busy ok
+  USER_COUNT=3
+  HTPASSWD_USER_MAX_ATTEMPTS=5
+  run_step
+
+  assert_equals "${STATUS}" "0" "step succeeds once the refusal clears"
+  assert_equals "$(posts_for_user testuser-1)" "1" "a user that succeeded is sent once"
+  assert_equals "$(posts_for_user testuser-2)" "3" "the refused user is replayed until it succeeds"
+  assert_equals "$(posts_for_user testuser-3)" "1" "the following user is unaffected"
+  assert_equals "$(total_posts)" "5" "no request other than the refused one is replayed"
+  assert_file_contains "${SHARED_DIR}/runtime_env" "testuser-3:" "all users are recorded for later steps"
+  # Pinned in full: a weaker match would still pass if the step named the wrong
+  # user, waited the wrong time, or miscounted the attempt.
+  assert_file_contains "${STDOUT_FILE}" \
+    "Adding user testuser-2 was refused because another IDP update is in progress; retrying in 0s (attempt 2 of 5)" \
+    "the retry names the user and the attempt it is about to make"
+  assert_file_contains "${STDOUT_FILE}" \
+    "Adding user testuser-2 was refused because another IDP update is in progress; retrying in 0s (attempt 3 of 5)" \
+    "the second retry is counted as the third attempt"
+  assert_file_lacks "${STDOUT_FILE}" "attempt 4 of 5" "the step stops retrying once the user succeeds"
+  # Capturing stderr for classification must not have cost the job log the
+  # response the step has always printed for a created user.
+  assert_equals "$(grep -cF '"kind":"HTPasswdUser"' "${STDOUT_FILE}")" "3" \
+    "each created user is still reported on stdout"
+
+  # The replay must target only the refused request, so the posts recorded by
+  # the stub have to be exactly these, in this order.
+  assert_equals "$(tr '\n' ' ' <"${MOCK_STATE}/posts")" \
+    "post testuser-1 post testuser-2 post testuser-2 post testuser-2 post testuser-3 " \
+    "the stub saw only the refused request replayed, in order"
+}
+
+# --------------------------------------------------------------------------
+# The replay is bounded: the attempt limit ends it and the original failure
+# surfaces unchanged.
+# --------------------------------------------------------------------------
+test_stops_at_the_attempt_limit() {
+  setup_case "stops-at-the-attempt-limit"
+  plan_for_user "testuser-1" busy busy busy busy busy busy busy
+  USER_COUNT=3
+  HTPASSWD_USER_MAX_ATTEMPTS=4
+  run_step
+
+  assert_equals "${STATUS}" "1" "the step keeps the original exit status"
+  assert_equals "$(posts_for_user testuser-1)" "4" "the user is attempted exactly the configured number of times"
+  assert_equals "$(total_posts)" "4" "the step stops instead of moving on to the next user"
+  assert_stderr_is_the_api_response "the API response is re-emitted unchanged"
+  assert_file_contains "${STDOUT_FILE}" "giving up after the attempt limit" "exhaustion is explained"
+  if [[ -e "${SHARED_DIR}/runtime_env" ]]; then
+    fail "the shared user list must not be written when the step fails"
+  fi
+}
+
+# --------------------------------------------------------------------------
+# The step passes the CLI's exit status through instead of synthesising one.
+# --------------------------------------------------------------------------
+test_preserves_the_cli_exit_status() {
+  setup_case "preserves-the-cli-exit-status"
+  plan_for_user "testuser-1" transport-exit-7
+  USER_COUNT=1
+  run_step
+
+  assert_equals "${STATUS}" "7" "the step exits with the status ocm returned, not a hardcoded 1"
+  assert_equals "$(posts_for_user testuser-1)" "1" "a transport failure is not replayed"
+  assert_stderr_is_the_api_response "the transport diagnostics are re-emitted unchanged"
+}
+
+# --------------------------------------------------------------------------
+# The backoff grows and is capped. Run with real one second waits, because a
+# zero delay cannot show either property.
+# --------------------------------------------------------------------------
+test_backoff_doubles_up_to_the_ceiling() {
+  setup_case "backoff-doubles-up-to-the-ceiling"
+  plan_for_user "testuser-1" busy busy busy ok
+  USER_COUNT=1
+  HTPASSWD_USER_MAX_ATTEMPTS=4
+  HTPASSWD_USER_RETRY_INITIAL_DELAY_SECONDS=1
+  HTPASSWD_USER_RETRY_MAX_DELAY_SECONDS=2
+  local started elapsed
+  started="${SECONDS}"
+  run_step
+  elapsed="$((SECONDS - started))"
+
+  assert_equals "${STATUS}" "0" "the user is created once the refusal clears"
+  assert_file_contains "${STDOUT_FILE}" "retrying in 1s (attempt 2 of 4)" "the first wait is the initial delay"
+  assert_file_contains "${STDOUT_FILE}" "retrying in 2s (attempt 3 of 4)" "the delay doubles"
+  assert_file_contains "${STDOUT_FILE}" "retrying in 2s (attempt 4 of 4)" "the delay stops at the ceiling"
+  assert_file_lacks "${STDOUT_FILE}" "retrying in 4s" "the delay never exceeds the ceiling"
+  assert_equals "$(posts_for_user testuser-1)" "4" "every attempt is made"
+  # 1s + 2s + 2s of real waiting; proves the delays are not simply skipped.
+  if [[ "${elapsed}" -lt 5 ]]; then
+    fail "the step must actually wait: expected at least 5s, took ${elapsed}s"
+  fi
+
+  # A ceiling below the opening delay applies to the opening delay too, which
+  # is what makes the documented "never exceeds this one" true.
+  setup_case "backoff-ceiling-applies-to-the-first-wait"
+  plan_for_user "testuser-1" busy ok
+  USER_COUNT=1
+  HTPASSWD_USER_MAX_ATTEMPTS=5
+  HTPASSWD_USER_RETRY_INITIAL_DELAY_SECONDS=5
+  HTPASSWD_USER_RETRY_MAX_DELAY_SECONDS=0
+  run_step
+
+  assert_equals "${STATUS}" "0" "the step succeeds"
+  assert_file_contains "${STDOUT_FILE}" "retrying in 0s" "the first wait is clamped to the ceiling"
+  assert_file_lacks "${STDOUT_FILE}" "retrying in 5s" "the opening delay does not escape the ceiling"
+}
+
+# --------------------------------------------------------------------------
+# A terminating step stops replaying. The TERM trap returns into the retry
+# loop rather than exiting, so once the wait it interrupted is over the step
+# must not simply carry on: that would fire every remaining attempt at an API
+# that has just asked for less traffic.
+#
+# Bash defers a trap until the foreground command finishes, so the signal does
+# not cut the `sleep` short; the step is expected to stop after that one wait,
+# at about three seconds, rather than after the remaining eight attempts.
+# --------------------------------------------------------------------------
+test_termination_stops_the_replay() {
+  setup_case "termination-stops-the-replay"
+  plan_for_user "testuser-1" busy busy busy busy busy busy busy busy busy
+  USER_COUNT=1
+  HTPASSWD_USER_MAX_ATTEMPTS=9
+  HTPASSWD_USER_RETRY_INITIAL_DELAY_SECONDS=3
+  HTPASSWD_USER_RETRY_MAX_DELAY_SECONDS=3
+
+  local waited=0
+  run_step_in_background
+  # The signal lands inside the first backoff, well before it elapses.
+  sleep 1
+  kill -TERM "${STEP_PID}" 2>/dev/null || true
+  while kill -0 "${STEP_PID}" 2>/dev/null && [[ "${waited}" -lt 10 ]]; do
+    sleep 1
+    waited=$((waited + 1))
+  done
+
+  if kill -0 "${STEP_PID}" 2>/dev/null; then
+    kill -KILL "${STEP_PID}" 2>/dev/null || true
+    wait "${STEP_PID}" 2>/dev/null || true
+    fail "the step kept going after it was asked to terminate"
+    return
+  fi
+  wait "${STEP_PID}" 2>/dev/null || true
+
+  assert_equals "$(posts_for_user testuser-1)" "1" "no further attempt is made once the backoff is interrupted"
+  assert_file_contains "${STDOUT_FILE}" "giving up because the step is terminating" "the step says why it stopped"
+}
+
+# --------------------------------------------------------------------------
+# Each user gets its own allowance of attempts, and an earlier user spending
+# them does not reduce what a later one gets.
+# --------------------------------------------------------------------------
+test_each_user_gets_its_own_attempts() {
+  setup_case "each-user-gets-its-own-attempts"
+  plan_for_user "testuser-1" busy busy ok
+  plan_for_user "testuser-2" busy busy ok
+  USER_COUNT=2
+  HTPASSWD_USER_MAX_ATTEMPTS=3
+  run_step
+
+  assert_equals "${STATUS}" "0" "both users are created"
+  assert_equals "$(posts_for_user testuser-1)" "3" "the first user uses its own three attempts"
+  assert_equals "$(posts_for_user testuser-2)" "3" "the second user still gets three of its own"
+  assert_equals "$(total_posts)" "6" "no request beyond those is sent"
+}
+
+# --------------------------------------------------------------------------
+# With no limit configured the step uses the default it ships with, which is
+# what every job actually runs.
+# --------------------------------------------------------------------------
+test_default_attempt_limit_applies() {
+  setup_case "default-attempt-limit-applies"
+  plan_for_user "testuser-1" busy busy busy busy busy busy busy busy
+  USER_COUNT=1
+  # Left empty so the step falls back to its own value.
+  HTPASSWD_USER_MAX_ATTEMPTS=""
+  run_step
+
+  assert_equals "${STATUS}" "1" "a refusal that never clears still fails the step"
+  assert_equals "$(posts_for_user testuser-1)" "5" "the shipped default allows five attempts"
+  assert_file_contains "${STDOUT_FILE}" "retrying in 0s (attempt 5 of 5)" "the default limit is reported as five"
+}
+
+# --------------------------------------------------------------------------
+# Everything that is not this exact refusal is terminal on the first failure.
+# --------------------------------------------------------------------------
+test_no_retry_for_terminal_failures() {
+  local name response
+  # The failure lands on testuser-2, so each case also shows that a user that
+  # already succeeded is not retried or resent when a later one fails.
+  while IFS='|' read -r name response; do
+    [[ -n "${name}" ]] || continue
+    setup_case "no-retry-${name}"
+    plan_for_user "testuser-2" "${response}" "${response}" "${response}" ok
+    USER_COUNT=3
+    HTPASSWD_USER_MAX_ATTEMPTS=5
+    run_step
+
+    assert_equals "${STATUS}" "1" "${response} fails the step"
+    assert_equals "$(posts_for_user testuser-1)" "1" "${response} leaves the earlier user alone"
+    assert_equals "$(posts_for_user testuser-2)" "1" "${response} is not replayed"
+    assert_equals "$(total_posts)" "2" "${response} stops the step instead of continuing"
+    assert_file_lacks "${STDOUT_FILE}" "retrying in" "${response} must not be announced as retryable"
+    assert_stderr_is_the_api_response "${response} diagnostics are re-emitted unchanged"
+    # name | scripted stub response
+  done <<'CASES'
+unrelated-409-reason|conflict-other-reason
+reason-differing-only-by-a-full-stop|conflict-reason-trailing-period
+unrelated-409-code|conflict-other-code
+busy-refusal-preceded-by-noise|noise-then-busy
+transport-failure|transport
+non-json-body|html
+empty-body|empty
+non-object-body|scalar
+json-array-body|array
+CASES
+}
+
+# --------------------------------------------------------------------------
+# Neither the generated passwords nor the request bodies may reach the log,
+# on the success path or on the failure path.
+# --------------------------------------------------------------------------
+test_logs_never_expose_credentials() {
+  setup_case "credentials-stay-out-of-the-log-on-success"
+  plan_for_user "testuser-2" busy ok
+  USER_COUNT=3
+  HTPASSWD_USER_MAX_ATTEMPTS=5
+  run_step
+  assert_equals "${STATUS}" "0" "the success path still succeeds"
+  assert_no_credentials_in_the_log
+
+  setup_case "credentials-stay-out-of-the-log-on-failure"
+  plan_for_user "testuser-1" busy busy busy busy busy
+  USER_COUNT=3
+  HTPASSWD_USER_MAX_ATTEMPTS=3
+  run_step
+  assert_equals "${STATUS}" "1" "the failure path still fails"
+  assert_no_credentials_in_the_log
+}
+
+# --------------------------------------------------------------------------
+# The request body carries a plaintext password, so it must not outlive the
+# step anywhere on disk.
+# --------------------------------------------------------------------------
+test_request_body_is_removed_from_disk() {
+  setup_case "request-body-is-removed-from-disk"
+  plan_for_user "testuser-2" busy ok
+  USER_COUNT=3
+  HTPASSWD_USER_MAX_ATTEMPTS=5
+  run_step
+
+  assert_equals "${STATUS}" "0" "the step succeeds"
+  local password leftovers
+  while read -r password; do
+    [[ -n "${password}" ]] || continue
+    leftovers="$(grep -rlF -- "${password}" "${STEP_TMPDIR}" 2>/dev/null || true)"
+    assert_equals "${leftovers}" "" "a password was left behind under TMPDIR"
+  done < <(sent_passwords)
+  assert_equals "$(find "${STEP_TMPDIR}" -mindepth 1 | wc -l | tr -d ' ')" "0" \
+    "the step's work directory is removed when it exits"
+}
+
+# --------------------------------------------------------------------------
+# A replay has to resend the request the API refused, byte for byte, or it
+# would create a user with a password no later step knows.
+# --------------------------------------------------------------------------
+test_replay_resends_the_same_body() {
+  setup_case "replay-resends-the-same-body"
+  plan_for_user "testuser-1" busy busy ok
+  USER_COUNT=1
+  HTPASSWD_USER_MAX_ATTEMPTS=5
+  run_step
+
+  assert_equals "${STATUS}" "0" "the step succeeds"
+  assert_equals "$(posts_for_user testuser-1)" "3" "the user is sent three times"
+  assert_equals "$(sort -u "${MOCK_STATE}/bodies" | wc -l | tr -d ' ')" "1" "every attempt sends an identical body"
+
+  # And the password the API finally accepted is the one handed to later steps.
+  local sent recorded
+  sent="$(jq -r '.password' <"${MOCK_STATE}/bodies" | head -n 1)"
+  # Guarded: without runtime_env this is a failed assertion, not an errexit
+  # abort that would skip every test after this one.
+  recorded="$(sed -n 's/^export USERS=testuser-1:\([^,]*\),$/\1/p' "${SHARED_DIR}/runtime_env" 2>/dev/null || true)"
+  assert_equals "${recorded}" "${sent}" "the recorded password is the one the API accepted"
+}
+
+# --------------------------------------------------------------------------
+# A request can succeed and still have written to stderr. Capturing that
+# stream so it can be classified must not be the reason the message is lost.
+# --------------------------------------------------------------------------
+test_success_keeps_what_ocm_wrote_to_stderr() {
+  setup_case "success-keeps-what-ocm-wrote-to-stderr"
+  plan_for_user "testuser-2" ok-with-warning
+  USER_COUNT=3
+  run_step
+
+  assert_equals "${STATUS}" "0" "a warning does not fail the step"
+  assert_equals "$(total_posts)" "3" "a warning is not a refusal and is not retried"
+  assert_file_contains "${STDERR_FILE}" "W: a warning from ocm that must reach the job log" \
+    "a warning written by a successful request still reaches the job log"
+
+  # The same must hold for the attempt that succeeds after a refusal.
+  setup_case "success-after-a-refusal-keeps-stderr"
+  plan_for_user "testuser-2" busy ok-with-warning
+  USER_COUNT=3
+  run_step
+
+  assert_equals "${STATUS}" "0" "the step succeeds"
+  assert_equals "$(posts_for_user testuser-2)" "2" "the refused request is sent again"
+  assert_file_contains "${STDERR_FILE}" "W: a warning from ocm that must reach the job log" \
+    "the warning from the successful attempt reaches the job log"
+}
+
+# --------------------------------------------------------------------------
+# The values the step falls back to are what production runs on, and only the
+# attempt limit has a test that can observe its default cheaply. Pin the other
+# two as literals so a silent edit is still caught.
+# --------------------------------------------------------------------------
+test_step_declares_its_retry_defaults() {
+  CURRENT_TEST="step-declares-its-retry-defaults"
+  assert_file_contains "${COMMAND_SCRIPT}" 'HTPASSWD_USER_RETRY_INITIAL_DELAY_SECONDS:-5' \
+    "the first wait defaults to five seconds"
+  assert_file_contains "${COMMAND_SCRIPT}" 'HTPASSWD_USER_RETRY_MAX_DELAY_SECONDS:-30' \
+    "the wait is capped at thirty seconds"
+  # The reference must not grow these as declared inputs: they are internal.
+  assert_file_lacks "${REF_FILE}" "HTPASSWD_USER" "the retry settings stay out of the step's public inputs"
+}
+
+test_recovers_after_busy_refusals
+test_stops_at_the_attempt_limit
+test_preserves_the_cli_exit_status
+test_backoff_doubles_up_to_the_ceiling
+test_termination_stops_the_replay
+test_each_user_gets_its_own_attempts
+test_default_attempt_limit_applies
+test_no_retry_for_terminal_failures
+test_success_keeps_what_ocm_wrote_to_stderr
+test_logs_never_expose_credentials
+test_request_body_is_removed_from_disk
+test_replay_resends_the_same_body
+test_step_declares_its_retry_defaults
+
+if [[ "${FAILURES}" -ne 0 ]]; then
+  echo "${FAILURES} assertion(s) failed" >&2
+  exit 1
+fi
+
+echo "PASS: $(basename "${BASH_SOURCE[0]}")"
