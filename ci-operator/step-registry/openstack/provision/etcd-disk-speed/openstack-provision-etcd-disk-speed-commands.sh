@@ -16,6 +16,13 @@ function wait_for_etcd_patch_done() {
     ! oc wait --timeout=1m --all --for=condition=Degraded=false co etcd 1>/dev/null || \
     ! oc wait --timeout=1m --all --for=condition=Available=true co etcd 1>/dev/null; then
       info "ERROR: Etcd patch failed..."
+      info "================== Diagnostics Start =================="
+      oc get etcd cluster -o yaml --request-timeout=30s || true
+      oc describe etcd cluster --request-timeout=30s || true
+
+      oc get co etcd -o yaml --request-timeout=30s || true
+      oc describe co etcd --request-timeout=30s || true
+      info "================== Diagnostics End ==================="
       exit 1
   fi
   info 'Etcd Patched successfully!'
