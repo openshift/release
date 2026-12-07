@@ -1050,7 +1050,7 @@ grep -r "imagePullPolicy: IfNotPresent" --files-with-matches | awk '{print  "sed
 
 # deploy ptp-operator
 if [[ "${T5CI_DEPLOY_UPSTREAM:-false}" == "true" ]]; then
-  make deploy \
+  make deploy NAMESPACE=openshift-ptp \
     IMG=${IMG} \
     LINUXPTP_DAEMON_IMAGE=${DAEMON_IMG} \
     SIDECAR_EVENT_IMAGE=${SIDECAR_IMG}
@@ -1063,7 +1063,7 @@ else
   [[ -n "${LINUXPTP_DAEMON_IMAGE:-}" ]] && deploy_args+=("LINUXPTP_DAEMON_IMAGE=${LINUXPTP_DAEMON_IMAGE}")
   [[ -n "${KUBE_RBAC_PROXY_IMAGE:-}" ]] && deploy_args+=("KUBE_RBAC_PROXY_IMAGE=${KUBE_RBAC_PROXY_IMAGE}")
   [[ -n "${SIDECAR_EVENT_IMAGE:-}" ]] && deploy_args+=("SIDECAR_EVENT_IMAGE=${SIDECAR_EVENT_IMAGE}")
-  make deploy "${deploy_args[@]}"
+  make deploy NAMESPACE=openshift-ptp "${deploy_args[@]}"
 fi
 
 step_marker "Wait for the linuxptp-daemon rollout"
