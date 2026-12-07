@@ -41,7 +41,8 @@ if args[:3] == ["adm", "release", "info"]:
             sys.exit(1)
         print("quay.io/ci/haproxy@sha256:" + ("1" if payload == "initial" else "2") * 64)
         sys.exit(0)
-    output({"metadata": {"version": "5.2.0" if scenario.get("wrong_release") else "5.1.0-ci"},
+    release = scenario.get(payload + "_release", scenario.get("payload_release", "5.1"))
+    output({"metadata": {"version": "0.0.0" if scenario.get("wrong_release") else release + ".0-ci"},
             "digest": "sha256:" + ("a" if payload == "initial" else "b") * 64})
 if args[:2] == ["image", "info"]:
     output({"digest": "sha256:" + ("3" if scenario.get("platform_digest") else digest[0]) * 64})
@@ -103,7 +104,8 @@ raise SystemExit("Unexpected oc invocation: " + repr(args))
 
 
 class HAProxyVersionVerificationTests(unittest.TestCase):
-    def run_verifier(self, scenario=None, stage="before", upgrade=False, version="3.4"):
+    def run_verifier(self, scenario=None, stage="before", upgrade=False, version="3.4",
+                     expected_release="5.1"):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             mock = root / "oc"
@@ -117,29 +119,70 @@ class HAProxyVersionVerificationTests(unittest.TestCase):
                                HAPROXY_VERSION=version, HAPROXY_VERIFY_STAGE=stage,
                                HAPROXY_VERIFY_UPGRADE=str(upgrade).lower(),
                                MOCK_SCENARIO=json.dumps(scenario or {}), MOCK_CALLS=str(calls))
+            environment.pop("HAPROXY_EXPECTED_RELEASE", None)
+            if expected_release is not None:
+                environment["HAPROXY_EXPECTED_RELEASE"] = expected_release
+            missing_input = (scenario or {}).get("missing_input")
+            if missing_input is not None:
+                environment.pop(missing_input, None)
             result = subprocess.run(["bash", str(SCRIPT)], env=environment,
-                                    capture_output=True, text=True, check=False)
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    universal_newlines=True, check=False)
             invoked = [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
             proof = root / "artifacts/haproxy-version.jsonl"
             records = [json.loads(line) for line in proof.read_text().splitlines()] if proof.exists() else []
             return result, invoked, records
 
     def test_valid_latest_and_upgrade_phases(self):
-        for stage, upgrade, initial in [("before", False, False), ("after", False, False),
-                                        ("before", True, True), ("after", True, False)]:
-            with self.subTest(stage=stage, upgrade=upgrade):
-                result, _, records = self.run_verifier({"installed_initial": initial}, stage, upgrade)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(records[0]["payload"], "initial" if initial else "latest")
-                self.assertEqual(records[0]["effectiveVersion"], "3.4")
-                self.assertEqual(records[0]["payloadVersion"], "5.1.0-ci")
-                self.assertEqual(records[0]["image"].split(":")[-1], ("1" if initial else "2") * 64)
+        for release in ["5.1", "5.2"]:
+            for stage, upgrade, initial in [("before", False, False), ("after", False, False),
+                                            ("before", True, True), ("after", True, False)]:
+                with self.subTest(release=release, stage=stage, upgrade=upgrade):
+                    scenario = {"installed_initial": initial, "payload_release": release}
+                    result, _, records = self.run_verifier(scenario, stage, upgrade,
+                                                          expected_release=release)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(records[0]["payload"], "initial" if initial else "latest")
+                    self.assertEqual(records[0]["effectiveVersion"], "3.4")
+                    self.assertEqual(records[0]["payloadVersion"], release + ".0-ci")
+                    self.assertEqual(records[0]["image"].split(":")[-1], ("1" if initial else "2") * 64)
 
     def test_preflight_never_queries_or_executes_cluster_workloads(self):
-        result, calls, records = self.run_verifier(stage="preflight", upgrade=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(all(call[:3] == ["adm", "release", "info"] for call in calls))
-        self.assertFalse(records)
+        for release in ["5.1", "5.2"]:
+            result, calls, records = self.run_verifier({"payload_release": release},
+                                                     stage="preflight", upgrade=True,
+                                                     expected_release=release)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(all(call[:3] == ["adm", "release", "info"] for call in calls))
+            self.assertEqual({call[3] for call in calls}, {"initial", "latest"})
+            self.assertFalse(records)
+
+    def test_missing_or_malformed_expected_release_fails_before_payload_lookup(self):
+        for release in [None, "", "5", "5.1.0", "5x1", "05.1", "5.01", "5.1;false", "5.1\n5.2"]:
+            with self.subTest(release=release):
+                result, calls, _ = self.run_verifier(expected_release=release)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(calls)
+
+    def test_expected_release_checks_each_upgrade_payload(self):
+        for release, other in [("5.1", "5.2"), ("5.2", "5.1"), ("5.1", "5.10")]:
+            for payload in ["initial", "latest"]:
+                with self.subTest(release=release, payload=payload):
+                    scenario = {"payload_release": release, payload + "_release": other}
+                    result, calls, _ = self.run_verifier(scenario, "preflight", True,
+                                                       expected_release=release)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("Expected a " + release + " payload", result.stderr)
+                    self.assertTrue(all(call[:3] == ["adm", "release", "info"] for call in calls))
+
+    def test_missing_payload_input_fails_before_lookup(self):
+        for name in ["RELEASE_IMAGE_INITIAL", "RELEASE_IMAGE_LATEST"]:
+            for stage in ["preflight", "before", "after"]:
+                with self.subTest(name=name, stage=stage):
+                    result, calls, _ = self.run_verifier({"missing_input": name}, stage, True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(name + " must be set", result.stderr)
+                    self.assertFalse(calls)
 
     def test_mirrors_platform_digest_and_stale_pods(self):
         result, calls, records = self.run_verifier({"mirror": True, "platform_digest": True,

@@ -1,6 +1,9 @@
 ref:
   as: ingress-verify-haproxy-version-after
-  from: cli
+  from_image:
+    namespace: ocp
+    name: cli-jq
+    tag: latest
   commands: ingress-verify-haproxy-version-after-commands.sh
   timeout: 20m
   resources:
@@ -8,12 +11,15 @@ ref:
       cpu: 100m
       memory: 200Mi
   env:
+  - name: HAPROXY_EXPECTED_RELEASE
+    default: ""
+    documentation: The required OCP major.minor release for every payload verified by this job.
   - name: HAPROXY_VERSION
     default: ""
     documentation: The expected HAProxy minor version on the default IngressController.
   - name: HAPROXY_VERIFY_UPGRADE
     default: "false"
-    documentation: Verify both 5.1 payloads and use the initial payload before an upgrade.
+    documentation: Verify both payloads against the expected release and use the initial payload before an upgrade.
   - name: HAPROXY_VERIFY_STAGE
     default: after
     documentation: Verification phase, selecting preflight, initial or latest payload checks.

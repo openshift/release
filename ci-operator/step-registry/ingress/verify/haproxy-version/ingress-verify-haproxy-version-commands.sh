@@ -3,12 +3,14 @@
 set -euo pipefail
 
 : "${HAPROXY_VERSION:?HAPROXY_VERSION must be set}"
+: "${HAPROXY_EXPECTED_RELEASE:?HAPROXY_EXPECTED_RELEASE must be set}"
 : "${SHARED_DIR:?SHARED_DIR must be set}"
 : "${ARTIFACT_DIR:?ARTIFACT_DIR must be set}"
 : "${RELEASE_IMAGE_INITIAL:?RELEASE_IMAGE_INITIAL must be set}"
 : "${RELEASE_IMAGE_LATEST:?RELEASE_IMAGE_LATEST must be set}"
 
 [[ "${HAPROXY_VERSION}" =~ ^[0-9]+\.[0-9]+$ ]] || { echo 'Invalid HAProxy minor version' >&2; exit 1; }
+[[ "${HAPROXY_EXPECTED_RELEASE}" =~ ^[1-9][0-9]*\.(0|[1-9][0-9]*)$ ]] || { echo 'Expected release must be a major.minor version' >&2; exit 1; }
 stage="${HAPROXY_VERIFY_STAGE:-before}"
 upgrade="${HAPROXY_VERIFY_UPGRADE:-false}"
 [[ "${stage}" =~ ^(preflight|before|after)$ ]] || { echo 'Invalid verification stage' >&2; exit 1; }
@@ -24,7 +26,7 @@ fi
 release_image() {
   local payload="$1" metadata image
   metadata=$(oc adm release info "${payload}" "${registry_args[@]}" -o json) || return
-  jq -e '.metadata.version | startswith("5.1.")' <<< "${metadata}" >/dev/null || { echo "Expected a 5.1 payload: ${payload}" >&2; return 1; }
+  jq -e --arg release "${HAPROXY_EXPECTED_RELEASE}" '.metadata.version | startswith($release + ".")' <<< "${metadata}" >/dev/null || { echo "Expected a ${HAPROXY_EXPECTED_RELEASE} payload: ${payload}" >&2; return 1; }
   jq -er '.digest | select(test("^sha256:[a-f0-9]{64}$"))' <<< "${metadata}" >/dev/null || return
   image=$(oc adm release info "${payload}" "${registry_args[@]}" --image-for="${key}") || return
   [[ "${image}" =~ @sha256:[a-f0-9]{64}$ ]] || { echo "Missing digest-pinned ${key} in ${payload}" >&2; return 1; }
@@ -36,7 +38,7 @@ if [[ "${upgrade}" == true ]]; then
   release_image "${RELEASE_IMAGE_INITIAL}" >/dev/null
 fi
 if [[ "${stage}" == preflight ]]; then
-  printf 'Verified 5.1 payload inputs contain %s; latest image=%s\n' "${key}" "${latest_image}"
+  printf 'Verified %s payload inputs contain %s; latest image=%s\n' "${HAPROXY_EXPECTED_RELEASE}" "${key}" "${latest_image}"
   exit 0
 fi
 
