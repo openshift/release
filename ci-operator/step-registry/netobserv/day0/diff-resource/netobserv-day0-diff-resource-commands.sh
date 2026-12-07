@@ -138,14 +138,33 @@ lines.append("=" * 72)
 lines.append(f"  {'Metric':<42} {'Without NOO':>12} {'With NOO':>12} {'Delta':>10} {'% Change':>10}")
 lines.append("-" * 72)
 
+# With NOO installed every tracked metric must have a non-zero average.
+# A missing (None) or zero "with" value means data collection or NOO
+# itself is broken: the run must be investigated and this diff report
+# must not be consumed as a resource-impact result.
+run_invalid = False
+invalid_reasons = []
+
 for metric in sorted(metrics_filter):
     v_without = without.get(metric)
     v_with    = with_noo.get(metric)
-    if v_without is None and v_with is None:
-        lines.append(f"  {metric:<40} {'N/A':>12} {'N/A':>12} {'N/A':>10} {'N/A':>10}")
+    if v_with is None or v_with == 0:
+        run_invalid = True
+        invalid_reasons.append(
+            f"{metric}: {'missing from ES response' if v_with is None else 'reported zero'}"
+        )
+        without_str = 'N/A' if v_without is None else format_metric_value(metric, v_without)
+        with_str = 'N/A' if v_with is None else format_metric_value(metric, v_with)
+        lines.append(
+            f"  {metric:<40} {without_str:>12} {with_str:>12} {'SUSPECT':>10} {'SUSPECT':>10}"
+        )
         continue
-    v_without = v_without or 0.0
-    v_with    = v_with    or 0.0
+    if v_without is None:
+        # Baseline value missing: show the with-NOO value but no delta.
+        lines.append(
+            f"  {metric:<40} {'N/A':>12} {format_metric_value(metric, v_with):>12} {'N/A':>10} {'N/A':>10}"
+        )
+        continue
     delta     = v_with - v_without
     pct       = (delta / v_without * 100) if v_without != 0 else float("inf")
     without_str = format_metric_value(metric, v_without)
@@ -155,6 +174,14 @@ for metric in sorted(metrics_filter):
     lines.append(
         f"  {metric:<40} {without_str:>12} {with_str:>12} {delta_str:>10} {pct_str:>10}"
     )
+
+if run_invalid:
+    lines.append("=" * 72)
+    lines.append("  RUN INVALID - DO NOT USE THIS REPORT")
+    lines.append("  With-NOO metrics missing or zero; NOO or data collection is broken.")
+    lines.append("  Investigate the run before drawing any resource-impact conclusions:")
+    for reason in invalid_reasons:
+        lines.append(f"    - {reason}")
 
 lines.append("=" * 72)
 report = "\n".join(lines)
@@ -205,6 +232,11 @@ with open(html_report_path, "w") as f:
 """)
 print(f"\nReport written to {report_path}")
 print(f"HTML report written to {html_report_path}")
+if run_invalid:
+    # Reports are written above so they land in the job artifacts; fail the
+    # step so the run is investigated instead of silently consuming a
+    # suspect diff.
+    sys.exit(1)
 PYEOF
 
 # Spyglass renders custom-link-*.html files directly in the expanded HTML lens.
