@@ -388,7 +388,15 @@ echo "Clair serves ${clair_endpoint} from nodes 1 and 2."
 # quoted; secrets reach jq through the environment, not its arguments. The
 # model cache lives in the shared Redis so all nodes agree; its default keeps a
 # security report for 300s, which would answer failover's security reads
-# without asking Clair.
+# without asking Clair. QUAY_STANDALONE_EXTRA_CONFIG, a JSON object set by the
+# job, is merged over the bundle so version-specific feature flags (e.g.
+# FEATURE_ROBOT_API_TOKENS, off by default but enabled on Quay 5.0 and later
+# by the operator lanes) ride along without forking this step.
+QUAY_STANDALONE_EXTRA_CONFIG=${QUAY_STANDALONE_EXTRA_CONFIG:-'{}'}
+if ! jq -e 'type == "object"' <<<"${QUAY_STANDALONE_EXTRA_CONFIG}" >/dev/null 2>&1; then
+    echo "QUAY_STANDALONE_EXTRA_CONFIG must be a JSON object" >&2
+    exit 1
+fi
 set +x
 QUAY_S3_ACCESS_KEY=$(</var/run/quay-qe-aws-secret/access_key)
 QUAY_S3_SECRET_KEY=$(</var/run/quay-qe-aws-secret/secret_key)
@@ -411,6 +419,7 @@ jq -n \
     --arg redis_host "${redis_private_ip}" \
     --arg bucket "${bucket}" --arg region "${region}" \
     --arg clair_endpoint "${clair_endpoint}" \
+    --argjson extra_config "${QUAY_STANDALONE_EXTRA_CONFIG}" \
     '{host: $redis_host, port: 6379, password: env.QUAY_REDIS_PASSWORD} as $redis
     | {
         SETUP_COMPLETE: true,
@@ -488,7 +497,7 @@ jq -n \
             redis_config: {primary: $redis},
             security_report_cache_ttl: "1s"
         }
-    }' > "${workdir}/config.yaml"
+    } * $extra_config' > "${workdir}/config.yaml"
 unset QUAY_S3_ACCESS_KEY QUAY_S3_SECRET_KEY redis_password clair_psk
 $WAS_TRACING && set -x
 
@@ -571,6 +580,137 @@ token=$(jq -er '.access_token | strings | select(length > 0)' "${workdir}/initia
 publish quay_oauth2_token "${token}" 0600
 unset token
 $WAS_TRACING && set -x
+
+# j. Clair's initial updater round populates the vulnerability database; Quay's
+# matcher client gives up after 30s (DEFAULT_REQUEST_TIMEOUT in
+# quay/util/secscan/v4/api.py, not configurable), so during the round every
+# security-report poll fails even though indexing succeeded. claircore logs
+# "starting background updates" only after the initial round returns (and then
+# reruns updates every 6h), so gate the end of this step on that log line, then
+# prove the scan path by pushing a probe image and requiring both Clair nodes
+# to serve its finished vulnerability_report within the same 30s budget Quay
+# allows itself. Clair builds that never log an initial round keep the earlier
+# behavior after a grace period.
+probe_digest=""
+
+# One Authorization header, minted exactly like Quay's secscan client: HS256
+# over iss "quay", signed with the shared PSK as raw UTF-8 bytes (the same key
+# bytes PyJWT uses for a str key, so Clair accepts the token). It reaches the
+# remote curl over stdin only, never a command line or the log.
+clair_jwt_header() {
+    local header payload sig
+
+    header=$(printf '{"alg":"HS256","typ":"JWT"}' | base64 -w0 | tr '+/' '-_' | tr -d '=')
+    payload=$(printf '{"iss":"quay","exp":%d}' "$(( $(date +%s) + 300 ))" \
+        | base64 -w0 | tr '+/' '-_' | tr -d '=')
+    sig=$(printf '%s.%s' "${header}" "${payload}" \
+        | openssl dgst -sha256 -hmac "$(<"${SHARED_DIR}/quay_standalone_clair_psk")" -binary \
+        | base64 -w0 | tr '+/' '-_' | tr -d '=')
+    printf 'Authorization: Bearer %s.%s.%s\n' "${header}" "${payload}" "${sig}"
+}
+
+# Pushes ubi-micro through the NLB so Quay's SECURITY_SCANNER_INDEXING_INTERVAL
+# (30s) hands a real manifest to Clair; the matcher must then produce a
+# finished report for it before the smoke runs. Quay auto-creates the
+# repository (CREATE_PRIVATE_REPO_ON_PUSH); podman trusts the job CA from the
+# default certs.d path.
+push_probe_image() {
+    local public_ip=$1
+
+    on_host "${public_ip}" "sudo install -D -m 0644 /dev/stdin /etc/containers/certs.d/${hostname}/ca.crt" \
+        < "${workdir}/ca.crt"
+    on_host "${public_ip}" "sudo cp /etc/containers/certs.d/${hostname}/ca.crt /etc/containers/certs.d/${hostname}:443/ca.crt"
+    on_host "${public_ip}" 'sudo podman pull -q registry.access.redhat.com/ubi9/ubi-micro:latest' >/dev/null
+    [[ $- == *x* ]] && WAS_TRACING=true || WAS_TRACING=false
+    set +x
+    cat /var/run/quay-qe-quay-secret/password \
+        | on_host "${public_ip}" "sudo podman login --username $(printf '%q' "$(<"/var/run/quay-qe-quay-secret/username")") --password-stdin $(printf '%q' "${hostname}")" >/dev/null
+    $WAS_TRACING && set -x
+    on_host "${public_ip}" "sudo podman tag registry.access.redhat.com/ubi9/ubi-micro:latest \
+        $(printf '%q' "${hostname}")/$(printf '%q' "$(<"/var/run/quay-qe-quay-secret/username")")/standalone-clair-probe:probe"
+    on_host "${public_ip}" "sudo podman push --quiet --digestfile /tmp/clair-probe.digest \
+        $(printf '%q' "${hostname}")/$(printf '%q' "$(<"/var/run/quay-qe-quay-secret/username")")/standalone-clair-probe:probe" >/dev/null
+    probe_digest=$(on_host "${public_ip}" 'sudo cat /tmp/clair-probe.digest' 2>/dev/null) || probe_digest=""
+    on_host "${public_ip}" "sudo rm -f /tmp/clair-probe.digest" >/dev/null 2>&1 || true
+    if [[ ! "${probe_digest}" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+        echo "Could not push a probe image and read back its digest (got: ${probe_digest:-nothing})." >&2
+        return 1
+    fi
+    echo "Pushed the Clair probe image ${probe_digest}."
+}
+
+# Waits for the initial updater round; a failed log read is retried and never
+# mistaken for a read that shows no round, and the observation of an initial
+# round persists across polls.
+wait_clair_update_round() {
+    local name=$1 public_ip=$2 attempt logs seen_initial=false
+
+    for attempt in $(seq 1 120); do
+        if logs=$(on_host "${public_ip}" 'sudo podman logs clair 2>&1' 2>/dev/null); then
+            if grep -q 'starting background updates' <<< "${logs}"; then
+                echo "${name} finished the initial Clair update round."
+                return 0
+            fi
+            grep -q 'starting initial updates' <<< "${logs}" && seen_initial=true
+            if (( attempt * 30 > 300 )) && [[ "${seen_initial}" == false ]]; then
+                echo "${name} logs no initial update round; continuing without the round gate."
+                return 0
+            fi
+        else
+            echo "Could not read the clair logs on ${name}; retrying." >&2
+        fi
+        if (( attempt % 10 == 0 )); then
+            echo "Waiting for ${name} to finish the initial Clair update round (${attempt}/120)."
+        fi
+        sleep 30
+    done
+    echo "${name} did not finish the initial Clair update round within 60 minutes; last log lines follow." >&2
+    on_host "${public_ip}" 'sudo podman logs --tail 30 clair' >&2 || true
+    return 1
+}
+
+# Only a finished report (HTTP 200) passes; 202/404 mean the index or the
+# report is not ready yet, and 401/403 mean the authenticated probe itself is
+# broken and no amount of waiting helps.
+wait_matcher_ready() {
+    local name=$1 public_ip=$2 attempt status
+
+    for attempt in $(seq 1 30); do
+        [[ $- == *x* ]] && WAS_TRACING=true || WAS_TRACING=false
+        set +x
+        status=$(clair_jwt_header | on_host "${public_ip}" \
+            "curl -sS -m 30 -o /dev/null -w '%{http_code}' -H @/dev/stdin \
+                http://127.0.0.1:8081/matcher/api/v1/vulnerability_report/${probe_digest}" 2>/dev/null) || status=""
+        $WAS_TRACING && set -x
+        case "${status}" in
+            200)
+                echo "${name} served a finished vulnerability_report within 30s."
+                return 0
+                ;;
+            401|403)
+                echo "${name} rejected the authenticated probe (HTTP ${status}); the token or PSK is wrong." >&2
+                return 1
+                ;;
+        esac
+        if (( attempt % 5 == 0 )); then
+            echo "Waiting for ${name} to serve a finished vulnerability_report (HTTP ${status:-none}, ${attempt}/30)."
+        fi
+        sleep 20
+    done
+    echo "${name} never served a finished vulnerability_report within Quay's 30s matcher budget." >&2
+    return 1
+}
+
+read -r instance_id public_ip _ <<< "${nodes[0]}"
+push_probe_image "${public_ip}"
+for index in 0 1; do
+    read -r instance_id public_ip _ <<< "${nodes[${index}]}"
+    wait_clair_update_round "node $((index + 1)) (${instance_id})" "${public_ip}"
+done
+for index in 0 1; do
+    read -r instance_id public_ip _ <<< "${nodes[${index}]}"
+    wait_matcher_ready "node $((index + 1)) (${instance_id})" "${public_ip}"
+done
 
 publish quayroute "https://${hostname}"
 echo "Quay standalone HA is serving https://${hostname} from 3 nodes."

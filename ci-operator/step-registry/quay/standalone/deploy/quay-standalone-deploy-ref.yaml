@@ -44,6 +44,14 @@ ref:
       quay-rhel9 and clair-rhel9 relatedImages of the bundle named by the
       FBC's com.redhat.art.bundle.pullspec label and pulls them from
       registry.stage.redhat.io.
+  - name: QUAY_STANDALONE_EXTRA_CONFIG
+    default: "{}"
+    documentation: |-
+      JSON object deep-merged over the generated Quay config bundle, so a job
+      can enable version-specific feature flags without forking this step,
+      the way the operator lanes set them in QUAY_EXTRA_CONFIG. Example:
+      '{"FEATURE_ROBOT_API_TOKENS": true}' for Quay 5.0 and later, where the
+      robot API token endpoints are hidden (405) unless the feature is on.
   documentation: |-
     Deploy Quay standalone HA on the three RHEL 9 nodes from
     quay-standalone-aws-infra: Redis on its own VM, pg_trgm in the RDS
@@ -69,7 +77,16 @@ ref:
     /health/instance on each node, starts a "quay-mirror" container
     (repomirror mode) on every node, waits for 3 healthy NLB targets, then
     creates the first user through the NLB. SERVER_HOSTNAME, the
-    certificate and quayroute use the NLB DNS name lowercased. Secrets are never traced,
+    certificate and quayroute use the NLB DNS name lowercased.
+
+    The step then gates on Clair: it waits for the initial updater round
+    ("starting background updates" in each node's clair logs, up to 60
+    minutes, with a grace-period fallback for builds that log no initial
+    round; failed log reads are retried, never treated as an empty log),
+    pushes ubi-micro as a probe image so Quay's 30s indexing interval hands
+    Clair a real manifest, and requires both Clair nodes to serve the
+    probe's finished vulnerability_report (HTTP 200) within the 30s Quay's
+    matcher client allows itself. Secrets are never traced,
     printed or written to artifacts.
 
     Reads from SHARED_DIR: quay_standalone_region, quay_standalone_hostname,

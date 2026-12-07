@@ -36,7 +36,12 @@ workflow:
     test run to completion; it skips OCP-81036 until quay/quay's regctl uses
     TLS, and "creates notifications for each event type" until quay/quay's
     test closes the notification drawer when an event is unavailable (build
-    support is off here). Failover runs before Playwright because the OAuth
+    support is off here). The deploy step finishes only after Clair's initial
+    updater round does and both Clair nodes serve a finished
+    vulnerability_report for a pushed probe image within the 30s Quay's
+    matcher client allows itself, so the smoke's Clair scan cannot race the
+    round. Failover runs
+    before Playwright because the OAuth
     token from quay-standalone-deploy expires 9000s after the deploy.
     Post gathers diagnostics, deletes the bucket and stacks, and fails on
     leaked resources.
