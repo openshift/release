@@ -25,10 +25,11 @@ if [ "${MAP_TESTS}" = "true" ]; then
         type -t wget 1>/dev/null && _fURL=(wget -qO-) || _fURL=(curl -fsSL)
         "${_fURL[@]}" \
 https://raw.githubusercontent.com/RedHatQE/OpenShift-LP-QE--Tools/refs/heads/main/libs/bash/ci-operator/interop/common/ExitTrap--PostProcessPrep.sh
-    )"; trap '
+    )"
+    _lpCrCompName="${LP_IO__CR_COMP_NAME:-${DR__RP__CR_COMP_NAME:-}}"
+    _lpCrCompName="${_lpCrCompName:-lp-ocp-compat--Quay}"
+    trap '
         copyArtifacts
-        _lpCrCompName="${LP_IO__CR_COMP_NAME:-${DR__RP__CR_COMP_NAME:-}}"
-        _lpCrCompName="${_lpCrCompName:-lp-ocp-compat--Quay}"
         LP_IO__ET_PPP__NEW_TS_NAME="${_lpCrCompName}--%s" \
             ExitTrap--PostProcessPrep junit--quay-tests__test-quay-e2e__quay-tests-test-quay-e2e.xml
     ' EXIT
