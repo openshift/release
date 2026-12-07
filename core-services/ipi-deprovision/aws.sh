@@ -397,7 +397,7 @@ function kmm_cleanup() {
 	local -a regions=()
 	mapfile -t regions < <(jq -r '
 		.items[]
-		| select((.metadata.labels["tp.openshift.io/owner"] // "") == "rh-ecosystem-edge")
+		| select((.metadata.labels.owner // "") == "rh-ecosystem-edge")
 		| (.spec.platform.aws.region // .metadata.labels.region // empty)
 	' "${logdir}/clusterpools.json" | sort -u)
 	if (( ${#regions[@]} == 0 )); then
@@ -452,7 +452,9 @@ function kmm_cleanup() {
 					else
 						echo "ERROR: failed to clear candidate marker from active KMM VPC ${vpc_id}"
 						failed=1
-						aws ec2 create-tags --region "${region}" --resources "${vpc_id}" --tags "Key=${candidate_tag},Value=active" || true
+						if ! aws ec2 create-tags --region "${region}" --resources "${vpc_id}" --tags "Key=${candidate_tag},Value=active"; then
+							echo "ERROR: failed to invalidate candidate marker on active KMM VPC ${vpc_id}"
+						fi
 					fi
 				fi
 				continue
@@ -492,11 +494,12 @@ function kmm_cleanup() {
 			fi
 			if (( processed_count >= max_vpcs )); then
 				echo "Reached KMM_CLEANUP_MAX_VPCS=${max_vpcs}; deferring remaining candidates"
-				break
+				continue
 			fi
 
 			local workdir
 			workdir="$(mktemp -d "${deprovision_logdir}/kmm.XXXXXX")"
+			processed_count=$((processed_count + 1))
 			if ! delete_vpc_load_balancers "${region}" "${vpc_id}" "$(<"${inventory_dir}/elbv2-${region}.json")" "$(<"${inventory_dir}/classic-${region}.json")"; then
 				echo "ERROR: load balancer cleanup failed for ${vpc_id}; deferring VPC destroy"
 				rm -rf "${workdir}"
@@ -507,7 +510,6 @@ function kmm_cleanup() {
 				'{aws:{region:$region,identifier:[{($cluster):"owned"}]}}' > "${workdir}/metadata.json"
 			echo "Queued KMM VPC ${vpc_id} (${infra_id}) for the standard IPI destroy path"
 			queue deprovision "${workdir}"
-			processed_count=$((processed_count + 1))
 		done < <(jq -c '.Vpcs[]?' <<<"${vpcs_json}")
 	done
 

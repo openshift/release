@@ -35,7 +35,8 @@ No new secret value is needed for the first, audit-only version:
 
 1. `cluster-secrets-aws-edge-infra` is the existing AWS credential bundle used
    by KMM. Its AWS identity must be allowed to describe the AWS resources in
-   the KMM account and region(s), and to create the candidate marker tag.
+   the KMM account and region(s), and to create and delete the candidate marker
+   tag (`ec2:CreateTags` and `ec2:DeleteTags`).
 2. `hive-hive-credentials` is the existing hosted-mgmt credential bundle. It
    contains the hosted-mgmt `ci/hive` service-account kubeconfig and is already
    distributed to non-application CI clusters.
