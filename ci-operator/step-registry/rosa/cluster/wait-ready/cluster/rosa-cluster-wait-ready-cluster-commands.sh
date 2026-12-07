@@ -195,6 +195,282 @@ dns_probe_outcome() {
     return 0
 }
 
+# Classic bootstrap EC2 evidence
+#
+# A Classic install can fail while the installer tags the bootstrap EC2 instance: the
+# tagging call reports that the instance ID does not exist and the installer gives up,
+# which the install-log health check below already classifies as fatal. The install log
+# this step publishes is fetched again after that decision, so which poll read the error,
+# when this step read it, and whether the same lines had already been read on earlier
+# polls cannot be recovered from the published copy.
+#
+# Those facts are recorded here from install-log output this step is already reading. No
+# new command, credential, cloud API call or cluster access is involved, and nothing here
+# changes the fatal classification, the timers, the wait, the cleanup or the exit status:
+# every part of it is best effort and gives up silently on missing or malformed data and
+# on a failed write.
+#
+# The artifact is published publicly, so it carries only the allowlisted facts below:
+# counts, poll numbers, elapsed seconds, and labels from fixed sets. No log text, instance
+# ID, infra ID, cluster identifier, host name, address, account number or credential is
+# copied into it.
+#
+# EC2 instance lifecycle and event data is not available to this step, and this change
+# adds no way of obtaining it, so the artifact states that instead of leaving it out.
+# "Not collected" is not evidence that the bootstrap instance was terminated and not
+# evidence that no lifecycle event occurred.
+BOOTSTRAP_EC2_TAG_PATTERN='CreateTags|error adding tags|error creating tags|failed to (add|create) tags'
+BOOTSTRAP_EC2_NOT_FOUND_PATTERN='InvalidInstanceID\.NotFound'
+BOOTSTRAP_EC2_CONTEXT_PATTERN='aws_instance\.bootstrap|module\.bootstrap|bootstrap (instance|machine|node)|[-_]bootstrap([^A-Za-z0-9]|$)'
+# Only the tail of the install-log output is scanned, and only this many matching lines
+# are compared with each other, so neither the work nor the artifact grows with the log.
+BOOTSTRAP_EC2_SCAN_BYTES=4194304
+BOOTSTRAP_EC2_LINE_CAP=10000
+
+# Counters describing the most recent poll whose read matched, plus the few cross-poll
+# facts the artifact reports separately.
+bootstrap_ec2_polls_with_matches=0
+bootstrap_ec2_first_seen_poll=0
+bootstrap_ec2_last_seen_poll=0
+bootstrap_ec2_first_seen_elapsed=""
+bootstrap_ec2_first_tag_lines=0
+bootstrap_ec2_first_not_found_lines=0
+bootstrap_ec2_tag_lines=0
+bootstrap_ec2_not_found_lines=0
+bootstrap_ec2_combined_lines=0
+bootstrap_ec2_repeated_lines=""
+bootstrap_ec2_scope="none"
+bootstrap_ec2_scan_truncated="no"
+bootstrap_ec2_lines_capped="no"
+bootstrap_ec2_evidence_saved="no"
+
+# Echo ${1} when it is a non-negative integer, and JSON null otherwise, so a value this
+# step could not establish is reported as unavailable rather than guessed.
+bootstrap_ec2_number() {
+    if [[ "${1:-}" =~ ^[0-9]+$ ]]; then
+        printf '%s' "${1}"
+    else
+        printf 'null'
+    fi
+}
+
+# Echo the whole seconds from epoch second ${1} until now, or nothing when either end
+# cannot be established. Read at the moment of the call, so the elapsed times in the
+# artifact describe when this step read the install log.
+bootstrap_ec2_elapsed() {
+    local since="${1:-}" now
+    now=$(date +%s 2>/dev/null || true)
+    [[ "${now}" =~ ^[0-9]+$ && "${since}" =~ ^[0-9]+$ ]] || return 0
+    (( now >= since )) || return 0
+    printf '%s' $(( now - since ))
+    return 0
+}
+
+# Update the Classic bootstrap EC2 counters from install-log output already read by the
+# health check. Pure local text matching; never fails the caller. Every counter below
+# describes the poll that set it, so the published record stays self-consistent.
+observe_classic_bootstrap_ec2() {
+    local fetch_output="${1:-}" poll="${2:-0}"
+    local scanned signature_lines scope truncated capped
+    local tag_lines not_found_lines combined_lines total_lines distinct_lines repeated_lines
+
+    [[ "${HOSTED_CP}" != "true" ]] || return 0
+    [[ -n "${fetch_output}" ]] || return 0
+
+    scanned=$(tail -c "${BOOTSTRAP_EC2_SCAN_BYTES}" <<< "${fetch_output}" 2>/dev/null) || return 0
+    [[ -n "${scanned}" ]] || return 0
+    truncated="no"
+    if (( ${#scanned} < ${#fetch_output} )); then
+        truncated="yes"
+    fi
+
+    # -a keeps grep in text mode: a tail cut can split a multi-byte sequence, and binary
+    # mode would replace the matching lines with a summary line and silently zero the
+    # counts below.
+    signature_lines=$(grep -aE "${BOOTSTRAP_EC2_TAG_PATTERN}|${BOOTSTRAP_EC2_NOT_FOUND_PATTERN}" <<< "${scanned}" 2>/dev/null || true)
+    [[ -n "${signature_lines}" ]] || return 0
+
+    # Match Classic bootstrap narrowly: an EC2 tagging signature alone is not enough. It
+    # is recorded only when the matching line itself names the bootstrap resource, or,
+    # more weakly, when the scanned output does. The artifact says which of the two held.
+    if grep -qaE "${BOOTSTRAP_EC2_CONTEXT_PATTERN}" <<< "${signature_lines}" 2>/dev/null; then
+        scope="signature-line"
+    elif grep -qaE "${BOOTSTRAP_EC2_CONTEXT_PATTERN}" <<< "${scanned}" 2>/dev/null; then
+        scope="log-context"
+    else
+        return 0
+    fi
+
+    capped="no"
+    total_lines=$(wc -l <<< "${signature_lines}" 2>/dev/null || true)
+    total_lines="${total_lines//[[:space:]]/}"
+    [[ "${total_lines}" =~ ^[0-9]+$ ]] || total_lines=0
+    if (( total_lines > BOOTSTRAP_EC2_LINE_CAP )); then
+        capped="yes"
+        signature_lines=$(head -n "${BOOTSTRAP_EC2_LINE_CAP}" <<< "${signature_lines}" 2>/dev/null || true)
+        total_lines=${BOOTSTRAP_EC2_LINE_CAP}
+    fi
+    [[ -n "${signature_lines}" ]] || return 0
+
+    tag_lines=$(grep -caE "${BOOTSTRAP_EC2_TAG_PATTERN}" <<< "${signature_lines}" 2>/dev/null || true)
+    [[ "${tag_lines}" =~ ^[0-9]+$ ]] || tag_lines=0
+    not_found_lines=$(grep -caE "${BOOTSTRAP_EC2_NOT_FOUND_PATTERN}" <<< "${signature_lines}" 2>/dev/null || true)
+    [[ "${not_found_lines}" =~ ^[0-9]+$ ]] || not_found_lines=0
+    combined_lines=$(grep -aE "${BOOTSTRAP_EC2_TAG_PATTERN}" <<< "${signature_lines}" 2>/dev/null \
+        | grep -caE "${BOOTSTRAP_EC2_NOT_FOUND_PATTERN}" 2>/dev/null || true)
+    [[ "${combined_lines}" =~ ^[0-9]+$ ]] || combined_lines=0
+
+    # A cumulative install log is re-read on every poll, so identical matching lines are
+    # counted here to tell a repeated read of one error from several distinct ones. Lines
+    # that differ only by their timestamp are distinct, so this undercounts repeats; it
+    # never claims more repetition than the text shows.
+    repeated_lines=""
+    distinct_lines=$(sort -u <<< "${signature_lines}" 2>/dev/null | wc -l 2>/dev/null || true)
+    distinct_lines="${distinct_lines//[[:space:]]/}"
+    if [[ "${distinct_lines}" =~ ^[0-9]+$ ]] && (( distinct_lines > 0 )) && (( distinct_lines <= total_lines )); then
+        repeated_lines=$(( total_lines - distinct_lines ))
+    fi
+
+    if (( bootstrap_ec2_polls_with_matches == 0 )); then
+        bootstrap_ec2_first_seen_poll=${poll}
+        bootstrap_ec2_first_seen_elapsed=$(bootstrap_ec2_elapsed "${start_time:-}")
+        bootstrap_ec2_first_tag_lines=${tag_lines}
+        bootstrap_ec2_first_not_found_lines=${not_found_lines}
+    fi
+    bootstrap_ec2_polls_with_matches=$(( bootstrap_ec2_polls_with_matches + 1 ))
+    bootstrap_ec2_last_seen_poll=${poll}
+    bootstrap_ec2_tag_lines=${tag_lines}
+    bootstrap_ec2_not_found_lines=${not_found_lines}
+    bootstrap_ec2_combined_lines=${combined_lines}
+    bootstrap_ec2_repeated_lines=${repeated_lines}
+    bootstrap_ec2_scope="${scope}"
+    bootstrap_ec2_scan_truncated="${truncated}"
+    bootstrap_ec2_lines_capped="${capped}"
+    return 0
+}
+
+# Write the allowlisted observations collected above, once, before the failure path
+# re-fetches the install log. Never fails the caller and never leaves a partial file.
+record_classic_bootstrap_ec2_evidence() {
+    local cluster_state="${1:-unknown}" poll="${2:-0}" reason="${3:-}"
+    local artifact tmp observed_at state_label
+
+    [[ "${bootstrap_ec2_evidence_saved}" == "no" ]] || return 0
+    [[ "${HOSTED_CP}" != "true" ]] || return 0
+    (( bootstrap_ec2_polls_with_matches > 0 )) || return 0
+    [[ -n "${ARTIFACT_DIR:-}" && -d "${ARTIFACT_DIR}" ]] || return 0
+    command -v jq >/dev/null 2>&1 || return 0
+
+    # The cluster state and the reason are reduced to known labels so no free-form text
+    # can reach the artifact through them. Any state this step does not act on, including
+    # one this script does not know, is reported as "other" rather than guessed.
+    case "${cluster_state}" in
+        pending|installing|ready|error|waiting|validating|uninstalling)
+            state_label="${cluster_state}" ;;
+        *)
+            state_label="other" ;;
+    esac
+    case "${reason}" in
+        install-log-health-check-fatal|wait-ended-in-failure) ;;
+        *) reason="unspecified" ;;
+    esac
+
+    observed_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || true)
+    [[ -n "${observed_at}" ]] || observed_at="unavailable"
+
+    artifact="${ARTIFACT_DIR}/classic-bootstrap-ec2-evidence.json"
+    # Written beside the artifact and renamed into place, so a reader never sees a partial
+    # file. The name is hidden and random; a kill between the two leaves no readable
+    # fragment behind, only an unreferenced dot file.
+    tmp=$(mktemp "${ARTIFACT_DIR}/.classic-bootstrap-ec2-evidence.json.XXXXXX" 2>/dev/null) || return 0
+
+    if ! jq -n \
+        --arg schema "rosa-classic-bootstrap-ec2-evidence/v1" \
+        --arg observed_at "${observed_at}" \
+        --arg observed_by "rosa-cluster-wait-ready-cluster, install-log health check" \
+        --arg record_reason "${reason}" \
+        --arg cluster_state "${state_label}" \
+        --arg scope "${bootstrap_ec2_scope}" \
+        --arg scan_truncated "${bootstrap_ec2_scan_truncated}" \
+        --arg lines_capped "${bootstrap_ec2_lines_capped}" \
+        --argjson scan_tail_bytes "${BOOTSTRAP_EC2_SCAN_BYTES}" \
+        --argjson line_cap "${BOOTSTRAP_EC2_LINE_CAP}" \
+        --argjson poll "$(bootstrap_ec2_number "${poll}")" \
+        --argjson first_seen_poll "$(bootstrap_ec2_number "${bootstrap_ec2_first_seen_poll}")" \
+        --argjson last_seen_poll "$(bootstrap_ec2_number "${bootstrap_ec2_last_seen_poll}")" \
+        --argjson polls_with_matches "$(bootstrap_ec2_number "${bootstrap_ec2_polls_with_matches}")" \
+        --argjson tag_lines "$(bootstrap_ec2_number "${bootstrap_ec2_tag_lines}")" \
+        --argjson tag_lines_first "$(bootstrap_ec2_number "${bootstrap_ec2_first_tag_lines}")" \
+        --argjson not_found_lines "$(bootstrap_ec2_number "${bootstrap_ec2_not_found_lines}")" \
+        --argjson not_found_lines_first "$(bootstrap_ec2_number "${bootstrap_ec2_first_not_found_lines}")" \
+        --argjson combined_lines "$(bootstrap_ec2_number "${bootstrap_ec2_combined_lines}")" \
+        --argjson repeated_lines "$(bootstrap_ec2_number "${bootstrap_ec2_repeated_lines}")" \
+        --argjson since_start "$(bootstrap_ec2_number "$(bootstrap_ec2_elapsed "${start_time:-}")")" \
+        --argjson since_state "$(bootstrap_ec2_number "$(bootstrap_ec2_elapsed "${dyn_start_time:-}")")" \
+        --argjson first_seen_elapsed "$(bootstrap_ec2_number "${bootstrap_ec2_first_seen_elapsed}")" \
+        '{
+            schema: $schema,
+            cluster_topology: "classic",
+            observed_at: $observed_at,
+            observed_by: $observed_by,
+            record_reason: $record_reason,
+            record_reason_meaning: "install-log-health-check-fatal: the health check classified this install as fatally failed; wait-ended-in-failure: the wait ended in failure by another path and these observations had not been written yet",
+            cluster_state: $cluster_state,
+            match: {
+                scope: $scope,
+                scope_meaning: "signature-line: a matching line named the bootstrap resource; log-context: only the surrounding output did",
+                poll: $poll,
+                first_seen_poll: $first_seen_poll,
+                last_seen_poll: $last_seen_poll,
+                polls_with_matches: $polls_with_matches,
+                note: "every count below describes the last poll whose read matched, which is the poll reported as last_seen_poll and need not be the poll reported above"
+            },
+            signatures: {
+                ec2_create_tags: { lines: $tag_lines, lines_when_first_seen: $tag_lines_first },
+                ec2_instance_id_not_found: { lines: $not_found_lines, lines_when_first_seen: $not_found_lines_first },
+                both_on_one_line: { lines: $combined_lines }
+            },
+            repetition: {
+                identical_matching_lines: $repeated_lines,
+                note: "the install log is cumulative and re-read on every poll, so unchanged counts across polls mean the same error was read again, not that it recurred; lines differing only by timestamp are counted as distinct"
+            },
+            timing: {
+                seconds_since_step_start: $since_start,
+                seconds_in_current_cluster_state: $since_state,
+                seconds_since_step_start_when_first_seen: $first_seen_elapsed,
+                note: "elapsed times are measured by this CI step pod when it read the install log, not when the events in the log occurred; null means this step could not establish the value"
+            },
+            scan: {
+                source: "install-log output this step had already read for its health check",
+                tail_bytes: $scan_tail_bytes,
+                truncated_to_tail: ($scan_truncated == "yes"),
+                matching_line_cap: $line_cap,
+                matching_lines_capped: ($lines_capped == "yes")
+            },
+            instance_lifecycle: {
+                availability: "not-collected",
+                reason: "this step has no authorized source for EC2 instance lifecycle, state-change or event data, and does not query one",
+                interpretation: "absence of lifecycle data here is not evidence that the bootstrap instance was terminated, and not evidence that zero lifecycle events occurred"
+            },
+            redaction: "counts, poll numbers, elapsed seconds and fixed labels only; no log text, instance or cluster identifier, host name, address, account number or credential is recorded",
+            unchanged_behaviour: "this record does not affect the fatal classification, the timeouts, the wait, the cleanup or the exit status of this step"
+        }' > "${tmp}" 2>/dev/null; then
+        rm -f "${tmp}"
+        return 0
+    fi
+
+    # mktemp creates the file unreadable to the artifact collector's group and others.
+    chmod 0644 "${tmp}" 2>/dev/null || true
+    if ! mv "${tmp}" "${artifact}" 2>/dev/null; then
+        rm -f "${tmp}"
+        return 0
+    fi
+
+    bootstrap_ec2_evidence_saved="yes"
+    log "Classic bootstrap EC2 tagging errors seen in install-log output; summary saved to ${artifact}"
+    return 0
+}
+
 # Record Cluster Configurations
 cluster_config_file="${SHARED_DIR}/cluster-config"
 function record_cluster() {
@@ -376,6 +652,9 @@ while true; do
         # Record the first DNS error from the output just read, before any later fetch
         # can lose it. Changes nothing about this step.
         record_first_dns_error "${install_log_output}" "${CLUSTER_STATE}" "${loop_count}" || true
+        # Count the Classic bootstrap EC2 tagging errors in the output just read, so a
+        # later record can tell a repeated read of one error from several distinct ones.
+        observe_classic_bootstrap_ec2 "${install_log_output}" "${loop_count}" || true
         fatal_pattern=$(echo "${install_log_output}" | grep -E "ProvisionFailed|failed to create|InvalidSubnet|LimitExceeded|QuotaExceeded|InsufficientFreeAddresses|UnauthorizedAccess" || true)
         # Filter known transient errors. The KMS provider x509 error (OCPBUGS-49661) is caused by
         # the admin-kubeconfig CA not trusting the Let's Encrypt CA on ROSA HCP API servers. CAPI
@@ -387,6 +666,11 @@ while true; do
           log "ERROR: Fatal error detected in install logs:"
           log "${fatal_pattern}"
           log "Failing early due to unrecoverable error."
+          # Preserve the Classic bootstrap EC2 observations from the output just read,
+          # before the failure path below re-fetches an install log that may no longer
+          # show them. Best effort: it cannot change the classification decided above.
+          record_classic_bootstrap_ec2_evidence "${CLUSTER_STATE}" "${loop_count}" \
+            "install-log-health-check-fatal" || true
           record_cluster "timers" "status" "${CLUSTER_STATE}"
           FAILED_INSTALL="yes"
           break
@@ -449,6 +733,12 @@ done
 cat $cluster_config_file | jq -r '.timers'
 
 if [[ "$FAILED_INSTALL" == "yes" ]]; then
+  # The wait can also end in failure without reaching the install-log health check's
+  # fatal branch, for example when OCM reports the error state first. Save any Classic
+  # bootstrap EC2 observations already collected before the diagnostics below re-fetch an
+  # install log that may no longer show them. A no-op when they were already saved.
+  record_classic_bootstrap_ec2_evidence "${CLUSTER_STATE}" "${loop_count}" \
+    "wait-ended-in-failure" || true
   # Save full cluster description for diagnostics
   rosa describe cluster -c "${CLUSTER_ID}" -o json > "${ARTIFACT_DIR}/cluster-description.json" || true
   # Log the cluster status description
