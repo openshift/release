@@ -64,6 +64,12 @@ else
     echo "WARNING: AWS credentials not found - release-testing preflight will fail."
 fi
 
+# Route internal Red Hat services (Brew, GitLab, Errata) through the CI
+# squid proxy: the build farm has no VPN, and brewweb/errata are not in
+# the cluster DNS forward zones. The proxy resolves and reaches them
+# from the corp network (the same pattern the ROSA backplane jobs use).
+export INTERNAL_HTTP_PROXY="${INTERNAL_HTTP_PROXY:-http://squid.corp.redhat.com:3128}"
+
 # GitHub App token for gh operations on openshift/microshift
 if [[ -f "${GITHUB_APP_ID_PATH}" ]] && [[ -f "${GITHUB_KEY_PATH}" ]]; then
     GITHUB_APP_JWT="$(gh-token generate \
