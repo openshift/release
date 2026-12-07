@@ -133,7 +133,7 @@ def dispatch():
                 "skopeo",
                 "copy",
                 "--remove-signatures",
-                "--src-tls-verify=false",
+                "--src-tls-verify=true",
                 "--authfile",
                 "/var/run/registry-pull-credentials/.dockerconfigjson",
                 "docker://" + os.environ[var],
@@ -167,6 +167,9 @@ def dispatch():
             check=True,
         )
         archive.replace(artifacts / archive.name)
+    (shared / "ega-builder-dir").write_text(work)
+    (shared / "ega-disks.json").write_bytes((artifacts / "disks.json").read_bytes())
+    (shared / "ega-checksums").write_bytes((artifacts / "SHA256SUMS").read_bytes())
 
 
 if __name__ == "__main__":
