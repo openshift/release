@@ -388,7 +388,15 @@ echo "Clair serves ${clair_endpoint} from nodes 1 and 2."
 # quoted; secrets reach jq through the environment, not its arguments. The
 # model cache lives in the shared Redis so all nodes agree; its default keeps a
 # security report for 300s, which would answer failover's security reads
-# without asking Clair.
+# without asking Clair. QUAY_STANDALONE_EXTRA_CONFIG, a JSON object set by the
+# job, is merged over the bundle so version-specific feature flags (e.g.
+# FEATURE_ROBOT_API_TOKENS, off by default but enabled on Quay 5.0 and later
+# by the operator lanes) ride along without forking this step.
+QUAY_STANDALONE_EXTRA_CONFIG=${QUAY_STANDALONE_EXTRA_CONFIG:-'{}'}
+if ! jq -e 'type == "object"' <<<"${QUAY_STANDALONE_EXTRA_CONFIG}" >/dev/null 2>&1; then
+    echo "QUAY_STANDALONE_EXTRA_CONFIG must be a JSON object" >&2
+    exit 1
+fi
 set +x
 QUAY_S3_ACCESS_KEY=$(</var/run/quay-qe-aws-secret/access_key)
 QUAY_S3_SECRET_KEY=$(</var/run/quay-qe-aws-secret/secret_key)
@@ -411,6 +419,7 @@ jq -n \
     --arg redis_host "${redis_private_ip}" \
     --arg bucket "${bucket}" --arg region "${region}" \
     --arg clair_endpoint "${clair_endpoint}" \
+    --argjson extra_config "${QUAY_STANDALONE_EXTRA_CONFIG}" \
     '{host: $redis_host, port: 6379, password: env.QUAY_REDIS_PASSWORD} as $redis
     | {
         SETUP_COMPLETE: true,
@@ -488,7 +497,7 @@ jq -n \
             redis_config: {primary: $redis},
             security_report_cache_ttl: "1s"
         }
-    }' > "${workdir}/config.yaml"
+    } * $extra_config' > "${workdir}/config.yaml"
 unset QUAY_S3_ACCESS_KEY QUAY_S3_SECRET_KEY redis_password clair_psk
 $WAS_TRACING && set -x
 
