@@ -79,10 +79,21 @@ _propagate_junit() {
 }
 
 _restore_acm_subscription() {
+    # Restores the ACM openshift-plus Subscription removed for the OCS run.
+    # Runs first in the EXIT trap: a failure in the later, fallible cleanup
+    # and JUnit propagation steps must not skip the restore. A failed
+    # restore is reported, never silent (CodeRabbit 4831934851 follow-up).
     if [[ -f /tmp/acm-policy-subscription-backup.yaml ]]; then
-        oc apply -f /tmp/acm-policy-subscription-backup.yaml 2>/dev/null || true
+        if ! oc apply -f /tmp/acm-policy-subscription-backup.yaml 2>/dev/null; then
+            echo "WARNING: failed to restore the ACM openshift-plus subscription from its backup" >&2
+        fi
     fi
 }
+
+# Initialize before the trap registration: shellcheck does not register
+# assignments made inside trap bodies (SC2154), and the EXIT traps below
+# assign _jrc from $? at trap time.
+_jrc=0
 
 if [ "${MAP_TESTS}" = "true" ]; then
     # Avoid conflicts with the older versioned yq from the image:
@@ -91,18 +102,21 @@ if [ "${MAP_TESTS}" = "true" ]; then
         curl -fsSL https://raw.githubusercontent.com/RedHatQE/OpenShift-LP-QE--Tools/refs/heads/main/libs/bash/ci-operator/interop/common/ExitTrap--PostProcessPrep.sh
     )"
     trap '
+        _jrc=$?
+        set +e
+        _restore_acm_subscription
         _opp_cleanup
         cleanup
         _propagate_junit
-        _restore_acm_subscription
         mkdir -p /tmp/bin
         printf "%s\n" "#!/bin/sh" "exit 1" > /tmp/bin/yq && chmod +x /tmp/bin/yq
         PATH="/tmp/bin:${PATH}"
         LP_IO__ET_PPP__NEW_TS_NAME="${LP_QE__CR__TS_NAME__PFX__ODF:+${LP_QE__CR__TS_NAME__PFX__ODF}--}%s" \
             ExitTrap--PostProcessPrep junit--odf__interop-tests__ocs-tests__interop-tests-ocs-tests.xml
+        exit "${_jrc}"
     ' EXIT
 else
-    trap '_opp_cleanup; cleanup; _propagate_junit; _restore_acm_subscription' EXIT
+    trap '_jrc=$?; set +e; _restore_acm_subscription; _opp_cleanup; cleanup; _propagate_junit; exit "${_jrc}"' EXIT
 fi
 
 #
