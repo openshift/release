@@ -146,6 +146,20 @@ dns_first_error_saved="no"
 # own, which says nothing about the cluster being waited on.
 dns_error_seen_while_waiting="no"
 
+# Set the latch from ${1}, which must be only the log content a fetch returned. Every
+# install log the wait loop reads goes through here, so that evidence is kept wherever
+# in the loop the step happened to read it. The two reads outside the loop, in the crash
+# trap and on the failure path, are not latched: the first runs where the failure path
+# never does, and the second is already one of the sources that path checks directly.
+note_dns_error_in_fetched_log() {
+    local fetched_log="${1:-}"
+
+    [[ "${dns_error_seen_while_waiting}" == "no" && -n "${fetched_log}" ]] || return 0
+    grep -qE "${DNS_ERROR_PATTERN}" <<< "${fetched_log}" || return 0
+    dns_error_seen_while_waiting="yes"
+    return 0
+}
+
 # ${1} is everything the install-log health check captured, including the client's error
 # output, and is what the summary has always been written from. ${4} is only the log
 # content a fetch returned, and is what the latch is set from.
@@ -153,10 +167,7 @@ record_first_dns_error() {
     local fetch_output="${1:-}" cluster_state="${2:-unknown}" poll="${3:-0}" fetched_log="${4:-}"
     local matched category
 
-    if [[ "${dns_error_seen_while_waiting}" == "no" && -n "${fetched_log}" ]] \
-        && grep -qE "${DNS_ERROR_PATTERN}" <<< "${fetched_log}"; then
-        dns_error_seen_while_waiting="yes"
-    fi
+    note_dns_error_in_fetched_log "${fetched_log}"
 
     # From here the summary keeps the source, the guards and the write-once behaviour it
     # has always had.
@@ -177,7 +188,7 @@ record_first_dns_error() {
     {
         echo "=== First DNS error observed while waiting for the cluster ==="
         echo "observed-at:    $(date -u '+%Y-%m-%dT%H:%M:%SZ') (UTC, clock of this CI step pod)"
-        echo "observed-by:    rosa-cluster-wait-ready-cluster, install-log health check"
+        echo "observed-by:    rosa-cluster-wait-ready-cluster, install-log read while waiting"
         echo "poll:           ${poll}"
         echo "cluster-state:  ${cluster_state}"
         echo "error-category: ${category}"
@@ -191,6 +202,41 @@ record_first_dns_error() {
     } > "${ARTIFACT_DIR}/dns-first-error.txt" 2>/dev/null || return 0
     dns_first_error_saved="yes"
     log "First DNS-related error seen in install-log output; summary saved to ${ARTIFACT_DIR}/dns-first-error.txt"
+    return 0
+}
+
+# Read the install log, for any caller in the wait loop that needs it. Each call makes
+# a fresh fetch; a poll that also runs the provisioner-launch check below still reads
+# the log twice, exactly as it did before.
+#
+# retry_cmd returns the log only from an attempt that succeeded, while every attempt's
+# error output reaches this caller. Keeping the two apart lets the DNS latch read only
+# the fetched log:
+#   install_log_merged  - everything captured, which is what the checks in the wait loop
+#                         have always read. It holds the same lines as a single merged
+#                         capture, in a different order: retry_cmd buffers the log and
+#                         releases it only once the command has finished, so a single
+#                         capture put the error output first, and this one puts it last
+#                         and adds a leading empty line when the fetch returned no log
+#                         at all. Those checks all match line by line, so neither
+#                         difference affects them.
+#   install_log_fetched - only the log content an attempt returned, so it is empty
+#                         unless a fetch succeeded.
+#
+# If the scratch file cannot be opened the whole fetch would not run and those checks
+# would silently lose their input, so fall back to the single merged capture and leave
+# the latch without input for this read.
+fetch_install_log() {
+    install_log_fetched=""
+    if : > "${install_log_stderr}" 2>/dev/null; then
+        install_log_fetched=$(retry_cmd 3 10 timeout 60 rosa logs install -c "${CLUSTER_ID}" \
+            2>"${install_log_stderr}") || true
+        install_log_merged=$(printf '%s\n%s' "${install_log_fetched}" \
+            "$(cat "${install_log_stderr}" 2>/dev/null)")
+    else
+        log "Unable to use the scratch file for install-log error output; reading both together."
+        install_log_merged=$(retry_cmd 3 10 timeout 60 rosa logs install -c "${CLUSTER_ID}" 2>&1 || true)
+    fi
     return 0
 }
 
@@ -354,6 +400,10 @@ cluster_info_json=$(mktemp)
 # from the log the fetch returned. Created once, like cluster_info_json above, and
 # truncated by each redirection into it.
 install_log_stderr=$(mktemp)
+# Set by every fetch_install_log call; declared here so the contract is visible beside
+# the other wait-loop state and never reads as a value left over from an earlier poll.
+install_log_merged=""
+install_log_fetched=""
 start_time=$(date +"%s")
 dyn_start_time=${start_time}
 CLUSTER_PREVIOUS_STATE="claim"
@@ -400,28 +450,8 @@ while true; do
       loop_count=$((loop_count + 1))
       if (( loop_count % 5 == 0 )); then
         log "Checking install logs for fatal errors..."
-        # retry_cmd returns the log only from an attempt that succeeded, while every
-        # attempt's error output reaches this caller. Keeping the two apart lets the DNS
-        # latch read only the fetched log, and the merged value below still carries every
-        # line the checks after it have always read, with the error output after the log
-        # instead of interleaved with it, and a leading empty line when the fetch returned
-        # no log at all. Those checks all match line by line, so neither affects them.
-        #
-        # If the scratch file cannot be opened, the whole fetch would not run and those
-        # checks would silently lose their input for the rest of the wait, so fall back
-        # to the single merged capture and leave the latch without input for this poll.
-        # The second fetch further below is left as it was: it tests one fixed phrase
-        # that the client's own errors cannot produce.
-        install_log_fetched=""
-        if : > "${install_log_stderr}" 2>/dev/null; then
-          install_log_fetched=$(retry_cmd 3 10 timeout 60 rosa logs install -c "${CLUSTER_ID}" \
-            2>"${install_log_stderr}") || true
-          install_log_output=$(printf '%s\n%s' "${install_log_fetched}" \
-            "$(cat "${install_log_stderr}" 2>/dev/null)")
-        else
-          log "Unable to use the scratch file for install-log error output; reading both together."
-          install_log_output=$(retry_cmd 3 10 timeout 60 rosa logs install -c "${CLUSTER_ID}" 2>&1 || true)
-        fi
+        fetch_install_log
+        install_log_output="${install_log_merged}"
         # Record the first DNS error from the output just read, before any later fetch
         # can lose it, and remember that one was seen. Nothing about the wait itself
         # changes: only what the failure path below collects.
@@ -449,7 +479,17 @@ while true; do
           installing_elapsed=$(( current_time - dyn_start_time ))
 
           if [[ "${infra_id_check}" == "null" ]] && (( installing_elapsed >= PROVISIONER_LAUNCH_TIMEOUT )); then
-            install_log_check=$(retry_cmd 3 10 timeout 60 rosa logs install -c "${CLUSTER_ID}" 2>&1 || true)
+            # A second read of the same log, which can carry a line the read above did
+            # not, so record its evidence too. Both the latch and the summary are given
+            # only the log this read fetched, never the client's own error output: this
+            # read must not add a trigger the step did not have before, and the summary
+            # is written at most once, so spending it on a client error here would cost
+            # a later poll the record of a real one. The stall check below still reads
+            # everything this fetch captured, exactly as before.
+            fetch_install_log
+            install_log_check="${install_log_merged}"
+            record_first_dns_error "${install_log_fetched}" "${CLUSTER_STATE}" \
+              "${loop_count}" "${install_log_fetched}" || true
             if echo "${install_log_check}" | grep -q "waiting for installation to begin"; then
               log "FATAL: Hive provisioner never launched."
               log "  infra_id is null after $(( installing_elapsed / 60 )) minutes in 'installing' state."
