@@ -96,6 +96,11 @@ releases:
       architecture: amd64
       channel: candidate
       version: "5.0"
+  target:
+    candidate:
+      product: ocp
+      stream: nightly
+      version: "5.2"
 resources:
   '*':
     requests:
@@ -503,6 +508,44 @@ tests:
   steps:
     cluster_profile: equinix-ocp-metal
     workflow: baremetalds-e2e-ovn-dualstack
+- always_run: false
+  as: e2e-metal-ipi-ovn-ipv6-mco-disruptive-debug
+  capabilities:
+  - intranet
+  optional: true
+  steps:
+    cluster_profile: equinix-ocp-metal
+    env:
+      DEVSCRIPTS_CONFIG: |
+        IP_STACK=v6
+        VM_EXTRADISKS=true
+        VM_EXTRADISKS_LIST="vda vdb"
+        VM_EXTRADISKS_SIZE=16G
+        NUM_EXTRA_WORKERS=1
+        APPLY_EXTRA_WORKERS=true
+      TEST_ARGS: --disable-monitor=audit-log-analyzer
+      TEST_SUITE: openshift/machine-config-operator/disruptive
+    test:
+    - ref: mco-conf-day2-add-mcoqe-robot-to-pull-secret
+    - chain: baremetalds-ipi-test
+    workflow: baremetalds-e2e-ovn-ipv6
+  timeout: 24h0m0s
+- always_run: false
+  as: e2e-aws-mco-disconnected-longduration-debug
+  optional: true
+  steps:
+    cluster_profile: aws-mco-qe
+    env:
+      BASE_DOMAIN: ocp-mco-qe.devcluster.openshift.com
+      COMPUTE_NODE_REPLICAS: "2"
+      FEATURE_SET: TechPreviewNoUpgrade
+      TEST_ARGS: --disable-monitor=audit-log-analyzer
+      TEST_SKIPS: \[Skipped:Disconnected\]
+      TEST_SUITE: openshift/machine-config-operator/longduration
+    test:
+    - chain: mco-e2e-test
+    workflow: ocp-mco-e2e-aws-disconnected
+  timeout: 24h0m0s
 - always_run: false
   as: e2e-azure
   optional: true
