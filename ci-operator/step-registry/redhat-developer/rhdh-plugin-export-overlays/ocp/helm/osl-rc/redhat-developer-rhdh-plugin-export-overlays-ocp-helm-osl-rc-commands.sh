@@ -119,14 +119,14 @@ EOF
 }
 
 wait_for_worker_mcp_rollout() {
-    local baseline="$1"
-    local required_content="$2"
+    local required_content="$1"
+    local baseline="${2:-}"
     local state
-    echo "Waiting for worker MachineConfigPool to apply a new rendered configuration"
+    echo "Waiting for worker MachineConfigPool to apply ${required_content}"
     for _ in $(seq 1 60); do
         if state=$(oc get mcp worker -o json 2>/dev/null) && jq -e --arg baseline "${baseline}" '
             (.status.configuration.name | strings | length > 0)
-            and .status.configuration.name != $baseline
+            and ($baseline == "" or .status.configuration.name != $baseline)
             and .status.configuration.name == .spec.configuration.name
             and any(.status.conditions[]?; .type == "Updated" and .status == "True")
             and any(.status.conditions[]?; .type == "Updating" and .status == "False")
@@ -159,7 +159,7 @@ wait_for_worker_mcp_rollout() {
 build_osl_mirror_policy() {
     local catalog="${WORKDIR}/catalog" documents="${WORKDIR}/catalog.jsonl"
     mkdir "${catalog}"
-    if ! oc image extract "brew.registry.redhat.io/rh-osbs/iib@${LOGIC_IIB##*@}" \
+    if ! oc image extract "${BREW_IIB}" \
         --registry-config="${AUTHFILE}" --path "/configs/:${catalog}" --only-files --filter-by-os=linux/amd64 >/dev/null 2>&1; then
         echo "ERROR: failed to extract the candidate's file-based catalog from Brew" >&2
         return 1
@@ -221,35 +221,48 @@ jq --slurpfile brew "${BREW_REGISTRY}" --slurpfile stage "${STAGE_REGISTRY}" '
         })
     }
 ' "${CLUSTER_AUTH}" > "${AUTHFILE}"
+BREW_IIB="brew.registry.redhat.io/rh-osbs/iib@${LOGIC_IIB##*@}"
+if ! CATALOG_MINOR=$(oc image info "${BREW_IIB}" --registry-config="${AUTHFILE}" \
+    --filter-by-os=linux/amd64 -o json 2>/dev/null |
+    jq -er '.config.config | objects | .Labels["com.redhat.index.delivery.version"] | if . == null then "" else strings end'); then
+    echo "ERROR: unable to read the candidate catalog's OCP minor label" >&2
+    exit 1
+fi
+if [[ -z "${CATALOG_MINOR}" ]]; then
+    if [[ -z "${EXPECTED_OCP_MINOR}" ]]; then
+        echo "ERROR: candidate catalog has no OCP minor label; set OSL_OCP_VERSION" >&2
+        exit 1
+    fi
+elif [[ ! "${CATALOG_MINOR}" =~ ^v?([0-9]+\.[0-9]+)$ ]]; then
+    echo "ERROR: candidate catalog has an invalid OCP minor label" >&2
+    exit 1
+elif [[ "${BASH_REMATCH[1]}" != "${OCP_MINOR}" ]]; then
+    echo "ERROR: candidate catalog targets OCP ${BASH_REMATCH[1]}, but claimed cluster is ${OCP_MINOR}" >&2
+    exit 1
+fi
+
 MIRROR_POLICY="${WORKDIR}/mirror-policy.json"
 build_osl_mirror_policy
 
-if ! MCP_BASELINE=$(oc get mcp worker -o jsonpath='{.status.configuration.name}'); then
-    echo "ERROR: failed to capture worker MachineConfigPool configuration before cluster updates" >&2
-    exit 1
-fi
-if [[ -z "${MCP_BASELINE}" ]]; then
-    echo "ERROR: worker MachineConfigPool has no rendered configuration before cluster updates" >&2
-    exit 1
-fi
 if ! jq -e --slurpfile merged "${AUTHFILE}" '. == $merged[0]' "${CLUSTER_AUTH}" >/dev/null; then
+    if ! MCP_BASELINE=$(oc get mcp worker -o jsonpath='{.status.configuration.name}') || [[ -z "${MCP_BASELINE}" ]]; then
+        echo "ERROR: failed to capture worker MachineConfigPool configuration before the pull-secret update" >&2
+        exit 1
+    fi
     if ! oc -n openshift-config set data secret/pull-secret --from-file=.dockerconfigjson="${AUTHFILE}" >/dev/null 2>&1; then
         echo "ERROR: failed to update the cluster pull secret" >&2
         exit 1
     fi
     # Finish the secret's rollout before using the next configuration change to verify the mirrors.
-    wait_for_worker_mcp_rollout "${MCP_BASELINE}" credentials
-    if ! MCP_BASELINE=$(oc get mcp worker -o jsonpath='{.status.configuration.name}'); then
-        echo "ERROR: failed to capture worker MachineConfigPool configuration after pull-secret rollout" >&2
-        exit 1
-    fi
+    wait_for_worker_mcp_rollout credentials "${MCP_BASELINE}"
 fi
 
 if ! oc apply -f - < "${MIRROR_POLICY}" >/dev/null 2>&1; then
     echo "ERROR: failed to apply the OSL candidate ImageDigestMirrorSet" >&2
     exit 1
 fi
-wait_for_worker_mcp_rollout "${MCP_BASELINE}" mirror
+# Reapplying an unchanged mirror policy may not produce a new rendered configuration.
+wait_for_worker_mcp_rollout mirror
 
 create_catalogsource "${LOGIC_CATALOG}" "${LOGIC_IIB}"
 # These overrides were validated above and cannot contain shell metacharacters.
