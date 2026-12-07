@@ -1,0 +1,23 @@
+ref:
+  as: openshift-evpn-gateway-appliance-disk-build
+  from: ansible-test-runner
+  commands: openshift-evpn-gateway-appliance-disk-build-commands.py
+  run_as_script: true
+  credentials:
+  - namespace: test-credentials
+    bundle: registry-pull-credentials
+    mount_path: /var/run/registry-pull-credentials
+  dependencies:
+  - name: metallb-frr
+    env: FRR_IMAGE
+  - name: prometheus-node-exporter
+    env: NODE_EXPORTER_IMAGE
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+  timeout: 2h
+  documentation: >-
+    Build the EGA bootc image and AMI-format raw disk on the disposable EC2 builder.
+    Compare QCOW2 and streamOptimized VMDK conversions with the raw disk and publish
+    the zstd-compressed raw disk, manifest and checksums. This step does not register an AMI.
