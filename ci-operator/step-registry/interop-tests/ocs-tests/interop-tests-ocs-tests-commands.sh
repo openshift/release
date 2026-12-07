@@ -78,6 +78,12 @@ _propagate_junit() {
     fi
 }
 
+_restore_acm_subscription() {
+    if [[ -f /tmp/acm-policy-subscription-backup.yaml ]]; then
+        oc apply -f /tmp/acm-policy-subscription-backup.yaml 2>/dev/null || true
+    fi
+}
+
 if [ "${MAP_TESTS}" = "true" ]; then
     # Avoid conflicts with the older versioned yq from the image:
     # Write /tmp/bin/yq as a tiny script (#!/bin/sh; exit 1), so yq --version fails and ExitTrap EnsureReqs downloads latest yq (replacing the stub).
@@ -88,6 +94,7 @@ if [ "${MAP_TESTS}" = "true" ]; then
         _opp_cleanup
         cleanup
         _propagate_junit
+        _restore_acm_subscription
         mkdir -p /tmp/bin
         printf "%s\n" "#!/bin/sh" "exit 1" > /tmp/bin/yq && chmod +x /tmp/bin/yq
         PATH="/tmp/bin:${PATH}"
@@ -95,7 +102,7 @@ if [ "${MAP_TESTS}" = "true" ]; then
             ExitTrap--PostProcessPrep junit--odf__interop-tests__ocs-tests__interop-tests-ocs-tests.xml
     ' EXIT
 else
-    trap '_opp_cleanup; cleanup; _propagate_junit' EXIT
+    trap '_opp_cleanup; cleanup; _propagate_junit; _restore_acm_subscription' EXIT
 fi
 
 #
