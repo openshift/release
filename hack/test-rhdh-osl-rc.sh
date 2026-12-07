@@ -11,6 +11,8 @@ export MULTISTAGE_PARAM_OVERRIDE_OSL_IIB
 export MULTISTAGE_PARAM_OVERRIDE_OSL_STARTING_CSV=logic-operator.v1.2.3
 export MULTISTAGE_PARAM_OVERRIDE_OSL_CHANNEL=stable MULTISTAGE_PARAM_OVERRIDE_OSL_OPERATOR_DIGEST=
 mkdir "$fixture/registry" "$fixture/bin"
+export TEST_AUTH='{"auths":{"brew.registry.redhat.io":{"auth":"ZmFrZTpmYWtl"},"registry.stage.redhat.io":{"auth":"ZmFrZTpmYWtl"}}}'
+printf '%s' "$TEST_AUTH" > "$fixture/worker-auth.json"
 printf '%s\n' '{"user":"fake","password":"fake"}' > "$fixture/registry/registry_brew.json"
 cp "$fixture/registry/registry_brew.json" "$fixture/registry/registry_stage.json"
 # shellcheck disable=SC2016 # Expand FIXTURE in the step, not in sed.
@@ -33,14 +35,16 @@ case "$*" in
     done
     ;;
   *"get secret pull-secret "*)
-    printf '%s' '{"auths":{"brew.registry.redhat.io":{"auth":"ZmFrZTpmYWtl"},"registry.stage.redhat.io":{"auth":"ZmFrZTpmYWtl"}}}' | base64 -w0
+    printf '%s' "$TEST_AUTH" | base64 -w0
     ;;
-  "get mcp worker -o jsonpath="*) echo rendered-worker-same ;;
   "get mcp worker -o json")
+    if [[ ! -e "$FIXTURE/mutations" ]]; then READY=1; fi
     jq -n --arg ready "$READY" '{spec:{configuration:{name:"rendered-worker-same"}},status:{configuration:{name:"rendered-worker-same"},conditions:[{type:"Updated",status:"True"},{type:"Updating",status:"False"}],machineCount:1,updatedMachineCount:1,readyMachineCount:($ready|tonumber),unavailableMachineCount:0,degradedMachineCount:0}}'
     ;;
   "get mc rendered-worker-same "*)
-    jq -Rs '{spec:{config:{storage:{files:[{path:"/etc/containers/registries.conf",contents:{source:("data:;base64," + @base64)}}]}}}}' "$FIXTURE/registries.conf"
+    jq -n --rawfile mirrors "$FIXTURE/registries.conf" --rawfile auth "$FIXTURE/worker-auth.json" '
+      def file($path; $data): {path:$path,contents:{source:("data:;base64," + ($data | @base64))}};
+      {spec:{config:{storage:{files:[file("/etc/containers/registries.conf"; $mirrors), file("/var/lib/kubelet/config.json"; $auth)]}}}}'
     ;;
   *"delete catalogsource "*|*"apply -f -"*)
     printf '%s\n' "$*" >> "$FIXTURE/mutations"
@@ -75,7 +79,7 @@ run() {
   if [[ "$expected" == success ]]; then
     if [[ "$status" == 0 && -s "$fixture/osl-rc.env" ]]; then return 0; fi
   elif [[ "$status" == 1 && ! -e "$fixture/osl-rc.env" ]] && grep -Fq "$expected" "$fixture/log"; then
-    if [[ "$expected" == *MachineConfigPool* ]]; then
+    if [[ "$expected" == *"OSL image mirror"* ]]; then
       if [[ -s "$fixture/mutations" ]] && ! grep -q 'catalogsource' "$fixture/mutations"; then return 0; fi
     elif [[ ! -e "$fixture/mutations" ]]; then
       return 0
@@ -88,6 +92,9 @@ run() {
 case "${1:-all}" in
   mirror|all)
     run v4.22 '' 1 success
+    printf '{}' > "$fixture/worker-auth.json"
+    run v4.22 '' 1 'MachineConfigPool did not apply the registry credentials'
+    printf '%s' "$TEST_AUTH" > "$fixture/worker-auth.json"
     run v4.22 '' 0 'MachineConfigPool did not apply the OSL image mirror'
     mv "$fixture/registries.conf" "$fixture/registries.full"
     head -n -1 "$fixture/registries.full" > "$fixture/registries.conf"

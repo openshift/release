@@ -120,13 +120,11 @@ EOF
 
 wait_for_worker_mcp_rollout() {
     local required_content="$1"
-    local baseline="${2:-}"
     local state
     echo "Waiting for worker MachineConfigPool to apply ${required_content}"
     for _ in $(seq 1 60); do
-        if state=$(oc get mcp worker -o json 2>/dev/null) && jq -e --arg baseline "${baseline}" '
+        if state=$(oc get mcp worker -o json 2>/dev/null) && jq -e '
             (.status.configuration.name | strings | length > 0)
-            and ($baseline == "" or .status.configuration.name != $baseline)
             and .status.configuration.name == .spec.configuration.name
             and any(.status.conditions[]?; .type == "Updated" and .status == "True")
             and any(.status.conditions[]?; .type == "Updating" and .status == "False")
@@ -245,17 +243,13 @@ MIRROR_POLICY="${WORKDIR}/mirror-policy.json"
 build_osl_mirror_policy
 
 if ! jq -e --slurpfile merged "${AUTHFILE}" '. == $merged[0]' "${CLUSTER_AUTH}" >/dev/null; then
-    if ! MCP_BASELINE=$(oc get mcp worker -o jsonpath='{.status.configuration.name}') || [[ -z "${MCP_BASELINE}" ]]; then
-        echo "ERROR: failed to capture worker MachineConfigPool configuration before the pull-secret update" >&2
-        exit 1
-    fi
     if ! oc -n openshift-config set data secret/pull-secret --from-file=.dockerconfigjson="${AUTHFILE}" >/dev/null 2>&1; then
         echo "ERROR: failed to update the cluster pull secret" >&2
         exit 1
     fi
-    # Finish the secret's rollout before using the next configuration change to verify the mirrors.
-    wait_for_worker_mcp_rollout credentials "${MCP_BASELINE}"
 fi
+# The API may have the new secret before workers pick it up, including on retries.
+wait_for_worker_mcp_rollout credentials
 
 if ! oc apply -f - < "${MIRROR_POLICY}" >/dev/null 2>&1; then
     echo "ERROR: failed to apply the OSL candidate ImageDigestMirrorSet" >&2
