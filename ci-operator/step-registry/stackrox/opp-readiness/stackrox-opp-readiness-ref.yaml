@@ -33,7 +33,10 @@ ref:
   - name: INTEROP__OPP__ACS__SELFTEST
     default: "true"
     documentation: |-
-      Set to "false" to skip the acs-preflight-selftest carrier case. Any other
+      "true" (the default) adds the acs-preflight-selftest carrier case,
+      which asserts the step's own machinery end to end and passes when the
+      machinery is healthy. "false" skips that carrier case (the machinery
+      still runs; only the JUnit row is omitted). Any other
       value is invalid input: the step fails with exit 2 and an InvalidInput
       carrier case.
   from: cli
@@ -49,6 +52,9 @@ ref:
     INTEROP-9647 contract: classifies the ACS state (present / absent /
     unknown) by its own query before any SHARED_DIR consumption, gated by
     the fail-closed INTEROP__OPP__ACS__EXPECTATION env (required | absent-by-design).
+    Exception: the step reads ${SHARED_DIR}/kubeconfig (exporting KUBECONFIG)
+    before classification, since every query needs cluster credentials;
+    kubeconfig is the only SHARED_DIR artifact consumed pre-classification.
     On a required lane an absent read is held provisionally, bounded by
     INTEROP__OPP__ACS__WAIT_TIMEOUT_S and the in-script budget, and is finalized as
     acs-required-but-absent only when that hold expires, so a race with

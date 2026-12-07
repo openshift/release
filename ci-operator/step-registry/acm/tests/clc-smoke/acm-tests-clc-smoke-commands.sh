@@ -155,11 +155,9 @@ _publish_junit_carrier() {
     typeset _message='' _escapedMessage='' _out="${ARTIFACT_DIR}/${_carrierFile}"
     if [[ -n "${_carrierCondition}" ]]; then
         _failed=1
-        if [[ -n "${_runnerStatus}" ]]; then
-            _message="${_name}: ${_carrierCondition}; runner exit code ${_runnerStatus}"
-        else
-            _message="${_name}: ${_carrierCondition}; step exit code ${_exitRc}"
-        fi
+        _message="${_name}: ${_carrierCondition}"
+        [[ -n "${_runnerStatus:-}" ]] && _message="${_message}; runner exit code ${_runnerStatus}"
+        _message="${_message}; step exit code ${_exitRc}"
         _escapedMessage="$(_xml_escape "${_message}")"
     fi
 
