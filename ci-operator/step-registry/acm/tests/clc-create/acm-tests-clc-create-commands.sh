@@ -29,7 +29,7 @@ if [[ "${MAP_TESTS:-false}" == "true" ]]; then
     if type -t ExitTrap--PostProcessPrep 1>/dev/null; then
         trap '
             LP_IO__ET_PPP__NEW_TS_NAME="${LP_QE__CR__TS_NAME__PFX__ACM:+${LP_QE__CR__TS_NAME__PFX__ACM}--}%s" \
-                ExitTrap--PostProcessPrep
+                ExitTrap--PostProcessPrep junit--acm__tests__clc-create.xml
         ' EXIT
     else
         echo "WARNING: ExitTrap--PostProcessPrep not available, skipping junit remapping" >&2

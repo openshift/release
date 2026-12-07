@@ -138,6 +138,11 @@ _publish_junit_carrier() {
     typeset -i _exitRc=$?
     set +ex
     _carrier_evaluate
+    # A nonzero step exit with a clean runner verdict (for example a failed
+    # report copy) must still mark the carrier failed, never green.
+    if (( _exitRc != 0 )) && [[ -z "${_carrierCondition}" ]]; then
+        _carrierCondition="the step failed after the cypress runner completed"
+    fi
 
     typeset _name="${_carrierSuite}"
     if [[ "${MAP_TESTS:-false}" == "true" ]]; then
