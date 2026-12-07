@@ -219,6 +219,24 @@ _ensure_assertion_rows() {
             _add_case "${_a}" skipped "NotEvaluated" "assertion not evaluated (early exit, state=${_ACS_STATE:-unclassified})"
         fi
     done
+    # A classification selected but not committed (signal between
+    # _add_classification and the row append) must still produce a
+    # classification row: the carrier never finalizes without one
+    # (CodeRabbit 4745644755).
+    if [[ -n "${_CLASSIFICATION_CASE}" ]]; then
+        _found=0
+        for _c in "${_CASES[@]:-}"; do
+            if [[ "${_c}" == *"<testcase name=\"${_CLASSIFICATION_CASE}\""* ]]; then
+                _found=1
+                break
+            fi
+        done
+        if (( _found == 0 )); then
+            _add_classification "acs-state-indeterminate" failed "StepTerminated" \
+                "classification ${_CLASSIFICATION_CASE} was selected but its row was not committed (state=${_ACS_STATE:-unclassified})"
+            _ACS_STATE="unknown"
+        fi
+    fi
 }
 
 # Pre-seed a default-failing carrier: a hard SIGKILL before classification
@@ -499,6 +517,11 @@ _classify() {
         fi
         (( _traceWasOff == 0 )) && set -x
         rc=0
+        # A failed read must not spend budget it does not have: stop
+        # retrying once the remaining global budget cannot cover the next
+        # backoff sleep (CodeRabbit 4744861723).
+        typeset -i _clsRemain="$(_budget_remaining)"
+        (( _clsRemain > attempt * 2 )) || break
         sleep $(( attempt * 2 ))
     done
     (( _traceWasOff == 0 )) && set -x
@@ -1546,7 +1569,7 @@ _verify_central_api_tls() {
     # CA (an unauthenticated 401 is still a verified handshake); non-zero means
     # CA or hostname mismatch -- no credential is involved either way.
     if curl -sS -o /dev/null --cacert "${_CENTRAL_CA_FILE}" \
-          --connect-timeout 10 --max-time 30 -w '' \
+          --connect-timeout 10 --max-time "$(_read_max_secs)" -w '' \
           "https://${centralUrl}/v1/metadata" 2>"${_CENTRAL_TLS_ERR}"; then
         centralApiHost="${centralUrl}"
         _apiTlsOpts="--cacert ${_CENTRAL_CA_FILE}"
@@ -1590,7 +1613,7 @@ _verify_central_api_tls() {
         _central_connect_to="${_central_svc_dns}:443:${_central_addr}:${_central_port}"
         if curl -sS -o /dev/null --cacert "${_CENTRAL_CA_FILE}" \
               --connect-to "${_central_connect_to}" \
-              --connect-timeout 10 --max-time 30 -w '' \
+              --connect-timeout 10 --max-time "$(_read_max_secs)" -w '' \
               "https://${_central_svc_dns}/v1/metadata" \
               2>/dev/null; then
             centralApiHost="${_central_svc_dns}"
@@ -1652,7 +1675,11 @@ if [[ -n "${centralUrl}" ]]; then
         (( _tlsTraceWasOff == 0 )) && set -x
         _add_case "central-api-insecure-tls" failed "TLSVerification" \
             "Central API certificate not verified against the CA in the central-tls secret (route host outside the certificate DNS names and no verifiable ready backend endpoint); no credential is sent to an unverified server (budget remaining $(_budget_remaining)s)"
-        echo "[readiness] FATAL: Central API TLS could not be verified; see ${_CENTRAL_TLS_ERR}" >&2
+        if [[ -s "${_CENTRAL_TLS_ERR}" ]]; then
+            echo "[readiness] FATAL: Central API TLS could not be verified; see ${_CENTRAL_TLS_ERR}" >&2
+        else
+            echo "[readiness] FATAL: Central API TLS could not be verified (wait rc ${_WAITFOR_LAST_RC:-unknown}; no TLS error artifact was produced)" >&2
+        fi
         exit 1
     fi
 fi
