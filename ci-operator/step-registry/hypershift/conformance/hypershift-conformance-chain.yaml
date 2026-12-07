@@ -62,6 +62,169 @@ chain:
 
       }
 
+      # BEGIN conformance-failure-timeline
+      # Opt-in diagnostic projection, enabled with PUBLISH_FAILURE_TIMELINE.
+      #
+      # openshift-tests writes ${ARTIFACT_DIR}/junit/e2e-events_<stamp>.json
+      # from its --junit-dir. Every finished test case appears there as an
+      # E2ETest interval carrying one absolute start/end window plus a status
+      # annotation (openshift/origin, pkg/monitortests/testframework/
+      # e2etestanalyzer/e2etest.go and pkg/monitor/serialization/serialize.go;
+      # the shape is identical on release-4.19, release-4.20 and main). That
+      # file and the primary JUnit are large and are regularly dropped by the
+      # artifact censor, which leaves nothing to line a suite failure up
+      # against the node and worker health timeline the gather steps collect.
+      #
+      # These functions re-publish a small, strictly allowlisted subset of that
+      # same data: stable test name, outcome, and validated RFC3339 start/end.
+      # No test output, event message, node name, kubeconfig or environment
+      # value is written to the artifact. The projection is diagnostic only: it
+      # never changes the suite exit code, adds no waits, retries or skips, and
+      # fails open with an explicit coverage marker when the input is unusable.
+      #
+      # Covered by hack/test_hypershift_conformance_failure_timeline.py, which
+      # extracts the code between these markers; keep the markers intact.
+
+      # Emits the same document shape as the projection below, with no entries.
+      # Callers pass a fixed reason literal, never interpolated input.
+      function failure_timeline_unavailable() {
+        local out_file="$1" reason="$2"
+        printf '%s' "{\"schemaVersion\":1,\"coverage\":\"missing\",\"reason\":\"${reason}\",\"truncated\":false,\"maxEntries\":null,\"counts\":{\"e2eTestIntervalsScanned\":0,\"unparsableIntervals\":0,\"nonPassingObserved\":0,\"emitted\":0,\"droppedInvalid\":0,\"omittedByCap\":0},\"window\":{\"start\":null,\"end\":null},\"tests\":[]}" > "${out_file}"
+      }
+
+      function publish_failure_timeline() {
+        local junit_dir="$1" out_file="$2"
+        # Guards against a pathological input. Every one of them falls back to
+        # its default rather than failing the projection.
+        local max_entries="${FAILURE_TIMELINE_MAX_ENTRIES:-}"
+        local max_source_bytes="${FAILURE_TIMELINE_MAX_SOURCE_BYTES:-}"
+        local timeout_seconds="${FAILURE_TIMELINE_TIMEOUT_SECONDS:-}"
+        [[ "${max_entries}" =~ ^[0-9]+$ ]] || max_entries=200
+        [[ "${max_source_bytes}" =~ ^[0-9]+$ ]] || max_source_bytes=268435456
+        [[ "${timeout_seconds}" =~ ^[0-9]+$ ]] || timeout_seconds=120
+
+        mkdir -p "$(dirname "${out_file}")" || return 0
+
+        if ! command -v jq >/dev/null 2>&1; then
+          failure_timeline_unavailable "${out_file}" "jq-unavailable"
+          return 0
+        fi
+
+        # Newest intervals file wins; the stamp sorts lexically, and the glob
+        # keeps the lookup free of filename parsing.
+        local nullglob_was_set=1
+        shopt -q nullglob || nullglob_was_set=0
+        shopt -s nullglob
+        local -a candidates=("${junit_dir}"/e2e-events_*.json)
+        (( nullglob_was_set )) || shopt -u nullglob
+
+        local source_file="" index
+        for (( index = ${#candidates[@]} - 1; index >= 0; index-- )); do
+          if [[ -r "${candidates[index]}" && -s "${candidates[index]}" ]]; then
+            source_file="${candidates[index]}"
+            break
+          fi
+        done
+        if [[ -z "${source_file}" ]]; then
+          failure_timeline_unavailable "${out_file}" "source-missing"
+          return 0
+        fi
+
+        local source_bytes
+        source_bytes="$(wc -c < "${source_file}" 2>/dev/null)" || source_bytes=""
+        if [[ ! "${source_bytes}" =~ ^[0-9]+$ ]]; then
+          failure_timeline_unavailable "${out_file}" "source-unreadable"
+          return 0
+        fi
+        if (( source_bytes > max_source_bytes )); then
+          failure_timeline_unavailable "${out_file}" "source-too-large"
+          return 0
+        fi
+
+        # Bound the projection itself so a pathological input cannot extend the
+        # step; this is a ceiling on diagnostic work, not a wait or a retry.
+        local -a runner=()
+        if command -v timeout >/dev/null 2>&1; then
+          runner=(timeout "${timeout_seconds}")
+        fi
+
+        local tmp_file="${out_file}.tmp"
+        # -n plus a single "input" keeps the output to exactly one document even
+        # if the source file holds concatenated JSON values.
+        if ! "${runner[@]}" jq -n --argjson maxEntries "${max_entries}" '
+          # The producer serializes k8s metav1.Time, which is always whole
+          # seconds in UTC. Anything else is counted as dropped rather than
+          # compared, because these strings are ordered lexically below.
+          def validtime:
+            if type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
+            then . else null end;
+          def project:
+            {
+              name: .locator.keys["e2e-test"],
+              outcome: .message.annotations.status,
+              start: (.from | validtime),
+              end: (.to | validtime)
+            };
+          input
+          | [ (.items // [])[]
+              | select(type == "object")
+              | select(.source == "E2ETest")
+            ] as $e2e
+          | [ $e2e[] | (try project catch empty) ] as $scanned
+          | (($e2e | length) - ($scanned | length)) as $unparsable
+          | ($scanned | map(select((.outcome | type) == "string"))) as $finished
+          | ($finished | map(select(
+              .outcome as $o
+              | ["Failed", "Flaked", "DidNotFinish", "Unknown"] | index($o)
+            ))) as $nonpassing
+          | ($nonpassing | map(select(
+              (.name | type) == "string"
+              and (.name | length) > 0
+              and (.name | length) <= 1024
+              and .start != null
+              and .end != null
+              and .start <= .end
+            ))) as $valid
+          | ($valid | sort_by(.start, .end, .name)) as $sorted
+          | ($sorted[0:$maxEntries]) as $emitted
+          | (($nonpassing | length) - ($valid | length)) as $dropped
+          | (($valid | length) - ($emitted | length)) as $omitted
+          | {
+              schemaVersion: 1,
+              coverage: (if $unparsable > 0 or $dropped > 0 or $omitted > 0
+                         then "partial" else "full" end),
+              # Precedence only; counts below are the authoritative record.
+              reason: (if $omitted > 0 then "entries-capped"
+                       elif $dropped > 0 then "entries-dropped"
+                       elif $unparsable > 0 then "intervals-unparsable"
+                       else "complete" end),
+              truncated: ($omitted > 0),
+              maxEntries: $maxEntries,
+              counts: {
+                e2eTestIntervalsScanned: ($e2e | length),
+                unparsableIntervals: $unparsable,
+                nonPassingObserved: ($nonpassing | length),
+                emitted: ($emitted | length),
+                droppedInvalid: $dropped,
+                omittedByCap: $omitted
+              },
+              window: {
+                start: ($finished | map(.start) | map(select(. != null)) | min),
+                end: ($finished | map(.end) | map(select(. != null)) | max)
+              },
+              tests: $emitted
+            }
+        ' "${source_file}" > "${tmp_file}" 2>/dev/null; then
+          rm -f "${tmp_file}"
+          failure_timeline_unavailable "${out_file}" "projection-failed"
+          return 0
+        fi
+
+        mv -f "${tmp_file}" "${out_file}" || failure_timeline_unavailable "${out_file}" "projection-failed"
+        return 0
+      }
+      # END conformance-failure-timeline
+
       if [[ -z "${HOSTED_CP:-}" ]]; then
         # Use management cluster's kubeconfig to get the hosted cluster namespace.
         # Some workflows might call the step cucushift-hypershift-extended-enable-guest
@@ -301,6 +464,12 @@ chain:
         exit_code=0
       fi
 
+      # Failure path only, and only where the job opted in. Runs after the
+      # monitor-test override so it observes the exit code the step reports.
+      if [[ "${PUBLISH_FAILURE_TIMELINE:-false}" == "true" ]] && [[ ${exit_code} -ne 0 ]]; then
+        publish_failure_timeline "${ARTIFACT_DIR}/junit" "${ARTIFACT_DIR}/conformance-failure-timeline.json"
+      fi
+
       exit ${exit_code}
 
     credentials:
@@ -379,6 +548,52 @@ chain:
     - name: HYPERSHIFT_GUEST_INFRA_OCP_ACCOUNT
       default: "false"
       documentation: "Whether to use the generic CI account or the HyperShift OSD account for the guest clusters infra. For the infra created for the clusters. E.g. For cluster-bot we use the generic CI account"
+    - name: PUBLISH_FAILURE_TIMELINE
+      default: "false"
+      documentation: |-
+        If "true", and only when the suite step is about to exit non-zero, write
+        ${ARTIFACT_DIR}/conformance-failure-timeline.json. The file is a small,
+        strictly allowlisted projection of the E2ETest intervals openshift-tests
+        already records in ${ARTIFACT_DIR}/junit/e2e-events_<stamp>.json: the
+        stable test name, the outcome and validated RFC3339 start/end times for
+        every test case reported as Failed, Flaked, DidNotFinish or Unknown,
+        plus the overall suite window and counts. It exists so suite failures
+        can still be correlated with the node and worker health timeline
+        collected by the gather steps when the much larger JUnit and interval
+        artifacts are dropped by the artifact censor.
+
+        No test output, event message, node name, kubeconfig or environment
+        value is written to the artifact, and the usual artifact censoring
+        still applies. The projection is diagnostic only: it never changes the
+        suite exit code, adds no waits, retries or test skips, is capped at
+        FAILURE_TIMELINE_MAX_ENTRIES entries and fails open with an explicit
+        "coverage" marker when the input is missing or unusable. "coverage" is
+        "full", "partial" or "missing"; "reason" names the most significant
+        cause, and the "counts" object is the authoritative record of how much
+        of the suite the artifact actually covers.
+    - name: FAILURE_TIMELINE_MAX_ENTRIES
+      default: "200"
+      documentation: |-
+        Maximum number of test entries PUBLISH_FAILURE_TIMELINE writes. The
+        earliest entries are kept, and the artifact reports coverage "partial",
+        reason "entries-capped" and the number omitted. "0" keeps the counts
+        and the suite window but writes no entries. A value that is not a
+        non-negative integer falls back to 200.
+    - name: FAILURE_TIMELINE_MAX_SOURCE_BYTES
+      default: "268435456"
+      documentation: |-
+        PUBLISH_FAILURE_TIMELINE skips an intervals file larger than this and
+        reports coverage "missing", reason "source-too-large", rather than
+        parsing an unbounded input. A value that is not a non-negative integer
+        falls back to 268435456 (256 MiB).
+    - name: FAILURE_TIMELINE_TIMEOUT_SECONDS
+      default: "120"
+      documentation: |-
+        Ceiling on the time PUBLISH_FAILURE_TIMELINE may spend projecting the
+        intervals file. Exceeding it reports coverage "missing", reason
+        "projection-failed". This bounds diagnostic work only; it is not a wait
+        or a retry. A value that is not a non-negative integer falls back
+        to 120.
     resources:
       requests:
         cpu: "3"
