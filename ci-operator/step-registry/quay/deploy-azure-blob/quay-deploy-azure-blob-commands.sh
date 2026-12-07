@@ -16,7 +16,9 @@ if [ "${MAP_TESTS}" = "true" ]; then
     eval "$(cat "${exit_trap_script}")"
     rm -f "${exit_trap_script}"
     trap '
-        LP_IO__ET_PPP__NEW_TS_NAME="${LP_IO__CR_COMP_NAME:-${DR__RP__CR_COMP_NAME:-}}--%s" \
+        _lpCrCompName="${LP_IO__CR_COMP_NAME:-${DR__RP__CR_COMP_NAME:-}}"
+        _lpCrCompName="${_lpCrCompName:-lp-ocp-compat--Quay}"
+        LP_IO__ET_PPP__NEW_TS_NAME="${_lpCrCompName}--%s" \
             ExitTrap--PostProcessPrep junit--quay-tests__deploy-quay-azure__quay-tests-deploy-quay-azure.xml
     ' EXIT
 fi
