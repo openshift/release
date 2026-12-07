@@ -361,29 +361,59 @@ _add_classification "acs-present" passed
 
 # Terminal-state wait for SecuredCluster CR: oc wait --for=create with --all never waits on kubectl v1.31 (empty list visits nothing). Use a bounded poll loop with wall-clock deadline instead.
 _smokeCheckScExists() {
+    # Exit 0 = at least one SecuredCluster exists; 1 = confirmed absent
+    # (successful read, zero items); 2 = read failed, which is not evidence
+    # of absence (CodeRabbit 4744861832). Captures run with tracing off so
+    # full resource JSON never lands in the xtrace log (4790052908).
     typeset _out="" _cnt=""
-    _out="$(oc --request-timeout="${OC_READ_TIMEOUT:-10s}" get securedclusters.platform.stackrox.io --all-namespaces -o json)" || return 1
-    _cnt="$(printf '%s' "${_out}" | python3 -c 'import json,sys; print(len(json.load(sys.stdin).get("items",[])))')" || return 1
-    (( _cnt > 0 ))
+    typeset -i _rc=0
+    typeset _traceWasOff=0
+    [[ $- == *x* ]] || _traceWasOff=1
+    set +x
+    if ! _out="$(oc --request-timeout="${OC_READ_TIMEOUT:-10s}" get securedclusters.platform.stackrox.io --all-namespaces -o json)"; then
+        _rc=2
+    elif ! _cnt="$(printf '%s' "${_out}" | python3 -c 'import json,sys; print(len(json.load(sys.stdin).get("items",[])))')"; then
+        _rc=2
+    elif (( _cnt > 0 )); then
+        _rc=0
+    else
+        _rc=1
+    fi
+    (( _traceWasOff == 0 )) && set -x
+    return "${_rc}"
 }
 typeset -i _smokeTermCap=900
 typeset -i _smokeDeadline=$(( $(date +%s) + _smokeTermCap ))
 typeset -i _smokeFound=0
-typeset -i _smokeFailedLooks=0
+typeset -i _smokeConfirmedEmpty=0
+typeset -i _smokeReadFails=0
 typeset -i _smokeAppearedLate=0
 while true; do
-    if _smokeCheckScExists; then
+    # Never start a poll at or after the deadline (CodeRabbit 4745644836).
+    typeset -i _smokeNow
+    _smokeNow=$(date +%s)
+    if (( _smokeNow >= _smokeDeadline )); then
+        break
+    fi
+    _smokeCheckScExists
+    typeset -i _scLookRc=$?
+    if (( _scLookRc == 0 )); then
         _smokeFound=1
         # A first-look success means the workload existed when this step
-        # started; any later success means it appeared during this wait, after
-        # readiness had already run and published (or not) its handoff.
-        if (( _smokeFailedLooks > 0 )); then
+        # started; a later success means it appeared during this wait, after
+        # readiness had already run and published (or not) its handoff. Late
+        # appearance is judged only against confirmed-empty looks: a failed
+        # read is not evidence the workload was absent (4744861832).
+        if (( _smokeConfirmedEmpty > 0 )); then
             _smokeAppearedLate=1
         fi
         break
     fi
-    _smokeFailedLooks=$((_smokeFailedLooks + 1))
-    typeset -i _smokeNow
+    if (( _scLookRc == 1 )); then
+        _smokeConfirmedEmpty+=1
+    else
+        _smokeReadFails+=1
+    fi
     _smokeNow=$(date +%s)
     if (( _smokeNow >= _smokeDeadline )); then
         break
@@ -426,6 +456,12 @@ done
 if (( _sc_rc != 0 )); then
     _add_case "stackrox-opp-smoke" failed "Assertion" "SecuredCluster read failed after the terminal wait; absence not established"
     exit 1
+fi
+# The terminal poll observed confirmed-empty looks but the final list read is
+# nonempty: the workload appeared after the last poll look, which is the same
+# late appearance the poll loop flags (CodeRabbit 4745644842).
+if [[ -n "${_scList}" ]] && (( _smokeConfirmedEmpty > 0 )) && (( _smokeAppearedLate == 0 )); then
+    _smokeAppearedLate=1
 fi
 if [[ -z "${_scList}" ]]; then
     _add_case "scanner-v4-ready" skipped "NoSecuredCluster" "no SecuredCluster in lane: scanner not evaluated"
@@ -535,8 +571,24 @@ else
     echo "[smoke] Waiting for a Ready scanner-v4-matcher pod (cap ${ACS_SCANNER_WAIT_S}s)..."
     typeset -i _scan_deadline=$(( $(date +%s) + ACS_SCANNER_WAIT_S ))
     typeset _scan_ready=""
+    typeset -i _scanReadFails=0 _scanSuccessfulReads=0
     while true; do
-        _scan_ready="$(oc --request-timeout="${OC_READ_TIMEOUT:-10s}" get pods -n "${_centralNs}" -l app=scanner-v4-matcher -o json | python3 -c '
+        # Never start a read at or after the deadline (CodeRabbit 4744861844).
+        typeset -i _scan_now
+        _scan_now=$(date +%s)
+        if (( _scan_now >= _scan_deadline )); then
+            break
+        fi
+        # The pod-list capture runs with tracing off so full pod JSON never
+        # lands in the xtrace log (4790052908); a failed read is counted
+        # separately from an unready scanner (4745644856).
+        typeset _scan_json=""
+        typeset _scanTraceWasOff=0
+        [[ $- == *x* ]] || _scanTraceWasOff=1
+        set +x
+        if _scan_json="$(oc --request-timeout="${OC_READ_TIMEOUT:-10s}" get pods -n "${_centralNs}" -l app=scanner-v4-matcher -o json)"; then
+            _scanSuccessfulReads+=1
+            _scan_ready="$(printf '%s' "${_scan_json}" | python3 -c '
 import json, sys
 
 d = json.load(sys.stdin)
@@ -550,10 +602,13 @@ for pod in d.get("items", []):
         print(meta.get("name", "?"))
         break
 ' || true)"
+        else
+            _scanReadFails+=1
+        fi
+        (( _scanTraceWasOff == 0 )) && set -x
         if [[ -n "${_scan_ready}" ]]; then
             break
         fi
-        typeset -i _scan_now
         _scan_now=$(date +%s)
         if (( _scan_now >= _scan_deadline )); then
             break
@@ -567,9 +622,15 @@ for pod in d.get("items", []):
         echo "[smoke] Scanner V4 matcher ready: ${_scan_ready}"
         _add_case "scanner-v4-ready" passed
     else
-        echo "[smoke] Scanner V4 matcher pods not Ready within ${ACS_SCANNER_WAIT_S}s:"
-        oc --request-timeout="${OC_READ_TIMEOUT:-10s}" get pods -n "${_centralNs}" -l app=scanner-v4-matcher -o wide || true
-        _add_case "scanner-v4-ready" failed "Environment" "no Ready scanner-v4-matcher pod in ${_centralNs} within ${ACS_SCANNER_WAIT_S}s; scan-dependent test results may report MISSING_SCAN_DATA for environment reasons"
+        if (( _scanSuccessfulReads == 0 && _scanReadFails > 0 )); then
+            # Every look failed at the read itself: readiness is unknown, not
+            # established unready (CodeRabbit 4745644856).
+            _add_case "scanner-v4-ready" failed "Environment" "scanner-v4-matcher pod list could not be read in ${_centralNs} within ${ACS_SCANNER_WAIT_S}s (failed reads: ${_scanReadFails}); scanner readiness unknown, scan-dependent test results may report MISSING_SCAN_DATA for environment reasons"
+        else
+            echo "[smoke] Scanner V4 matcher pods not Ready within ${ACS_SCANNER_WAIT_S}s:"
+            oc --request-timeout="${OC_READ_TIMEOUT:-10s}" get pods -n "${_centralNs}" -l app=scanner-v4-matcher -o wide || true
+            _add_case "scanner-v4-ready" failed "Environment" "no Ready scanner-v4-matcher pod in ${_centralNs} within ${ACS_SCANNER_WAIT_S}s; scan-dependent test results may report MISSING_SCAN_DATA for environment reasons"
+        fi
     fi
 fi
 

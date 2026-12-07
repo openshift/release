@@ -520,7 +520,8 @@ _classify() {
         # A failed read must not spend budget it does not have: stop
         # retrying once the remaining global budget cannot cover the next
         # backoff sleep (CodeRabbit 4744861723).
-        typeset -i _clsRemain="$(_budget_remaining)"
+        typeset -i _clsRemain
+        _clsRemain="$(_budget_remaining)"
         (( _clsRemain > attempt * 2 )) || break
         sleep $(( attempt * 2 ))
     done
@@ -993,6 +994,7 @@ function PeriodicOperatorDiagnostics () {
 # hold expires.
 # ---------------------------------------------------------------------------
 typeset -i _centralPresentHadSuccess=0
+typeset -i _centralObservedPresent=0
 # Per-call request timeout for the hold check's reads: the default unless the
 # provisional-hold recheck clamps it to the remaining budget.
 function CheckCentralPresent () {
@@ -1016,7 +1018,11 @@ function CheckCentralPresent () {
     items="$(printf '%s' "${out}" | JsonLength items)" || { (( _traceWasOff == 0 )) && set -x; return 2; }
     _centralPresentHadSuccess=1
     (( _traceWasOff == 0 )) && set -x
-    (( items > 0 ))
+    if (( items > 0 )); then
+        _centralObservedPresent=1
+        return 0
+    fi
+    return 1
 }
 
 # ---------------------------------------------------------------------------
@@ -1070,6 +1076,14 @@ if [[ "${_ACS_STATE}" == "absent" && "${INTEROP__OPP__ACS__EXPECTATION}" == "req
             _add_classification "acs-state-indeterminate" failed "Classification" "acs-unclassified:central-query/read failed during provisional hold; never classified as absent without a successful read"
             exit 3
         fi
+        if (( _centralObservedPresent )); then
+            # A Central was observed during the hold (for example a probe
+            # whose success landed at or after the wait deadline): the absent
+            # verdict must never override an observation of presence
+            # (CodeRabbit 4745644779).
+            _ACS_STATE="present"
+            echo "[readiness] ACS state re-classified after provisional hold (Central observed during the hold): ${_ACS_STATE}"
+        elif true; then
         typeset -i _recheck_budget
         _recheck_budget="$(_budget_remaining)"
         if (( _recheck_budget == 0 && ${_WAITFOR_LAST_RC:-0} == 1 )); then
@@ -1111,6 +1125,7 @@ if [[ "${_ACS_STATE}" == "absent" && "${INTEROP__OPP__ACS__EXPECTATION}" == "req
             else
                 echo "[readiness] provisional hold expired: finalizing absent"
             fi
+        fi
         fi
     fi
 fi
