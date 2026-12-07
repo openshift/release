@@ -124,6 +124,35 @@ tests:
     - ref: openshift-qe-evpn
     - ref: openshift-qe-orion-evpn
     - ref: openshift-qe-orion-report
+- always_run: false
+  as: mnp-6nodes
+  capabilities:
+  - intranet
+  optional: true
+  restrict_network_access: false
+  steps:
+    cluster_profile: metal-perfscale-cpt
+    env:
+      E2E_VERSION: master
+      NAMESPACES_PER_VLAN: "10"
+      NETPOL_PER_NAMESPACE: "10"
+      NUM_WORKER_NODES: "6"
+      OCP_BUILD: dev
+      OPERATOR_SOURCE_INDEX: prega-operator-index
+      OVERRIDE_ITERATIONS: "80"
+      PODS_PER_NAMESPACE: "8"
+      PUBLIC_VLAN: "false"
+      TYPE: mno
+      VLANS: "8"
+    post:
+    - ref: openshift-qe-installer-bm-gather-extra
+    - ref: openshift-qe-installer-bm-must-gather
+    test:
+    - ref: openshift-qe-installer-bm-day2-prega-operators
+    - ref: openshift-qe-installer-bm-day2-nmstate
+    - ref: openshift-qe-mnp-setup
+    - ref: openshift-qe-mnp
+    workflow: openshift-qe-installer-bm-deploy
 zz_generated_metadata:
   branch: main
   org: openshift-eng
