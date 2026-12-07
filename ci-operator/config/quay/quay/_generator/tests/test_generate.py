@@ -186,7 +186,7 @@ def test_presubmit_test_layer_inherits_periodic_defaults() -> None:
 
     presubmit_refs = [step["ref"] for step in presubmit_config["tests"][0]["steps"]["test"]]
     periodic_refs = [step["ref"] for step in periodic_config["tests"][0]["steps"]["test"]]
-    expected_refs = periodic_refs[:-1] + ["quay-deploy-custom-image"] + periodic_refs[-1:]
+    expected_refs = periodic_refs[:-2] + ["quay-prepare-ci-image"] + periodic_refs[-2:]
     assert presubmit_refs == expected_refs
 
 
@@ -735,8 +735,8 @@ def test_master_presubmit_expands_all_clouds() -> None:
         "quay-deploy-mailpit",
         "quay-deploy-jaeger",
         "quay-install-odf-operator",
+        "quay-prepare-ci-image",
         "quay-deploy-odf",
-        "quay-deploy-custom-image",
         "quay-test-e2e",
     ]
     assert odf_test["steps"]["env"]["SETUP_NOOBAA"] == "true"
@@ -1897,8 +1897,8 @@ def test_odf_storage_presubmit_renders_install_before_deploy() -> None:
         "quay-deploy-mailpit",
         "quay-deploy-jaeger",
         "quay-install-odf-operator",
+        "quay-prepare-ci-image",
         "quay-deploy-odf",
-        "quay-deploy-custom-image",
         "quay-test-e2e",
     ]
     env = test["steps"]["env"]
