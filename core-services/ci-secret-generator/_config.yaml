@@ -117,6 +117,20 @@
 - fields:
   - cmd: oc --kubeconfig /tmp/build-farm-credentials/sa.config-updater.$(cluster).config
       create token -n ci $(service_account) --duration=2419200s --bound-object-kind=Secret
+      --bound-object-name=token-bound-object-0
+    name: sa.$(service_account).$(cluster).token.txt
+  - cmd: /usr/bin/oc_create_kubeconfig.sh /tmp/build-farm-credentials $(cluster) $(service_account)
+      ci
+    name: sa.$(service_account).$(cluster).config
+  item_name: release-controller
+  params:
+    cluster:
+    - core-ci
+    service_account:
+    - release-controller
+- fields:
+  - cmd: oc --kubeconfig /tmp/build-farm-credentials/sa.config-updater.$(cluster).config
+      create token -n ci $(service_account) --duration=2419200s --bound-object-kind=Secret
       --bound-object-name=token-bound-object-0 | sed 's/^/serviceaccount:/' | base64
       -w 0
     name: token_$(service_account)_$(cluster)_reg_auth_value.txt
