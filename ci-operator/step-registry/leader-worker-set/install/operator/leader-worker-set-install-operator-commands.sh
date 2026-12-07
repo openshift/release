@@ -56,7 +56,7 @@ function subscribe_operator () {
             sleep $retry_interval
         else
             echo "No PackageManifest found after $max_retries attempts. Skipping installation..."
-            exit 0
+            exit 1
         fi
     done
 
