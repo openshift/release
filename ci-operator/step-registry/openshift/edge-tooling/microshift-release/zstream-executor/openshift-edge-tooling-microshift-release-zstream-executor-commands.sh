@@ -109,6 +109,12 @@ fi
 
 set -x
 
+# REHEARSAL ONLY: install the aws CLI at runtime. The edge-tooling PR
+# adds it to the CI image, but the image is built from main and does
+# not yet contain it. Remove this block after the PR merges and the
+# image rebuilds.
+python3 -m pip install --quiet awscli
+
 # REHEARSAL ONLY - revert before merge. The edge-tooling-ai-helpers
 # image is built from main and does not yet contain the executor PR's
 # code; clone the PR branch and run from it instead so the rehearsal
