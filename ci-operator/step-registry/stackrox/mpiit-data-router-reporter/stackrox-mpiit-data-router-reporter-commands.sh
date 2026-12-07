@@ -2,7 +2,7 @@
 set -euxo pipefail; shopt -s inherit_errexit
 
 # Legacy backward compatibility. TODO: To be removed once all caller are migrated.
-: "${LP_IO__CR_COMP_NAME:=${DR__RP__CR_COMP_NAME:-${REPORTPORTAL_CMP}}}"
+: "${LP_IO__CR_COMP_NAME:=${DR__RP__CR_COMP_NAME:-${REPORTPORTAL_CMP:-}}}"
 
 [ -n "${LP_IO__CR_COMP_NAME}" ]
 
