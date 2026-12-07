@@ -7,7 +7,16 @@ set -Eeuo pipefail
 # https://issues.redhat.com/browse/OSASINFRA-3795
 [[ "${LEASED_RESOURCE:-}" == openstack* ]] && CLUSTER_TYPE="${LEASED_RESOURCE}"
 
-CLUSTER_TYPE="${CLUSTER_TYPE_OVERRIDE:-$CLUSTER_TYPE}"
+if [[ "${CLUSTER_TYPE_OVERRIDE:-}" == openstack-vh-bm-rhos ]]; then
+	if [[ "${OPENSTACK_CLOUD:-}" =~ ^(openstack-vh-mecha-central|openstack-hwoffload)$ ]]; then
+		CLUSTER_TYPE="${BASH_REMATCH[1]}"
+	else
+		echo >&2 "Invalid OPENSTACK_CLOUD lease for openstack-vh-bm-rhos: '${OPENSTACK_CLOUD:-}'"
+		exit 1
+	fi
+else
+	CLUSTER_TYPE="${CLUSTER_TYPE_OVERRIDE:-$CLUSTER_TYPE}"
+fi
 
 declare -A external_network=(
 	['openstack-vexxhost']='public'
