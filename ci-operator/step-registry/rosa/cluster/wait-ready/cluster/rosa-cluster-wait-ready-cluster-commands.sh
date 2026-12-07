@@ -131,11 +131,35 @@ retry_cmd() {
 # readiness criteria, fail-fast behaviour, timeouts and exit status untouched.
 DNS_ERROR_PATTERN="no such host|dial tcp: lookup"
 dns_first_error_saved="no"
+# Set to "yes" once an install log this step fetched has matched the pattern above. It is
+# kept in memory for the rest of the step so that the failure path can still tell that a
+# DNS error was seen, because the install log published at exit is a later copy that may
+# no longer report one.
+#
+# It is settled independently of the summary artifact below. That artifact is written at
+# most once and its write is best effort, so neither a missing artifact directory, nor a
+# failed write, nor a summary already written for an earlier poll may decide whether a
+# later poll's evidence is remembered.
+#
+# Only the log text the step actually received counts. The client's own error output is
+# excluded: a client that cannot reach the management API reports a DNS failure of its
+# own, which says nothing about the cluster being waited on.
+dns_error_seen_while_waiting="no"
 
+# ${1} is everything the install-log health check captured, including the client's error
+# output, and is what the summary has always been written from. ${4} is only the log
+# content a fetch returned, and is what the latch is set from.
 record_first_dns_error() {
-    local fetch_output="${1:-}" cluster_state="${2:-unknown}" poll="${3:-0}"
+    local fetch_output="${1:-}" cluster_state="${2:-unknown}" poll="${3:-0}" fetched_log="${4:-}"
     local matched category
 
+    if [[ "${dns_error_seen_while_waiting}" == "no" && -n "${fetched_log}" ]] \
+        && grep -qE "${DNS_ERROR_PATTERN}" <<< "${fetched_log}"; then
+        dns_error_seen_while_waiting="yes"
+    fi
+
+    # From here the summary keeps the source, the guards and the write-once behaviour it
+    # has always had.
     [[ "${dns_first_error_saved}" == "no" ]] || return 0
     [[ -n "${fetch_output}" && -n "${ARTIFACT_DIR:-}" && -d "${ARTIFACT_DIR}" ]] || return 0
 
@@ -326,6 +350,10 @@ EOF
 log "Waiting for cluster ready..."
 FAILED_INSTALL="no"
 cluster_info_json=$(mktemp)
+# Reused by the install-log health check below to keep the client's error output apart
+# from the log the fetch returned. Created once, like cluster_info_json above, and
+# truncated by each redirection into it.
+install_log_stderr=$(mktemp)
 start_time=$(date +"%s")
 dyn_start_time=${start_time}
 CLUSTER_PREVIOUS_STATE="claim"
@@ -372,10 +400,33 @@ while true; do
       loop_count=$((loop_count + 1))
       if (( loop_count % 5 == 0 )); then
         log "Checking install logs for fatal errors..."
-        install_log_output=$(retry_cmd 3 10 timeout 60 rosa logs install -c "${CLUSTER_ID}" 2>&1 || true)
+        # retry_cmd returns the log only from an attempt that succeeded, while every
+        # attempt's error output reaches this caller. Keeping the two apart lets the DNS
+        # latch read only the fetched log, and the merged value below still carries every
+        # line the checks after it have always read, with the error output after the log
+        # instead of interleaved with it, and a leading empty line when the fetch returned
+        # no log at all. Those checks all match line by line, so neither affects them.
+        #
+        # If the scratch file cannot be opened, the whole fetch would not run and those
+        # checks would silently lose their input for the rest of the wait, so fall back
+        # to the single merged capture and leave the latch without input for this poll.
+        # The second fetch further below is left as it was: it tests one fixed phrase
+        # that the client's own errors cannot produce.
+        install_log_fetched=""
+        if : > "${install_log_stderr}" 2>/dev/null; then
+          install_log_fetched=$(retry_cmd 3 10 timeout 60 rosa logs install -c "${CLUSTER_ID}" \
+            2>"${install_log_stderr}") || true
+          install_log_output=$(printf '%s\n%s' "${install_log_fetched}" \
+            "$(cat "${install_log_stderr}" 2>/dev/null)")
+        else
+          log "Unable to use the scratch file for install-log error output; reading both together."
+          install_log_output=$(retry_cmd 3 10 timeout 60 rosa logs install -c "${CLUSTER_ID}" 2>&1 || true)
+        fi
         # Record the first DNS error from the output just read, before any later fetch
-        # can lose it. Changes nothing about this step.
-        record_first_dns_error "${install_log_output}" "${CLUSTER_STATE}" "${loop_count}" || true
+        # can lose it, and remember that one was seen. Nothing about the wait itself
+        # changes: only what the failure path below collects.
+        record_first_dns_error "${install_log_output}" "${CLUSTER_STATE}" "${loop_count}" \
+          "${install_log_fetched}" || true
         fatal_pattern=$(echo "${install_log_output}" | grep -E "ProvisionFailed|failed to create|InvalidSubnet|LimitExceeded|QuotaExceeded|InsufficientFreeAddresses|UnauthorizedAccess" || true)
         # Filter known transient errors. The KMS provider x509 error (OCPBUGS-49661) is caused by
         # the admin-kubeconfig CA not trusting the Let's Encrypt CA on ROSA HCP API servers. CAPI
@@ -468,21 +519,40 @@ if [[ "$FAILED_INSTALL" == "yes" ]]; then
     rosa describe machinepool -c "${CLUSTER_ID}" --machinepool workers -o json > "${ARTIFACT_DIR}/machinepool-workers-describe.json" 2> "${ARTIFACT_DIR}/machinepool-workers-describe.json.stderr" || true
   fi
   # DNS diagnostics: when the failure involves DNS resolution errors ("no such host" or
-  # "dial tcp: lookup"), record the hostname this step was waiting on and the outcome of
-  # one lookup of it from this pod, so a reader can tell what failed to resolve without
-  # reproducing the run. Nothing is queried from a cloud API here.
-  dns_pattern_found="no"
+  # "dial tcp: lookup"), record where the hostname this step was waiting on came from and
+  # the outcome of one lookup of it from this pod, so a reader can tell that resolution
+  # failed without reproducing the run. The hostname itself is not repeated here; the
+  # cluster description published beside this file carries the names. Nothing is queried
+  # from a cloud API here.
+  #
+  # Three sources can show the error, and all three are checked so the artifact can say
+  # which ones did. The two published sources come first because a reader can verify them
+  # beside this file. The third is this step's own observation while polling, which is
+  # the only source left when the install log saved above is a later copy that no longer
+  # reports an error seen earlier and the status description carries only the cluster's
+  # final error.
+  dns_trigger=""
   if [[ -f "${ARTIFACT_DIR}/.install.log" ]] && grep -qE "${DNS_ERROR_PATTERN}" "${ARTIFACT_DIR}/.install.log" 2>/dev/null; then
-    dns_pattern_found="yes"
-  elif echo "${status_desc}" | grep -qE "${DNS_ERROR_PATTERN}" 2>/dev/null; then
-    dns_pattern_found="yes"
+    dns_trigger="install log saved when this step gave up"
   fi
-  if [[ "${dns_pattern_found}" == "yes" ]]; then
+  if echo "${status_desc}" | grep -qE "${DNS_ERROR_PATTERN}" 2>/dev/null; then
+    dns_trigger="${dns_trigger:+${dns_trigger}; }cluster status description"
+  fi
+  if [[ "${dns_error_seen_while_waiting}" == "yes" ]]; then
+    dns_trigger="${dns_trigger:+${dns_trigger}; }install-log output read while waiting for the cluster"
+  fi
+  if [[ -n "${dns_trigger}" ]]; then
     log "DNS-related error detected, capturing DNS diagnostics..."
-    {
+    # Best effort, like every other capture in this block: a diagnostics file that cannot
+    # be written must not turn into an unexpected exit through the ERR trap. Running the
+    # group as the condition keeps errexit out of it and reports what actually happened.
+    if {
       echo "=== DNS Diagnostics ==="
       echo "Captured at: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
       echo "Cluster ID: ${CLUSTER_ID}"
+      # Every source above that matched, in the order they are checked. This names the
+      # sources, never the matching text.
+      echo "Triggered by: ${dns_trigger}"
       echo ""
 
       # Extract the API URL and the cluster DNS zone from the saved cluster description.
@@ -535,8 +605,11 @@ if [[ "$FAILED_INSTALL" == "yes" ]]; then
 
       echo "=== End DNS Diagnostics ==="
       echo "Completed at: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-    } > "${ARTIFACT_DIR}/dns-diagnostics.txt" 2>&1
-    log "DNS diagnostics saved to ${ARTIFACT_DIR}/dns-diagnostics.txt"
+    } > "${ARTIFACT_DIR}/dns-diagnostics.txt" 2>&1; then
+      log "DNS diagnostics saved to ${ARTIFACT_DIR}/dns-diagnostics.txt"
+    else
+      log "Unable to save DNS diagnostics to ${ARTIFACT_DIR}"
+    fi
   fi
   exit 1
 fi
