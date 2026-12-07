@@ -1,0 +1,183 @@
+base_images:
+  alibaba-disk-csi-driver-operator-test:
+    name: "4.13"
+    namespace: ocp
+    tag: alibaba-disk-csi-driver-operator-test
+  ansible:
+    name: "4.13"
+    namespace: ocp
+    tag: ansible
+  assisted-image-service:
+    name: ocm-2.10
+    namespace: edge-infrastructure
+    tag: assisted-image-service
+  assisted-installer:
+    name: ocm-2.10
+    namespace: edge-infrastructure
+    tag: assisted-installer
+  assisted-installer-agent:
+    name: ocm-2.10
+    namespace: edge-infrastructure
+    tag: assisted-installer-agent
+  assisted-installer-controller:
+    name: ocm-2.10
+    namespace: edge-infrastructure
+    tag: assisted-installer-controller
+  assisted-service:
+    name: ocm-2.10
+    namespace: edge-infrastructure
+    tag: assisted-service
+  assisted-test-infra:
+    name: ocm-2.10
+    namespace: edge-infrastructure
+    tag: assisted-test-infra
+  aws-ebs-csi-driver-operator-test:
+    name: "4.13"
+    namespace: ocp
+    tag: aws-ebs-csi-driver-operator-test
+  azure-disk-csi-driver-operator-test:
+    name: "4.13"
+    namespace: ocp
+    tag: azure-disk-csi-driver-operator-test
+  base:
+    name: "4.13"
+    namespace: ocp
+    tag: base
+  cnv-ci-src:
+    name: "4.13"
+    namespace: cnv
+    tag: cnv-ci-src
+  cnv-ci-src-upgrade:
+    name: "4.13"
+    namespace: cnv
+    tag: cnv-ci-src-upgrade
+  console-tests:
+    name: "4.13"
+    namespace: ocp
+    tag: console-tests
+  dev-scripts:
+    name: test
+    namespace: ocp-kni
+    tag: dev-scripts
+  driver-toolkit-tests:
+    name: "4.13"
+    namespace: ocp
+    tag: driver-toolkit-tests
+  gcp-pd-csi-driver-operator-test:
+    name: "4.13"
+    namespace: ocp
+    tag: gcp-pd-csi-driver-operator-test
+  ibm-vpc-block-csi-driver-operator-test:
+    name: "4.13"
+    namespace: ocp
+    tag: ibm-vpc-block-csi-driver-operator-test
+  libvirt-installer:
+    name: "4.13"
+    namespace: ocp
+    tag: libvirt-installer
+  upi-installer:
+    name: "4.13"
+    namespace: ocp
+    tag: upi-installer
+  vsphere-ci-python:
+    name: vsphere-python
+    namespace: ci
+    tag: latest
+  vsphere-csi-driver-operator-test:
+    name: "4.13"
+    namespace: ocp
+    tag: vsphere-csi-driver-operator-test
+prowgen:
+  private: true
+releases:
+  initial:
+    candidate:
+      product: ocp
+      relative: 1
+      stream: nightly
+      version: "4.13"
+  latest:
+    candidate:
+      product: ocp
+      stream: nightly
+      version: "4.13"
+  oldest-supported-credentials-request:
+    release:
+      channel: candidate
+      version: 4.13.53
+resources:
+  '*':
+    requests:
+      cpu: 100m
+      memory: 200Mi
+tests:
+- as: e2e-metal-ipi-sdn-ipv4
+  capabilities:
+  - intranet
+  cron: 0 0 31 2 *
+  steps:
+    cluster_profile: equinix-ocp-metal
+    observers:
+      enable:
+      - observers-resource-watch
+    workflow: baremetalds-e2e-sdn-ipv4
+- as: e2e-metal-ipi-ovn-ipv6
+  capabilities:
+  - intranet
+  cron: 0 0 31 2 *
+  steps:
+    cluster_profile: equinix-ocp-metal
+    observers:
+      enable:
+      - observers-resource-watch
+    workflow: baremetalds-e2e-ovn-ipv6
+- as: e2e-aws-sdn-upgrade
+  cron: 0 0 31 2 *
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      TEST_TYPE: upgrade-conformance
+    observers:
+      enable:
+      - observers-resource-watch
+    workflow: openshift-upgrade-aws-sdn
+- as: e2e-aws-sdn-serial
+  cron: 0 0 31 2 *
+  steps:
+    cluster_profile: openshift-org-aws
+    observers:
+      enable:
+      - observers-resource-watch
+    workflow: openshift-e2e-aws-sdn-serial
+- as: e2e-aws-driver-toolkit
+  cron: 0 0 31 2 *
+  steps:
+    cluster_profile: openshift-org-aws
+    observers:
+      enable:
+      - observers-resource-watch
+    test:
+    - as: test
+      cli: latest
+      commands: make test-e2e
+      from: driver-toolkit-tests
+      resources:
+        requests:
+          cpu: 100m
+    workflow: ipi-aws
+- as: fips-payload-scan
+  cron: 0 0 31 2 *
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      FIPS_ENABLED: "true"
+      MAJOR_MINOR: "4.13"
+    test:
+    - ref: fips-check-node-scan
+    - ref: fips-check-art-fips
+    workflow: ipi-aws
+zz_generated_metadata:
+  branch: main
+  org: openshift-priv
+  repo: release
+  variant: nightly-4.13
