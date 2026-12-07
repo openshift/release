@@ -62,12 +62,42 @@ _CLASSNAME="stackrox-opp-readiness"
 _CARRIER="${ARTIFACT_DIR}/junit_${_SUITE}.xml"
 _junit_start=$(date +%s)
 declare -a _CASES=()
-declare -i _N_FAILURES=0 _N_SKIPPED=0 _N_TOTAL=0 _FINALIZED=0
+declare -i _FINALIZED=0
 _ACS_STATE="unclassified"
 _CLASSIFICATION_CASE=""
 
+# Strip XML 1.0-invalid control characters (0x00-0x08, 0x0B, 0x0C, 0x0E-0x1F)
+# before escaping: only #x9 (tab), #xA (LF), #xD (CR) are valid in that range.
 _xesc() {
-    python3 -c 'import sys, xml.sax.saxutils as x; sys.stdout.write(x.escape(sys.argv[1], {chr(34): "&quot;"}))' "$1"
+    python3 -c '
+import re, sys, xml.sax.saxutils as x
+s = sys.argv[1]
+s = re.sub("[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F]", "", s)
+sys.stdout.write(x.escape(s, {chr(34): "&quot;"}))
+' "$1"
+}
+
+# Carrier counts derived from _CASES at write time so a TERM between row push
+# and a counter update cannot desync attributes from rows.
+_junit_counts() {
+    typeset -i _tc=${#_CASES[@]}
+    typeset -i _fc=0 _sc=0
+    typeset _row=""
+    for _row in "${_CASES[@]:-}"; do
+        case "${_row}" in
+            *"<failure"*) _fc+=1 ;;
+            *"<skipped"*) _sc+=1 ;;
+        esac
+    done
+    printf "%d %d %d" "${_tc}" "${_fc}" "${_sc}"
+}
+
+_junit_has_failure() {
+    typeset _r=""
+    for _r in "${_CASES[@]:-}"; do
+        [[ "${_r}" == *"<failure"* ]] && return 0
+    done
+    return 1
 }
 
 _add_case() {
@@ -75,14 +105,11 @@ _add_case() {
     typeset name="$1" status="$2" type="${3:-}" msg="${4:-}"
     typeset body=""
     if [[ "${status}" == "failed" ]]; then
-        _N_FAILURES+=1
-        body="<failure message=\"$(_xesc "${msg}")\" type=\"$(_xesc "${type}")\">$(_xesc "${msg}")</failure>"
+        body="<failure message=\"$(_xesc \"${msg}\")\" type=\"$(_xesc \"${type}\")\">$(_xesc \"${msg}\")</failure>"
     elif [[ "${status}" == "skipped" ]]; then
-        _N_SKIPPED+=1
-        body="<skipped message=\"$(_xesc "${msg}")\"/>"
+        body="<skipped message=\"$(_xesc \"${msg}\")\"/>"
     fi
-    _CASES+=("<testcase name=\"$(_xesc "${name}")\" classname=\"${_CLASSNAME}\">${body}</testcase>")
-    _N_TOTAL+=1
+    _CASES+=("<testcase name=\"$(_xesc \"${name}\")\" classname=\"${_CLASSNAME}\">${body}</testcase>")
 }
 
 _add_classification() {
@@ -93,9 +120,11 @@ _add_classification() {
 
 _write_carrier() {
     typeset _tmp="${_CARRIER}.tmp"
+    typeset -i _wc_t=0 _wc_f=0 _wc_s=0
+    read -r _wc_t _wc_f _wc_s <<< "$(_junit_counts)"
     {
         echo '<?xml version="1.0" encoding="UTF-8"?>'
-        echo "<testsuite name=\"${_SUITE}\" tests=\"${_N_TOTAL}\" failures=\"${_N_FAILURES}\" errors=\"0\" skipped=\"${_N_SKIPPED}\" time=\"$(( $(date +%s) - _junit_start ))\">"
+        echo "<testsuite name=\"${_SUITE}\" tests=\"${_wc_t}\" failures=\"${_wc_f}\" errors=\"0\" skipped=\"${_wc_s}\" time=\"$(( $(date +%s) - _junit_start ))\">"
         typeset c=""
         for c in "${_CASES[@]:-}"; do
             [[ -n "${c}" ]] && echo "  ${c}"
@@ -114,10 +143,12 @@ _write_shared_copy() {
     mkdir -p "${SHARED_DIR}/junit" 2>/dev/null || return 1
     typeset _dst="${SHARED_DIR}/junit/junit_${_SUITE}.xml"
     typeset _tmp="${_dst}.tmp"
+    typeset -i _wc_t=0 _wc_f=0 _wc_s=0
+    read -r _wc_t _wc_f _wc_s <<< "$(_junit_counts)"
     if [[ "${_ACS_STATE}" == "absent" && "${INTEROP__OPP__ACS__EXPECTATION}" == "absent-by-design" ]]; then
         {
             echo '<?xml version="1.0" encoding="UTF-8"?>'
-            echo "<testsuite name=\"${_SUITE}\" tests=\"${_N_TOTAL}\" failures=\"${_N_FAILURES}\" errors=\"0\" skipped=\"$(( _N_SKIPPED + 1 ))\" time=\"$(( $(date +%s) - _junit_start ))\">"
+            echo "<testsuite name=\"${_SUITE}\" tests=\"${_wc_t}\" failures=\"${_wc_f}\" errors=\"0\" skipped=\"$(( _wc_s + 1 ))\" time=\"$(( $(date +%s) - _junit_start ))\">"
             typeset c=""
             for c in "${_CASES[@]:-}"; do
                 [[ -n "${c}" ]] || continue
@@ -133,7 +164,7 @@ _write_shared_copy() {
     else
         {
             echo '<?xml version="1.0" encoding="UTF-8"?>'
-            echo "<testsuite name=\"${_SUITE}\" tests=\"${_N_TOTAL}\" failures=\"${_N_FAILURES}\" errors=\"0\" skipped=\"${_N_SKIPPED}\" time=\"$(( $(date +%s) - _junit_start ))\">"
+            echo "<testsuite name=\"${_SUITE}\" tests=\"${_wc_t}\" failures=\"${_wc_f}\" errors=\"0\" skipped=\"${_wc_s}\" time=\"$(( $(date +%s) - _junit_start ))\">"
             typeset c=""
             for c in "${_CASES[@]:-}"; do
                 [[ -n "${c}" ]] && echo "  ${c}"
@@ -150,13 +181,13 @@ _finalize() {
     typeset -i _fin=0
     if ! _write_carrier; then
         _fin=1
-        if (( _N_FAILURES == 0 )); then
+        if ! _junit_has_failure; then
             _add_case "junit-publication" failed "Propagation" "failed to finalize JUnit carrier"
         fi
     fi
     if ! _write_shared_copy; then
         _fin=1
-        if (( _N_FAILURES == 0 )); then
+        if ! _junit_has_failure; then
             _add_case "junit-publication" failed "Propagation" "failed to finalize JUnit carrier"
         fi
         _write_carrier 2>/dev/null || true
@@ -196,7 +227,6 @@ _ACS_STATE="unknown"
 _add_classification "acs-state-indeterminate" failed "PreSeed" "carrier pre-seed: step exited before classification completed (SIGKILL guard)"
 _write_carrier || { echo "[readiness] WARN: carrier pre-seed write failed" >&2; true; }
 _CASES=()
-_N_FAILURES=0 _N_SKIPPED=0 _N_TOTAL=0
 _CLASSIFICATION_CASE=""
 _ACS_STATE="unclassified"
 
@@ -217,7 +247,7 @@ _terminate() {
 trap '_terminate TERM' TERM
 trap '_terminate INT' INT
 _jrc=0
-trap '_jrc=$?; set +e; set +x; rm -f "${_curlCfg:-}"; _ensure_assertion_rows; if (( _jrc != 0 && _N_FAILURES == 0 )); then _add_case "step-exited-nonzero" failed "StepExit" "step exited ${_jrc} without a recorded failure (state=${_ACS_STATE:-unclassified})"; fi; typeset -i _fin_rc=0; _finalize || _fin_rc=1; if (( _fin_rc != 0 )); then if (( _jrc == 0 )); then _jrc=1; fi; fi; if (( _N_FAILURES > 0 && _jrc == 0 )); then _jrc=1; fi; exit "${_jrc}"' EXIT
+trap '_jrc=$?; set +e; set +x; rm -f "${_curlCfg:-}"; _ensure_assertion_rows; if (( _jrc != 0 )) && ! _junit_has_failure; then _add_case "step-exited-nonzero" failed "StepExit" "step exited ${_jrc} without a recorded failure (state=${_ACS_STATE:-unclassified})"; fi; typeset -i _fin_rc=0; _finalize || _fin_rc=1; if (( _fin_rc != 0 )); then if (( _jrc == 0 )); then _jrc=1; fi; fi; if _junit_has_failure && (( _jrc == 0 )); then _jrc=1; fi; exit "${_jrc}"' EXIT
 
 # ---------------------------------------------------------------------------
 # Env-seam validation (fail-closed, unconditional - runs even when
@@ -228,11 +258,12 @@ trap '_jrc=$?; set +e; set +x; rm -f "${_curlCfg:-}"; _ensure_assertion_rows; if
 # `${!_seam}` reads the value unguarded only after the `:-` normalization
 # above, so an unset variable cannot trip `set -u` and skip the carrier case.
 for _seam in INTEROP__OPP__ACS__POLL_INTERVAL_S INTEROP__OPP__ACS__WAIT_TIMEOUT_S INTEROP__OPP__ACS__BUDGET_S; do
-    if ! [[ "${!_seam}" =~ ^[1-9][0-9]*$ ]]; then
+    typeset _seam_val="${!_seam}"
+    if ! [[ "${_seam_val}" =~ ^[1-9][0-9]*$ ]] || (( ${#_seam_val} > 9 )); then
         _add_classification "acs-env-invalid" failed "InvalidInput" \
-            "${_seam} must be a positive integer (got: '${!_seam}'); fail-closed"
+            "${_seam} must be a positive integer < 10^9 (got: '${_seam_val}'); fail-closed"
         _ensure_assertion_rows
-        echo "[readiness] FATAL: invalid ${_seam}='${!_seam}'"
+        echo "[readiness] FATAL: invalid ${_seam}='${_seam_val}'"
         exit 2
     fi
 done
@@ -1702,7 +1733,7 @@ function CheckClustersConnected () {
     # body into a misleading "no connected sensor yet" verdict that burns
     # the whole budget on a credential or routing fault.
     # shellcheck disable=SC2086
-    verdict="$(curl -fsSL ${_apiTlsOpts} -K "${_curlCfg}" \
+    verdict="$(curl -fsS ${_apiTlsOpts} -K "${_curlCfg}" \
         "https://${centralApiHost}/v1/clusters" --max-time "$(_read_max_secs)" \
         | python3 -c '
 import json, sys
@@ -1823,7 +1854,7 @@ function CheckPoliciesLoaded () {
     # Body fetch: -f for the same reason as CheckClustersConnected - an HTTP
     # error response must fail the check, not read as an empty policy list.
     # shellcheck disable=SC2086
-    policyCount="$(curl -fsSL ${_apiTlsOpts} -K "${_curlCfg}" \
+    policyCount="$(curl -fsS ${_apiTlsOpts} -K "${_curlCfg}" \
         "https://${centralApiHost}/v1/policies?query=" --max-time "$(_read_max_secs)" \
         | JsonLength policies)" || return 1
     echo "[readiness]   policy count: ${policyCount}"
