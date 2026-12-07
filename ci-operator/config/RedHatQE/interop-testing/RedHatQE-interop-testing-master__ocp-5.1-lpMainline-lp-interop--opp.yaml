@@ -1,14 +1,14 @@
 base_images:
   acmqe-grc-test:
-    name: "2.17"
+    name: '2.17'
     namespace: acm-qe
     tag: acmqe-grc-test
   clc-ui-e2e:
-    name: "2.17"
+    name: '2.17'
     namespace: acm-qe
     tag: clc-ui-e2e
   cli:
-    name: "5.1"
+    name: '5.1'
     namespace: ocp
     tag: cli
   console-e2e:
@@ -20,7 +20,7 @@ base_images:
     namespace: acm-qe
     tag: fetch-managed-clusters
   multicluster-observability-operator-opp:
-    name: "2.17"
+    name: '2.17'
     namespace: acm-qe
     tag: multicluster-observability-operator-opp
   ocs-ci-tests:
@@ -28,7 +28,7 @@ base_images:
     namespace: ci
     tag: stable
   upi-installer:
-    name: "5.1"
+    name: '5.1'
     namespace: ocp
     tag: upi-installer
 build_root:
@@ -38,38 +38,42 @@ build_root:
     tag: rhel-9-release-golang-1.26-openshift-5.0
 images:
   items:
-  - dockerfile_literal: |
-      FROM this-is-ignored
+  - dockerfile_literal: 'FROM this-is-ignored
+
       RUN dnf install -y git python39 jq
+
+      '
     from: cli
     optional: true
     to: cli-with-git
-  - dockerfile_literal: |
-      FROM this-is-ignored
+  - dockerfile_literal: 'FROM this-is-ignored
+
       RUN dnf install -y skopeo && dnf clean all
+
+      '
     from: cli
     optional: true
     to: cli-with-skopeo
-  - dockerfile_literal: |
-      FROM registry.access.redhat.com/ubi9/openjdk-17:1.21
-      USER root
-      RUN microdnf install -y git gzip && microdnf clean all
-      RUN cd /tmp \
-          && curl -sLO https://mirror.openshift.com/pub/openshift-v4/clients/ocp/candidate-5.0/openshift-client-linux.tar.gz \
-          && curl -sL https://mirror.openshift.com/pub/openshift-v4/clients/ocp/candidate-5.0/sha256sum.txt \
-             | grep openshift-client-linux.tar.gz > /tmp/checksum.txt \
-          && test -s /tmp/checksum.txt \
-          && sha256sum -c /tmp/checksum.txt \
-          && tar xzf openshift-client-linux.tar.gz -C /usr/local/bin oc kubectl \
-          && rm -f openshift-client-linux.tar.gz /tmp/checksum.txt
-      USER 1001
+  - dockerfile_literal: "FROM registry.access.redhat.com/ubi9/openjdk-17:1.21\nUSER root\nRUN microdnf install -y git gzip\
+      \ && microdnf clean all\nRUN cd /tmp \\\n    && curl -sLO https://mirror.openshift.com/pub/openshift-v4/clients/ocp/candidate-5.0/openshift-client-linux.tar.gz\
+      \ \\\n    && curl -sL https://mirror.openshift.com/pub/openshift-v4/clients/ocp/candidate-5.0/sha256sum.txt \\\n   \
+      \    | grep openshift-client-linux.tar.gz > /tmp/checksum.txt \\\n    && test -s /tmp/checksum.txt \\\n    && sha256sum\
+      \ -c /tmp/checksum.txt \\\n    && tar xzf openshift-client-linux.tar.gz -C /usr/local/bin oc kubectl \\\n    && rm -f\
+      \ openshift-client-linux.tar.gz /tmp/checksum.txt\nUSER 1001\n"
     to: acs-smoke-runner
+  - dockerfile_literal: "FROM registry.access.redhat.com/ubi9/go-toolset:1.24 AS builder\nUSER root\nRUN git clone https://github.com/stolostron/policy-collection.git\
+      \ /src/policy-collection \\\n    && cd /src/policy-collection \\\n    && git checkout 6d80aff5dda558516fced50640d028bce8dd2341\
+      \ \\\n    && git rev-parse HEAD \\\n    && cd openshift-tests-ext \\\n    && mkdir -p /out \\\n    && CGO_ENABLED=0\
+      \ GOFLAGS=-mod=mod go build -trimpath -ldflags='-s -w' -o /out/acm-policy-tests ./cmd/acm-policy-tests/... \\\n    &&\
+      \ gzip -9 -c /out/acm-policy-tests > /out/acm-policy-tests.gz\n\nFROM registry.ci.openshift.org/ocp/5.1:tests\nCOPY\
+      \ --from=builder /out/acm-policy-tests.gz /usr/bin/acm-policy-tests.gz\n"
+    to: acm-policy-tests-composite
 releases:
   latest:
     candidate:
       product: ocp
       stream: nightly
-      version: "5.1"
+      version: '5.1'
 resources:
   '*':
     requests:
@@ -87,36 +91,38 @@ tests:
     - success
     - failure
     - error
-    report_template: '{{if eq .Status.State "success"}} :slack-green: Job *{{.Spec.Job}}*
-      ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs> {{else}} :failed:
-      Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs>
-      {{end}}'
+    report_template: '{{if eq .Status.State "success"}} :slack-green: Job *{{.Spec.Job}}* ended with *{{.Status.State}}*.
+      <{{.Status.URL}}|View logs> {{else}} :failed: Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View
+      logs> {{end}}'
   steps:
     allow_best_effort_post_steps: true
     cluster_profile: aws-cspi-qe
     env:
       BASE_DOMAIN: cspilp.interop.ccitredhat.com
-      COMPUTE_NODE_REPLICAS: "6"
+      COMPUTE_NODE_REPLICAS: '3'
       COMPUTE_NODE_TYPE: m6a.2xlarge
       CONTROL_PLANE_INSTANCE_TYPE: m6a.2xlarge
-      E2E_OCP_INTEROP: "1"
-      E2E_SKIP_ANSIBLE_PREP: "1"
+      E2E_OCP_INTEROP: '1'
+      E2E_SKIP_ANSIBLE_PREP: '1'
       FIREWATCH_CONFIG_FILE_PATH: https://raw.githubusercontent.com/CSPI-QE/cspi-utils/refs/heads/main/firewatch-base-configs/opp/lp-interop-aws.json
       FIREWATCH_DEFAULT_JIRA_ADDITIONAL_LABELS: '["5.1-lp","opp-aws-lp","opp-lp"]'
       FIREWATCH_DEFAULT_JIRA_ASSIGNEE: mpruitt@redhat.com
       FIREWATCH_DEFAULT_JIRA_EPIC: INTEROP-9181
       FIREWATCH_DEFAULT_JIRA_PROJECT: LPINTEROP
-      FIREWATCH_FAIL_WITH_TEST_FAILURES: "false"
+      FIREWATCH_FAIL_WITH_TEST_FAILURES: 'false'
+      INTEROP__OPP__ACS__EXPECTATION: absent-by-design
       LP_QE__CR__TS_NAME__PFX__ACM: lp-interop--ACM--OPP
       LP_QE__CR__TS_NAME__PFX__QUAY: lp-interop--Quay--OPP
-      MAP_TESTS: "true"
-      OPERATORS: |
-        [
-          {"name": "advanced-cluster-management", "source": "redhat-operators", "channel": "release-2.17", "install_namespace": "ocm", "target_namespaces": "ocm", "operator_group": "acm-operator-group"}
-        ]
+      MAP_TESTS: 'true'
+      OPERATORS: "[\n  {\"name\": \"advanced-cluster-management\", \"source\": \"redhat-operators\", \"channel\": \"release-2.17\"\
+        , \"install_namespace\": \"ocm\", \"target_namespaces\": \"ocm\", \"operator_group\": \"acm-operator-group\"}\n]\n"
       QUAY_OPERATOR_CHANNEL: stable-3.17
       SKIP_POLICIES: policy-acs,policy-acs-central-ca-bundle,policy-acs-central-status,policy-acs-monitor-certs,policy-acs-operator-central,policy-acs-sync-resources,policy-advanced-managed-cluster-security,policy-advanced-managed-cluster-status,policy-config-quay,policy-compliance-operator-install,policy-hub-quay-bridge,policy-install-quay,policy-observability-operator,policy-observability-storage,policy-observability-storage-status,policy-odf,policy-odf-cluster,policy-odf-noobaa,policy-odf-status,policy-quay-bridge,policy-quay-status
-      ZONES_COUNT: "3"
+      ZONES_COUNT: '3'
+      LP_QE__CR__TS_NAME__PFX__ODF: lp-interop--ODF--OPP
+      ODF_OPERATOR_CHANNEL: stable-4.22
+      AWS_COMPUTE_VOLUME_SIZE: '500'
+      MCP_WAIT_TIMEOUT: '4200'
     post:
     - ref: acm-fetch-operator-versions
     - ref: acm-must-gather
@@ -133,7 +139,11 @@ tests:
     - ref: ipi-conf-telemetry
     - ref: ipi-conf-aws-custom-az
     - ref: ipi-conf-aws
+    - ref: ipi-conf-aws-rootvolume
     - ref: ipi-install-monitoringpvc
+    - ref: interop-opp-disk-diag
+    - ref: interop-opp-kubelet-config
+    - ref: interop-opp-wait-for-api
     - chain: ipi-install
     test:
     - ref: install-operators
@@ -148,11 +158,15 @@ tests:
     - ref: acm-fetch-managed-clusters
     - ref: acm-opp-app
     - ref: interop-opp-odf-health
+    - ref: interop-tests-ocs-tests
     - ref: interop-tests-opp-quay-smoke
     - ref: interop-opp-skip-ratio-gate
     - ref: acm-tests-alc
     - ref: acm-tests-grc
+    - ref: interop-tests-opp-acm--policy--all
+    - ref: interop-tests-opp-acm--policy--smoke
     - ref: acm-tests-clc-create
+    - ref: interop-opp-observability-odf
 - as: full-stack--fips--aws
   capabilities:
   - intranet
@@ -164,37 +178,39 @@ tests:
     - success
     - failure
     - error
-    report_template: '{{if eq .Status.State "success"}} :slack-green: Job *{{.Spec.Job}}*
-      ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs> {{else}} :failed:
-      Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs>
-      {{end}}'
+    report_template: '{{if eq .Status.State "success"}} :slack-green: Job *{{.Spec.Job}}* ended with *{{.Status.State}}*.
+      <{{.Status.URL}}|View logs> {{else}} :failed: Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View
+      logs> {{end}}'
   steps:
     allow_best_effort_post_steps: true
     cluster_profile: aws-cspi-qe
     env:
       BASE_DOMAIN: cspilp.interop.ccitredhat.com
-      COMPUTE_NODE_REPLICAS: "6"
+      COMPUTE_NODE_REPLICAS: '3'
       COMPUTE_NODE_TYPE: m6a.2xlarge
       CONTROL_PLANE_INSTANCE_TYPE: m6a.2xlarge
-      E2E_OCP_INTEROP: "1"
-      E2E_SKIP_ANSIBLE_PREP: "1"
-      FIPS_ENABLED: "true"
+      E2E_OCP_INTEROP: '1'
+      E2E_SKIP_ANSIBLE_PREP: '1'
+      FIPS_ENABLED: 'true'
       FIREWATCH_CONFIG_FILE_PATH: https://raw.githubusercontent.com/CSPI-QE/cspi-utils/refs/heads/main/firewatch-base-configs/opp/lp-interop-aws.json
       FIREWATCH_DEFAULT_JIRA_ADDITIONAL_LABELS: '["5.1-lp","opp-aws-lp","opp-lp","fips"]'
       FIREWATCH_DEFAULT_JIRA_ASSIGNEE: mpruitt@redhat.com
       FIREWATCH_DEFAULT_JIRA_EPIC: INTEROP-9181
       FIREWATCH_DEFAULT_JIRA_PROJECT: LPINTEROP
-      FIREWATCH_FAIL_WITH_TEST_FAILURES: "false"
+      FIREWATCH_FAIL_WITH_TEST_FAILURES: 'false'
+      INTEROP__OPP__ACS__EXPECTATION: absent-by-design
       LP_QE__CR__TS_NAME__PFX__ACM: lp-interop--ACM--OPP
       LP_QE__CR__TS_NAME__PFX__QUAY: lp-interop--Quay--OPP
-      MAP_TESTS: "true"
-      OPERATORS: |
-        [
-          {"name": "advanced-cluster-management", "source": "redhat-operators", "channel": "release-2.17", "install_namespace": "ocm", "target_namespaces": "ocm", "operator_group": "acm-operator-group"}
-        ]
+      MAP_TESTS: 'true'
+      OPERATORS: "[\n  {\"name\": \"advanced-cluster-management\", \"source\": \"redhat-operators\", \"channel\": \"release-2.17\"\
+        , \"install_namespace\": \"ocm\", \"target_namespaces\": \"ocm\", \"operator_group\": \"acm-operator-group\"}\n]\n"
       QUAY_OPERATOR_CHANNEL: stable-3.17
       SKIP_POLICIES: policy-acs,policy-acs-central-ca-bundle,policy-acs-central-status,policy-acs-monitor-certs,policy-acs-operator-central,policy-acs-sync-resources,policy-advanced-managed-cluster-security,policy-advanced-managed-cluster-status,policy-config-quay,policy-compliance-operator-install,policy-hub-quay-bridge,policy-install-quay,policy-observability-operator,policy-observability-storage,policy-observability-storage-status,policy-odf,policy-odf-cluster,policy-odf-noobaa,policy-odf-status,policy-quay-bridge,policy-quay-status
-      ZONES_COUNT: "3"
+      ZONES_COUNT: '3'
+      LP_QE__CR__TS_NAME__PFX__ODF: lp-interop--ODF--OPP
+      ODF_OPERATOR_CHANNEL: stable-4.22
+      AWS_COMPUTE_VOLUME_SIZE: '500'
+      MCP_WAIT_TIMEOUT: '4200'
     post:
     - ref: acm-fetch-operator-versions
     - ref: acm-must-gather
@@ -211,7 +227,11 @@ tests:
     - ref: ipi-conf-telemetry
     - ref: ipi-conf-aws-custom-az
     - ref: ipi-conf-aws
+    - ref: ipi-conf-aws-rootvolume
     - ref: ipi-install-monitoringpvc
+    - ref: interop-opp-disk-diag
+    - ref: interop-opp-kubelet-config
+    - ref: interop-opp-wait-for-api
     - chain: ipi-install
     test:
     - ref: install-operators
@@ -226,10 +246,14 @@ tests:
     - ref: acm-fetch-managed-clusters
     - ref: acm-opp-app
     - ref: interop-opp-odf-health
+    - ref: interop-tests-ocs-tests
     - ref: interop-tests-opp-quay-smoke
     - ref: acm-tests-alc
     - ref: acm-tests-grc
+    - ref: interop-tests-opp-acm--policy--all
+    - ref: interop-tests-opp-acm--policy--smoke
     - ref: acm-tests-clc-create
+    - ref: interop-opp-observability-odf
 zz_generated_metadata:
   branch: master
   org: RedHatQE

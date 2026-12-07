@@ -78,7 +78,7 @@ fi
 # from the component prefix (lp-interop--ODF--OPP--odf-health per ADR 0007);
 # otherwise the historical runtime-first name is preserved byte-identically
 # so unconfigured consumers see no change.
-typeset _ts_pfx="lp-interop--OPP"
+typeset _ts_pfx="lp-interop--ODF--OPP"
 if [ "${MAP_TESTS:-}" = "true" ] && [ -n "${LP_QE__CR__TS_NAME__PFX__ODF:-}" ]; then
     _ts_pfx="${LP_QE__CR__TS_NAME__PFX__ODF}"
 fi
@@ -201,7 +201,10 @@ _propagate_junit () {
     find "${ARTIFACT_DIR}" -name '*.xml' -exec cp {} "${SHARED_DIR}/junit/" \; 2>/dev/null || true
 }
 
-trap '_jrc=$?; set +e; if [[ ${_in_product_test} -eq 1 ]]; then WriteJunit || true; _opp_cleanup ${_jrc}; CollectExitArtifacts; _propagate_junit; exit 0; else _opp_cleanup ${_jrc}; CollectExitArtifacts; exit ${_jrc}; fi' EXIT
+# Propagate the real exit code in the product-test branch too: Main's tail
+# exits 0 by design (advisory step), so normal runs are unchanged, but a
+# nonzero exit from an unguarded error path no longer reports green.
+trap '_jrc=$?; set +e; if [[ ${_in_product_test} -eq 1 ]]; then WriteJunit || true; _opp_cleanup ${_jrc}; CollectExitArtifacts; _propagate_junit; exit ${_jrc}; else _opp_cleanup ${_jrc}; CollectExitArtifacts; exit ${_jrc}; fi' EXIT
 
 # ---------------------------------------------------------------------------
 # Check 1: ODF Operator CSV in Succeeded phase
