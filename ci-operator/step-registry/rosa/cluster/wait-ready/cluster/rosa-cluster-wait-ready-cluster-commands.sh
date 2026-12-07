@@ -195,6 +195,400 @@ dns_probe_outcome() {
     return 0
 }
 
+# OCM account-lookup DNS evidence
+#
+# The account lookup further down is the one OCM API call whose standard error this
+# step inspects. (The login before it is left exactly as it is, so a failure there is
+# still reported the way it always was.) When the lookup fails because a name could not
+# be resolved within the resolver's timeout, the step ends before any existing gather
+# can say whether name resolution worked in this pod at all, and the install log those
+# gathers publish has nothing to say about it either.
+#
+# When, and only when, that one lookup fails with a resolver I/O timeout, the
+# allowlisted facts below are collected once, from this pod, into
+# ${ARTIFACT_DIR}/ocm-account-dns.json, before the existing failure gather runs.
+#
+# Everything here is bounded and best effort. The whole collection shares the budget in
+# OCM_ACCOUNT_DNS_BUDGET_SECONDS, each probe is additionally clamped to the budget left,
+# and a missing tool or an exhausted budget is recorded as a skip rather than an error.
+# Nothing here changes the step: the lookup is not retried, its exit status is re-raised
+# unchanged, and the ERR cleanup trap, the readiness criteria and the step's result are
+# untouched.
+#
+# The artifact carries fixed outcome labels, counts, resolver option values, boolean
+# flags, durations and one UTC timestamp, and nothing else. Probe targets appear as
+# fixed aliases. No resolver address, search domain, host name, command output,
+# standard error, credential or other identifying value is written to it, and none of
+# those is echoed to the step log either.
+OCM_ACCOUNT_DNS_IO_TIMEOUT_PATTERN='lookup[[:space:]].*i/o timeout'
+# Neither of the next two values is a declared parameter of this step, so ci-operator
+# never sets either of them and in CI the budget is always 12 seconds and the file is
+# always the pod's own resolv.conf. They are written as overridable only so that the
+# collection can be exercised offline against a fixture file and a short budget.
+OCM_ACCOUNT_DNS_BUDGET_SECONDS=${OCM_ACCOUNT_DNS_BUDGET_SECONDS:-12}
+[[ "${OCM_ACCOUNT_DNS_BUDGET_SECONDS}" =~ ^[1-9][0-9]*$ ]] || OCM_ACCOUNT_DNS_BUDGET_SECONDS=12
+OCM_ACCOUNT_DNS_RESOLV_CONF=${OCM_ACCOUNT_DNS_RESOLV_CONF:-/etc/resolv.conf}
+# A name every Kubernetes pod resolves the same way, used as the control that separates
+# a resolver failing for everything from one failing only for the OCM API. It is fixed
+# and says nothing about this cluster or this job.
+OCM_ACCOUNT_DNS_CONTROL_NAME="kubernetes.default.svc.cluster.local"
+OCM_ACCOUNT_DNS_DEADLINE_MS=0
+# Collection state. It is declared here and reset again when a collection starts, so
+# the collection is self-contained rather than dependent on being reached only once.
+ocm_account_dns_probes=()
+# True once a probe has been skipped because the shared budget ran out, which is what
+# tells a reader that the collection is incomplete rather than simply quick.
+ocm_account_dns_budget_exhausted="false"
+
+# Milliseconds since the epoch, falling back to whole seconds where %N is unsupported.
+ocm_account_dns_now_ms() {
+    local now
+    now=$(date +%s%3N 2>/dev/null) || now=""
+    if [[ "${now}" =~ ^[0-9]+$ ]]; then
+        echo "${now}"
+        return 0
+    fi
+    now=$(date +%s 2>/dev/null) || now=""
+    [[ "${now}" =~ ^[0-9]+$ ]] || now=0
+    echo $(( now * 1000 ))
+}
+
+# Seconds the next probe may take: what it asked for, or whatever is left of the shared
+# budget, whichever is smaller. Zero means the budget is gone and the probe is skipped.
+ocm_account_dns_probe_seconds() {
+    local wanted="${1}" now_ms left_ms allowed
+    now_ms=$(ocm_account_dns_now_ms)
+    left_ms=$(( OCM_ACCOUNT_DNS_DEADLINE_MS - now_ms ))
+    if (( left_ms <= 0 )); then
+        echo 0
+        return 0
+    fi
+    allowed=$(( left_ms / 1000 ))
+    (( allowed <= wanted )) || allowed=${wanted}
+    echo "${allowed}"
+}
+
+# Append one probe result. Every argument is a literal from this file apart from the
+# duration, which is checked to be a number, so the JSON below cannot carry anything
+# that was read from the environment.
+ocm_account_dns_record_probe() {
+    local target="${1}" method="${2}" outcome="${3}" duration_ms="${4}"
+    [[ "${duration_ms}" =~ ^[0-9]+$ ]] || duration_ms=0
+    [[ "${outcome}" != "skipped-budget-exhausted" ]] || ocm_account_dns_budget_exhausted="true"
+    ocm_account_dns_probes+=("$(printf '    {"target": "%s", "method": "%s", "outcome": "%s", "duration_ms": %s}' \
+        "${target}" "${method}" "${outcome}" "${duration_ms}")")
+}
+
+# The first nameserver this pod is configured with. It is used only as an argument to
+# the probes below and is never printed or published; the only thing derived from it
+# that reaches the artifact is whether there was one at all.
+ocm_account_dns_resolver_address() {
+    local resolver=""
+    if [[ -r "${OCM_ACCOUNT_DNS_RESOLV_CONF}" ]]; then
+        resolver=$(awk '$1 == "nameserver" && NF >= 2 { print $2; exit }' "${OCM_ACCOUNT_DNS_RESOLV_CONF}" 2>/dev/null) || resolver=""
+    fi
+    # Accept only a literal address, so that reaching the resolver can never itself
+    # depend on a name lookup.
+    [[ "${resolver}" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ \
+        || "${resolver}" =~ ^[0-9A-Fa-f]{0,4}(:[0-9A-Fa-f]{0,4}){2,7}$ ]] || resolver=""
+    echo "${resolver}"
+}
+
+# Summarise the configured resolv.conf as counts and known option values. Addresses and
+# search domains are counted, never copied; an option this function does not know, or
+# cannot parse, is counted in "other_option_count" and its text is dropped. The search
+# count is every entry the file lists, which is not necessarily the list a resolver
+# would end up using, because resolv.conf takes the last "search" or "domain" line.
+ocm_account_dns_resolv_conf_json() {
+    local present="false" nameservers=0 searches=0 ndots="null" query_timeout="null" attempts="null"
+    local rotate="false" single_request="false" use_vc="false" edns0="false" trust_ad="false"
+    local other_options=0 option value
+    local -a fields
+
+    if [[ -r "${OCM_ACCOUNT_DNS_RESOLV_CONF}" ]]; then
+        present="true"
+        # The "|| (( ${#fields[@]} > 0 ))" keeps a final line that has no trailing
+        # newline, which plain "read" would otherwise discard.
+        while read -r -a fields || (( ${#fields[@]} > 0 )); do
+            (( ${#fields[@]} > 0 )) || continue
+            case "${fields[0]}" in
+            '#'*|';'*)
+                ;;
+            nameserver)
+                (( ${#fields[@]} < 2 )) || nameservers=$(( nameservers + 1 ))
+                ;;
+            search)
+                searches=$(( searches + ${#fields[@]} - 1 ))
+                ;;
+            domain)
+                (( ${#fields[@]} < 2 )) || searches=$(( searches + 1 ))
+                ;;
+            options)
+                for option in "${fields[@]:1}"; do
+                    value="${option#*:}"
+                    case "${option}" in
+                    ndots:*)
+                        if [[ "${value}" =~ ^[0-9]+$ ]]; then ndots="${value}"; else other_options=$(( other_options + 1 )); fi
+                        ;;
+                    timeout:*)
+                        if [[ "${value}" =~ ^[0-9]+$ ]]; then query_timeout="${value}"; else other_options=$(( other_options + 1 )); fi
+                        ;;
+                    attempts:*)
+                        if [[ "${value}" =~ ^[0-9]+$ ]]; then attempts="${value}"; else other_options=$(( other_options + 1 )); fi
+                        ;;
+                    rotate)
+                        rotate="true"
+                        ;;
+                    single-request|single-request-reopen)
+                        single_request="true"
+                        ;;
+                    use-vc)
+                        use_vc="true"
+                        ;;
+                    edns0)
+                        edns0="true"
+                        ;;
+                    trust-ad)
+                        trust_ad="true"
+                        ;;
+                    *)
+                        other_options=$(( other_options + 1 ))
+                        ;;
+                    esac
+                done
+                ;;
+            *)
+                ;;
+            esac
+        done < "${OCM_ACCOUNT_DNS_RESOLV_CONF}"
+    fi
+
+    printf '{"present": %s, "nameserver_count": %s, "search_domain_count": %s, "ndots": %s, "timeout": %s, "attempts": %s, "rotate": %s, "single_request": %s, "use_vc": %s, "edns0": %s, "trust_ad": %s, "other_option_count": %s}' \
+        "${present}" "${nameservers}" "${searches}" "${ndots}" "${query_timeout}" "${attempts}" \
+        "${rotate}" "${single_request}" "${use_vc}" "${edns0}" "${trust_ad}" "${other_options}"
+}
+
+# The OCM API host this step logs in to, mapped from OCM_LOGIN_ENV the same way the
+# rosa-sts-oidc-config-create step already maps it. The value is only ever a probe
+# argument; the artifact calls it "ocm-api".
+ocm_account_dns_target_host() {
+    case "${OCM_LOGIN_ENV:-staging}" in
+    production|prod)
+        echo "api.openshift.com"
+        ;;
+    integration|int)
+        echo "api.integration.openshift.com"
+        ;;
+    staging|stage)
+        echo "api.stage.openshift.com"
+        ;;
+    # Staging is this step's default environment, so it is also the fallback here.
+    *)
+        echo "api.stage.openshift.com"
+        ;;
+    esac
+}
+
+# Resolve ${2} through the system (glibc/NSS) resolver and record one allowlisted
+# outcome. The lookup's output and its standard error are discarded unread. Note that
+# the client that failed is a Go binary, which normally uses Go's own resolver, so
+# "resolved" here does not establish that that client would have resolved the name.
+ocm_account_dns_system_probe() {
+    local alias_name="${1}" host="${2}" wanted="${3}"
+    local allowed started_ms status=0 outcome
+    allowed=$(ocm_account_dns_probe_seconds "${wanted}")
+    started_ms=$(ocm_account_dns_now_ms)
+    if (( allowed <= 0 )); then
+        outcome="skipped-budget-exhausted"
+    elif ! command -v getent >/dev/null 2>&1 || ! command -v timeout >/dev/null 2>&1; then
+        outcome="skipped-no-tool"
+    else
+        timeout -k 1 "${allowed}" getent ahosts "${host}" >/dev/null 2>&1 || status=$?
+        case "${status}" in
+        0)        outcome="resolved" ;;
+        2)        outcome="not-resolved" ;;
+        124|137)  outcome="lookup-timed-out" ;;
+        *)        outcome="lookup-failed" ;;
+        esac
+    fi
+    ocm_account_dns_record_probe "${alias_name}" "system-lookup" "${outcome}" \
+        "$(( $(ocm_account_dns_now_ms) - started_ms ))"
+}
+
+# Query ${4} explicitly over ${3} for ${2}, so that a resolver that answers over TCP but
+# not over UDP can be told apart from one that does not answer at all. The resolver
+# address, the query and the answer stay inside this function.
+ocm_account_dns_resolver_probe() {
+    local alias_name="${1}" host="${2}" transport="${3}" resolver="${4}" wanted="${5}"
+    local allowed started_ms status=0 answer outcome
+    local -a dig_args
+    allowed=$(ocm_account_dns_probe_seconds "${wanted}")
+    started_ms=$(ocm_account_dns_now_ms)
+    if (( allowed <= 0 )); then
+        outcome="skipped-budget-exhausted"
+    elif [[ -z "${resolver}" ]]; then
+        outcome="skipped-no-resolver-address"
+    elif ! command -v dig >/dev/null 2>&1 || ! command -v timeout >/dev/null 2>&1; then
+        outcome="skipped-no-tool"
+    else
+        dig_args=("+time=${allowed}" "+tries=1" "+short")
+        [[ "${transport}" != "tcp" ]] || dig_args+=("+tcp")
+        answer=$(timeout -k 1 "${allowed}" dig "${dig_args[@]}" "@${resolver}" "${host}" 2>/dev/null) || status=$?
+        if (( status == 124 || status == 137 )); then
+            outcome="lookup-timed-out"
+        elif (( status != 0 )); then
+            outcome="lookup-failed"
+        elif [[ -n "${answer}" ]]; then
+            outcome="resolved"
+        else
+            outcome="not-resolved"
+        fi
+    fi
+    ocm_account_dns_record_probe "${alias_name}" "resolver-${transport}" "${outcome}" \
+        "$(( $(ocm_account_dns_now_ms) - started_ms ))"
+}
+
+# Control: can this pod route to the resolver it is configured with at all? Only whether
+# a route was found is recorded, never the route or the address.
+ocm_account_dns_route_probe() {
+    local resolver="${1}" wanted="${2}"
+    local allowed started_ms status=0 outcome
+    allowed=$(ocm_account_dns_probe_seconds "${wanted}")
+    started_ms=$(ocm_account_dns_now_ms)
+    if (( allowed <= 0 )); then
+        outcome="skipped-budget-exhausted"
+    elif [[ -z "${resolver}" ]]; then
+        outcome="skipped-no-resolver-address"
+    elif ! command -v ip >/dev/null 2>&1 || ! command -v timeout >/dev/null 2>&1; then
+        outcome="skipped-no-tool"
+    else
+        timeout -k 1 "${allowed}" ip route get "${resolver}" >/dev/null 2>&1 || status=$?
+        case "${status}" in
+        0)        outcome="route-present" ;;
+        2)        outcome="no-route" ;;
+        124|137)  outcome="route-timed-out" ;;
+        *)        outcome="route-failed" ;;
+        esac
+    fi
+    ocm_account_dns_record_probe "configured-resolver" "route-lookup" "${outcome}" \
+        "$(( $(ocm_account_dns_now_ms) - started_ms ))"
+}
+
+# Control: is the pod's network usable when no name has to be resolved? The target is
+# taken from the in-cluster API environment and is used only if it is already a literal
+# address, which both keeps the probe free of DNS and keeps a name out of this code.
+ocm_account_dns_tcp_probe() {
+    local alias_name="${1}" address="${2}" port="${3}" wanted="${4}"
+    local allowed started_ms status=0 outcome
+    allowed=$(ocm_account_dns_probe_seconds "${wanted}")
+    started_ms=$(ocm_account_dns_now_ms)
+    if (( allowed <= 0 )); then
+        outcome="skipped-budget-exhausted"
+    elif [[ ! "${port}" =~ ^[0-9]+$ ]]; then
+        outcome="skipped-no-target"
+    elif [[ ! "${address}" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ \
+        && ! "${address}" =~ ^[0-9A-Fa-f]{0,4}(:[0-9A-Fa-f]{0,4}){2,7}$ ]]; then
+        outcome="skipped-no-target"
+    elif ! command -v timeout >/dev/null 2>&1; then
+        outcome="skipped-no-tool"
+    else
+        # Defence in depth: the child turns tracing off as its first command, so an
+        # inherited SHELLOPTS cannot echo even the bare "exec" of the connection. The
+        # address is a redirection word, which bash does not trace today, and the
+        # child's own connection diagnostic is discarded below.
+        timeout -k 1 "${allowed}" bash -c 'set +x; exec 3<>/dev/tcp/"${1}"/"${2}"' \
+            _ "${address}" "${port}" >/dev/null 2>&1 || status=$?
+        case "${status}" in
+        0)        outcome="connected" ;;
+        124|137)  outcome="connect-timed-out" ;;
+        # Refused, unreachable, or a shell built without network redirections.
+        *)        outcome="connect-failed" ;;
+        esac
+    fi
+    ocm_account_dns_record_probe "${alias_name}" "tcp-connect-no-dns" "${outcome}" \
+        "$(( $(ocm_account_dns_now_ms) - started_ms ))"
+}
+
+# Write ${ARTIFACT_DIR}/ocm-account-dns.json when ${1} holds a resolver I/O timeout from
+# the account lookup. Any other failure, and any success, is left entirely alone. Call
+# this in a context where a failure inside it cannot fail the step.
+ocm_account_dns_collect_evidence() {
+    local stderr_file="${1:-}"
+    local started_ms elapsed_ms resolver resolv_conf_json target_host
+    local index last
+
+    # Disable tracing for everything this function reaches. The probes below take the
+    # configured resolver address, the OCM API host and the in-cluster API address as
+    # command arguments, and under "set -x" the shell would echo each of them into the
+    # step log however carefully the artifact is written. "local -" makes the option
+    # change local to this function, so bash restores the caller's tracing state on
+    # whichever of the returns below is taken, and the nested helpers stay covered
+    # whether or not the caller also enabled functrace. Tracing is therefore back on
+    # for the ERR cleanup trap and the gather it runs.
+    local -
+    set +x
+
+    [[ -n "${ARTIFACT_DIR:-}" && -d "${ARTIFACT_DIR}" ]] || return 0
+    [[ -n "${stderr_file}" && -f "${stderr_file}" ]] || return 0
+    grep -qE "${OCM_ACCOUNT_DNS_IO_TIMEOUT_PATTERN}" "${stderr_file}" 2>/dev/null || return 0
+
+    log "OCM account lookup failed to resolve a name within the resolver timeout; collecting bounded DNS evidence."
+
+    ocm_account_dns_probes=()
+    ocm_account_dns_budget_exhausted="false"
+    started_ms=$(ocm_account_dns_now_ms)
+    OCM_ACCOUNT_DNS_DEADLINE_MS=$(( started_ms + OCM_ACCOUNT_DNS_BUDGET_SECONDS * 1000 ))
+    resolver=$(ocm_account_dns_resolver_address)
+    resolv_conf_json=$(ocm_account_dns_resolv_conf_json)
+    target_host=$(ocm_account_dns_target_host)
+
+    # The requested seconds below add up to the 12-second budget used in CI; whichever
+    # probes are reached first get the time, and the rest record a skip.
+    ocm_account_dns_system_probe   "ocm-api"        "${target_host}" 3
+    ocm_account_dns_resolver_probe "ocm-api"        "${target_host}" udp "${resolver}" 2
+    ocm_account_dns_resolver_probe "ocm-api"        "${target_host}" tcp "${resolver}" 2
+    ocm_account_dns_system_probe   "in-cluster-dns" "${OCM_ACCOUNT_DNS_CONTROL_NAME}" 2
+    ocm_account_dns_resolver_probe "in-cluster-dns" "${OCM_ACCOUNT_DNS_CONTROL_NAME}" udp "${resolver}" 1
+    ocm_account_dns_route_probe    "${resolver}" 1
+    ocm_account_dns_tcp_probe      "in-cluster-api" "${KUBERNETES_SERVICE_HOST:-}" "${KUBERNETES_SERVICE_PORT:-}" 1
+
+    elapsed_ms=$(( $(ocm_account_dns_now_ms) - started_ms ))
+    (( elapsed_ms >= 0 )) || elapsed_ms=0
+
+    {
+        echo '{'
+        echo '  "schema": "rosa-cluster-wait-ready-cluster/ocm-account-dns/v1",'
+        printf '  "collected_at": "%s",\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null)"
+        echo '  "collected_by": "rosa-cluster-wait-ready-cluster, OCM account lookup",'
+        echo '  "trigger": "account-lookup-dns-io-timeout",'
+        printf '  "budget_seconds": %s,\n' "${OCM_ACCOUNT_DNS_BUDGET_SECONDS}"
+        printf '  "elapsed_ms": %s,\n' "${elapsed_ms}"
+        printf '  "budget_exhausted": %s,\n' "${ocm_account_dns_budget_exhausted}"
+        echo '  "disclosure": "Fixed outcome labels, counts, resolver option values, flags and durations only. Probe targets are aliases; no host name, resolver address, search domain, command output, standard error or identifier is recorded here.",'
+        echo '  "targets": {'
+        echo '    "ocm-api": "the OCM API endpoint this step logs in to",'
+        echo '    "in-cluster-dns": "a fixed in-cluster name, as a control for the resolver itself",'
+        echo '    "configured-resolver": "the first nameserver configured for this pod",'
+        echo '    "in-cluster-api": "the in-cluster API address from the pod environment, reached without DNS"'
+        echo '  },'
+        printf '  "resolv_conf": %s,\n' "${resolv_conf_json}"
+        echo '  "probes": ['
+        last=$(( ${#ocm_account_dns_probes[@]} - 1 ))
+        for index in "${!ocm_account_dns_probes[@]}"; do
+            if (( index < last )); then
+                printf '%s,\n' "${ocm_account_dns_probes[index]}"
+            else
+                printf '%s\n' "${ocm_account_dns_probes[index]}"
+            fi
+        done
+        echo '  ]'
+        echo '}'
+    } > "${ARTIFACT_DIR}/ocm-account-dns.json" 2>/dev/null || return 0
+
+    log "Bounded OCM account DNS evidence saved to ${ARTIFACT_DIR}/ocm-account-dns.json"
+    return 0
+}
+
 # Record Cluster Configurations
 cluster_config_file="${SHARED_DIR}/cluster-config"
 function record_cluster() {
@@ -252,7 +646,30 @@ else
   echo "Cannot login! You need to securely supply SSO credentials or an ocm-token!"
   exit 1
 fi
-AWS_ACCOUNT_ID=$(rosa whoami --output json | jq -r '."AWS Account ID"')
+# The account lookup is unchanged: the same single read-only call, the same pipeline,
+# still no retry, and still the only thing that decides whether this step continues.
+# Its standard error is captured so that a resolver I/O timeout can be recognised, then
+# re-emitted to this step's standard error, and is never written to an artifact.
+#
+# None of the lines added here takes a host name, an address or a credential as an
+# argument, so under "set -x" they echo a temporary path and an exit status and nothing
+# more. Every value that must never be echoed is handled inside the collection, which
+# turns tracing off for itself and hands it straight back; see its definition above.
+ocm_account_lookup_stderr=$(mktemp)
+ocm_account_lookup_status=0
+AWS_ACCOUNT_ID=$(rosa whoami --output json 2>"${ocm_account_lookup_stderr}" | jq -r '."AWS Account ID"') \
+  || ocm_account_lookup_status=$?
+cat "${ocm_account_lookup_stderr}" >&2 || true
+if (( ocm_account_lookup_status != 0 )); then
+  # Collected before the ERR trap's gather runs, and only for a resolver I/O timeout.
+  # A failure in here cannot fail the step.
+  ocm_account_dns_collect_evidence "${ocm_account_lookup_stderr}" || true
+  rm -f "${ocm_account_lookup_stderr}"
+  # Re-raise the lookup's own exit status, so errexit, the ERR cleanup trap and this
+  # step's exit code behave exactly as they did before the evidence collection existed.
+  ( exit "${ocm_account_lookup_status}" )
+fi
+rm -f "${ocm_account_lookup_stderr}"
 AWS_ACCOUNT_ID_MASK=$(echo "${AWS_ACCOUNT_ID:0:4}***")
 
 # Get shared_vpc mask
