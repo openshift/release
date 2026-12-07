@@ -138,15 +138,28 @@ cat > "$playbook" <<EOF
       loop: "{{ worker_creates }}"
       register: worker_task
       until: (worker_task.json | default({})).status | default('') in prism_terminal_statuses
-      failed_when: (worker_task.json | default({})).status | default('') != 'SUCCEEDED'
       retries: 40
       delay: 15
+      no_log: true
+    - name: Record the terminal create status observed during provisioning
+      copy:
+        content: "{{ {'taskUUID': item.taskUUID, 'vmUUID': item.vmUUID,
+                      'taskStatus': (worker_task.results[idx].json | default({})).status | default('')} | to_json }}"
+        dest: "{{ shared_dir }}/nutanix_worker_create-{{ item.name }}.json"
+      loop: "{{ worker_creates }}"
+      loop_control:
+        index_var: idx
       no_log: true
     - name: Record worker UUIDs for deprovisioning
       copy:
         content: "{{ (worker_creates | map(attribute='vmUUID') | join('\n')) + '\n' }}"
         dest: "{{ shared_dir }}/vm_uuids.txt"
       no_log: true
+    - name: Require every worker create to have succeeded
+      assert:
+        that: worker_task.results | map(attribute='json.status') | map('default', '') |
+              select('ne', 'SUCCEEDED') | list | length == 0
+        fail_msg: One or more worker creates did not succeed.
 EOF
 
 # Write a marker before submitting each request. A lost response leaves the
@@ -157,36 +170,50 @@ cat > "$WORK_DIR/create-worker.yml" <<'EOF'
     content: '{}'
     dest: "{{ shared_dir }}/nutanix_worker_create-{{ worker.name }}.json"
 
-- name: Request a worker with its InfraEnv NMStateConfig MAC
-  nutanix.ncp.ntnx_vms:
-    name: "{{ worker.name }}"
-    vcpus: 8
-    cores_per_vcpu: 1
-    memory_gb: "{{ vm_memory_gb }}"
-    cluster:
-      name: "{{ cluster_name }}"
-    disks:
-      - type: DISK
-        size_gb: "{{ vm_disk_size_gb }}"
-        storage_container:
-          name: "{{ vm_container }}"
-        bus: SCSI
-      - type: CDROM
-        clone_image:
-          name: "{{ vm_clone_image_name }}"
-        bus: IDE
-    networks:
-      - subnet:
-          uuid: "{{ vm_network_uuid }}"
-        mac_address: "{{ worker.mac }}"
-    boot_config:
-      boot_order:
-        - DISK
-        - CDROM
-    state: present
-    wait: false
-  no_log: true
-  register: create_vm
+- block:
+    - name: Request a worker with its InfraEnv NMStateConfig MAC
+      nutanix.ncp.ntnx_vms:
+        name: "{{ worker.name }}"
+        vcpus: 8
+        cores_per_vcpu: 1
+        memory_gb: "{{ vm_memory_gb }}"
+        cluster:
+          name: "{{ cluster_name }}"
+        disks:
+          - type: DISK
+            size_gb: "{{ vm_disk_size_gb }}"
+            storage_container:
+              name: "{{ vm_container }}"
+            bus: SCSI
+          - type: CDROM
+            clone_image:
+              name: "{{ vm_clone_image_name }}"
+            bus: IDE
+        networks:
+          - subnet:
+              uuid: "{{ vm_network_uuid }}"
+            mac_address: "{{ worker.mac }}"
+        boot_config:
+          boot_order:
+            - DISK
+            - CDROM
+        state: present
+        wait: false
+      no_log: true
+      register: create_vm
+  rescue:
+    # The submitter's attempt is definitively over. This distinguishes an
+    # observed create failure from a lost record (the '{}' above): cleanup
+    # knows no submission is outstanding and can verify the outcome against
+    # the Prism inventory instead of retaining the discovery image forever.
+    - name: Record that the worker create attempt failed
+      copy:
+        content: "{{ {'createErrored': true} | to_json }}"
+        dest: "{{ shared_dir }}/nutanix_worker_create-{{ worker.name }}.json"
+      no_log: true
+    - name: Fail the worker create
+      fail:
+        msg: "Prism rejected or dropped the worker create for {{ worker.name }}."
 
 - name: Save the Prism task and VM UUIDs for cleanup
   copy:
@@ -203,7 +230,7 @@ cat > "$WORK_DIR/create-worker.yml" <<'EOF'
 
 - name: Add the recorded worker to the wait list
   set_fact:
-    worker_creates: "{{ worker_creates + [{'taskUUID': create_vm.task_uuid, 'vmUUID': create_vm.vm_uuid}] }}"
+    worker_creates: "{{ worker_creates + [{'name': worker.name, 'taskUUID': create_vm.task_uuid, 'vmUUID': create_vm.vm_uuid}] }}"
 EOF
 
 ANSIBLE_COLLECTIONS_PATH="/output/.ansible/collections:/usr/share/ansible/collections${ANSIBLE_COLLECTIONS_PATH:+:$ANSIBLE_COLLECTIONS_PATH}" \

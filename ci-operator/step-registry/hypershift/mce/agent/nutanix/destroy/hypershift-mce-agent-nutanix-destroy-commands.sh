@@ -205,6 +205,13 @@ find_owned_worker_uuid() {
   fi
   vm_json=$(curl --silent --show-error --fail --insecure --max-time 30 \
     --user "$NUTANIX_USERNAME:$NUTANIX_PASSWORD" "$NUTANIX_PC_URL/api/nutanix/v3/vms/$uuid") || return 1
+  # A VM still being created has not settled: its deletion can race with the
+  # create task, so ownership alone must not treat the create as finished.
+  if jq -e '(.status.state // "") == "PENDING" or (.status.resources.power_state // "") == "PENDING"' \
+    <<<"$vm_json" >/dev/null; then
+    echo "VM $vm_name is still being created; its state is not settled." >&2
+    return 1
+  fi
   if ! jq -e --arg name "$vm_name" --arg mac "$expected_mac" --arg subnet "$SUBNET_UUID" '
     .spec.name == $name and any(.spec.resources.nic_list[]?;
       .subnet_reference.uuid == $subnet and (.mac_address // "" | ascii_downcase) == $mac)
@@ -275,6 +282,51 @@ if [[ -e "$SHARED_DIR/nutanix_worker_create_started" ]]; then
     fi
     if uuid=$(jq -er '.recoveredVmUUID | strings | select(test("^[0-9a-fA-F-]{36}$"))' "$record" 2>/dev/null); then
       record_vm_uuid "$uuid"
+      continue
+    fi
+    if create_ids=$(jq -er '
+      [.taskStatus, .vmUUID] |
+      select(all(.[]; type == "string")) |
+      select(.[0] == "SUCCEEDED" or .[0] == "FAILED" or .[0] == "ABORTED" or
+             .[0] == "CANCELLED" or .[0] == "CANCELED") |
+      select(.[1] | test("^[0-9a-fA-F-]{36}$")) | @tsv
+    ' "$record" 2>/dev/null); then
+      # Provisioning already observed this task reach a terminal state, so
+      # teardown must not depend on the historical task being queryable.
+      IFS=$'\t' read -r _ uuid <<< "$create_ids"
+      record_vm_uuid "$uuid"
+      continue
+    fi
+    if jq -e '.createErrored == true' "$record" >/dev/null 2>&1; then
+      # The submitter observed this create fail, so no submission is
+      # outstanding: an owned VM still present is a lost response whose
+      # create took effect, and a reconfirmed empty listing means Prism
+      # never created it, so the discovery image need not be retained.
+      errored_uuid=""
+      errored_absent=false
+      for attempt in 1 2; do
+        if errored_uuid=$(find_owned_worker_uuid "$vm_name"); then
+          [[ -n "$errored_uuid" ]] && break
+          if (( attempt == 2 )); then errored_absent=true; break; fi
+        elif (( attempt == 2 )); then
+          break
+        fi
+        # Reconfirm once: a create accepted just before the observed error
+        # can still be appearing in the Prism inventory.
+        sleep 60
+      done
+      if [[ -n "$errored_uuid" ]]; then
+        jq -n --arg uuid "$errored_uuid" '{recoveredVmUUID: $uuid}' > "$record.tmp"
+        mv "$record.tmp" "$record"
+        record_vm_uuid "$errored_uuid"
+        continue
+      fi
+      if [[ "$errored_absent" == true ]]; then
+        echo "Prism rejected the create for $vm_name and no owned VM exists."
+        continue
+      fi
+      echo "The Prism outcome for the failed create of $vm_name is unknown."
+      worker_cleanup_incomplete=true
       continue
     fi
     if create_ids=$(jq -er '

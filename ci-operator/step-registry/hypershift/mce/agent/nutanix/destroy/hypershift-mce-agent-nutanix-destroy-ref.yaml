@@ -25,8 +25,11 @@ ref:
   documentation: >-
     Deletes run-labeled Agents, InfraEnv, NMStateConfigs, and pull secret. Waits for
     recorded Prism worker create tasks to finish and verifies worker VM deletion
-    before deleting the discovery image. Recovers legacy VM UUIDs by exact run-owned
-    name. Retains the discovery image and state if worker creation or deletion
-    cannot be verified.
+    before deleting the discovery image. Reuses terminal create statuses already
+    observed during provisioning instead of re-polling historical tasks, and treats
+    create attempts that provisioning observed failing as settled once an owned VM
+    is confirmed absent. Recovers legacy VM UUIDs by exact run-owned name and
+    requires recovered VMs to be in a settled state. Retains the discovery image
+    and state if worker creation or deletion cannot be verified.
     Retains the private Nutanix context until gateway cleanup completes. CI-operator
     releases the quota-slice lease when the workflow ends, even if cleanup fails.

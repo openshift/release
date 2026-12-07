@@ -76,6 +76,14 @@ if [[ "$job_id" != "$PROW_JOB_ID" ||
 fi
 
 cleanup_proxy_host() (
+  # Compare the recorded host before sourcing packet-conf.sh: sourcing it
+  # opens SSH connections to the leased host and can rewrite root's
+  # authorized_keys on the fallback path, which a mismatched host must not
+  # trigger. The subshell keeps Prism cleanup running on failure.
+  if [[ ! -s "$SHARED_DIR/server-ip" || "$host_ip" != "$(<"$SHARED_DIR/server-ip")" ]]; then
+    echo "The leased proxy host does not match the recorded tunnel state."
+    exit 1
+  fi
   # OFCIR's connection script can exit when it exhausts its SSH retries.
   # shellcheck source=/dev/null
   source "$SHARED_DIR/packet-conf.sh" || exit 1
