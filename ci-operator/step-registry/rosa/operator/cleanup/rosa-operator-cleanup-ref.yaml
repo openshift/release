@@ -40,3 +40,22 @@ ref:
     Artifacts (under rosa-operator-cleanup/artifacts/ in Prow):
       - <deployment>-logs.txt for each deployment in the operator namespace
       - operator-namespace-events.txt for namespace events
+      - rosa-operator-cleanup-package-evidence.txt: a fixed set of key=value
+        lines recording how the ClusterObjectDeployment lookup resolved
+        (present, absent, lookup-error, or not-attempted when the step ended
+        first), whether the install step left a production ClusterPackage
+        backup, whether that backup's image has the shape of a CI pipeline
+        image (ci-pipeline, not-recognized, unset, unreadable, absent, or
+        unknown when no backup was examined), and whether the production
+        restore was attempted. The provenance value classifies the
+        reference shape only; it does not establish that an image came
+        from a trusted production build.
+        production_restore_present_after_apply is named for exactly what it
+        observes: the ClusterPackage was readable after the apply returned.
+        It is not a claim that the restore succeeded, that the object
+        matches the backup, or that the operator reconciled.
+        production_restore_attempted=false means the restore was
+        skipped when production_backup_present=false, and means it was
+        never reached otherwise. The file carries no image references,
+        hostnames, object bodies, or command output, and writing it never
+        changes the step outcome.
