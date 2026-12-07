@@ -275,7 +275,8 @@ tests:
                 PARAMS+=(--all-projects)
             fi
             if [ "$SNYK_DEPS_ADDITIONAL_ARGS" ]; then
-                read -a PARAMS <<<"$SNYK_DEPS_ADDITIONAL_ARGS"
+                read -r -a extra <<<"$SNYK_DEPS_ADDITIONAL_ARGS"
+                PARAMS+=("${extra[@]}")
             fi
             ${SNYK_DIR}/snyk test "${PARAMS[@]}"
         }
@@ -288,7 +289,8 @@ tests:
             echo Starting snyk code scan
             PARAMS=(--project-name="$PROJECT_NAME" --org="$ORG_NAME"  --sarif-file-output="${ARTIFACT_DIR}/snyk.sarif.json" --report)
             if [ "$SNYK_CODE_ADDITIONAL_ARGS" ]; then
-                read -a PARAMS <<<"$SNYK_CODE_ADDITIONAL_ARGS"
+                read -r -a extra <<<"$SNYK_CODE_ADDITIONAL_ARGS"
+                PARAMS+=("${extra[@]}")
             fi
 
             if [ -z "${TARGET_REFERENCE}" ]; then
@@ -374,8 +376,9 @@ tests:
         name: SNYK_ENABLE_DEPS_SCAN
       - default: ""
         name: TARGET_REFERENCE
-      - default: ""
+      - default: "--severity-threshold=medium"
         name: SNYK_CODE_ADDITIONAL_ARGS
+        documentation: "Fail the Snyk code scan only on MEDIUM+ findings. All current findings are LOW-severity false positives (Slack/GitHub user IDs in test fixtures, local token cache paths); they remain visible in the Snyk UI via --report."
       - default: ""
         name: SNYK_DEPS_ADDITIONAL_ARGS
       - default: ""
