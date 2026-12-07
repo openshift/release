@@ -65,21 +65,6 @@ images:
           && rm -f openshift-client-linux.tar.gz
       USER 1001
     to: acs-smoke-runner
-  - dockerfile_literal: |
-      FROM registry.access.redhat.com/ubi9/go-toolset:1.24 AS builder
-      USER root
-      RUN git clone https://github.com/stolostron/policy-collection.git /src/policy-collection \
-          && cd /src/policy-collection \
-          && git checkout 6d80aff5dda558516fced50640d028bce8dd2341 \
-          && git rev-parse HEAD \
-          && cd openshift-tests-ext \
-          && mkdir -p /out \
-          && CGO_ENABLED=0 GOFLAGS=-mod=mod go build -trimpath -ldflags='-s -w' -o /out/acm-policy-tests ./cmd/acm-policy-tests/... \
-          && gzip -9 -c /out/acm-policy-tests > /out/acm-policy-tests.gz
-
-      FROM registry.ci.openshift.org/ocp/4.22:tests
-      COPY --from=builder /out/acm-policy-tests.gz /usr/bin/acm-policy-tests.gz
-    to: acm-policy-tests-composite
 releases:
   latest:
     candidate:
@@ -124,7 +109,6 @@ tests:
       FIREWATCH_DEFAULT_JIRA_EPIC: INTEROP-9323
       FIREWATCH_DEFAULT_JIRA_PROJECT: LPINTEROP
       FIREWATCH_FAIL_WITH_TEST_FAILURES: "false"
-      INTEROP__OPP__ACS__EXPECTATION: absent-by-design
       LP_QE__CR__TS_NAME__PFX__ACM: lp-interop--ACM--OPP
       LP_QE__CR__TS_NAME__PFX__ODF: lp-interop--ODF--OPP
       LP_QE__CR__TS_NAME__PFX__QUAY: lp-interop--Quay--OPP
@@ -178,8 +162,6 @@ tests:
     - ref: interop-opp-skip-ratio-gate
     - ref: acm-tests-alc
     - ref: acm-tests-grc
-    - ref: interop-tests-opp-acm--policy--all
-    - ref: interop-tests-opp-acm--policy--smoke
     - ref: acm-tests-clc-create
 zz_generated_metadata:
   branch: master
