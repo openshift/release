@@ -11,6 +11,11 @@ declare -r MIRROR_REGISTRY_CA="${MIRROR_REGISTRY_DIR}/client_ca.crt"
 declare -r IDMS_NAME=${IDMS_NAME:-"lvm-operator-idms"}
 declare -r CATALOG_SOURCE=${LVM_CATALOG_SOURCE:-"lvm-catalogsource"}
 declare LVM_INDEX_IMAGE
+# When "true", the disconnected env uses a squid pull-through proxy (e.g. HyperShift
+# bare metal) that cannot reach registry.redhat.io for local mirroring. In that case
+# registry.redhat.io images are redirected to registry.stage.redhat.io (reachable via
+# the proxy) and the local oc image mirror / oc adm catalog mirror are skipped.
+declare -r LVMS_MIRROR_VIA_PROXY="${LVMS_MIRROR_VIA_PROXY:-false}"
 
 # Source proxy config early so oc commands work in disconnected environments
 if [[ -f "${SHARED_DIR}/proxy-conf.sh" ]]; then
@@ -294,6 +299,16 @@ EOF
 function create_idms_disconnected {
 	echo "Creating ImageDigestMirrorSet for LVMS images in disconnected environment"
 
+	# registry.redhat.io images (ose-kube-rbac-proxy, support-tools) are mirrored locally
+	# by default. In a squid-proxy disconnected env registry.redhat.io is unreachable, so
+	# redirect them to registry.stage.redhat.io, which the proxy can reach.
+	local kube_rbac_proxy_mirror="${MIRROR_REGISTRY_HOST}/openshift4/ose-kube-rbac-proxy"
+	local support_tools_mirror="${MIRROR_REGISTRY_HOST}/rhel8/support-tools"
+	if [[ "${LVMS_MIRROR_VIA_PROXY}" == "true" ]]; then
+		kube_rbac_proxy_mirror="registry.stage.redhat.io/openshift4/ose-kube-rbac-proxy"
+		support_tools_mirror="registry.stage.redhat.io/rhel8/support-tools"
+	fi
+
 	cat <<EOF | oc apply -f -
 apiVersion: ${MIRROR_API_VERSION}
 kind: ${MIRROR_KIND}
@@ -317,7 +332,7 @@ spec:
     - ${MIRROR_PROXY_REGISTRY_QUAY}/redhat-user-workloads/logical-volume-manag-tenant/lvm-operator-catalog
     source: quay.io/redhat-user-workloads/logical-volume-manag-tenant/lvm-operator-catalog
   - mirrors:
-    - ${MIRROR_REGISTRY_HOST}/openshift4/ose-kube-rbac-proxy
+    - ${kube_rbac_proxy_mirror}
     source: registry.redhat.io/openshift4/ose-kube-rbac-proxy
 EOF
 
@@ -339,7 +354,7 @@ metadata:
 spec:
   imageTagMirrors:
   - mirrors:
-    - ${MIRROR_REGISTRY_HOST}/rhel8/support-tools
+    - ${support_tools_mirror}
     source: registry.redhat.io/rhel8/support-tools
 EOF
 
@@ -582,11 +597,18 @@ function main {
 			return 1
 		}
 
-		# Pre-mirror test dependency images to port 5000 while MCP rollout is in progress
-		mirror_test_images || {
-			echo "failed to mirror test images. resolve the above errors"
-			return 1
-		}
+		# Pre-mirror test dependency images to port 5000 while MCP rollout is in progress.
+		# With a squid proxy, registry.redhat.io is unreachable so the local oc image
+		# mirror / oc adm catalog mirror cannot run; the images are redirected to stage via
+		# the IDMS/ITMS above instead, so skip the local pre-mirror.
+		if [[ "${LVMS_MIRROR_VIA_PROXY}" == "true" ]]; then
+			echo "LVMS_MIRROR_VIA_PROXY=true: skipping local pre-mirror; registry.redhat.io images served from stage via IDMS/ITMS"
+		else
+			mirror_test_images || {
+				echo "failed to mirror test images. resolve the above errors"
+				return 1
+			}
+		fi
 
 		echo "Waiting for MachineConfigPool to finish rollout after IDMS changes..."
 		oc wait mcp --all --for=condition=Updating --timeout=5m || true
