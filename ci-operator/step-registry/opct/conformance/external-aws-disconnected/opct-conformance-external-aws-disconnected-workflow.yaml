@@ -54,8 +54,8 @@ workflow:
         # rewrites the plugin image to <repo>/plugin-openshift-tests:latest
         # (the --plugins-image flag value is currently clobbered by the
         # rewrite), so both tags must exist in the mirror.
-        PLUGIN_SRC="quay.io/rhn-support-bshaw/plugin-openshift-tests:v0.0.4-opct512"
-        PLUGIN_DST="${MIRROR_REGISTRY_HOST}/opct/plugin-openshift-tests:v0.0.4-opct512"
+        PLUGIN_SRC="quay.io/rhn-support-bshaw/plugin-openshift-tests:v0.0.5-opct512"
+        PLUGIN_DST="${MIRROR_REGISTRY_HOST}/opct/plugin-openshift-tests:v0.0.5-opct512"
         echo "Mirroring custom plugin ${PLUGIN_SRC} -> ${PLUGIN_DST}"
         oc image mirror "${PLUGIN_SRC}" "${PLUGIN_DST}" \
           --registry-config="${new_pull_secret}" \
@@ -69,8 +69,8 @@ workflow:
         # quay.io) since the v0.0.2-opct512 controller-image fix, and
         # --image-repository is passed as <mirror>/opct, so the mirror
         # path is nested: <mirror>/opct/opct:<cli-version>.
-        OPCT_SRC="quay.io/rhn-support-bshaw/opct:v0.0.2-opct512"
-        OPCT_DST="${MIRROR_REGISTRY_HOST}/opct/opct:v0.0.2-opct512"
+        OPCT_SRC="quay.io/rhn-support-bshaw/opct:v0.0.3-opct512"
+        OPCT_DST="${MIRROR_REGISTRY_HOST}/opct/opct:v0.0.3-opct512"
         echo "Mirroring custom OPCT ${OPCT_SRC} -> ${OPCT_DST}"
         oc image mirror "${OPCT_SRC}" "${OPCT_DST}" \
           --registry-config="${new_pull_secret}" \
@@ -159,11 +159,28 @@ workflow:
         MIRROR_REPO="${OPCT_MIRROR_REGISTRY}/opct"
         echo "Running OPCT with disconnected workflow on External platform"
         echo "  image-repository: ${MIRROR_REPO}"
+
+        # openshift-tests extracts its external test binaries from the
+        # release payload; the payload referenced by ClusterVersion points
+        # at quay.io, unreachable from the disconnected cluster. Redirect
+        # the extraction to the payload mirrored on the bastion registry by
+        # mirror-images-by-oc-adm-in-bastion (same pullspec formula: digest
+        # stripped, tagged with the release version — digest references are
+        # unreliable across registries, see openshift/oc#1331).
+        DESIRED_IMAGE=$(oc get clusterversion version -o jsonpath='{.status.desired.image}')
+        DESIRED_VERSION=$(oc get clusterversion version -o jsonpath='{.status.desired.version}')
+        PAYLOAD_REPO="${OPCT_MIRROR_REGISTRY}/${DESIRED_IMAGE#*/}"
+        PAYLOAD_REPO="${PAYLOAD_REPO%:*}"
+        PAYLOAD_REPO="${PAYLOAD_REPO%@sha256*}"
+        EXTENSIONS_PAYLOAD_IMAGE="${PAYLOAD_REPO}:${DESIRED_VERSION}"
+        echo "  extensions-payload-image: ${EXTENSIONS_PAYLOAD_IMAGE}"
+
         ${OPCT_CLI} run \
             --watch \
             --workflow=disconnected \
             --image-repository="${MIRROR_REPO}" \
-            --plugins-image="${MIRROR_REPO}/plugin-openshift-tests:v0.0.4-opct512" \
+            --extensions-payload-image="${EXTENSIONS_PAYLOAD_IMAGE}" \
+            --plugins-image="${MIRROR_REPO}/plugin-openshift-tests:v0.0.5-opct512" \
             --validation-timeout=900 \
             --validation-retry-interval=30
       timeout: 6h
@@ -186,7 +203,7 @@ workflow:
       MIRROR_IN_BASTION: "yes"
       QE_IMAGES: "false"
       ZONES_COUNT: "2"
-      OPCT_CLI_IMAGE: "quay.io/rhn-support-bshaw/opct:v0.0.2-opct512"
+      OPCT_CLI_IMAGE: "quay.io/rhn-support-bshaw/opct:v0.0.3-opct512"
   documentation: |-
     The OPCT Conformance External AWS Disconnected workflow provisions a
     disconnected AWS cluster with platform type External (using the
