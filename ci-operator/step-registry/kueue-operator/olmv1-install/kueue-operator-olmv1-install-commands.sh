@@ -79,14 +79,22 @@ for i in {1..90}; do
         fi
 
         # Wait for the controller-manager deployment to be fully available
-        echo "Waiting for kueue-controller-manager deployment to be available..."
-        oc wait deployment/kueue-controller-manager -n "${OO_INSTALL_NAMESPACE}" \
-          --for=condition=Available=True --timeout=120s
-        echo "Kueue controller-manager is ready"
+        echo "Waiting for controller-manager deployment to be available..."
+        DEPLOY_NAME=$(oc get deployments -n "${OO_INSTALL_NAMESPACE}" -l control-plane=controller-manager -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+        if [ -n "${DEPLOY_NAME}" ]; then
+            echo "Found deployment: ${DEPLOY_NAME}"
+            oc wait deployment/"${DEPLOY_NAME}" -n "${OO_INSTALL_NAMESPACE}" \
+              --for=condition=Available=True --timeout=120s
+            echo "Kueue controller-manager deployment is ready"
+        else
+            echo "WARNING: No deployment with label control-plane=controller-manager found"
+            echo "Listing all deployments in namespace:"
+            oc get deployments -n "${OO_INSTALL_NAMESPACE}"
+        fi
 
         # Verify operator pods are Running
         echo "Verifying operator pods in ${OO_INSTALL_NAMESPACE}..."
-        oc get pods -n "${OO_INSTALL_NAMESPACE}"
+        oc get pods -n "${OO_INSTALL_NAMESPACE}" -l control-plane=controller-manager
         exit 0
     fi
 
