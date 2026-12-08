@@ -674,9 +674,13 @@ function Main () {
         # Retry once before classifying as unverifiable: transient API errors
         # should not become a confirmed empty baseline that later masks governance loss.
         if ! _preUpgradeMchNames="$(oc get multiclusterhub -A -o jsonpath='{.items[*].metadata.name}' 2>"${_preUpgradeMchStderr}")"; then
-            echo "WARNING: Retry of pre-upgrade multiclusterhub query also failed; baseline is unverifiable" >&2
-            sed 's/^/  /' "${_preUpgradeMchStderr}" >&2 || true
-            _preUpgradeMchNames="__unverifiable__"
+            if grep -qF "the server doesn't have a resource type" "${_preUpgradeMchStderr}"; then
+                _preUpgradeMchNames=""
+            else
+                echo "WARNING: Retry of pre-upgrade multiclusterhub query also failed; baseline is unverifiable" >&2
+                sed 's/^/  /' "${_preUpgradeMchStderr}" >&2 || true
+                _preUpgradeMchNames="__unverifiable__"
+            fi
         else
             _preUpgradeMchRc=0
         fi

@@ -1479,6 +1479,24 @@ if ! WaitFor "Central CR namespace discovery" DiscoverCentralNs PeriodicOperator
 fi
 echo "[readiness] Central namespace: ${centralNs}"
 
+_crd_state_discovery() {
+    typeset _list=""
+    if (( $(_budget_remaining) <= 0 )); then
+        echo "[readiness] CRD list read skipped: budget exhausted (budget remaining $(_budget_remaining)s)" >&2
+        echo unverifiable
+        return 0
+    fi
+    if _list="$(oc --request-timeout="$(_read_timeout_arg)" get crd -o name 2>>"${_OC_ERR_LOG}")"; then
+        if grep -q "^customresourcedefinition\.apiextensions\.k8s\.io/${1}$" <<< "${_list}"; then
+            echo exists
+        else
+            echo absent
+        fi
+    else
+        echo unverifiable
+    fi
+}
+
 # Terminal-state wait for SecuredCluster CR: the previous oc wait --for=create
 # with --all never waited on kubectl v1.31 (an empty list visits nothing), and a
 # separate existence poll would duplicate the namespace-discovery wait below;
@@ -1487,23 +1505,6 @@ if ! WaitFor "SecuredCluster CR namespace discovery" DiscoverScNs PeriodicSecure
     SecuredClusterDiscoveryFailureDiagnostics
     # Emit deferred CRD cases before handling discovery failure
     # A failed CRD list read must not be reported as missing registration.
-    _crd_state_discovery() {
-        typeset _list=""
-        if (( $(_budget_remaining) <= 0 )); then
-            echo "[readiness] CRD list read skipped: budget exhausted (budget remaining $(_budget_remaining)s)" >&2
-            echo unverifiable
-            return 0
-        fi
-        if _list="$(oc --request-timeout="$(_read_timeout_arg)" get crd -o name 2>>"${_OC_ERR_LOG}")"; then
-            if grep -q "^customresourcedefinition\.apiextensions\.k8s\.io/${1}$" <<< "${_list}"; then
-                echo exists
-            else
-                echo absent
-            fi
-        else
-            echo unverifiable
-        fi
-    }
     case "$(_crd_state_discovery centrals.platform.stackrox.io)" in
         exists) _add_case "central-crd" passed ;;
         absent) _add_case "central-crd" failed "Assertion" "Central CRD not registered"; _assert_rc=1 ;;

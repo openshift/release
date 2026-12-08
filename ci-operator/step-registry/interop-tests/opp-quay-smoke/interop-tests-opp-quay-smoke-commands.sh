@@ -119,16 +119,10 @@ _opp_remap_junit() {
     if grep -q "name=\"${_effective_prefix}--" "${junitFile}" 2>/dev/null; then
         return 0
     fi
-    eval "$(
-        typeset -a fetchCmd=()
-        type -t wget 1>/dev/null && fetchCmd=(wget --timeout=30 -qO-) || fetchCmd=(curl --connect-timeout 10 --max-time 30 -fsSL)
-        "${fetchCmd[@]}" \
-            https://raw.githubusercontent.com/RedHatQE/OpenShift-LP-QE--Tools/refs/heads/main/libs/bash/ci-operator/interop/common/ExitTrap--PostProcessPrep.sh
-    )" || true
-    if type -t ExitTrap--PostProcessPrep; then
-        LP_IO__ET_PPP__NEW_TS_NAME="${LP_QE__CR__TS_NAME__PFX__QUAY:+${LP_QE__CR__TS_NAME__PFX__QUAY}--}%s" \
-            ExitTrap--PostProcessPrep || true
-    fi
+    # Custom prefix: construct mapped suite from effective prefix + literal suffix exactly once
+    # (do not substitute the complete existing suite name for %s, which doubles the prefix).
+    typeset _mapped_suite="${_effective_prefix}--quay-smoke"
+    sed -i "s/name=\"[^\"]*--quay-smoke\"/name=\"${_mapped_suite}\"/" "${junitFile}" 2>/dev/null || true
 }
 
 trap '_opp_cleanup; GenerateJunit; if [[ "${MAP_TESTS:-}" == "true" ]]; then _opp_remap_junit; fi; _propagate_junit' EXIT

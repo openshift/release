@@ -143,6 +143,8 @@ function CollectExitArtifacts () {
 _propagate_junit () {
     mkdir -p "${SHARED_DIR}/junit"
     find "${ARTIFACT_DIR}" -name '*.xml' -exec cp {} "${SHARED_DIR}/junit/" \; 2>/dev/null || true
+    # Cross-step sharing does not support subdirectories: also publish flat in SHARED_DIR
+    find "${ARTIFACT_DIR}" -name '*.xml' -exec cp {} "${SHARED_DIR}/" \; 2>/dev/null || true
 }
 
 # Propagate the real exit code: Main exits 1 on a genuine check failure, so
