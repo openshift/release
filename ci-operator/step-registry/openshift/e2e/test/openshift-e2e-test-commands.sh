@@ -12,14 +12,8 @@ export HOME=/tmp/home
 export PATH=/usr/libexec/origin:$PATH
 
 combined_ca=""
-ash_dns_probe_pid=""
-ash_diagnostics_file=""
 # Clean owned CA/extension-auth files even on initialization failure; leave caller paths intact.
 function cleanup() {
-    if [[ -n "${ash_dns_probe_pid}" ]]; then
-        kill "${ash_dns_probe_pid}" 2>/dev/null || true
-        wait "${ash_dns_probe_pid}" 2>/dev/null || true
-    fi
     if [[ -n "${combined_ca:-}" ]]; then
         rm -f "${combined_ca}"
     fi
@@ -303,208 +297,6 @@ external) export TEST_PROVIDER='{"type":"external"}' ;;
 *) echo >&2 "Unsupported cluster type '${CLUSTER_TYPE}'"; exit 1;;
 esac
 
-function ash_dns_probe_host() {
-    local label="$1"
-    local host="$2"
-    local start_ns end_ns elapsed_ms rc status output answers detail
-    if [[ -z "${host}" ]]; then
-        echo "probe=${label} skipped=hostname-unavailable"
-        return 0
-    fi
-
-    start_ns="$(date +%s%N)"
-    if output="$(timeout 8s getent ahosts "${host}" 2>&1)"; then
-        status="ok"
-        rc=0
-    else
-        rc=$?
-        status="failed"
-    fi
-    end_ns="$(date +%s%N)"
-    elapsed_ms=$(((end_ns - start_ns) / 1000000))
-    answers="$(printf '%s\n' "${output}" | awk 'NF && !seen[$1]++ { printf "%s%s", separator, $1; separator=","; if (++count == 4) exit }')"
-    detail="$(printf '%s' "${output}" | tr '\n' ' ' | cut -c1-300)"
-    printf 'dns probe=%s host=%s status=%s exit=%s elapsed_ms=%s addresses=%s detail=%s\n' \
-        "${label}" "${host}" "${status}" "${rc}" "${elapsed_ms}" "${answers:-none}" "${detail:-none}"
-}
-
-function ash_https_probe() {
-    local label="$1"
-    local host="$2"
-    local result status exit_code start_ns end_ns http_status
-    if [[ -z "${host}" ]]; then
-        printf 'https probe=%s skipped=hostname-unavailable\n' "${label}"
-        return 0
-    fi
-
-    start_ns="$(date +%s%N)"
-    if result="$(timeout 12s curl --silent --show-error --connect-timeout 5 --max-time 10 \
-        --output /dev/null --write-out 'http_code=%{http_code} dns_time=%{time_namelookup} connect_time=%{time_connect} total_time=%{time_total}' \
-        "https://${host}/" 2>&1)"; then
-        status="ok"
-        exit_code=0
-    else
-        exit_code=$?
-        status="failed"
-    fi
-    end_ns="$(date +%s%N)"
-    http_status="$(printf '%s\n' "${result}" | sed -n 's/.*http_code=\([0-9][0-9][0-9]\).*/\1/p' | tail -n 1)"
-    printf 'https probe=%s transport=%s command_exit=%s http_status=%s elapsed_ms=%s detail=%s\n' \
-        "${label}" "${status}" "${exit_code}" "${http_status:-unknown}" \
-        "$(((end_ns - start_ns) / 1000000))" \
-        "$(printf '%s' "${result}" | tr '\n' ' ' | cut -c1-300 | sed 's/^$/none/')"
-}
-
-function ash_dns_probe_once() {
-    local timestamp resolver api_result api_status api_rc api_start api_end
-    local route_host="${ASH_DNS_ROUTE_HOST:-}"
-    local registry_route_host="${ASH_DNS_IMAGE_REGISTRY_ROUTE_HOST:-}"
-    if [[ -z "${route_host}" ]]; then
-        route_host="$(timeout 15s oc get route console -n openshift-console -o jsonpath='{.spec.host}' 2>/dev/null || true)"
-        if [[ -n "${route_host}" ]]; then
-            ASH_DNS_ROUTE_HOST="${route_host}"
-        fi
-    fi
-    if [[ -z "${registry_route_host}" ]]; then
-        registry_route_host="$(timeout 15s oc get routes -n openshift-image-registry \
-            -o custom-columns=NAME:.metadata.name,HOST:.spec.host --no-headers 2>/dev/null \
-            | awk '$1 ~ /^test-disruption-/ { print $2; exit }' || true)"
-    fi
-    timestamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    resolver="$(awk '$1 == "nameserver" { printf "%s%s", separator, $2; separator="," }' /etc/resolv.conf 2>/dev/null)"
-    echo "probe_time=${timestamp} resolver=${resolver:-unknown}"
-
-    ash_dns_probe_host api "${ASH_DNS_API_HOST:-}"
-    ash_dns_probe_host console-route "${route_host}"
-    ash_dns_probe_host image-registry-route "${registry_route_host}"
-    ash_dns_probe_host external "${ASH_DNS_EXTERNAL_HOST:-example.com}"
-
-    api_start="$(date +%s%N)"
-    if api_result="$(timeout 15s oc --request-timeout=10s get nodes -o name 2>&1 >/dev/null)"; then
-        api_status="ok"
-        api_rc=0
-    else
-        api_rc=$?
-        api_status="failed"
-    fi
-    api_end="$(date +%s%N)"
-    printf 'api probe=status-%s exit=%s elapsed_ms=%s detail=%s\n' \
-        "${api_status}" "${api_rc}" "$(((api_end - api_start) / 1000000))" \
-        "$(printf '%s' "${api_result}" | tr '\n' ' ' | cut -c1-300 | sed 's/^$/none/')"
-
-    ash_https_probe console-route "${route_host}"
-    ash_https_probe image-registry-route "${registry_route_host}"
-}
-
-function ash_log_storage_diagnostics() {
-    [[ -n "${ash_diagnostics_file}" ]] || return 0
-
-    local event_output event_status matching_events
-    echo "storage_snapshot_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    echo "Azure CSI driver pods:"
-    timeout 15s oc get pods -n openshift-cluster-csi-drivers -o wide 2>&1 || true
-    echo "CSI drivers:"
-    timeout 15s oc get csidrivers 2>&1 || true
-    echo "Storage classes:"
-    timeout 15s oc get storageclass 2>&1 || true
-    echo "Recent Azure storage and volume events:"
-    if event_output="$(timeout 15s oc get events -A --sort-by=.lastTimestamp 2>&1)"; then
-        matching_events="$(printf '%s\n' "${event_output}" \
-            | grep -Ei 'azure-file|azure-disk|file\.csi\.azure\.com|disk\.csi\.azure\.com|PersistentVolume|ExternalProvisioning|FailedMount|FailedAttachVolume|ProvisioningFailed' \
-            | tail -n 80 || true)"
-        if [[ -n "${matching_events}" ]]; then
-            printf '%s\n' "${matching_events}"
-        else
-            echo "No matching Azure storage or volume events found."
-        fi
-    else
-        event_status=$?
-        printf 'event query failed exit=%s detail=%s\n' "${event_status}" \
-            "$(printf '%s' "${event_output}" | tr '\n' ' ' | cut -c1-300)"
-    fi
-}
-
-function ash_log_test_progress() {
-    [[ -n "${ash_diagnostics_file}" ]] || return 0
-
-    local timestamp processes junit_dir junit_count
-    timestamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    if ! processes="$(ps -eo pid,ppid,etime,stat,comm 2>/dev/null | awk '
-        $5 == "openshift-tests" {
-            printf "%s pid=%s ppid=%s elapsed=%s state=%s", separator, $1, $2, $3, $4
-            separator = ";"
-        }
-        END { if (separator == "") printf "none" }
-    ')"; then
-        processes=unavailable
-    fi
-
-    junit_dir="${ARTIFACT_DIR}/junit"
-    if [[ -d "${junit_dir}" ]]; then
-        if ! junit_count="$(find "${junit_dir}" -type f -name '*.xml' 2>/dev/null | wc -l | tr -d '[:space:]')"; then
-            junit_count=unavailable
-        fi
-    else
-        junit_count=0
-    fi
-
-    printf 'test_progress time=%s processes=%s junit_count=%s\n' \
-        "${timestamp}" "${processes}" "${junit_count}" >> "${ash_diagnostics_file}" || true
-}
-
-function ash_log_diagnostic_event() {
-    [[ -n "${ash_diagnostics_file}" ]] || return 0
-    printf 'event_time=%s event=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "${ash_diagnostics_file}" || true
-}
-
-function start_ash_dns_diagnostics() {
-    if [[ "${CLUSTER_TYPE}" != "azurestack" || "${ASH_E2E_DNS_DIAGNOSTICS:-false}" != "true" ]]; then
-        return 0
-    fi
-
-    local diagnostics_file="${ARTIFACT_DIR}/ash-connectivity.log"
-    ash_diagnostics_file="${diagnostics_file}"
-    mkdir -p "${ARTIFACT_DIR}"
-    local api_server
-    api_server="$(oc config view --minify -o jsonpath='{.clusters[0].cluster.server}' 2>/dev/null || true)"
-    ASH_DNS_API_HOST="${api_server#*://}"
-    ASH_DNS_API_HOST="${ASH_DNS_API_HOST%%/*}"
-    ASH_DNS_API_HOST="${ASH_DNS_API_HOST%%:*}"
-    ASH_DNS_ROUTE_HOST="$(timeout 15s oc get route console -n openshift-console -o jsonpath='{.spec.host}' 2>/dev/null || true)"
-    export ASH_DNS_API_HOST ASH_DNS_ROUTE_HOST
-    export ASH_DNS_EXTERNAL_HOST="${ASH_DNS_EXTERNAL_HOST:-example.com}"
-
-    echo "Starting opt-in ASH connectivity diagnostics; output: ${diagnostics_file}"
-    {
-        echo "ASH e2e connectivity diagnostics"
-        echo "api_host=${ASH_DNS_API_HOST:-unavailable}"
-        echo "route_host=${ASH_DNS_ROUTE_HOST:-unavailable}"
-        ash_dns_probe_once
-        ash_log_test_progress
-        echo "Node zone labels:"
-        timeout 15s oc get nodes -L topology.kubernetes.io/zone,failure-domain.beta.kubernetes.io/zone 2>&1 || true
-        echo "CSI node topology:"
-        timeout 15s oc get csinodes -o yaml 2>&1 || true
-        ash_log_storage_diagnostics
-    } >> "${diagnostics_file}" 2>&1 || true
-
-    (
-        sleep_pid=""
-        trap 'if [[ -n "${sleep_pid}" ]]; then kill "${sleep_pid}" 2>/dev/null || true; fi; exit 0' TERM INT
-        while true; do
-            sleep 300 &
-            sleep_pid="$!"
-            wait "${sleep_pid}" || true
-            ash_dns_probe_once
-            ash_log_test_progress
-            ash_log_storage_diagnostics
-        done
-    ) >> "${diagnostics_file}" 2>&1 &
-    ash_dns_probe_pid="$!"
-}
-
-start_ash_dns_diagnostics
-
 mkdir -p /tmp/output
 cd /tmp/output
 
@@ -711,7 +503,6 @@ function suite() {
     fi &&
 
     set -x &&
-    ash_log_diagnostic_event "openshift-tests-start suite=${TEST_SUITE}" &&
     openshift-tests run "${TEST_SUITE}" ${TEST_ARGS:-} \
         --provider "${TEST_PROVIDER}" \
         -o "${ARTIFACT_DIR}/e2e.log" \
@@ -723,8 +514,6 @@ function suite() {
     else
         test_exit_code=$?
     fi
-    ash_log_diagnostic_event "openshift-tests-exit exit_code=${test_exit_code}"
-    ash_log_test_progress
     set +x
     return "${test_exit_code}"
 }
