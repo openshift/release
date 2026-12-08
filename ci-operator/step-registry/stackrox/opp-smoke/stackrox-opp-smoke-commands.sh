@@ -400,8 +400,11 @@ while true; do
     if (( _smokeNow >= _smokeDeadline )); then
         break
     fi
-    _smokeCheckScExists
-    typeset -i _scLookRc=$?
+    # Capture the probe status without errexit firing on a non-success
+    # look: a confirmed-absent list (rc 1) and a failed read (rc 2) are
+    # loop outcomes, not script failures (CodeRabbit CLI review finding).
+    typeset -i _scLookRc=0
+    _smokeCheckScExists || _scLookRc=$?
     if (( _scLookRc == 0 )); then
         _smokeFound=1
         # A first-look success means the workload existed when this step
