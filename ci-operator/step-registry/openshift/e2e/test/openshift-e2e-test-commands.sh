@@ -328,21 +328,55 @@ function ash_dns_probe_host() {
         "${label}" "${host}" "${status}" "${rc}" "${elapsed_ms}" "${answers:-none}" "${detail:-none}"
 }
 
+function ash_https_probe() {
+    local label="$1"
+    local host="$2"
+    local result status exit_code start_ns end_ns http_status
+    if [[ -z "${host}" ]]; then
+        printf 'https probe=%s skipped=hostname-unavailable\n' "${label}"
+        return 0
+    fi
+
+    start_ns="$(date +%s%N)"
+    if result="$(timeout 12s curl --silent --show-error --connect-timeout 5 --max-time 10 \
+        --output /dev/null --write-out 'http_code=%{http_code} dns_time=%{time_namelookup} connect_time=%{time_connect} total_time=%{time_total}' \
+        "https://${host}/" 2>&1)"; then
+        status="ok"
+        exit_code=0
+    else
+        exit_code=$?
+        status="failed"
+    fi
+    end_ns="$(date +%s%N)"
+    http_status="$(printf '%s\n' "${result}" | sed -n 's/.*http_code=\([0-9][0-9][0-9]\).*/\1/p' | tail -n 1)"
+    printf 'https probe=%s transport=%s command_exit=%s http_status=%s elapsed_ms=%s detail=%s\n' \
+        "${label}" "${status}" "${exit_code}" "${http_status:-unknown}" \
+        "$(((end_ns - start_ns) / 1000000))" \
+        "$(printf '%s' "${result}" | tr '\n' ' ' | cut -c1-300 | sed 's/^$/none/')"
+}
+
 function ash_dns_probe_once() {
-    local timestamp resolver api_result api_status api_rc api_start api_end route_result route_status route_rc route_start route_end
+    local timestamp resolver api_result api_status api_rc api_start api_end
     local route_host="${ASH_DNS_ROUTE_HOST:-}"
+    local registry_route_host="${ASH_DNS_IMAGE_REGISTRY_ROUTE_HOST:-}"
     if [[ -z "${route_host}" ]]; then
         route_host="$(timeout 15s oc get route console -n openshift-console -o jsonpath='{.spec.host}' 2>/dev/null || true)"
         if [[ -n "${route_host}" ]]; then
             ASH_DNS_ROUTE_HOST="${route_host}"
         fi
     fi
+    if [[ -z "${registry_route_host}" ]]; then
+        registry_route_host="$(timeout 15s oc get routes -n openshift-image-registry \
+            -o custom-columns=NAME:.metadata.name,HOST:.spec.host --no-headers 2>/dev/null \
+            | awk '$1 ~ /^test-disruption-/ { print $2; exit }' || true)"
+    fi
     timestamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     resolver="$(awk '$1 == "nameserver" { printf "%s%s", separator, $2; separator="," }' /etc/resolv.conf 2>/dev/null)"
     echo "probe_time=${timestamp} resolver=${resolver:-unknown}"
 
     ash_dns_probe_host api "${ASH_DNS_API_HOST:-}"
-    ash_dns_probe_host route "${route_host}"
+    ash_dns_probe_host console-route "${route_host}"
+    ash_dns_probe_host image-registry-route "${registry_route_host}"
     ash_dns_probe_host external "${ASH_DNS_EXTERNAL_HOST:-example.com}"
 
     api_start="$(date +%s%N)"
@@ -358,21 +392,35 @@ function ash_dns_probe_once() {
         "${api_status}" "${api_rc}" "$(((api_end - api_start) / 1000000))" \
         "$(printf '%s' "${api_result}" | tr '\n' ' ' | cut -c1-300 | sed 's/^$/none/')"
 
-    if [[ -n "${route_host}" ]]; then
-        route_start="$(date +%s%N)"
-        if route_result="$(timeout 12s curl --silent --show-error --connect-timeout 5s --max-time 10s \
-            --output /dev/null --write-out 'http_code=%{http_code} dns_time=%{time_namelookup} connect_time=%{time_connect} total_time=%{time_total}' \
-            "https://${route_host}/" 2>&1)"; then
-            route_status="ok"
-            route_rc=0
+    ash_https_probe console-route "${route_host}"
+    ash_https_probe image-registry-route "${registry_route_host}"
+}
+
+function ash_log_storage_diagnostics() {
+    [[ -n "${ash_diagnostics_file}" ]] || return 0
+
+    local event_output event_status matching_events
+    echo "storage_snapshot_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "Azure CSI driver pods:"
+    timeout 15s oc get pods -n openshift-cluster-csi-drivers -o wide 2>&1 || true
+    echo "CSI drivers:"
+    timeout 15s oc get csidrivers 2>&1 || true
+    echo "Storage classes:"
+    timeout 15s oc get storageclass 2>&1 || true
+    echo "Recent Azure storage and volume events:"
+    if event_output="$(timeout 15s oc get events -A --sort-by=.lastTimestamp 2>&1)"; then
+        matching_events="$(printf '%s\n' "${event_output}" \
+            | grep -Ei 'azure-file|azure-disk|file\.csi\.azure\.com|disk\.csi\.azure\.com|PersistentVolume|ExternalProvisioning|FailedMount|FailedAttachVolume|ProvisioningFailed' \
+            | tail -n 80 || true)"
+        if [[ -n "${matching_events}" ]]; then
+            printf '%s\n' "${matching_events}"
         else
-            route_rc=$?
-            route_status="failed"
+            echo "No matching Azure storage or volume events found."
         fi
-        route_end="$(date +%s%N)"
-        printf 'https probe=status-%s exit=%s elapsed_ms=%s detail=%s\n' \
-            "${route_status}" "${route_rc}" "$(((route_end - route_start) / 1000000))" \
-            "$(printf '%s' "${route_result}" | tr '\n' ' ' | cut -c1-300 | sed 's/^$/none/')"
+    else
+        event_status=$?
+        printf 'event query failed exit=%s detail=%s\n' "${event_status}" \
+            "$(printf '%s' "${event_output}" | tr '\n' ' ' | cut -c1-300)"
     fi
 }
 
@@ -437,6 +485,7 @@ function start_ash_dns_diagnostics() {
         timeout 15s oc get nodes -L topology.kubernetes.io/zone,failure-domain.beta.kubernetes.io/zone 2>&1 || true
         echo "CSI node topology:"
         timeout 15s oc get csinodes -o yaml 2>&1 || true
+        ash_log_storage_diagnostics
     } >> "${diagnostics_file}" 2>&1 || true
 
     (
@@ -448,6 +497,7 @@ function start_ash_dns_diagnostics() {
             wait "${sleep_pid}" || true
             ash_dns_probe_once
             ash_log_test_progress
+            ash_log_storage_diagnostics
         done
     ) >> "${diagnostics_file}" 2>&1 &
     ash_dns_probe_pid="$!"
