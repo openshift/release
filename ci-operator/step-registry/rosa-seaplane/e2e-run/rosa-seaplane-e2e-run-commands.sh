@@ -9,15 +9,15 @@
 #      for the repo whose CI runs the job, otherwise the pinned commit from
 #      e2e.env. Discover suites by folder (ci/e2e/<suite>/run); a suite name
 #      defined by two repos fails immediately.
-#   4. Validate E2E_SUITES (default: api zoa rosa-cli monitoring); an unknown
-#      suite fails before anything starts, listing the available suites.
+#   4. Validate E2E_SUITES against the discovered suites. An unknown suite
+#      fails before anything starts, listing the available suites.
 #   5. Run the selected suites in parallel — each with its own
 #      $ARTIFACT_DIR/<suite>, log file, and E2E_SUITE_TIMEOUT — then report
 #      PASS/FAIL per suite and source ci/e2e-hooks/after-suites.sh once.
 
 set -euo pipefail
 
-E2E_SUITES="${E2E_SUITES:-api zoa rosa-cli monitoring}"
+E2E_SUITES="${E2E_SUITES:-api zoa rosa-cli monitoring lifecycle}"
 E2E_SUITE_TIMEOUT="${E2E_SUITE_TIMEOUT:-1h}"
 
 # ---------------------------------------------------------------------------
