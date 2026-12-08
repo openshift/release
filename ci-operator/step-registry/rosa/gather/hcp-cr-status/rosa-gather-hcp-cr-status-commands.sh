@@ -11,8 +11,22 @@ log() {
   echo "[hcp-cr-status] $(date '+%Y-%m-%d %H:%M:%S') $*"
 }
 
+# Both backplane kubeconfigs are cluster credentials. Remove them on every exit
+# path, including the early `exit 0`s below, so nothing is left behind in /tmp.
+remove_kubeconfigs() {
+  local path
+  for path in "${BP_LOGIN_KUBECONFIG:-}" "${BP_ELEVATED_KUBECONFIG:-}"; do
+    [[ -z "${path}" ]] || rm -f "${path}"
+  done
+  BP_LOGIN_KUBECONFIG=""
+  BP_ELEVATED_KUBECONFIG=""
+}
+
 # Always exit 0 so the step never blocks job completion.
 cleanup() {
+  remove_kubeconfigs
+  # The downloaded CLIs are only useful while this step runs.
+  [[ -z "${bin_dir:-}" ]] || rm -rf "${bin_dir}"
   if [[ -d "${CR_DIR:-}" ]]; then
     if [[ "${MC_DUMP_SUCCESS_COUNT:-0}" -gt 0 ]]; then
       log "CR status collection complete: ${DUMP_SUCCESS_COUNT:-0} successful dumps (${MC_DUMP_SUCCESS_COUNT} management-cluster)."
@@ -43,6 +57,8 @@ trap cleanup EXIT
 COLLECTION_REASON=""
 DUMP_SUCCESS_COUNT=0
 MC_DUMP_SUCCESS_COUNT=0
+BP_LOGIN_KUBECONFIG=""
+BP_ELEVATED_KUBECONFIG=""
 
 CR_DIR="${ARTIFACT_DIR}/cr-status"
 mkdir -p "${CR_DIR}"
@@ -120,9 +136,11 @@ export http_proxy="${proxy_url}"
 
 # ---- OCM login --------------------------------------------------------------
 
-BP_KUBECONFIG="$(mktemp /tmp/bp-kubeconfig.XXXXXX)"
-rm -f "${BP_KUBECONFIG}"
-export KUBECONFIG="${BP_KUBECONFIG}"
+# `ocm-backplane login` writes this one; `ocm-backplane elevate` reads it. The
+# elevated kubeconfig it produces goes to a separate file (see below).
+BP_LOGIN_KUBECONFIG="$(mktemp /tmp/bp-login-kubeconfig.XXXXXX)"
+rm -f "${BP_LOGIN_KUBECONFIG}"
+export KUBECONFIG="${BP_LOGIN_KUBECONFIG}"
 
 # Disable tracing for credential handling.
 [[ $- == *x* ]] && WAS_TRACING=true || WAS_TRACING=false
@@ -135,7 +153,11 @@ set +x
 # ORG_MEMBER_TOKEN, the var ocmtest logs in with). Keep sso-client-id/secret
 # and ocm_token/ocm-token files as fallbacks for other credential shapes.
 # See ROSAENG-75227.
-CRED_DIR="/usr/local/cs-qe-credentials"
+# The mount path comes from the step's `credentials` stanza and is fixed in CI:
+# HCP_CR_STATUS_CRED_DIR is deliberately not declared in the -ref.yaml env list,
+# so ci-operator cannot set it from job configuration. It exists only so the
+# offline test in hack/tests/ can point at a fixture directory.
+CRED_DIR="${HCP_CR_STATUS_CRED_DIR:-/usr/local/cs-qe-credentials}"
 SSO_CLIENT_ID=""
 SSO_CLIENT_SECRET=""
 OCM_TOKEN=""
@@ -197,22 +219,63 @@ log "OCM login successful (${OCM_LOGIN_ENV})"
 log "Running ocm-backplane login for ${CLUSTER_ID} (management cluster)..."
 if ! ocm-backplane login --manager "${CLUSTER_ID}" 2>&1; then
   log "ERROR: Backplane login failed for cluster ${CLUSTER_ID}"
+  remove_kubeconfigs
   COLLECTION_REASON="backplane login failed for ${CLUSTER_ID}"
   exit 0
 fi
+# ocm-backplane recreated the file this points at; do not rely on its umask.
+chmod 0600 "${BP_LOGIN_KUBECONFIG}" 2>/dev/null || true
 
 log "Elevating backplane access (reason: ${elevate_reason})..."
+# The elevated kubeconfig must NOT be written back into the file that
+# ocm-backplane reads. The shell opens and truncates a `>` target before it
+# execs the command, so redirecting into ${KUBECONFIG} empties the login
+# kubeconfig before ocm-backplane ever starts. `elevate` reads $KUBECONFIG as
+# its first action, finds an empty config, and fails with "no current
+# kubeconfig context" -- the step then reported an elevate failure on every
+# run. Keep the input and the output in distinct files.
+#
+# Create the target with mktemp (0600) rather than letting the redirection
+# create it under the ambient umask: `>` preserves an existing file's mode, so
+# the elevated credentials are never briefly world-readable.
+BP_ELEVATED_KUBECONFIG="$(mktemp /tmp/bp-elevated-kubeconfig.XXXXXX)"
+chmod 0600 "${BP_ELEVATED_KUBECONFIG}"
 elevate_err="$(mktemp /tmp/bp-elevate-err.XXXXXX)"
 if ! ocm-backplane elevate "${elevate_reason}" -- config view --raw --minify \
-  > "${BP_KUBECONFIG}" 2> "${elevate_err}"; then
+  > "${BP_ELEVATED_KUBECONFIG}" 2> "${elevate_err}"; then
   log "ERROR: Failed to get elevated backplane kubeconfig"
   log "elevate stderr: $(cat "${elevate_err}" 2>/dev/null || echo '(empty)')"
-  rm -f "${BP_KUBECONFIG}" "${elevate_err}"
+  rm -f "${elevate_err}"
+  remove_kubeconfigs
   COLLECTION_REASON="backplane elevate failed for ${CLUSTER_ID}"
   exit 0
 fi
 rm -f "${elevate_err}"
-chmod 0600 "${BP_KUBECONFIG}"
+
+# Validate the output before adopting it. An empty or context-less kubeconfig
+# would turn every later `oc` call into an unauthenticated failure and bury the
+# real cause in per-resource artifact files. Never print the file's contents.
+if [[ ! -s "${BP_ELEVATED_KUBECONFIG}" ]] || \
+  ! oc --kubeconfig="${BP_ELEVATED_KUBECONFIG}" config current-context >/dev/null 2>&1; then
+  log "ERROR: elevated backplane kubeconfig is empty or has no current context"
+  remove_kubeconfigs
+  COLLECTION_REASON="backplane elevate produced an unusable kubeconfig for ${CLUSTER_ID}"
+  exit 0
+fi
+# A kubeconfig dumped without the impersonation headers parses fine but is not
+# elevated, so every MC read would come back Forbidden. rosa-backplane-login
+# makes the same check. grep inspects the file without printing it.
+if ! grep -q 'backplane-cluster-admin' "${BP_ELEVATED_KUBECONFIG}"; then
+  log "ERROR: elevated backplane kubeconfig is missing backplane-cluster-admin impersonation"
+  remove_kubeconfigs
+  COLLECTION_REASON="backplane elevate returned a non-elevated kubeconfig for ${CLUSTER_ID}"
+  exit 0
+fi
+
+# Run the collection with the elevated kubeconfig; the login one is spent.
+export KUBECONFIG="${BP_ELEVATED_KUBECONFIG}"
+rm -f "${BP_LOGIN_KUBECONFIG}"
+BP_LOGIN_KUBECONFIG=""
 
 # Verify access
 if ! oc whoami > "${CR_DIR}/whoami.txt" 2>&1; then
