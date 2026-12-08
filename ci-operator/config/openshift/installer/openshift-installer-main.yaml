@@ -673,6 +673,66 @@ tests:
     cluster_profile: openshift-org-gcp
     workflow: openshift-e2e-gcp
 - always_run: false
+  as: gcp-installer-aws-wif
+  cluster: build07
+  optional: true
+  steps:
+    cluster_profile: openshift-org-gcp
+    env:
+      GCP_INSTALLER_WIF: "true"
+    post:
+    - chain: ipi-gcp-post-manual-oidc-workload-identity
+    pre:
+    - ref: gcp-auth-aws-sts
+    - as: prepare-installer-wif
+      commands: |
+        set -euo pipefail
+        cp /var/run/gcp-wif/provider "${SHARED_DIR}/gcp-wif-provider"
+        export GCP_REQUIRE_WIF=true
+        source "${SHARED_DIR}/gcp-aws-sts-login.sh"
+        # The installer rejects HTTP metadata endpoints. Both installer pods
+        # supply AWS region and session credentials directly.
+        jq -e 'select(.type == "external_account" and .credential_source.environment_id == "aws1")
+          | del(.credential_source.url, .credential_source.region_url, .credential_source.imdsv2_session_token_url)' \
+          "$CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE" > "${SHARED_DIR}/installer-wif.json"
+
+        cat > "${SHARED_DIR}/installer-wif-env.sh" <<'LOGIN'
+        set +x
+        export AWS_CONFIG_FILE=/var/run/secrets/aws/config/config
+        export AWS_REGION=us-east-1 AWS_EC2_METADATA_DISABLED=true AWS_SHARED_CREDENTIALS_FILE=/dev/null
+        [[ -s "$AWS_CONFIG_FILE" && -s /var/run/secrets/aws/sts-token/token ]]
+        if ! command -v aws >/dev/null; then
+          awsdir=$(mktemp -d)
+          curl -fsSL --retry 3 https://awscli.amazonaws.com/awscli-exe-linux-x86_64-2.32.0.zip -o "$awsdir/cli.zip"
+          echo "2e57ed5587de3789d39841c0f309134ccc13a215af597c7739f7102deca30dad  $awsdir/cli.zip" | sha256sum -c -
+          python3 -m zipfile -e "$awsdir/cli.zip" "$awsdir"
+          chmod +x "$awsdir/aws/dist/aws"
+          export PATH="$awsdir/aws/dist:$PATH"
+        fi
+        hub_credentials=$(aws configure export-credentials --profile hub --format env-no-export)
+        while IFS= read -r assignment; do export "$assignment"; done <<< "$hub_credentials"
+        unset hub_credentials assignment
+        : "${AWS_SESSION_TOKEN:?missing AWS hub session}"
+        unset GOOGLE_CREDENTIALS GCLOUD_KEYFILE_JSON
+        export GOOGLE_APPLICATION_CREDENTIALS="${SHARED_DIR}/installer-wif.json"
+        export GOOGLE_CLOUD_KEYFILE_JSON="$GOOGLE_APPLICATION_CREDENTIALS"
+        LOGIN
+      credentials:
+      - as: provider
+        collection: test-platform-infra
+        field: wif_provider
+        group: shared-gcp-aws-sts
+        mount_path: /var/run/gcp-wif
+      from_image:
+        name: gcloud-base
+        namespace: cri-o
+        tag: latest
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
+    - chain: ipi-gcp-pre-manual-oidc-workload-identity
+- always_run: false
   as: e2e-gcp-default-config
   optional: true
   pipeline_run_if_changed: (gcp|google)

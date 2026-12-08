@@ -48,7 +48,9 @@ fi
 
 export AZURE_AUTH_LOCATION=$CLUSTER_PROFILE_DIR/osServicePrincipal.json
 export GOOGLE_CLOUD_KEYFILE_JSON=$CLUSTER_PROFILE_DIR/gce.json
-if [ -f "${SHARED_DIR}/gcp_min_permissions.json" ]; then
+if [[ "${GCP_INSTALLER_WIF:-false}" == true ]]; then
+  source "${SHARED_DIR}/installer-wif-env.sh"
+elif [ -f "${SHARED_DIR}/gcp_min_permissions.json" ]; then
   echo "$(date -u --rfc-3339=seconds) - Using the IAM service account for the minimum permissions testing on GCP..."
   export GOOGLE_CLOUD_KEYFILE_JSON="${SHARED_DIR}/gcp_min_permissions.json"
 elif [ -f "${SHARED_DIR}/user_tags_sa.json" ]; then
@@ -155,10 +157,16 @@ fi
 
 echo "Running the Installer's 'destroy cluster' command..."
 OPENSHIFT_INSTALL_REPORT_QUOTA_FOOTPRINT="true"; export OPENSHIFT_INSTALL_REPORT_QUOTA_FOOTPRINT
-${INSTALLER_BINARY} --dir /tmp/installer destroy cluster &
+if [[ "${GCP_INSTALLER_WIF:-false}" == true ]]; then
+  destroy_log=$(mktemp)
+  ${INSTALLER_BINARY} --dir /tmp/installer destroy cluster 2>&1 | tee "$destroy_log" &
+else
+  ${INSTALLER_BINARY} --dir /tmp/installer destroy cluster &
+fi
+destroy_pid=$!
 
 set +e
-wait "$!"
+wait "$destroy_pid"
 ret="$?"
 set -e
 
@@ -166,4 +174,8 @@ if [[ -s /tmp/installer/quota.json ]]; then
         cp /tmp/installer/quota.json "${ARTIFACT_DIR}"
 fi
 
+if [[ "$ret" == 0 && "${GCP_INSTALLER_WIF:-false}" == true ]]; then
+  grep -Eq 'Credentials loaded from .*installer-wif\.json' "$destroy_log" || { echo "Missing teardown WIF credential evidence" >&2; exit 1; }
+  echo "Verified openshift-install destroy cluster used WIF."
+fi
 exit "$ret"
