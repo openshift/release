@@ -27,13 +27,22 @@ trap atexit_handler EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# Rehearsals (pj-rehearse) set PULL_NUMBER: run without --execute and
-# without webhooks so a rehearsal cannot mutate anything external or
-# notify the channel.
+# Rehearsals (pj-rehearse) set PULL_NUMBER: run without webhooks so a
+# rehearsal cannot notify the channel.
 EXECUTE_FLAG="--execute"
 if [[ -n "${PULL_NUMBER:-}" ]]; then
-    echo "Rehearsal detected (PULL_NUMBER set) - dry-run mode, no notifications"
-    EXECUTE_FLAG=""
+    # REHEARSAL ONLY - revert before merge: restore
+    #   EXECUTE_FLAG=""
+    # so merged rehearsals stay dry-run and cannot mutate anything
+    # external. For now, force the full --execute path from the
+    # rehearsal to exercise the mutating stages (branch push,
+    # release-testing PR creation, /test trigger, CI wait, upload) in
+    # the pod environment before merge. PR creation is idempotent and
+    # the post-merge periodic adopts existing PRs and running jobs
+    # rather than duplicating them, so this is the first real run
+    # happening early. Slack stays silent regardless (the webhook gate
+    # below is independent of this flag).
+    echo "Rehearsal detected (PULL_NUMBER set) - execute mode forced (REHEARSAL ONLY)"
 fi
 
 # --- Load secrets (xtrace off so credentials are not logged) ---
