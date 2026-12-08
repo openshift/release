@@ -918,24 +918,33 @@ function CentralStatus () {
 
 # Summarize SecuredCluster conditions without printing identifiers.
 function SecuredClusterStatus () {
+    if (( $(_budget_remaining) == 0 )); then
+        return 1
+    fi
     typeset output=""
-    output="$(timeout 10 oc get securedclusters.platform.stackrox.io --all-namespaces -o json 2>>"${_OC_ERR_LOG}" \
+    output="$(oc --request-timeout="$(_read_timeout_arg)" get securedclusters.platform.stackrox.io --all-namespaces -o json 2>>"${_OC_ERR_LOG}" \
         | FormatDiagnosticStatus securedcluster)" || return 1
     echo "${output}"
 }
 
 # Summarize OPP policy compliance without printing policy names.
 function PolicyStatus () {
+    if (( $(_budget_remaining) == 0 )); then
+        return 1
+    fi
     typeset output=""
-    output="$(timeout 10 oc get policies -n policies -o json 2>>"${_OC_ERR_LOG}" \
+    output="$(oc --request-timeout="$(_read_timeout_arg)" get policies -n policies -o json 2>>"${_OC_ERR_LOG}" \
         | FormatDiagnosticStatus policy)" || return 1
     echo "${output}"
 }
 
 # Summarize sensor pods in the Central namespace without printing pod names.
 function SensorPodStatus () {
+    if (( $(_budget_remaining) == 0 )); then
+        return 1
+    fi
     typeset output=""
-    output="$(timeout 10 oc get pods -n "${centralNs}" -l app=sensor -o json 2>>"${_OC_ERR_LOG}" \
+    output="$(oc --request-timeout="$(_read_timeout_arg)" get pods -n "${centralNs}" -l app=sensor -o json 2>>"${_OC_ERR_LOG}" \
         | FormatDiagnosticStatus pod)" || return 1
     echo "${output}"
 }
@@ -1211,14 +1220,11 @@ print("%s\t%s" % (md.get("name","") or "", md.get("uid","") or ""))
 }
 
 function DiscoverScNs () {
-    # The OPP policy set co-locates the SecuredCluster with Central; query
-    # the central namespace first, then fall back to all namespaces for
-    # layouts that separate them.
-    # Both queries are bounded: WaitFor advances its budget by pollInterval
-    # only, so a stalled call would suspend the 900s readiness budget instead
-    # of consuming it, and the timeout would be reported late.
+    if (( $(_budget_remaining) == 0 )); then
+        return 1
+    fi
     typeset scJson=""
-    scJson="$(timeout 10 oc get securedclusters.platform.stackrox.io -n "${centralNs}" -o json 2>>"${_OC_ERR_LOG}")" || true
+    scJson="$(oc --request-timeout="$(_read_timeout_arg)" get securedclusters.platform.stackrox.io -n "${centralNs}" -o json 2>>"${_OC_ERR_LOG}")" || true
     if [[ -n "${scJson}" ]]; then
         typeset scCount=""
         scCount="$(printf '%s' "${scJson}" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(len(d.get("items",[])))' 2>/dev/null)" || scCount=""
@@ -1229,9 +1235,12 @@ function DiscoverScNs () {
             fi
         fi
     fi
+    if (( $(_budget_remaining) == 0 )); then
+        return 1
+    fi
     # Fall back to all namespaces with deterministic selection
     typeset allScJson=""
-    allScJson="$(timeout 10 oc get securedclusters.platform.stackrox.io --all-namespaces -o json 2>>"${_OC_ERR_LOG}")" || return 1
+    allScJson="$(oc --request-timeout="$(_read_timeout_arg)" get securedclusters.platform.stackrox.io --all-namespaces -o json 2>>"${_OC_ERR_LOG}")" || return 1
     typeset distinctScNs=""
     distinctScNs="$(printf '%s' "${allScJson}" | python3 -c '
 import json,sys

@@ -438,10 +438,14 @@ function ValidateHubHealth () {
     rm -f "${mchStderr}"
 
     if [[ -z "${mchNames}" ]]; then
+        if [[ -n "${_PRE_UPGRADE_MCH_NAMES:-}" ]]; then
+            echo >&2 "ERROR: MultiClusterHub expected but not found post-upgrade (hub was MCH-managed before upgrade; governance framework lost)"
+            MCH_TOPOLOGY="MCH missing (expected MCH-managed topology lost)"
+            return 1
+        fi
         MCH_TOPOLOGY="not-provisioned (MCE/operator-managed ACM topology)"
         echo "  MultiClusterHub: ${MCH_TOPOLOGY} (skipping the MCH Running wait; the governance framework is not deployed in this topology)"
     else
-        MCH_TOPOLOGY="MCH Running"
         typeset mchStatus
         mchStatus="$(oc get multiclusterhub -A \
             -o jsonpath='{.items[0].status.phase}' || true)"
@@ -464,6 +468,7 @@ function ValidateHubHealth () {
                 return 1
             fi
         fi
+        MCH_TOPOLOGY="MCH Running"
     fi
 
     # The governance-policy-propagator is deployed by the ACM hub CRs
@@ -649,6 +654,20 @@ function Main () {
         return 1
     fi
     echo "Current: CSV=${currentCsv} Version=${currentVersion} Channel=${currentChannel}"
+
+    # F1: record pre-upgrade MCH topology to detect governance framework loss
+    typeset _preUpgradeMchStderr _preUpgradeMchNames
+    typeset -i _preUpgradeMchRc=0
+    _preUpgradeMchStderr="$(mktemp)"
+    _preUpgradeMchNames="$(oc get multiclusterhub -A -o jsonpath='{.items[*].metadata.name}' 2>"${_preUpgradeMchStderr}")" || _preUpgradeMchRc=$?
+    if [[ ${_preUpgradeMchRc} -ne 0 ]] \
+        && ! grep -qF "the server doesn't have a resource type" "${_preUpgradeMchStderr}"; then
+        echo "WARNING: Failed to query pre-upgrade multiclusterhub topology (oc exit ${_preUpgradeMchRc}); treating as unverifiable" >&2
+        sed 's/^/  /' "${_preUpgradeMchStderr}" >&2 || true
+        _preUpgradeMchNames=""
+    fi
+    rm -f "${_preUpgradeMchStderr}"
+    _PRE_UPGRADE_MCH_NAMES="${_preUpgradeMchNames}"
 
     if [[ -z "${ACM_TARGET_CHANNEL}" ]]; then
       # --- CatalogSource readiness check (INTEROP-9527) ---

@@ -592,7 +592,7 @@ else
         [[ $- == *x* ]] || _scanTraceWasOff=1
         set +x
         if _scan_json="$(oc --request-timeout="${OC_READ_TIMEOUT:-10s}" get pods -n "${_centralNs}" -l app=scanner-v4-matcher -o json 2>>"${_OC_ERR_LOG}")"; then
-            _scanSuccessfulReads+=1
+            typeset _scan_parse_rc=0
             _scan_ready="$(printf '%s' "${_scan_json}" | python3 -c '
 import json, sys
 
@@ -606,7 +606,12 @@ for pod in d.get("items", []):
     if conditions.get("Ready") == "True":
         print(meta.get("name", "?"))
         break
-' || true)"
+' )" || _scan_parse_rc=$?
+            if (( _scan_parse_rc == 0 )); then
+                _scanSuccessfulReads+=1
+            else
+                _scan_ready=""
+            fi
         else
             _scanReadFails+=1
         fi
@@ -637,6 +642,13 @@ for pod in d.get("items", []):
             _add_case "scanner-v4-ready" failed "Environment" "no Ready scanner-v4-matcher pod in ${_centralNs} within ${ACS_SCANNER_WAIT_S}s; scan-dependent test results may report MISSING_SCAN_DATA for environment reasons"
         fi
     fi
+fi
+
+# F6: stop before Gradle when scanner gate failed; keep running when Ready or skipped
+if _junit_has_failure; then
+    echo "[smoke] Scanner gate failed; skipping Gradle (environment failure)"
+    _add_case "stackrox-opp-smoke" failed "Environment" "scanner-v4-matcher not ready within ${ACS_SCANNER_WAIT_S}s; smoke not executed (environment failure)"
+    exit 1
 fi
 
 STACKROX_REF="${STACKROX_REF:-master}"
