@@ -108,7 +108,7 @@ function install_oc_mirror () {
         aarch64) ARCH="arm64" ;;
     esac
     echo "[$(timestamp)] Installing the latest oc-mirror client..."
-    run_command "curl -k -fL -o oc-mirror.tar.gz ${CGWURL}/oc-mirror/latest/oc-mirror-rhel9-linux-${ARCH}.tar.gz"
+    run_command "curl -fL -o oc-mirror.tar.gz ${CGWURL}/oc-mirror/latest/oc-mirror-rhel9-linux-${ARCH}.tar.gz"
     run_command "tar -xvzf oc-mirror.tar.gz && chmod +x ./oc-mirror && rm -f oc-mirror.tar.gz"
 }
 
@@ -126,10 +126,10 @@ mirror:
 EOF
 
     echo "[$(timestamp)] Mirroring the images to the mirror registry..."
-    run_command "./oc-mirror --v2 --config=${TMP_DIR}/imageset.yaml --workspace=file://${TMP_DIR} docker://${MIRROR_REGISTRY_HOST} --log-level=info --retry-times=5 --src-tls-verify=false --dest-tls-verify=false"
+    run_command "./oc-mirror --v2 --config=${TMP_DIR}/imageset.yaml --workspace=file://${TMP_DIR} docker://${MIRROR_REGISTRY_HOST} --log-level=info --retry-times=5 --dest-tls-verify=false"
 
     echo "[$(timestamp)] Replacing the generated catalog source name with the ENV var '$CS_CATSRC_NAME'..."
-    run_command "curl -k -L -o yq https://github.com/mikefarah/yq/releases/latest/download/yq_linux_$(uname -m | sed 's/aarch64/arm64/;s/x86_64/amd64/') && chmod +x ./yq"
+    run_command "curl -L -o yq https://github.com/mikefarah/yq/releases/latest/download/yq_linux_$(uname -m | sed 's/aarch64/arm64/;s/x86_64/amd64/') && chmod +x ./yq"
     run_command "./yq eval '.metadata.name = \"$CS_CATSRC_NAME\"' -i ${OC_MIRROR_OUTPUT_DIR}/cs-*.yaml"
     if [ -f "${OC_MIRROR_OUTPUT_DIR}/idms-oc-mirror.yaml" ] ; then
         echo "[$(timestamp)] Replacing the generated idms name with the ENV var '$IDMS_NAME'..."
