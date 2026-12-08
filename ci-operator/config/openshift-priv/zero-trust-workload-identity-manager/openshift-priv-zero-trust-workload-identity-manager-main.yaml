@@ -490,7 +490,7 @@ tests:
           cpu: 100m
     workflow: generic-claim
 - always_run: false
-  as: perfscale-e2e-operator
+  as: perfscale-ztwim-svid-issuance
   optional: true
   steps:
     allow_skip_on_success: true
@@ -507,9 +507,85 @@ tests:
     - as: install
       cli: latest
       commands: |
-        oc create namespace zero-trust-workload-identity-manager
-        operator-sdk run bundle --timeout=10m --security-context-config=restricted --install-mode=AllNamespaces -n zero-trust-workload-identity-manager "$OO_BUNDLE" --verbose
-        oc wait --for condition=Available -n zero-trust-workload-identity-manager deployment zero-trust-workload-identity-manager-controller-manager
+        set -euo pipefail
+        NS=zero-trust-workload-identity-manager
+        oc create namespace "${NS}" || true
+        operator-sdk run bundle --timeout=10m --security-context-config=restricted --install-mode=AllNamespaces -n "${NS}" "$OO_BUNDLE" --verbose
+        oc wait --for=condition=Available -n "${NS}" deployment/zero-trust-workload-identity-manager-controller-manager --timeout=10m
+
+        for crd in \
+          zerotrustworkloadidentitymanagers.operator.openshift.io \
+          spireservers.operator.openshift.io \
+          spireagents.operator.openshift.io \
+          spiffecsidrivers.operator.openshift.io \
+          clusterspiffeids.spire.spiffe.io
+        do
+          oc wait --for=condition=Established "crd/${crd}" --timeout=5m
+        done
+
+        BASE_DOMAIN=$(oc get dns.config.openshift.io cluster -o jsonpath='{.spec.baseDomain}')
+        APP_DOMAIN="apps.${BASE_DOMAIN}"
+        JWT_ISSUER="https://oidc-discovery.${APP_DOMAIN}"
+
+        oc apply -f - <<EOF
+        apiVersion: operator.openshift.io/v1alpha1
+        kind: ZeroTrustWorkloadIdentityManager
+        metadata:
+          name: cluster
+        spec:
+          trustDomain: ${APP_DOMAIN}
+          clusterName: perfscale-ci
+          bundleConfigMap: spire-bundle
+        ---
+        apiVersion: operator.openshift.io/v1alpha1
+        kind: SpireServer
+        metadata:
+          name: cluster
+        spec:
+          jwtIssuer: ${JWT_ISSUER}
+          caValidity: 24h
+          defaultX509Validity: 1h
+          defaultJWTValidity: 5m
+          caSubject:
+            commonName: ${APP_DOMAIN}
+            country: US
+            organization: RH
+          persistence:
+            size: 1Gi
+            accessMode: ReadWriteOnce
+          datastore:
+            databaseType: sqlite3
+            connectionString: /run/spire/data/datastore.sqlite3
+            maxOpenConns: 100
+            maxIdleConns: 2
+            connMaxLifetime: 3600
+            disableMigration: "false"
+        ---
+        apiVersion: operator.openshift.io/v1alpha1
+        kind: SpireAgent
+        metadata:
+          name: cluster
+        spec:
+          nodeAttestor:
+            k8sPSATEnabled: "true"
+          workloadAttestors:
+            k8sEnabled: "true"
+            workloadAttestorsVerification:
+              type: auto
+        ---
+        apiVersion: operator.openshift.io/v1alpha1
+        kind: SpiffeCSIDriver
+        metadata:
+          name: cluster
+        spec: {}
+        EOF
+
+        oc wait --for=condition=Ready spireserver/cluster --timeout=10m
+        oc rollout status statefulset/spire-server -n "${NS}" --timeout=10m
+        oc wait --for=condition=Ready spireagent/cluster --timeout=10m
+        oc rollout status daemonset/spire-agent -n "${NS}" --timeout=10m
+        oc wait --for=condition=Ready spiffecsidriver/cluster --timeout=10m
+        oc rollout status daemonset/spire-spiffe-csi-driver -n "${NS}" --timeout=10m
       dependencies:
       - env: OO_BUNDLE
         name: zero-trust-workload-identity-manager-bundle
@@ -517,14 +593,37 @@ tests:
       resources:
         requests:
           cpu: 100m
-    - as: test
+      timeout: 45m0s
+    - as: ztwim-svid-issuance
       cli: latest
-      commands: make test-e2e
+      commands: |
+        set -euo pipefail
+        export GOTOOLCHAIN=auto
+        WORKDIR=/tmp/kube-burner-ocp
+        git clone --depth 1 https://github.com/kube-burner/kube-burner-ocp.git "${WORKDIR}"
+        cd "${WORKDIR}"
+        make build
+        BIN="$(find bin -type f -name kube-burner-ocp | head -n1)"
+        test -n "${BIN}"
+        UUID="$(uuidgen)"
+        "${BIN}" ztwim-svid-issuance \
+          --pod-replicas=5 \
+          --workload-runtime=60s \
+          --qps=5 \
+          --burst=5 \
+          --rotation-soak=0 \
+          --gc=true \
+          --local-indexing \
+          --uuid="${UUID}"
+        if [[ -d "collected-metrics-${UUID}" ]]; then
+          cp -a "collected-metrics-${UUID}" "${ARTIFACT_DIR}/"
+        fi
       from: src
       resources:
         requests:
-          cpu: 100m
-      timeout: 2h0m0s
+          cpu: 500m
+          memory: 2Gi
+      timeout: 1h30m0s
     workflow: openshift-qe-installer-aws
   timeout: 4h0m0s
 zz_generated_metadata:
