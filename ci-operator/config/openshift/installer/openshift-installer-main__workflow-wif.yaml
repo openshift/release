@@ -1,0 +1,110 @@
+base_images:
+  gcloud:
+    name: gcloud-base
+    namespace: cri-o
+    tag: latest
+  stock-installer:
+    name: "5.2"
+    namespace: ocp
+    tag: installer
+build_root:
+  from_repository: true
+raw_steps:
+- project_directory_image_build_step:
+    dockerfile_literal: |
+      FROM public.ecr.aws/aws-cli/aws-cli:2.32.0 AS awscli
+      FROM gcloud
+      COPY --from=awscli /usr/local/aws-cli/ /usr/local/aws-cli/
+      COPY openshift-install /usr/local/bin/openshift-install
+    from: gcloud
+    inputs:
+      stock-installer:
+        paths:
+        - destination_dir: .
+          source_path: /bin/openshift-install
+    to: wif-clients
+resources:
+  '*':
+    requests:
+      cpu: 100m
+      memory: 256Mi
+tests:
+- always_run: false
+  as: gcp-installer-smoke
+  cluster: build07
+  optional: true
+  steps:
+    cluster_profile: openshift-org-gcp
+    pre:
+    - ref: gcp-auth-aws-sts
+    test:
+    - as: both-clients
+      commands: |
+        set -euo pipefail
+        set +x
+        umask 077
+        scratch=$(mktemp -d)
+        trap 'rm -rf -- "$scratch"' EXIT
+        export HOME="$scratch/home" PATH="/usr/local/aws-cli/v2/current/bin:$PATH"
+        mkdir "$HOME" "$scratch/install" "$scratch/profile"
+        unset GOOGLE_APPLICATION_CREDENTIALS GOOGLE_CREDENTIALS GOOGLE_CLOUD_KEYFILE_JSON GCLOUD_KEYFILE_JSON
+        unset CLOUDSDK_AUTH_ACCESS_TOKEN CLOUDSDK_AUTH_ACCESS_TOKEN_FILE CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE
+        unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE AWS_DEFAULT_PROFILE
+        export AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true
+        export GCE_METADATA_HOST=127.0.0.1:1
+        domain=$(<"${CLUSTER_PROFILE_DIR}/public_hosted_zone")
+        cp "${CLUSTER_PROFILE_DIR}/openshift_gcp_project" "$scratch/profile/"
+        jq -e '{client_email: (.client_email | strings | select(length > 0))}' \
+          "${CLUSTER_PROFILE_DIR}/gce.json" > "$scratch/profile/gce.json"
+        export CLUSTER_PROFILE_DIR="$scratch/profile" GCP_REQUIRE_WIF=true
+        cp /var/run/gcp-wif/provider "${SHARED_DIR}/gcp-wif-provider"
+        source "${SHARED_DIR}/gcp-aws-sts-login.sh"
+        jq -e '.type == "external_account" and .credential_source.environment_id == "aws1"' \
+          "$CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE" >/dev/null
+        result=0
+        if zone=$(gcloud compute zones list --project="$GOOGLE_PROJECT_ID" --limit=1 --format='value(name)') && [[ -n "$zone" ]]; then
+          echo "gcloud zone lookup passed"
+        else
+          echo "gcloud zone lookup failed" >&2
+          result=1
+        fi
+        export GOOGLE_APPLICATION_CREDENTIALS="$CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE"
+        session=$(aws configure export-credentials --profile hub --format env-no-export)
+        while IFS= read -r assignment; do export "$assignment"; done <<< "$session"
+        unset session assignment
+        : "${AWS_ACCESS_KEY_ID:?}" "${AWS_SECRET_ACCESS_KEY:?}" "${AWS_SESSION_TOKEN:?}"
+        cat > "$scratch/install/install-config.yaml" <<CONFIG
+        apiVersion: v1
+        metadata:
+          name: wif-smoke
+        baseDomain: ${domain%.}
+        platform:
+          gcp:
+            projectID: $GOOGLE_PROJECT_ID
+            region: ${LEASED_RESOURCE:?}
+        pullSecret: '{"auths":{"example.invalid":{"auth":"dGVzdDp0ZXN0"}}}'
+        CONFIG
+        if timeout 180 openshift-install create install-config --dir "$scratch/install" </dev/null; then
+          echo "installer GCP config validation passed"
+        else
+          echo "installer GCP config validation failed" >&2
+          result=1
+        fi
+        exit "$result"
+      credentials:
+      - as: provider
+        collection: test-platform-infra
+        field: wif_provider
+        group: shared-gcp-aws-sts
+        mount_path: /var/run/gcp-wif
+      from: wif-clients
+      grace_period: 30s
+      resources:
+        requests:
+          cpu: 100m
+          memory: 512Mi
+zz_generated_metadata:
+  branch: main
+  org: openshift
+  repo: installer
+  variant: workflow-wif
