@@ -11,13 +11,18 @@ x86() { ssh "${SSH_OPTS[@]}" "root@${X86_PUBLIC_IP}" "$@"; }
 echo "Letting the aarch64 hypervisor (which runs the deploy) into both"
 arm_key=$(arm 'set -e
   [ -f /root/.ssh/id_ed25519 ] || ssh-keygen -q -t ed25519 -N "" -f /root/.ssh/id_ed25519
-  grep -qxF "$(cat /root/.ssh/id_ed25519.pub)" /root/.ssh/authorized_keys ||
-    cat /root/.ssh/id_ed25519.pub >> /root/.ssh/authorized_keys
+  key=$(cat /root/.ssh/id_ed25519.pub)
+  grep -qxF "$key" /root/.ssh/authorized_keys ||
+    printf "\n%s\n" "$key" >> /root/.ssh/authorized_keys
   printf "Host *\n    StrictHostKeyChecking accept-new\n" > /root/.ssh/config
   chmod 600 /root/.ssh/config
   cat /root/.ssh/id_ed25519.pub')
 printf -v quoted_key '%q' "${arm_key}"
-x86 "grep -qxF ${quoted_key} /root/.ssh/authorized_keys || echo ${quoted_key} >> /root/.ssh/authorized_keys"
+x86 "grep -qxF ${quoted_key} /root/.ssh/authorized_keys || printf '\\n%s\\n' ${quoted_key} >> /root/.ssh/authorized_keys"
+
+# Exercise the exact SSH hops the deploy scripts use before building anything.
+arm 'ssh -o BatchMode=yes -o ConnectTimeout=10 root@127.0.0.1 true'
+arm "ssh -o BatchMode=yes -o ConnectTimeout=10 root@${X86_PRIVATE_IP} true"
 
 printf -v remote_env '%q ' \
   DPUSIMAAS_REPO="${DPUSIMAAS_REPO}" DPUSIMAAS_REF="${DPUSIMAAS_REF}" \
