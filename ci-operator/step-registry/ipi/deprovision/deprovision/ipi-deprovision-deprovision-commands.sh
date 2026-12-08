@@ -49,7 +49,9 @@ fi
 export AZURE_AUTH_LOCATION=$CLUSTER_PROFILE_DIR/osServicePrincipal.json
 export GOOGLE_CLOUD_KEYFILE_JSON=$CLUSTER_PROFILE_DIR/gce.json
 if [[ "${GCP_INSTALLER_WIF:-false}" == true ]]; then
-  source "${SHARED_DIR}/installer-wif-env.sh"
+  export GOOGLE_APPLICATION_CREDENTIALS="${SHARED_DIR}/installer-wif.json"
+  export GOOGLE_CLOUD_KEYFILE_JSON="$GOOGLE_APPLICATION_CREDENTIALS"
+  [[ -s "$GOOGLE_APPLICATION_CREDENTIALS" ]]
 elif [ -f "${SHARED_DIR}/gcp_min_permissions.json" ]; then
   echo "$(date -u --rfc-3339=seconds) - Using the IAM service account for the minimum permissions testing on GCP..."
   export GOOGLE_CLOUD_KEYFILE_JSON="${SHARED_DIR}/gcp_min_permissions.json"
@@ -111,6 +113,10 @@ if [[ -n "${CUSTOM_OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE:-}" ]]; then
         echo "Extracting installer from ${CUSTOM_OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE}"
         oc adm release extract -a "${CLUSTER_PROFILE_DIR}/pull-secret" "${CUSTOM_OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE}" --command=openshift-install --to="/tmp" || exit 1
         export INSTALLER_BINARY="/tmp/openshift-install"
+fi
+if [[ "${GCP_INSTALLER_WIF:-false}" == true ]]; then
+  unset GOOGLE_CREDENTIALS GCLOUD_KEYFILE_JSON
+  export INSTALLER_BINARY=/usr/local/bin/installer-with-hub
 fi
 echo "=============== openshift-install version =============="
 ${INSTALLER_BINARY} version

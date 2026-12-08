@@ -1344,7 +1344,11 @@ azurestack)
 gcp)
     export GOOGLE_CLOUD_KEYFILE_JSON=${CLUSTER_PROFILE_DIR}/gce.json
     if [[ "${GCP_INSTALLER_WIF:-false}" == true ]]; then
-      source "${SHARED_DIR}/installer-wif-env.sh"
+      export INSTALLER_BINARY=/usr/local/bin/installer-with-hub
+      unset GOOGLE_CREDENTIALS GCLOUD_KEYFILE_JSON
+      export GOOGLE_APPLICATION_CREDENTIALS="${SHARED_DIR}/installer-wif.json"
+      export GOOGLE_CLOUD_KEYFILE_JSON="$GOOGLE_APPLICATION_CREDENTIALS"
+      [[ -s "$GOOGLE_APPLICATION_CREDENTIALS" ]]
     elif [ -f "${SHARED_DIR}/gcp_min_permissions.json" ]; then
       echo "$(date -u --rfc-3339=seconds) - Using the IAM service account for the minimum permissions testing on GCP..."
       export GOOGLE_CLOUD_KEYFILE_JSON="${SHARED_DIR}/gcp_min_permissions.json"

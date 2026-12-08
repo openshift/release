@@ -1,0 +1,124 @@
+binary_build_commands: |
+  cat > /tmp/installer-with-hub.go <<'GO'
+  package main
+
+  import (
+    "context"
+    "log"
+    "os"
+    "syscall"
+
+    "github.com/aws/aws-sdk-go-v2/config"
+  )
+
+  func main() {
+    ctx := context.Background()
+    cfg, err := config.LoadDefaultConfig(ctx,
+      config.WithSharedConfigFiles([]string{"/var/run/secrets/aws/config/config"}),
+      config.WithSharedConfigProfile("hub"),
+      config.WithRegion("us-east-1"),
+    )
+    if err != nil {
+      log.Fatal("could not load the AWS hub profile")
+    }
+    credentials, err := cfg.Credentials.Retrieve(ctx)
+    if err != nil || credentials.SessionToken == "" {
+      log.Fatal("could not obtain a temporary AWS hub session")
+    }
+    for key, value := range map[string]string{
+      "AWS_ACCESS_KEY_ID": credentials.AccessKeyID,
+      "AWS_SECRET_ACCESS_KEY": credentials.SecretAccessKey,
+      "AWS_SESSION_TOKEN": credentials.SessionToken,
+      "AWS_REGION": cfg.Region,
+    } {
+      if err := os.Setenv(key, value); err != nil {
+        log.Fatalf("could not set %s", key)
+      }
+    }
+    if err := syscall.Exec("/bin/openshift-install", os.Args, os.Environ()); err != nil {
+      log.Fatal(err)
+    }
+  }
+  GO
+  CGO_ENABLED=0 go build -mod=vendor -o /tmp/installer-with-hub /tmp/installer-with-hub.go
+build_root:
+  from_repository: true
+images:
+  items:
+  - capabilities:
+    - intranet
+    dockerfile_path: images/installer/Dockerfile.ci
+    to: installer-base
+  - dockerfile_literal: |
+      FROM installer-base
+      COPY installer-with-hub /usr/local/bin/installer-with-hub
+    from: installer-base
+    inputs:
+      bin:
+        paths:
+        - destination_dir: .
+          source_path: /tmp/installer-with-hub
+    to: installer
+releases:
+  latest:
+    integration:
+      name: "5.2"
+      namespace: ocp
+resources:
+  '*':
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  bin:
+    requests:
+      cpu: "1"
+      memory: 2Gi
+  installer-base:
+    requests:
+      cpu: "3"
+      memory: 5Gi
+tests:
+- always_run: false
+  as: gcp-installer-aws-wif
+  cluster: build07
+  optional: true
+  steps:
+    cluster_profile: openshift-org-gcp
+    env:
+      GCP_INSTALLER_WIF: "true"
+    post:
+    - chain: ipi-gcp-post-manual-oidc-workload-identity
+    pre:
+    - ref: gcp-auth-aws-sts
+    - as: prepare-installer-wif
+      commands: |
+        set -euo pipefail
+        cp /var/run/gcp-wif/provider "${SHARED_DIR}/gcp-wif-provider"
+        export GCP_REQUIRE_WIF=true
+        source "${SHARED_DIR}/gcp-aws-sts-login.sh"
+        # The installer rejects HTTP metadata endpoints. Both installer pods
+        # supply AWS region and session credentials directly.
+        jq -e 'select(.type == "external_account" and .credential_source.environment_id == "aws1")
+          | del(.credential_source.url, .credential_source.region_url, .credential_source.imdsv2_session_token_url)' \
+          "$CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE" > "${SHARED_DIR}/installer-wif.json"
+
+      credentials:
+      - as: provider
+        collection: test-platform-infra
+        field: wif_provider
+        group: shared-gcp-aws-sts
+        mount_path: /var/run/gcp-wif
+      from_image:
+        name: gcloud-base
+        namespace: cri-o
+        tag: latest
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
+    - chain: ipi-gcp-pre-manual-oidc-workload-identity
+zz_generated_metadata:
+  branch: main
+  org: openshift
+  repo: installer
+  variant: aws-wif
