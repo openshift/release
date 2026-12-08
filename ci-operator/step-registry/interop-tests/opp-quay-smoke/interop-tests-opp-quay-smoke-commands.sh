@@ -111,10 +111,12 @@ _propagate_junit () {
 }
 
 _opp_remap_junit() {
-    # Idempotent remap (INTEROP-9647): the JUnit suite is already emitted as
-    # lp-interop--Quay--OPP--quay-smoke; skip prefixing when it already starts
-    # with the prefix to avoid doubling.
-    if grep -q 'name="lp-interop--Quay--OPP--' "${junitFile}" 2>/dev/null; then
+    # Idempotent remap (INTEROP-9647): derive the effective prefix from the
+    # lane config, falling back to the canonical prefix when unset; skip
+    # prefixing when the suite already starts with the effective prefix to
+    # avoid doubling and to preserve the configured prefix.
+    typeset _effective_prefix="${LP_QE__CR__TS_NAME__PFX__QUAY:-lp-interop--Quay--OPP}"
+    if grep -q "name=\"${_effective_prefix}--" "${junitFile}" 2>/dev/null; then
         return 0
     fi
     eval "$(

@@ -88,11 +88,11 @@ _add_case() {
     typeset name="$1" status="$2" type="${3:-}" msg="${4:-}"
     typeset body=""
     if [[ "${status}" == "failed" ]]; then
-        body="<failure message=\"$(_xesc \"${msg}\")\" type=\"$(_xesc \"${type}\")\">$(_xesc \"${msg}\")</failure>"
+        body="<failure message=\"$(_xesc "${msg}")\" type=\"$(_xesc "${type}")\">$(_xesc "${msg}")</failure>"
     elif [[ "${status}" == "skipped" ]]; then
-        body="<skipped message=\"$(_xesc \"${msg}\")\"/>"
+        body="<skipped message=\"$(_xesc "${msg}")\"/>"
     fi
-    _CASES+=("<testcase name=\"$(_xesc \"${name}\")\" classname=\"${_CLASSNAME}\">${body}</testcase>")
+    _CASES+=("<testcase name=\"$(_xesc "${name}")\" classname=\"${_CLASSNAME}\">${body}</testcase>")
 }
 
 _add_classification() {
@@ -177,6 +177,35 @@ _finalize() {
     return "${_fin}"
 }
 
+_ensure_classification() {
+    if [[ -n "${_CLASSIFICATION_CASE:-}" ]]; then
+        typeset _found=0 _c=""
+        for _c in "${_CASES[@]:-}"; do
+            if [[ "${_c}" == *"<testcase name=\"${_CLASSIFICATION_CASE}\""* ]]; then
+                _found=1
+                break
+            fi
+        done
+        if (( _found == 0 )); then
+            _add_classification "acs-state-indeterminate" failed "StepTerminated" "classification ${_CLASSIFICATION_CASE} was selected but its row was not committed (state=${_ACS_STATE:-unclassified})"
+            _ACS_STATE="unknown"
+        fi
+    fi
+    if ! _junit_has_failure; then
+        typeset _has_class=0 _r=""
+        for _r in "${_CASES[@]:-}"; do
+            if [[ "${_r}" == *"<testcase name=\"acs-"* ]]; then
+                _has_class=1
+                break
+            fi
+        done
+        if (( _has_class == 0 )); then
+            _add_classification "acs-state-indeterminate" failed "StepTerminated" "step exited before classification was committed (state=${_ACS_STATE:-unclassified})"
+            _ACS_STATE="unknown"
+        fi
+    fi
+}
+
 # Pre-seed a default-failing carrier: a hard SIGKILL before classification
 # leaves a failing artifact on disk (never green; D6 / 9525 contract).
 _ACS_STATE="unknown"
@@ -242,7 +271,7 @@ _save_xtrace() {
 }
 
 _jrc=0
-trap '_jrc=$?; set +e; { set +x; } 2>/dev/null; _save_xtrace; if (( _jrc != 0 )) && ! _junit_has_failure; then _add_case "step-exited-nonzero" failed "StepExit" "step exited ${_jrc} without a recorded failure (state=${_ACS_STATE:-unclassified})"; fi; if ! _propagate_junit; then _add_case "junit-propagation" failed "Propagation" "failed to propagate JUnit results to SHARED_DIR"; if (( _jrc == 0 )); then _jrc=1; fi; fi; typeset -i _fin_rc=0; _finalize || _fin_rc=1; if (( _fin_rc != 0 )); then if (( _jrc == 0 )); then _jrc=1; fi; fi; if _junit_has_failure && (( _jrc == 0 )); then _jrc=1; fi; exit "${_jrc}"' EXIT
+trap '_jrc=$?; set +e; { set +x; } 2>/dev/null; _save_xtrace; _ensure_classification; if (( _jrc != 0 )) && ! _junit_has_failure; then _add_case "step-exited-nonzero" failed "StepExit" "step exited ${_jrc} without a recorded failure (state=${_ACS_STATE:-unclassified})"; fi; if ! _propagate_junit; then _add_case "junit-propagation" failed "Propagation" "failed to propagate JUnit results to SHARED_DIR"; if (( _jrc == 0 )); then _jrc=1; fi; fi; typeset -i _fin_rc=0; _finalize || _fin_rc=1; if (( _fin_rc != 0 )); then if (( _jrc == 0 )); then _jrc=1; fi; fi; if _junit_has_failure && (( _jrc == 0 )); then _jrc=1; fi; exit "${_jrc}"' EXIT
 
 # ---------------------------------------------------------------------------
 # Self-test (D6 named executor): machinery validation, always on
@@ -594,7 +623,19 @@ else
         typeset _scanTraceWasOff=0
         [[ $- == *x* ]] || _scanTraceWasOff=1
         set +x
-        if _scan_json="$(oc --request-timeout="${OC_READ_TIMEOUT:-10s}" get pods -n "${_centralNs}" -l app=scanner-v4-matcher -o json 2>>"${_OC_ERR_LOG}")"; then
+        # Clamp the pod-list read to the remaining scanner wait time so a Ready
+        # result that arrives after the cap is not accepted.
+        typeset _scan_read_timeout="${OC_READ_TIMEOUT:-10s}"
+        typeset -i _scan_remain_s=$(( _scan_deadline - $(date +%s) ))
+        if (( _scan_remain_s < 1 )); then
+            (( _scanTraceWasOff == 0 )) && set -x
+            break
+        fi
+        if [[ "${_scan_read_timeout}" == *s ]]; then
+            typeset -i _scan_read_s=${_scan_read_timeout%s}
+            (( _scan_read_s > _scan_remain_s )) && _scan_read_timeout="${_scan_remain_s}s"
+        fi
+        if _scan_json="$(oc --request-timeout="${_scan_read_timeout}" get pods -n "${_centralNs}" -l app=scanner-v4-matcher -o json 2>>"${_OC_ERR_LOG}")"; then
             typeset _scan_parse_rc=0
             _scan_ready="$(printf '%s' "${_scan_json}" | python3 -c '
 import json, sys
@@ -614,12 +655,19 @@ for pod in d.get("items", []):
                 _scanSuccessfulReads+=1
             else
                 _scan_ready=""
+                _scanReadFails+=1
             fi
         else
             _scanReadFails+=1
         fi
         (( _scanTraceWasOff == 0 )) && set -x
+        # Do not accept a Ready pod that was observed after the deadline.
         if [[ -n "${_scan_ready}" ]]; then
+            _scan_now=$(date +%s)
+            if (( _scan_now >= _scan_deadline )); then
+                _scan_ready=""
+                break
+            fi
             break
         fi
         _scan_now=$(date +%s)

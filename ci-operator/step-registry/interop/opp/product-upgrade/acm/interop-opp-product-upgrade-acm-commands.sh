@@ -414,8 +414,10 @@ function ValidateHubHealth () {
     # product deliberately does not create one under MCE/operator management.
     # Failing the lane for its absence asks upstream to place a resource this
     # topology never provisions. Classify the topology explicitly
-    # (not-provisioned) and skip only the MCH wait: the policy-propagator and
-    # managed-cluster checks below still run, so the hub is still validated.
+    # (not-provisioned) and skip both the MCH and governance-policy-propagator
+    # waits: the propagator is deployed by the hub CRs and does not exist in
+    # the operator-managed topology. The operator-managed topology is validated
+    # by the CSV Succeeded check above and the managed-cluster report below.
     # Never a silent skip: the classification is echoed and recorded in the
     # upgrade summary artifact.
 
@@ -438,7 +440,12 @@ function ValidateHubHealth () {
     rm -f "${mchStderr}"
 
     if [[ -z "${mchNames}" ]]; then
-        if [[ -n "${_PRE_UPGRADE_MCH_NAMES:-}" ]]; then
+        if [[ "${_PRE_UPGRADE_MCH_NAMES:-}" == "__unverifiable__" ]]; then
+            echo >&2 "ERROR: MultiClusterHub post-upgrade read empty but pre-upgrade baseline was unverifiable (could not verify topology; failing closed)"
+            MCH_TOPOLOGY="MCH unverifiable (pre-upgrade read failed)"
+            return 1
+        fi
+        if [[ -n "${_PRE_UPGRADE_MCH_NAMES:-}" && "${_PRE_UPGRADE_MCH_NAMES:-}" != "__unverifiable__" ]]; then
             echo >&2 "ERROR: MultiClusterHub expected but not found post-upgrade (hub was MCH-managed before upgrade; governance framework lost)"
             MCH_TOPOLOGY="MCH missing (expected MCH-managed topology lost)"
             return 1
@@ -476,7 +483,7 @@ function ValidateHubHealth () {
     # subscription (no hub CR), the propagator never exists, so the wait
     # is scoped to the MCH topology; the operator-managed topology is
     # validated by the CSV Succeeded check above and the managed-cluster
-    # report below.
+    # report below. Skipped when the MCH topology is not-provisioned.
     if [[ -z "${mchNames}" ]]; then
         echo "  Policy propagator: skipped (not deployed in the operator-managed topology)"
     else
@@ -664,7 +671,15 @@ function Main () {
         && ! grep -qF "the server doesn't have a resource type" "${_preUpgradeMchStderr}"; then
         echo "WARNING: Failed to query pre-upgrade multiclusterhub topology (oc exit ${_preUpgradeMchRc}); treating as unverifiable" >&2
         sed 's/^/  /' "${_preUpgradeMchStderr}" >&2 || true
-        _preUpgradeMchNames=""
+        # Retry once before classifying as unverifiable: transient API errors
+        # should not become a confirmed empty baseline that later masks governance loss.
+        if ! _preUpgradeMchNames="$(oc get multiclusterhub -A -o jsonpath='{.items[*].metadata.name}' 2>"${_preUpgradeMchStderr}")"; then
+            echo "WARNING: Retry of pre-upgrade multiclusterhub query also failed; baseline is unverifiable" >&2
+            sed 's/^/  /' "${_preUpgradeMchStderr}" >&2 || true
+            _preUpgradeMchNames="__unverifiable__"
+        else
+            _preUpgradeMchRc=0
+        fi
     fi
     rm -f "${_preUpgradeMchStderr}"
     _PRE_UPGRADE_MCH_NAMES="${_preUpgradeMchNames}"
@@ -846,6 +861,9 @@ function Main () {
     fi
 
     echo "=== ACM Operator Upgrade: SUCCESS ==="
+    _JUNIT_KIND="acm-upgrade-success"
+    _JUNIT_MESSAGE="ACM upgrade ${currentVersion} -> ${newVersion} (${currentChannel} -> ${targetChannel}) succeeded"
+    _EXIT_CLASS="product"
     true
 }
 

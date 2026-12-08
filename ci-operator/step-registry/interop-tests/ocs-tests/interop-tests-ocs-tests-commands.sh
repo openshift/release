@@ -11,7 +11,7 @@ set -x
 
 # shellcheck disable=SC2154
 _opp_cleanup() {
-  _exit_code=$?
+  _exit_code="${1:-$?}"
   set +x 2>/dev/null
   # Scrub credentials before copying
   sed -i -E \
@@ -105,7 +105,7 @@ if [ "${MAP_TESTS}" = "true" ]; then
         _jrc=$?
         set +e
         _restore_acm_subscription
-        _opp_cleanup
+        _opp_cleanup "${_jrc}"
         cleanup
         _propagate_junit
         mkdir -p /tmp/bin
@@ -116,7 +116,7 @@ if [ "${MAP_TESTS}" = "true" ]; then
         exit "${_jrc}"
     ' EXIT
 else
-    trap '_jrc=$?; set +e; _restore_acm_subscription; _opp_cleanup; cleanup; _propagate_junit; exit "${_jrc}"' EXIT
+    trap '_jrc=$?; set +e; _restore_acm_subscription; _opp_cleanup "${_jrc}"; cleanup; _propagate_junit; exit "${_jrc}"' EXIT
 fi
 
 #

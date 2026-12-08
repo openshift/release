@@ -110,11 +110,11 @@ _add_case() {
     typeset name="$1" status="$2" type="${3:-}" msg="${4:-}"
     typeset body=""
     if [[ "${status}" == "failed" ]]; then
-        body="<failure message=\"$(_xesc \"${msg}\")\" type=\"$(_xesc \"${type}\")\">$(_xesc \"${msg}\")</failure>"
+        body="<failure message=\"$(_xesc "${msg}")\" type=\"$(_xesc "${type}")\">$(_xesc "${msg}")</failure>"
     elif [[ "${status}" == "skipped" ]]; then
-        body="<skipped message=\"$(_xesc \"${msg}\")\"/>"
+        body="<skipped message=\"$(_xesc "${msg}")\"/>"
     fi
-    _CASES+=("<testcase name=\"$(_xesc \"${name}\")\" classname=\"${_CLASSNAME}\">${body}</testcase>")
+    _CASES+=("<testcase name=\"$(_xesc "${name}")\" classname=\"${_CLASSNAME}\">${body}</testcase>")
 }
 
 _add_classification() {
@@ -564,8 +564,17 @@ _read_timeout_arg() {
     # bounded by the global budget alone.
     if (( ${_WAITFOR_DEADLINE:-0} > 0 )); then
         _wait_left=$(( _WAITFOR_DEADLINE - $(date +%s) ))
-        (( _wait_left < 1 )) && _wait_left=1
+        (( _wait_left < 0 )) && _wait_left=0
+        (( _wait_left < 1 && _wait_left > 0 )) && _wait_left=1
+        if (( _wait_left == 0 )); then
+            echo "1s"
+            return 0
+        fi
         (( _rem > _wait_left )) && _rem="${_wait_left}"
+    fi
+    if (( _rem == 0 )); then
+        echo "1s"
+        return 0
     fi
     (( _rem < 1 )) && _rem=1
     (( _base_s > _rem )) && _base_s=_rem
@@ -599,7 +608,10 @@ function WaitFor () {
     # answer distinct matters: an earlier empty look followed by a present
     # answer that arrives too late is not evidence of absence.
     _WAITFOR_LAST_RC=""
-    rem="$(_budget_remaining)"
+    typeset -i _wait_start
+    _wait_start=$(date +%s)
+    rem=$(( _budgetDeadline - _wait_start ))
+    (( rem < 0 )) && rem=0
     (( rem < cap )) && cap=rem
     _waitCap="${cap}"
     _waitReason=""
@@ -612,7 +624,7 @@ function WaitFor () {
         echo "[readiness] BUDGET EXHAUSTED before waiting for: ${description}"
         return 1
     fi
-    typeset -i _deadline=$(( $(date +%s) + cap ))
+    typeset -i _deadline=$(( _wait_start + cap ))
     echo "[readiness] Waiting for: ${description} (cap ${cap}s, budget remaining $(_budget_remaining)s)"
     while true; do
         typeset -i _now=0
@@ -1443,18 +1455,29 @@ echo "[readiness] Central namespace: ${centralNs}"
 if ! WaitFor "SecuredCluster CR namespace discovery" DiscoverScNs PeriodicSecuredClusterDiagnostics; then
     SecuredClusterDiscoveryFailureDiagnostics
     # Emit deferred CRD cases before handling discovery failure
-    if oc --request-timeout="$(_read_timeout_arg)" get crd centrals.platform.stackrox.io -o name >/dev/null 2>&1; then
-        _add_case "central-crd" passed
-    else
-        _add_case "central-crd" failed "Assertion" "Central CRD not registered"
-        _assert_rc=1
-    fi
-    if oc --request-timeout="$(_read_timeout_arg)" get crd securedclusters.platform.stackrox.io -o name >/dev/null 2>&1; then
-        _add_case "securedcluster-crd" passed
-    else
-        _add_case "securedcluster-crd" failed "Assertion" "SecuredCluster CRD not registered"
-        _assert_rc=1
-    fi
+    # A failed CRD list read must not be reported as missing registration.
+    _crd_state_discovery() {
+        typeset _list=""
+        if _list="$(oc --request-timeout="$(_read_timeout_arg)" get crd -o name 2>>"${_OC_ERR_LOG}")"; then
+            if grep -q "^customresourcedefinition\.apiextensions\.k8s\.io/${1}$" <<< "${_list}"; then
+                echo exists
+            else
+                echo absent
+            fi
+        else
+            echo unverifiable
+        fi
+    }
+    case "$(_crd_state_discovery centrals.platform.stackrox.io)" in
+        exists) _add_case "central-crd" passed ;;
+        absent) _add_case "central-crd" failed "Assertion" "Central CRD not registered"; _assert_rc=1 ;;
+        *) _add_case "central-crd" failed "Assertion" "Central CRD could not be verified (CRD list read failed; budget remaining $(_budget_remaining)s)"; _assert_rc=1 ;;
+    esac
+    case "$(_crd_state_discovery securedclusters.platform.stackrox.io)" in
+        exists) _add_case "securedcluster-crd" passed ;;
+        absent) _add_case "securedcluster-crd" failed "Assertion" "SecuredCluster CRD not registered"; _assert_rc=1 ;;
+        *) _add_case "securedcluster-crd" failed "Assertion" "SecuredCluster CRD could not be verified (CRD list read failed; budget remaining $(_budget_remaining)s)"; _assert_rc=1 ;;
+    esac
     # DiscoverScNs fails both for a failed read and for a 0-exit read that
     # yields no namespace: only the second is an absent workload. Re-read once
     # to separate them, so an API error or an authorization denial stays a
@@ -1488,18 +1511,16 @@ if ! WaitFor "SecuredCluster CR namespace discovery" DiscoverScNs PeriodicSecure
 fi
 echo "[readiness] SecuredCluster namespace: ${scNs}"
 # Emit deferred CRD assertions after successful discovery, re-checking late registration
-if oc --request-timeout="$(_read_timeout_arg)" get crd centrals.platform.stackrox.io -o name >/dev/null 2>&1; then
-    _add_case "central-crd" passed
-else
-    _add_case "central-crd" failed "Assertion" "Central CRD not registered"
-    _assert_rc=1
-fi
-if oc --request-timeout="$(_read_timeout_arg)" get crd securedclusters.platform.stackrox.io -o name >/dev/null 2>&1; then
-    _add_case "securedcluster-crd" passed
-else
-    _add_case "securedcluster-crd" failed "Assertion" "SecuredCluster CRD not registered"
-    _assert_rc=1
-fi
+case "$(_crd_state_discovery centrals.platform.stackrox.io)" in
+    exists) _add_case "central-crd" passed ;;
+    absent) _add_case "central-crd" failed "Assertion" "Central CRD not registered"; _assert_rc=1 ;;
+    *) _add_case "central-crd" failed "Assertion" "Central CRD could not be verified (CRD list read failed; budget remaining $(_budget_remaining)s)"; _assert_rc=1 ;;
+esac
+case "$(_crd_state_discovery securedclusters.platform.stackrox.io)" in
+    exists) _add_case "securedcluster-crd" passed ;;
+    absent) _add_case "securedcluster-crd" failed "Assertion" "SecuredCluster CRD not registered"; _assert_rc=1 ;;
+    *) _add_case "securedcluster-crd" failed "Assertion" "SecuredCluster CRD could not be verified (CRD list read failed; budget remaining $(_budget_remaining)s)"; _assert_rc=1 ;;
+esac
 
 # ---------------------------------------------------------------------------
 # Check: Central route exists
@@ -1698,6 +1719,7 @@ _verify_central_api_tls() {
     return 1
 }
 
+typeset -i _centralTlsVerified=0
 if [[ -n "${centralUrl}" ]]; then
     # The helper resolves the route target, a backend address and a backend
     # port, and Bash traces every assignment and curl argument while set -x is
@@ -1713,6 +1735,7 @@ if [[ -n "${centralUrl}" ]]; then
     set +x
     if WaitFor "Central API TLS verification (central-tls CA)" _CheckCentralApiTLS; then
         (( _tlsTraceWasOff == 0 )) && set -x
+        _centralTlsVerified=1
     else
         (( _tlsTraceWasOff == 0 )) && set -x
         _add_case "central-api-insecure-tls" failed "TLSVerification" \
@@ -1734,6 +1757,14 @@ fi
 set +x
 
 typeset roxAdminPassword=""
+if (( _centralTlsVerified == 0 )); then
+    echo "[readiness] Skipping credential extraction: Central API TLS not verified (no verified endpoint; no credential is sent to an unverified server)" >&2
+    _add_case "central-api-insecure-tls" failed "Assertion" "Central API TLS not verified; credential not retrieved (budget remaining $(_budget_remaining)s)"
+    _add_case "clusters-connected" skipped "StateAbsent" "no verified endpoint; API checks not reached"
+    _add_case "policies-loaded" skipped "StateAbsent" "no verified endpoint; API checks not reached"
+    _add_case "sensor-ready" skipped "StateAbsent" "no verified endpoint"
+    exit 1
+fi
 echo "[readiness] Extracting roxAdminPassword..."
 roxAdminPassword="$(oc --request-timeout="$(_read_timeout_arg)" get secret -n "${centralNs}" central-htpasswd \
     -o jsonpath='{.data.password}' | base64 -d)" || true
