@@ -32,6 +32,14 @@ if [[ ! -f "${BUSY_FIXTURE}" ]]; then
   echo "ERROR: missing fixture ${BUSY_FIXTURE}" >&2
   exit 1
 fi
+# The step's waits are intercepted by a stub below. Resolve the real `sleep`
+# here, while the stub directory is not yet on PATH, so the stub can delegate
+# to it by absolute path instead of finding itself.
+REAL_SLEEP="$(command -v sleep || true)"
+if [[ ! -x "${REAL_SLEEP}" ]]; then
+  echo "ERROR: $(basename "${BASH_SOURCE[0]}") needs sleep, which this image does not provide." >&2
+  exit 1
+fi
 
 TEST_ROOT=$(mktemp -d)
 cleanup() {
@@ -149,12 +157,11 @@ case "${1:-}" in
         printf '%s\n' "W: a warning from ocm that must reach the job log" >&2
         exit 0
         ;;
-      # Announces that the request is in flight and then stays in flight
-      # before succeeding. Nothing in the step waits around a request that is
-      # going to succeed, so this is the only way to deliver a signal at that
-      # moment rather than hoping to hit it.
+      # Waits before succeeding. Nothing in the step pauses around a request
+      # that is going to succeed, so this is the only way to hold one open
+      # while a signal is delivered. The wait goes through the `sleep` stub,
+      # which is what the test actually synchronises on.
       ok-in-flight)
-        : >"${state}/in-flight"
         sleep "${MOCK_IN_FLIGHT_SECONDS:-6}"
         echo '{"kind":"HTPasswdUser","id":"user-stub"}'
         : >"${state}/last-stderr"
@@ -224,6 +231,46 @@ STUB
   chmod 0755 "${MOCK_BIN}/ocm"
 }
 
+# The `sleep` the step and the `ocm` stub call. It exists so that a test can
+# own the moment a wait is entered instead of racing it.
+#
+# Off by default it is the real `sleep`, because the backoff cases assert on
+# the time the step actually spends waiting. When the case has asked for the
+# handshake it instead announces that the wait has begun and then stays in it
+# until the case releases it. That closes the window a marker alone leaves
+# open: a marker says the step reached the wait, but the wait still ends on a
+# clock, so a parent held off the CPU for longer than the delay would signal
+# a step that had already moved on. Here the step cannot leave the wait until
+# the test says so, whenever the test gets round to saying it.
+#
+# The release poll is bounded so that a case which fails before releasing
+# cannot leave this process running for the rest of the suite.
+write_sleep_stub() {
+  cat >"${MOCK_BIN}/sleep" <<STUB
+#!/bin/bash
+set -o nounset
+
+state="\${MOCK_STATE}"
+printf '%s\n' "\${1:-}" >>"\${state}/sleeps"
+
+if [[ ! -e "\${state}/handshake-sleep" ]]; then
+  exec "${REAL_SLEEP}" "\$@"
+fi
+
+: >"\${state}/sleeping"
+waited=0
+while [[ ! -e "\${state}/release-sleep" ]]; do
+  if [[ "\${waited}" -ge "\${MOCK_SLEEP_TIMEOUT_SECONDS:-120}" ]]; then
+    break
+  fi
+  "${REAL_SLEEP}" 1
+  waited=\$((waited + 1))
+done
+exit 0
+STUB
+  chmod 0755 "${MOCK_BIN}/sleep"
+}
+
 # Prepare an isolated environment for one test and run the step script in it.
 # Returns the script's exit status in STATUS; its stdout and stderr are kept
 # separately so the tests can tell what the step reported from what the CLI did.
@@ -244,7 +291,9 @@ setup_case() {
   : >"${MOCK_STATE}/posts"
   : >"${MOCK_STATE}/bodies"
   : >"${MOCK_STATE}/calls"
+  : >"${MOCK_STATE}/sleeps"
   write_ocm_stub
+  write_sleep_stub
 
   # Reset the knobs every case sets, so one case cannot configure the next. A
   # variable assignment that prefixes a shell function call outlives the call,
@@ -302,24 +351,30 @@ run_step_in_background() {
   STEP_PID=$!
 }
 
-# How long the handshakes below wait for the step to reach the moment a signal
-# is aimed at, and how long they then wait for it to exit. Both are generous:
-# they exist to stop a wedged step from hanging the suite, not to time it.
+# How long a case waits for the step to park in its wait, and how long it then
+# waits for the step to exit. Both are generous: they exist to stop a wedged
+# step from hanging the suite, not to time anything the suite asserts on.
 HANDSHAKE_TIMEOUT_SECONDS=60
 STEP_EXIT_TIMEOUT_SECONDS=60
 
-# Block until the step has reached the moment a signal is meant to land on,
-# recognised by a line it writes to stdout or by a file the stub creates.
-#
-# Waiting for the step to say where it is replaces guessing how long it takes
-# to get there. A fixed delay is a race in both directions: too short and the
-# signal arrives before the step has installed its TERM trap, where the
-# default disposition kills it outright and the assertions below describe the
-# scheduler rather than the step; too long and the moment has passed, with
-# further attempts already sent. Returns non-zero if the moment never came.
-wait_for_step_marker() {
+# Ask the `sleep` stub to hold the next wait open rather than let the clock
+# end it. Call before starting the step.
+arm_sleep_handshake() {
+  : >"${MOCK_STATE}/handshake-sleep"
+}
+
+# Let the held wait finish. Call only once the signal under test has been
+# delivered, so the step cannot leave the wait before it arrives.
+release_sleep_handshake() {
+  : >"${MOCK_STATE}/release-sleep"
+}
+
+# Block until the step has parked in the wait, bounded. Returns non-zero if it
+# never got there, so a step that never reached the wait is reported rather
+# than silently signalled somewhere else.
+wait_for_sleeping_step() {
   local waited=0
-  while ! step_marker_present "$@"; do
+  while [[ ! -e "${MOCK_STATE}/sleeping" ]]; do
     if [[ "${waited}" -ge "${HANDSHAKE_TIMEOUT_SECONDS}" ]]; then
       return 1
     fi
@@ -327,15 +382,6 @@ wait_for_step_marker() {
     waited=$((waited + 1))
   done
   return 0
-}
-
-step_marker_present() {
-  local kind="${1}" value="${2}"
-  case "${kind}" in
-    stdout) grep -Fq -- "${value}" "${STDOUT_FILE}" 2>/dev/null ;;
-    file) [[ -e "${value}" ]] ;;
-    *) return 1 ;;
-  esac
 }
 
 # Reap the backgrounded step, recording its status in STATUS. Returns non-zero
@@ -359,8 +405,11 @@ wait_for_step_exit() {
 }
 
 # Stop a step that never reached its handshake, so one wedged case does not
-# leave a process behind for the rest of the suite.
+# leave a process behind for the rest of the suite. The held wait is released
+# first: killing the step on its own would orphan the stub still sitting in
+# it.
 abandon_step() {
+  release_sleep_handshake
   kill -KILL "${STEP_PID}" 2>/dev/null || true
   wait "${STEP_PID}" 2>/dev/null || true
 }
@@ -527,27 +576,29 @@ test_termination_stops_the_replay() {
   plan_for_user "testuser-1" busy busy busy busy busy busy busy busy busy
   USER_COUNT=1
   HTPASSWD_USER_MAX_ATTEMPTS=9
-  # Long enough that the signal is comfortably inside the wait even when the
-  # handshake below notices the step a moment after it got there.
-  HTPASSWD_USER_RETRY_INITIAL_DELAY_SECONDS=6
-  HTPASSWD_USER_RETRY_MAX_DELAY_SECONDS=6
+  # The handshake, not this value, is what ends the wait, so the case does not
+  # depend on it being long enough to signal within.
+  HTPASSWD_USER_RETRY_INITIAL_DELAY_SECONDS=3
+  HTPASSWD_USER_RETRY_MAX_DELAY_SECONDS=3
 
+  arm_sleep_handshake
   run_step_in_background
-  # The step announces the wait immediately before it sleeps, so the signal
-  # lands inside that wait rather than at whatever point a fixed delay would
-  # have reached.
-  if ! wait_for_step_marker stdout "retrying in 6s (attempt 2 of 9)"; then
+  if ! wait_for_sleeping_step; then
     abandon_step
     fail "the step never reached its first backoff"
     return
   fi
+  # Signal first, release second: the step cannot leave the backoff until the
+  # line below, so TERM is inside it however long either side was held off.
   kill -TERM "${STEP_PID}" 2>/dev/null || true
+  release_sleep_handshake
 
   if ! wait_for_step_exit; then
     fail "the step kept going after it was asked to terminate"
     return
   fi
 
+  assert_file_contains "${STDOUT_FILE}" "retrying in 3s (attempt 2 of 9)" "the step entered the backoff it was signalled in"
   assert_equals "$(posts_for_user testuser-1)" "1" "no further attempt is made once the backoff is interrupted"
   assert_file_contains "${STDOUT_FILE}" "giving up because the step is terminating" "the step says why it stopped"
 }
@@ -568,13 +619,18 @@ test_termination_stops_before_the_next_user() {
   plan_for_user "testuser-1" ok-in-flight
   USER_COUNT=3
 
+  arm_sleep_handshake
   run_step_in_background
-  if ! wait_for_step_marker file "${MOCK_STATE}/in-flight"; then
+  if ! wait_for_sleeping_step; then
     abandon_step
     fail "the first request was never in flight"
     return
   fi
+  # The only wait in this case is the one the request is holding open, so the
+  # step is inside that request when the signal lands and stays there until
+  # the release below.
   kill -TERM "${STEP_PID}" 2>/dev/null || true
+  release_sleep_handshake
 
   if ! wait_for_step_exit; then
     fail "the step kept going after it was asked to terminate"
