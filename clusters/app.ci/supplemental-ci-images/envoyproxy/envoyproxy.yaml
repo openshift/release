@@ -56,6 +56,7 @@ spec:
                     inline_code: | \n\
                       local json = require("cjson") \n\
                       local private_payload_repository = "quay%.io/openshift%-release%-dev/dev%-release%-priv%f[^%w_./%-]" \n\
+                      local private_ci_payload_repository = "registry%.ci%.openshift%.org/ocp%-priv/release%-[^:/@]+%-priv%f[^%w_./%-]" \n\
                       local function is_private_job(name) \n\
                           return name:match("^periodic%-ci%-openshift%-priv%-") \n\
                               or name:match("^pull%-ci%-openshift%-priv%-") \n\
@@ -93,7 +94,7 @@ spec:
                           end \n\
                           if not is_private_job(job_name) then \n\
                             for _, value in pairs(podSpecOptions.envs or {}) do \n\
-                              if type(value) == "string" and value:lower():find(private_payload_repository) then \n\
+                              if type(value) == "string" and (value:lower():find(private_payload_repository) or value:lower():find(private_ci_payload_repository)) then \n\
                                 request_handle:respond({[":status"] = "403"}, "Private release payloads require a private job") \n\
                                 return \n\
                               end \n\
