@@ -78,17 +78,22 @@ for i in {1..90}; do
             echo "WARNING: no must-gather entry found; the post chain will fall back to Konflux resolution" >&2
         fi
 
+        # Wait for the controller-manager deployment to be fully available
+        echo "Waiting for kueue-controller-manager deployment to be available..."
+        oc wait deployment/kueue-controller-manager -n "${OO_INSTALL_NAMESPACE}" \
+          --for=condition=Available=True --timeout=120s
+        echo "Kueue controller-manager is ready"
+
         # Verify operator pods are Running
         echo "Verifying operator pods in ${OO_INSTALL_NAMESPACE}..."
         oc get pods -n "${OO_INSTALL_NAMESPACE}"
         exit 0
     fi
 
-    # Check for failure conditions
-    FAILED_MSG=$(oc get clusterextension "${PACKAGE}" -o jsonpath='{.status.conditions[?(@.type=="Installed")].message}' 2>/dev/null || true)
-    FAILED_STATUS=$(oc get clusterextension "${PACKAGE}" -o jsonpath='{.status.conditions[?(@.type=="Installed")].status}' 2>/dev/null || true)
-    if [[ "${FAILED_STATUS}" == "False" && -n "${FAILED_MSG}" ]]; then
-        echo "ClusterExtension install failed: ${FAILED_MSG}"
+    # Check for blocked/terminal failure conditions via Progressing
+    PROGRESSING=$(oc get clusterextension "${PACKAGE}" -o jsonpath='{.status.conditions[?(@.type=="Progressing")].reason}' 2>/dev/null || true)
+    if [ "${PROGRESSING}" == "Blocked" ]; then
+        echo "ERROR: ClusterExtension is blocked: $(oc get clusterextension "${PACKAGE}" -o jsonpath='{.status.conditions[?(@.type=="Progressing")].message}')"
         oc get clusterextension "${PACKAGE}" -o yaml
         exit 1
     fi
