@@ -37,7 +37,7 @@ WEBHOOK_FILE="/var/run/slack-webhook/team-ocp-edge-notifications"
 if [[ -f "${WEBHOOK_FILE}" ]] && [[ "${JOB_TYPE:-}" == "periodic" ]]; then
     REPORT_URL="${GCSWEB_JOB_URL}/artifacts/lvms-ci-doctor/openshift-edge-tooling-lvms-ci-doctor/artifacts/report-lvm-operator-ci-doctor.html"
     MESSAGE=":robot_face: *LVMS CI Doctor* report available. | <${REPORT_URL}|Report> | <https://prow.ci.openshift.org/view/gs/test-platform-results-public/logs/${JOB_NAME}/${BUILD_ID}|Logs> |"
-    MESSAGE+="\n<@U0AKNPBBVT7> analyze the report and list 5 top issues from today only requiring immediate attention."
+    MESSAGE+="$'\n'<@U0AKNPBBVT7> analyze the report and list 5 top issues from the last 24 hours only requiring immediate attention."
     PAYLOAD=$(jq -nc --arg text "${MESSAGE}" '{"text": $text}')
     set +x
     curl -sf --connect-timeout 10 --max-time 30 -X POST -H 'Content-type: application/json' \
