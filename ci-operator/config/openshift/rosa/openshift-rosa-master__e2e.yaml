@@ -204,6 +204,32 @@ tests:
     - chain: rosa-tests-e2e-fullcycle
     workflow: rosa-lifecycle
   timeout: 5h0m0s
+- as: rosa-hcp-day2-tag-propagation-f7
+  cron: 47 9 5,12,19,26 * *
+  reporter_config:
+    channel: C0CKCMM0Q1J
+    job_states_to_report:
+    - success
+    - failure
+    - aborted
+    - error
+    report_template: '{{if eq .Status.State "success"}} :green_jenkins_circle: Job
+      *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs>
+      :rainbow: {{else}} :red_jenkins_circle: Job *{{.Spec.Job}}* ended with *{{.Status.State}}*.
+      <{{.Status.URL}}|View logs> :volcano: {{end}}'
+  steps:
+    cluster_profile: oex-aws-qe
+    env:
+      FAIL_ON_EMPTY: "true"
+      NAME_PREFIX: rosa-tag-f7
+      TEST_LABEL_FILTERS: (day2-tag-propagation)&&!Exclude
+      TEST_PROFILE: rosa-hcp-advanced
+      TEST_TIMEOUT: 2h
+      USAGE: day2-tag-propagation
+    test:
+    - ref: rosa-tests
+    workflow: rosa-lifecycle
+  timeout: 5h0m0s
 - as: rosa-hcp-private-link-f3
   cron: 27 19 2,5,8,11,14,17,20,23,26,29 * *
   reporter_config:
