@@ -9,9 +9,10 @@ base_images:
     tag: installer
 build_root:
   from_repository: true
-raw_steps:
-- project_directory_image_build_step:
-    dockerfile_literal: |
+images:
+  run_if_changed: "^$"
+  items:
+  - dockerfile_literal: |
       FROM public.ecr.aws/aws-cli/aws-cli:2.32.0 AS awscli
       FROM gcloud
       COPY --from=awscli /usr/local/aws-cli/ /usr/local/aws-cli/
@@ -22,6 +23,7 @@ raw_steps:
         paths:
         - destination_dir: .
           source_path: /bin/openshift-install
+    optional: true
     to: wif-clients
 releases:
   latest:
