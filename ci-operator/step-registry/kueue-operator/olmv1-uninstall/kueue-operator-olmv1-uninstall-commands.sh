@@ -11,6 +11,8 @@ set -o pipefail
 OO_INSTALL_NAMESPACE=openshift-kueue-operator
 PACKAGE=kueue-operator
 
+CLEANUP_FAILURES=0
+
 echo "=== Kueue OLMv1 Uninstall ==="
 
 # Step 1: Delete the ClusterExtension CR
@@ -45,7 +47,7 @@ if [[ -n "${REMAINING_CRDS}" ]]; then
     # Attempt cleanup of remaining CRDs
     for crd in ${REMAINING_CRDS}; do
         echo "Deleting ${crd}..."
-        oc delete "${crd}" --timeout=2m || true
+        oc delete "${crd}" --timeout=2m || { echo "WARNING: Failed to delete ${crd}"; CLEANUP_FAILURES=$((CLEANUP_FAILURES + 1)); }
     done
 else
     echo "PASS: No Kueue CRDs remain"
@@ -84,7 +86,7 @@ fi
 # Step 6: Clean up the namespace
 echo "Deleting namespace ${OO_INSTALL_NAMESPACE}..."
 if oc get namespace "${OO_INSTALL_NAMESPACE}" >/dev/null 2>&1; then
-    oc delete namespace "${OO_INSTALL_NAMESPACE}" --timeout=5m || true
+    oc delete namespace "${OO_INSTALL_NAMESPACE}" --timeout=5m || { echo "WARNING: Failed to delete namespace ${OO_INSTALL_NAMESPACE}"; CLEANUP_FAILURES=$((CLEANUP_FAILURES + 1)); }
     echo "Namespace ${OO_INSTALL_NAMESPACE} deleted"
 else
     echo "Namespace ${OO_INSTALL_NAMESPACE} already removed"
@@ -97,3 +99,8 @@ echo "ClusterExtension:  $(oc get clusterextension "${PACKAGE}" 2>/dev/null && e
 echo "Kueue CRDs:        $(oc get crds -o name 2>/dev/null | grep -ci kueue || echo 0) remaining"
 echo "Namespace:          $(oc get namespace "${OO_INSTALL_NAMESPACE}" 2>/dev/null && echo 'STILL PRESENT' || echo 'removed')"
 echo "=== Uninstall complete ==="
+
+if [ "${CLEANUP_FAILURES}" -gt 0 ]; then
+  echo "WARNING: ${CLEANUP_FAILURES} cleanup operation(s) had failures"
+  echo "Some resources may need manual cleanup"
+fi

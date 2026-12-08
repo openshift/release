@@ -140,7 +140,7 @@ function resolve_index_image () {
 }
 
 # "redhat-operators" is the official catalog source for released builds
-if [ "$KUEUE_OPERATOR_SOURCE" == "redhat-operators" ]; then
+if [ "$KUEUE_OPERATOR_SOURCE" == "redhat-operators" ] || [ "$KUEUE_OPERATOR_SOURCE" == "openshift-redhat-operators" ]; then
   echo "Installing Kueue from released build"
   printf '{"source": "redhat-operators"}\n' > "${ARTIFACT_DIR:-/tmp}/tested-images.json" 2>/dev/null || true
 else # Install Kueue operator with the ART pre-release FBC image via OLMv1 ClusterCatalog
