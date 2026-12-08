@@ -50,6 +50,10 @@ Component and image/bundle delivery-name mismatches are warnings, recorded in
 `validation.json`, and do not fail the job. Template comparisons are skipped.
 The audit shares the source-check client and file cache and follows the same
 changed-component policy; `--schema-only` skips it.
+Set `ART_VALIDATION_DEBUG` to `true` in a branch's job configuration to log
+each source-label comparison, including matches and skipped checks. Locally,
+pass `--debug` to the validator for the same output. Debug mode does not change
+validation results.
 
 The default `ART_TOOLS_REF` is `shruti-rh:art-26604-lp-advisory-tags`.
 Jobs may override it with a commit or a mutable ref such as a branch. The selected
