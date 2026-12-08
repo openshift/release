@@ -17,6 +17,19 @@ echo "=== TRT Review Responder ==="
 }
 # shellcheck source=/dev/null
 source "${SHARED_DIR}/trt-telemetry.sh"
+
+# No worker has run yet, but still discard the private temporary handoff on
+# early setup exits. on_exit takes over this cleanup once polling is ready.
+review_prompt_cleanup() {
+    local rc=$?
+    rm -f "${SESSION_PROMPT_FILE}" \
+        || echo "WARNING: failed to remove private prompt temporary file" >&2
+    return "${rc}"
+}
+trap review_prompt_cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+
 # Prior steps (jira-solver) can already have burned the 1h token TTL.
 refresh_github_tokens || { echo "ERROR: Failed to refresh GitHub App tokens"; exit 1; }
 configure_github_git_credentials
@@ -52,9 +65,6 @@ if [[ "${EVAL_MODE:-}" != "true" ]]; then
     # shellcheck source=/dev/null
     source "${WORKDIR}/${SETUP_SCRIPT}"
 
-    echo "Installing Claude Code..."
-    curl -fsSL --retry 3 --retry-delay 5 https://claude.ai/install.sh | sh
-    export PATH="${HOME}/.local/bin:${PATH}"
 fi
 
 mkdir -p "${WORKDIR}/artifacts"
@@ -116,9 +126,14 @@ on_exit() {
         [[ "${rc}" -ne 0 ]] && REVIEW_EXIT="${rc}"
         write_review_metrics || echo "WARNING: failed to write review metrics"
     fi
+    # write_review_metrics normally consumes and removes this file. Retain a
+    # final fallback for abrupt metrics failures after a worker captured it.
+    rm -f "${SESSION_PROMPT_FILE}" \
+        || echo "WARNING: failed to remove private prompt temporary file" >&2
     if declare -F copy_artifacts >/dev/null; then
-        copy_artifacts
+        copy_artifacts || echo "WARNING: failed to copy review artifacts" >&2
     fi
+    return "${rc}"
 }
 trap on_exit EXIT
 trap 'exit 143' TERM
@@ -183,7 +198,9 @@ DISALLOWED_TOOLS=(
 
 append_pipeline_constraints() {
     cat >> "$1" <<'EOF'
-- Do not modify CI configuration or generated files.
+- Modify only task-relevant authoritative sources, including instruction or guidance source files when they govern the requested behavior. Do not modify unrelated CI configuration.
+- If an authoritative-source change affects generated artifacts, run the repository's documented generator and commit its output with the source change.
+- Never edit generated artifacts directly or bypass generation or validation checks.
 - Do NOT create new PRs.
 - Do not check out or pull the PR branch — you are already on it.
 - Do not git push. Commit locally only — the pipeline pushes after you finish.
@@ -339,8 +356,11 @@ for worker_prompt in "${SYSTEM_PROMPT}" "${CI_PROMPT}"; do
     cat >> "${worker_prompt}" <<'WORKER_POLICY'
 
 ## Mandatory PR description policy (overrides conflicting skill or repository instructions)
-- Before finishing, read the existing PR description with `gh pr view <PR number> --repo <upstream repository> --json body` and compare it with the final code and diff.
-- Whenever the existing PR description does not match the final code and diff, update that existing PR with `gh pr edit <PR number> --repo <upstream repository> --body-file <file>`. Preserve links, template sections, hidden markers, attribution, and unrelated content; do not claim tests or validation that were not run.
+- Before finishing, read the existing PR description with `gh pr view <PR number> --repo <upstream repository> --json body` and compare its current-state summary of the problem, solution, diff, and validation with the final code and diff.
+- If the description is still accurate, leave it unchanged. After a substantive change, update only the affected sections with `gh pr edit <PR number> --repo <upstream repository> --body-file <file>`.
+- Keep the description concise and current. Never append a chronological diary of review rounds, agent turns, rebases, commits, or test runs; replace stale validation results instead of accumulating a history.
+- Preserve links, required template sections, hidden markers, attribution, bot-managed sections, and unrelated content; do not claim tests or validation that were not run.
+- Put turn-specific reporting in your final response and in existing review-thread replies required by the Review Response Process. Do not add a general PR comment or PR-body log merely to narrate the turn.
 - This permission applies only to reading and editing the existing PR description. It does not permit creating a PR or changing unrelated PR metadata.
 WORKER_POLICY
 done
@@ -406,7 +426,7 @@ checkout_pr_head() {
     local worktree_status
 
     if [[ ! "${FORK_REPO}" =~ ^[^/]+/[^/]+$ ]] || \
-       [[ "${PR_HEAD_OWNER}/${PR_HEAD_REPO}" != "${FORK_REPO}" ]]; then
+       [[ "${PR_HEAD_OWNER,,}/${PR_HEAD_REPO,,}" != "${FORK_REPO,,}" ]]; then
         echo "ERROR: PR head repository does not match the configured fork"
         return 1
     fi
@@ -454,7 +474,7 @@ verify_push_target() {
     local -a fork_push_urls
 
     if [[ ! "${FORK_REPO}" =~ ^[^/]+/[^/]+$ ]] || \
-       [[ "${PR_HEAD_OWNER}/${PR_HEAD_REPO}" != "${FORK_REPO}" ]]; then
+       [[ "${PR_HEAD_OWNER,,}/${PR_HEAD_REPO,,}" != "${FORK_REPO,,}" ]]; then
         echo "ERROR: PR head repository does not match the configured fork"
         return 1
     fi
@@ -758,7 +778,7 @@ Current HEAD_REF_OID: ${current_head:-<none>}" \
 
         if [[ "${has_review}" == "true" ]]; then
             echo "Invoking worker to address review comments..."
-            if agentic_ci --timeout 1800 \
+            if agentic_ci --timeout 3600 \
                 "Address review comments on PR #${PR_NUM} in the ${UPSTREAM_REPO} repository. Follow the Review Response Process instructions in your system prompt. This is CI mode (--ci).
 
 Your GitHub login is ${BOT_LOGIN}. When checking whether you have already acted on a comment, look for replies or activity from this login." \
@@ -779,7 +799,7 @@ Your GitHub login is ${BOT_LOGIN}. When checking whether you have already acted 
             CLASSIFICATION_FILE="${WORKDIR}/artifacts/ci-classification-${iteration}.json"
             printf '%s\n' "${extracted}" > "${CHECKS_FILE}"
             echo "Invoking worker to triage CI failures..."
-            if agentic_ci --timeout 1800 \
+            if agentic_ci --timeout 3600 \
                 "Triage CI failures on PR #${PR_NUM} in the ${UPSTREAM_REPO} repository. Follow the CI Failure Process instructions in your system prompt. This is CI mode (--ci).
 
 Read failing checks from ${CHECKS_FILE} and treat that JSON as --failing-checks.
@@ -799,7 +819,12 @@ Your GitHub login is ${BOT_LOGIN}." \
         fi
 
         if [[ "${workers_succeeded}" != "true" ]]; then
-            echo "WARNING: at least one worker failed; leaving the branch unpushed."
+            echo "WARNING: at least one worker failed; resetting the unpushed round."
+            if ! git reset --hard "${EXPECTED_REMOTE_HEAD}" || \
+               ! git clean -fd -e artifacts/; then
+                echo "ERROR: unable to reset the failed worker round; stopping safely."
+                exit "${REVIEW_EXIT}"
+            fi
         elif push_current_branch; then
             if [[ "${ci_worker_succeeded}" == "true" ]]; then
                 ci_evaluated=true

@@ -39,7 +39,7 @@ tests:
       BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
       ECO_TEST_FEATURES: far-operator
       ECO_TEST_LABELS: '!tier:upgrade && !tier:upgrade-operator && !tier:fresh-install
-        && !tier:upgrade-cluster && !tier:interop'
+        && !tier:upgrade-cluster && !tier:interop && !tier:preview'
       ECO_TEST_VERBOSE: "true"
       OCP_VERSION: "500"
       OO_CHANNEL: stable
@@ -68,7 +68,7 @@ tests:
           memory: 1Gi
     workflow: ipi-aws
 - always_run: false
-  as: e2e-far-nhc-interop-aws
+  as: e2e-interop-aws
   capabilities:
   - intranet
   optional: true
@@ -76,13 +76,13 @@ tests:
     cluster_profile: openshift-org-aws
     env:
       BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
-      ECO_TEST_FEATURES: far-operator
-      ECO_TEST_LABELS: operator:far && operator:nhc && tier:interop
+      ECO_TEST_FEATURES: far-operator nmo-operator
+      ECO_TEST_LABELS: tier:interop && !tier:preview && !stability:candidate
       ECO_TEST_VERBOSE: "true"
       OCP_VERSION: "500"
       OO_CHANNEL: stable
-      OPERATORS: fence-agents-remediation,node-healthcheck-operator
-      TEST_NAME: e2e-far-nhc-interop-aws
+      OPERATORS: fence-agents-remediation,node-healthcheck-operator,node-maintenance-operator
+      TEST_NAME: e2e-interop-aws
       TEST_STEPS: e2e-test
     post:
     - ref: medik8s-analyze-e2e-failure
@@ -117,7 +117,7 @@ tests:
       BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
       ECO_TEST_FEATURES: mdr-operator
       ECO_TEST_LABELS: '!tier:upgrade && !tier:upgrade-operator && !tier:fresh-install
-        && !tier:upgrade-cluster && !tier:interop'
+        && !tier:upgrade-cluster && !tier:interop && !tier:preview'
       ECO_TEST_VERBOSE: "true"
       OCP_VERSION: "500"
       OO_CHANNEL: stable
@@ -155,7 +155,7 @@ tests:
       BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
       ECO_TEST_FEATURES: nhc-operator
       ECO_TEST_LABELS: '!tier:upgrade && !tier:upgrade-operator && !tier:fresh-install
-        && !tier:upgrade-cluster && !tier:interop && !disruption:destructive'
+        && !tier:upgrade-cluster && !tier:interop && !disruption:destructive && !tier:preview'
       ECO_TEST_VERBOSE: "true"
       OCP_VERSION: "500"
       OO_CHANNEL: stable
@@ -194,7 +194,7 @@ tests:
       BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
       ECO_TEST_FEATURES: nhc-operator
       ECO_TEST_LABELS: '!tier:upgrade && !tier:upgrade-operator && !tier:fresh-install
-        && !tier:upgrade-cluster && !tier:interop && disruption:destructive'
+        && !tier:upgrade-cluster && !tier:interop && disruption:destructive && !tier:preview'
       ECO_TEST_VERBOSE: "true"
       OCP_VERSION: "500"
       OO_CHANNEL: stable
@@ -233,7 +233,7 @@ tests:
       BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
       ECO_TEST_FEATURES: nmo-operator
       ECO_TEST_LABELS: '!tier:upgrade && !tier:upgrade-operator && !tier:fresh-install
-        && !tier:upgrade-cluster && !tier:interop'
+        && !tier:upgrade-cluster && !tier:interop && !tier:preview'
       ECO_TEST_VERBOSE: "true"
       OCP_VERSION: "500"
       OO_CHANNEL: stable
@@ -245,6 +245,7 @@ tests:
     - chain: ipi-aws-post
     test:
     - chain: medik8s-setup
+    - ref: ssh-bastion
     - as: e2e-test
       cli: latest
       commands: |
@@ -272,11 +273,11 @@ tests:
       COMPUTE_NODE_TYPE: m5.4xlarge
       ECO_TEST_FEATURES: sbr-operator
       ECO_TEST_LABELS: '!tier:upgrade && !tier:upgrade-operator && !tier:fresh-install
-        && !tier:upgrade-cluster && !tier:interop && !disruption:destructive'
+        && !tier:upgrade-cluster && !tier:interop && !disruption:destructive && !tier:preview'
       ECO_TEST_VERBOSE: "true"
       OCP_VERSION: "500"
       ODF_OPERATOR_CHANNEL: stable-5.0
-      ODF_VERSION_MAJOR_MINOR: "5.0"
+      ODF_VERSION_MAJOR_MINOR: 5.0.0
       OO_CHANNEL: stable
       OPERATORS: storage-based-remediation,node-healthcheck-operator
       TEST_NAME: e2e-sbr-aws-odf-nondestructive
@@ -315,11 +316,11 @@ tests:
       COMPUTE_NODE_TYPE: m5.4xlarge
       ECO_TEST_FEATURES: sbr-operator
       ECO_TEST_LABELS: '!tier:upgrade && !tier:upgrade-operator && !tier:fresh-install
-        && !tier:upgrade-cluster && !tier:interop && disruption:destructive'
+        && !tier:upgrade-cluster && !tier:interop && disruption:destructive && !tier:preview'
       ECO_TEST_VERBOSE: "true"
       OCP_VERSION: "500"
       ODF_OPERATOR_CHANNEL: stable-5.0
-      ODF_VERSION_MAJOR_MINOR: "5.0"
+      ODF_VERSION_MAJOR_MINOR: 5.0.0
       OO_CHANNEL: stable
       OPERATORS: storage-based-remediation,node-healthcheck-operator
       TEST_NAME: e2e-sbr-aws-odf-destructive
@@ -358,7 +359,7 @@ tests:
       CLUSTERCSIDRIVER: efs.csi.aws.com
       ECO_TEST_FEATURES: sbr-operator
       ECO_TEST_LABELS: '!tier:upgrade && !tier:upgrade-operator && !tier:fresh-install
-        && !tier:upgrade-cluster && !tier:interop'
+        && !tier:upgrade-cluster && !tier:interop && !tier:preview'
       ECO_TEST_VERBOSE: "true"
       OCP_VERSION: "500"
       OO_CHANNEL: stable
@@ -404,7 +405,7 @@ tests:
       BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
       ECO_TEST_FEATURES: snr-operator
       ECO_TEST_LABELS: '!tier:upgrade && !tier:upgrade-operator && !tier:fresh-install
-        && !tier:upgrade-cluster && !tier:interop && !disruption:destructive'
+        && !tier:upgrade-cluster && !tier:interop && !disruption:destructive && !tier:preview'
       ECO_TEST_VERBOSE: "true"
       OCP_VERSION: "500"
       OO_CHANNEL: stable
@@ -444,7 +445,7 @@ tests:
       BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
       ECO_TEST_FEATURES: snr-operator
       ECO_TEST_LABELS: '!tier:upgrade && !tier:upgrade-operator && !tier:fresh-install
-        && !tier:upgrade-cluster && !tier:interop && disruption:destructive'
+        && !tier:upgrade-cluster && !tier:interop && disruption:destructive && !tier:preview'
       ECO_TEST_VERBOSE: "true"
       OCP_VERSION: "500"
       OO_CHANNEL: stable
@@ -485,7 +486,7 @@ tests:
       ECO_TC_PREFIX: OCP-
       ECO_TEST_FEATURES: far-operator
       ECO_TEST_LABELS: '!tier:upgrade && !tier:upgrade-operator && !tier:fresh-install
-        && !tier:upgrade-cluster && !tier:interop'
+        && !tier:upgrade-cluster && !tier:interop && !tier:preview'
       ECO_TEST_VERBOSE: "true"
       OCP_VERSION: "500"
       OO_CHANNEL: stable
@@ -531,11 +532,11 @@ tests:
       ECO_TC_PREFIX: OCP-
       ECO_TEST_FEATURES: sbr-operator
       ECO_TEST_LABELS: '!tier:upgrade && !tier:upgrade-operator && !tier:fresh-install
-        && !tier:upgrade-cluster && !tier:interop'
+        && !tier:upgrade-cluster && !tier:interop && !tier:preview'
       ECO_TEST_VERBOSE: "true"
       OCP_VERSION: "500"
       ODF_OPERATOR_CHANNEL: stable-5.0
-      ODF_VERSION_MAJOR_MINOR: "5.0"
+      ODF_VERSION_MAJOR_MINOR: 5.0.0
       OO_CHANNEL: stable
       OPERATORS: storage-based-remediation,node-healthcheck-operator
       POLARION_TESTRUN_ID: RHWA-SBR-5.0-weekly
@@ -577,7 +578,7 @@ tests:
       BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
       ECO_TEST_FEATURES: snr-operator
       ECO_TEST_LABELS: '!tier:upgrade && !tier:upgrade-operator && !tier:fresh-install
-        && !tier:upgrade-cluster && !tier:interop'
+        && !tier:upgrade-cluster && !tier:interop && !tier:preview'
       ECO_TEST_VERBOSE: "true"
       OCP_VERSION: "500"
       OO_CHANNEL: stable
@@ -616,7 +617,7 @@ tests:
       BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
       ECO_TEST_FEATURES: mdr-operator
       ECO_TEST_LABELS: '!tier:upgrade && !tier:upgrade-operator && !tier:fresh-install
-        && !tier:upgrade-cluster && !tier:interop'
+        && !tier:upgrade-cluster && !tier:interop && !tier:preview'
       ECO_TEST_VERBOSE: "true"
       OCP_VERSION: "500"
       OO_CHANNEL: stable
@@ -655,7 +656,7 @@ tests:
       ECO_TC_PREFIX: OCP-
       ECO_TEST_FEATURES: sbr-operator
       ECO_TEST_LABELS: '!tier:upgrade && !tier:upgrade-operator && !tier:fresh-install
-        && !tier:upgrade-cluster && !tier:interop'
+        && !tier:upgrade-cluster && !tier:interop && !tier:preview'
       ECO_TEST_VERBOSE: "true"
       OCP_VERSION: "500"
       OO_CHANNEL: stable
@@ -705,7 +706,7 @@ tests:
       BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
       ECO_TEST_FEATURES: nhc-operator
       ECO_TEST_LABELS: '!tier:upgrade && !tier:upgrade-operator && !tier:fresh-install
-        && !tier:upgrade-cluster && !tier:interop'
+        && !tier:upgrade-cluster && !tier:interop && !tier:preview'
       ECO_TEST_VERBOSE: "true"
       OCP_VERSION: "500"
       OO_CHANNEL: stable
@@ -733,7 +734,7 @@ tests:
           cpu: 100m
           memory: 200Mi
     workflow: ipi-aws
-- as: e2e-far-nhc-interop-weekly-aws
+- as: e2e-interop-weekly-aws
   capabilities:
   - intranet
   cron: 0 0 * * 6
@@ -743,15 +744,15 @@ tests:
       BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
       ECO_ENABLE_REPORT: "true"
       ECO_TC_PREFIX: OCP-
-      ECO_TEST_FEATURES: far-operator
-      ECO_TEST_LABELS: operator:far && operator:nhc && tier:interop
+      ECO_TEST_FEATURES: far-operator nmo-operator
+      ECO_TEST_LABELS: tier:interop && !tier:preview && !stability:candidate
       ECO_TEST_VERBOSE: "true"
       OCP_VERSION: "500"
       OO_CHANNEL: stable
-      OPERATORS: fence-agents-remediation,node-healthcheck-operator
-      POLARION_TESTRUN_ID: RHWA-FAR-NHC-5.0-interop-weekly
+      OPERATORS: fence-agents-remediation,node-healthcheck-operator,node-maintenance-operator
+      POLARION_TESTRUN_ID: RHWA-INTEROP-5.0-weekly
       REPORT_CASE_TAG: polarion-testcase-id
-      TEST_NAME: e2e-far-nhc-interop-weekly-aws
+      TEST_NAME: e2e-interop-weekly-aws
       TEST_STEPS: e2e-test
     post:
     - ref: medik8s-analyze-e2e-failure
@@ -789,233 +790,12 @@ tests:
       BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
       ECO_TEST_FEATURES: nmo-operator
       ECO_TEST_LABELS: '!tier:upgrade && !tier:upgrade-operator && !tier:fresh-install
-        && !tier:upgrade-cluster && !tier:interop'
+        && !tier:upgrade-cluster && !tier:interop && !tier:preview'
       ECO_TEST_VERBOSE: "true"
       OCP_VERSION: "500"
       OO_CHANNEL: stable
       OPERATORS: node-maintenance-operator
       TEST_NAME: e2e-nmo-weekly-aws
-      TEST_STEPS: e2e-test
-    post:
-    - ref: medik8s-analyze-e2e-failure
-    - chain: ipi-aws-post
-    test:
-    - chain: medik8s-setup
-    - as: e2e-test
-      cli: latest
-      commands: |
-        [[ -f "${SHARED_DIR}/workload_image" ]] && export WORKLOAD_IMAGE=$(cat "${SHARED_DIR}/workload_image")
-        make run-tests
-      env:
-      - name: ECO_TEST_FEATURES
-      - name: ECO_TEST_VERBOSE
-      - name: ECO_TEST_LABELS
-      from: src
-      resources:
-        requests:
-          cpu: 100m
-          memory: 200Mi
-    workflow: ipi-aws
-- as: e2e-far-daily-aws
-  capabilities:
-  - intranet
-  cron: 0 1 * * *
-  steps:
-    cluster_profile: openshift-org-aws
-    env:
-      BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
-      ECO_DUMP_FAILED_TESTS: "true"
-      ECO_ENABLE_REPORT: "true"
-      ECO_TC_PREFIX: OCP-
-      ECO_TEST_FEATURES: far-operator
-      ECO_TEST_LABELS: '!tier:upgrade && !tier:upgrade-operator && !tier:fresh-install
-        && !tier:upgrade-cluster && !tier:interop'
-      ECO_TEST_VERBOSE: "true"
-      EXTRA_MG_ARGS: --image=quay.io/medik8s/must-gather:latest
-      OCP_VERSION: "500"
-      OO_CHANNEL: stable
-      OPERATORS: fence-agents-remediation
-      POLARION_TESTRUN_ID: RHWA-FAR-5.0-daily
-      REPORT_CASE_TAG: polarion-testcase-id
-      TEST_NAME: e2e-far-daily-aws
-      TEST_STEPS: e2e-test
-    post:
-    - ref: medik8s-analyze-e2e-failure
-    - ref: medik8s-polarion-reporter
-    - chain: ipi-aws-post
-    test:
-    - chain: medik8s-setup
-    - ref: medik8s-aws-credentials
-    - as: e2e-test
-      cli: latest
-      commands: |
-        [[ -f "${SHARED_DIR}/workload_image" ]] && export WORKLOAD_IMAGE=$(cat "${SHARED_DIR}/workload_image")
-        make run-tests
-      env:
-      - name: ECO_DUMP_FAILED_TESTS
-      - name: ECO_ENABLE_REPORT
-      - name: ECO_TC_PREFIX
-      - name: ECO_TEST_FEATURES
-      - name: ECO_TEST_LABELS
-      - name: ECO_TEST_VERBOSE
-      - name: REPORT_CASE_TAG
-      from: src
-      resources:
-        requests:
-          cpu: 100m
-          memory: 1Gi
-    workflow: ipi-aws
-- as: e2e-sbr-daily-aws-odf
-  capabilities:
-  - intranet
-  cron: 0 1 * * *
-  steps:
-    cluster_profile: openshift-org-aws
-    env:
-      BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
-      COMPUTE_NODE_TYPE: m5.4xlarge
-      ECO_DUMP_FAILED_TESTS: "true"
-      ECO_TC_PREFIX: OCP-
-      ECO_TEST_FEATURES: sbr-operator
-      ECO_TEST_LABELS: '!tier:upgrade && !tier:upgrade-operator && !tier:fresh-install
-        && !tier:upgrade-cluster && !tier:interop'
-      ECO_TEST_VERBOSE: "true"
-      EXTRA_MG_ARGS: --image=quay.io/medik8s/must-gather:latest
-      OCP_VERSION: "500"
-      ODF_OPERATOR_CHANNEL: stable-5.0
-      ODF_VERSION_MAJOR_MINOR: "5.0"
-      OO_CHANNEL: stable
-      OPERATORS: storage-based-remediation,node-healthcheck-operator
-      POLARION_TESTRUN_ID: RHWA-SBR-5.0-daily
-      REPORT_CASE_TAG: polarion-testcase-id
-      TEST_NAME: e2e-sbr-daily-aws-odf
-      TEST_STEPS: e2e-test
-    post:
-    - ref: medik8s-analyze-e2e-failure
-    - ref: medik8s-polarion-reporter
-    - chain: ipi-aws-post
-    test:
-    - chain: medik8s-setup
-    - ref: medik8s-deploy-odf-dev-catalog
-    - ref: medik8s-sbr-nfs-dynamic-provisioner
-    - as: e2e-test
-      cli: latest
-      commands: |
-        [[ -f "${SHARED_DIR}/workload_image" ]] && export WORKLOAD_IMAGE=$(cat "${SHARED_DIR}/workload_image")
-        make run-tests
-      env:
-      - name: ECO_DUMP_FAILED_TESTS
-      - name: ECO_TC_PREFIX
-      - name: ECO_TEST_FEATURES
-      - name: ECO_TEST_VERBOSE
-      - name: ECO_TEST_LABELS
-      - name: REPORT_CASE_TAG
-      from: src
-      resources:
-        requests:
-          cpu: 100m
-          memory: 200Mi
-    workflow: ipi-aws
-- as: e2e-snr-daily-aws
-  capabilities:
-  - intranet
-  cron: 0 1 * * *
-  steps:
-    cluster_profile: openshift-org-aws
-    env:
-      BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
-      ECO_DUMP_FAILED_TESTS: "true"
-      ECO_TEST_FEATURES: snr-operator
-      ECO_TEST_LABELS: '!tier:upgrade && !tier:upgrade-operator && !tier:fresh-install
-        && !tier:upgrade-cluster && !tier:interop'
-      ECO_TEST_VERBOSE: "true"
-      EXTRA_MG_ARGS: --image=quay.io/medik8s/must-gather:latest
-      OCP_VERSION: "500"
-      OO_CHANNEL: stable
-      OPERATORS: self-node-remediation,node-healthcheck-operator
-      SNR_INJECTOR_IMAGE: quay.io/nicolaka/netshoot:latest
-      TEST_NAME: e2e-snr-daily-aws
-      TEST_STEPS: e2e-test
-    post:
-    - ref: medik8s-analyze-e2e-failure
-    - chain: ipi-aws-post
-    test:
-    - chain: medik8s-setup
-    - as: e2e-test
-      cli: latest
-      commands: |
-        [[ -f "${SHARED_DIR}/workload_image" ]] && export WORKLOAD_IMAGE=$(cat "${SHARED_DIR}/workload_image")
-        make run-tests
-      env:
-      - name: ECO_DUMP_FAILED_TESTS
-      - name: ECO_TEST_FEATURES
-      - name: ECO_TEST_VERBOSE
-      - name: ECO_TEST_LABELS
-      - name: SNR_INJECTOR_IMAGE
-      from: src
-      resources:
-        requests:
-          cpu: 100m
-          memory: 200Mi
-    workflow: ipi-aws
-- as: e2e-mdr-daily-aws
-  capabilities:
-  - intranet
-  cron: 0 1 * * *
-  steps:
-    cluster_profile: openshift-org-aws
-    env:
-      BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
-      ECO_DUMP_FAILED_TESTS: "true"
-      ECO_TEST_FEATURES: mdr-operator
-      ECO_TEST_LABELS: '!tier:upgrade && !tier:upgrade-operator && !tier:fresh-install
-        && !tier:upgrade-cluster && !tier:interop'
-      ECO_TEST_VERBOSE: "true"
-      EXTRA_MG_ARGS: --image=quay.io/medik8s/must-gather:latest
-      OCP_VERSION: "500"
-      OO_CHANNEL: stable
-      OPERATORS: machine-deletion-remediation,node-healthcheck-operator
-      TEST_NAME: e2e-mdr-daily-aws
-      TEST_STEPS: e2e-test
-    post:
-    - ref: medik8s-analyze-e2e-failure
-    - chain: ipi-aws-post
-    test:
-    - chain: medik8s-setup
-    - as: e2e-test
-      cli: latest
-      commands: |
-        [[ -f "${SHARED_DIR}/workload_image" ]] && export WORKLOAD_IMAGE=$(cat "${SHARED_DIR}/workload_image")
-        make run-tests
-      env:
-      - name: ECO_DUMP_FAILED_TESTS
-      - name: ECO_TEST_FEATURES
-      - name: ECO_TEST_VERBOSE
-      - name: ECO_TEST_LABELS
-      from: src
-      resources:
-        requests:
-          cpu: 100m
-          memory: 200Mi
-    workflow: ipi-aws
-- as: e2e-nhc-daily-aws
-  capabilities:
-  - intranet
-  cron: 0 1 * * *
-  steps:
-    cluster_profile: openshift-org-aws
-    env:
-      BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
-      ECO_DUMP_FAILED_TESTS: "true"
-      ECO_TEST_FEATURES: nhc-operator
-      ECO_TEST_LABELS: '!tier:upgrade && !tier:upgrade-operator && !tier:fresh-install
-        && !tier:upgrade-cluster && !tier:interop'
-      ECO_TEST_VERBOSE: "true"
-      EXTRA_MG_ARGS: --image=quay.io/medik8s/must-gather:latest
-      OCP_VERSION: "500"
-      OO_CHANNEL: stable
-      OPERATORS: node-healthcheck-operator,self-node-remediation
-      TEST_NAME: e2e-nhc-daily-aws
       TEST_STEPS: e2e-test
     post:
     - ref: medik8s-analyze-e2e-failure
@@ -1029,47 +809,6 @@ tests:
         [[ -f "${SHARED_DIR}/workload_image" ]] && export WORKLOAD_IMAGE=$(cat "${SHARED_DIR}/workload_image")
         make run-tests
       env:
-      - name: ECO_DUMP_FAILED_TESTS
-      - name: ECO_TEST_FEATURES
-      - name: ECO_TEST_VERBOSE
-      - name: ECO_TEST_LABELS
-      from: src
-      resources:
-        requests:
-          cpu: 100m
-          memory: 200Mi
-    workflow: ipi-aws
-- as: e2e-nmo-daily-aws
-  capabilities:
-  - intranet
-  cron: 0 1 * * *
-  steps:
-    cluster_profile: openshift-org-aws
-    env:
-      BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
-      ECO_DUMP_FAILED_TESTS: "true"
-      ECO_TEST_FEATURES: nmo-operator
-      ECO_TEST_LABELS: '!tier:upgrade && !tier:upgrade-operator && !tier:fresh-install
-        && !tier:upgrade-cluster && !tier:interop'
-      ECO_TEST_VERBOSE: "true"
-      EXTRA_MG_ARGS: --image=quay.io/medik8s/must-gather:latest
-      OCP_VERSION: "500"
-      OO_CHANNEL: stable
-      OPERATORS: node-maintenance-operator
-      TEST_NAME: e2e-nmo-daily-aws
-      TEST_STEPS: e2e-test
-    post:
-    - ref: medik8s-analyze-e2e-failure
-    - chain: ipi-aws-post
-    test:
-    - chain: medik8s-setup
-    - as: e2e-test
-      cli: latest
-      commands: |
-        [[ -f "${SHARED_DIR}/workload_image" ]] && export WORKLOAD_IMAGE=$(cat "${SHARED_DIR}/workload_image")
-        make run-tests
-      env:
-      - name: ECO_DUMP_FAILED_TESTS
       - name: ECO_TEST_FEATURES
       - name: ECO_TEST_VERBOSE
       - name: ECO_TEST_LABELS

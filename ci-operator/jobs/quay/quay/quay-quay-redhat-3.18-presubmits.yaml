@@ -1,11 +1,11 @@
 presubmits:
   quay/quay:
   - agent: kubernetes
-    always_run: true
+    always_run: false
     branches:
     - ^redhat-3\.18$
     - ^redhat-3\.18-
-    cluster: build06
+    cluster: build03
     context: ci/prow/aws-arm64-ocp422-e2e-install-images
     decorate: true
     decoration_config:
@@ -18,6 +18,7 @@ presubmits:
       pj-rehearse.openshift.io/can-be-rehearsed: "true"
     name: pull-ci-quay-quay-redhat-3.18-aws-arm64-ocp422-e2e-install-images
     rerun_command: /test aws-arm64-ocp422-e2e-install-images
+    skip_if_only_changed: ^(\.agents/|\.claude/|ci-generator/|docs/|.*\.md$)
     spec:
       containers:
       - args:
@@ -60,11 +61,11 @@ presubmits:
           secretName: result-aggregator
     trigger: (?m)^/test( | .* )aws-arm64-ocp422-e2e-install-images,?($|\s.*)
   - agent: kubernetes
-    always_run: true
+    always_run: false
     branches:
     - ^redhat-3\.18$
     - ^redhat-3\.18-
-    cluster: build06
+    cluster: build03
     context: ci/prow/aws-ocp414-e2e-install-images
     decorate: true
     decoration_config:
@@ -77,6 +78,7 @@ presubmits:
       pj-rehearse.openshift.io/can-be-rehearsed: "true"
     name: pull-ci-quay-quay-redhat-3.18-aws-ocp414-e2e-install-images
     rerun_command: /test aws-ocp414-e2e-install-images
+    skip_if_only_changed: ^(\.agents/|\.claude/|ci-generator/|docs/|.*\.md$)
     spec:
       containers:
       - args:
@@ -119,11 +121,70 @@ presubmits:
           secretName: result-aggregator
     trigger: (?m)^/test( | .* )aws-ocp414-e2e-install-images,?($|\s.*)
   - agent: kubernetes
-    always_run: true
+    always_run: false
     branches:
     - ^redhat-3\.18$
     - ^redhat-3\.18-
-    cluster: build06
+    cluster: build03
+    context: ci/prow/aws-ocp420-s3-upgrade-images
+    decorate: true
+    decoration_config:
+      sparse_checkout_files:
+      - web/Containerfile.playwright
+    labels:
+      ci-operator.openshift.io/variant: aws-ocp420-s3-upgrade
+      ci.openshift.io/generator: prowgen
+      pj-rehearse.openshift.io/can-be-rehearsed: "true"
+    name: pull-ci-quay-quay-redhat-3.18-aws-ocp420-s3-upgrade-images
+    rerun_command: /test aws-ocp420-s3-upgrade-images
+    skip_if_only_changed: ^(\.agents/|\.claude/|ci-generator/|docs/|.*\.md$)
+    spec:
+      containers:
+      - args:
+        - --gcs-upload-secret=/secrets/gcs/service-account.json
+        - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
+        - --report-credentials-file=/etc/report/credentials
+        - --target=[images]
+        - --variant=aws-ocp420-s3-upgrade
+        command:
+        - ci-operator
+        image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
+        imagePullPolicy: Always
+        name: ""
+        resources:
+          requests:
+            cpu: 10m
+        volumeMounts:
+        - mountPath: /secrets/gcs
+          name: gcs-credentials
+          readOnly: true
+        - mountPath: /secrets/manifest-tool
+          name: manifest-tool-local-pusher
+          readOnly: true
+        - mountPath: /etc/pull-secret
+          name: pull-secret
+          readOnly: true
+        - mountPath: /etc/report
+          name: result-aggregator
+          readOnly: true
+      serviceAccountName: ci-operator
+      volumes:
+      - name: manifest-tool-local-pusher
+        secret:
+          secretName: manifest-tool-local-pusher
+      - name: pull-secret
+        secret:
+          secretName: registry-pull-credentials
+      - name: result-aggregator
+        secret:
+          secretName: result-aggregator
+    trigger: (?m)^/test( | .* )aws-ocp420-s3-upgrade-images,?($|\s.*)
+  - agent: kubernetes
+    always_run: false
+    branches:
+    - ^redhat-3\.18$
+    - ^redhat-3\.18-
+    cluster: build03
     context: ci/prow/aws-ocp422-e2e-install-images
     decorate: true
     decoration_config:
@@ -136,6 +197,7 @@ presubmits:
       pj-rehearse.openshift.io/can-be-rehearsed: "true"
     name: pull-ci-quay-quay-redhat-3.18-aws-ocp422-e2e-install-images
     rerun_command: /test aws-ocp422-e2e-install-images
+    skip_if_only_changed: ^(\.agents/|\.claude/|ci-generator/|docs/|.*\.md$)
     spec:
       containers:
       - args:
@@ -178,11 +240,11 @@ presubmits:
           secretName: result-aggregator
     trigger: (?m)^/test( | .* )aws-ocp422-e2e-install-images,?($|\s.*)
   - agent: kubernetes
-    always_run: true
+    always_run: false
     branches:
     - ^redhat-3\.18$
     - ^redhat-3\.18-
-    cluster: build06
+    cluster: build03
     context: ci/prow/aws-ocp422-s3-upgrade-images
     decorate: true
     decoration_config:
@@ -194,6 +256,7 @@ presubmits:
       pj-rehearse.openshift.io/can-be-rehearsed: "true"
     name: pull-ci-quay-quay-redhat-3.18-aws-ocp422-s3-upgrade-images
     rerun_command: /test aws-ocp422-s3-upgrade-images
+    skip_if_only_changed: ^(\.agents/|\.claude/|ci-generator/|docs/|.*\.md$)
     spec:
       containers:
       - args:
@@ -236,11 +299,11 @@ presubmits:
           secretName: result-aggregator
     trigger: (?m)^/test( | .* )aws-ocp422-s3-upgrade-images,?($|\s.*)
   - agent: kubernetes
-    always_run: true
+    always_run: false
     branches:
     - ^redhat-3\.18$
     - ^redhat-3\.18-
-    cluster: build06
+    cluster: build03
     context: ci/prow/aws-ocp50-e2e-install-images
     decorate: true
     decoration_config:
@@ -253,6 +316,7 @@ presubmits:
       pj-rehearse.openshift.io/can-be-rehearsed: "true"
     name: pull-ci-quay-quay-redhat-3.18-aws-ocp50-e2e-install-images
     rerun_command: /test aws-ocp50-e2e-install-images
+    skip_if_only_changed: ^(\.agents/|\.claude/|ci-generator/|docs/|.*\.md$)
     spec:
       containers:
       - args:
@@ -295,11 +359,70 @@ presubmits:
           secretName: result-aggregator
     trigger: (?m)^/test( | .* )aws-ocp50-e2e-install-images,?($|\s.*)
   - agent: kubernetes
-    always_run: true
+    always_run: false
     branches:
     - ^redhat-3\.18$
     - ^redhat-3\.18-
-    cluster: build06
+    cluster: build03
+    context: ci/prow/aws-standalone-ha-images
+    decorate: true
+    decoration_config:
+      sparse_checkout_files:
+      - web/Containerfile.playwright
+    labels:
+      ci-operator.openshift.io/variant: aws-standalone-ha
+      ci.openshift.io/generator: prowgen
+      pj-rehearse.openshift.io/can-be-rehearsed: "true"
+    name: pull-ci-quay-quay-redhat-3.18-aws-standalone-ha-images
+    rerun_command: /test aws-standalone-ha-images
+    skip_if_only_changed: ^(\.agents/|\.claude/|ci-generator/|docs/|.*\.md$)
+    spec:
+      containers:
+      - args:
+        - --gcs-upload-secret=/secrets/gcs/service-account.json
+        - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
+        - --report-credentials-file=/etc/report/credentials
+        - --target=[images]
+        - --variant=aws-standalone-ha
+        command:
+        - ci-operator
+        image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
+        imagePullPolicy: Always
+        name: ""
+        resources:
+          requests:
+            cpu: 10m
+        volumeMounts:
+        - mountPath: /secrets/gcs
+          name: gcs-credentials
+          readOnly: true
+        - mountPath: /secrets/manifest-tool
+          name: manifest-tool-local-pusher
+          readOnly: true
+        - mountPath: /etc/pull-secret
+          name: pull-secret
+          readOnly: true
+        - mountPath: /etc/report
+          name: result-aggregator
+          readOnly: true
+      serviceAccountName: ci-operator
+      volumes:
+      - name: manifest-tool-local-pusher
+        secret:
+          secretName: manifest-tool-local-pusher
+      - name: pull-secret
+        secret:
+          secretName: registry-pull-credentials
+      - name: result-aggregator
+        secret:
+          secretName: result-aggregator
+    trigger: (?m)^/test( | .* )aws-standalone-ha-images,?($|\s.*)
+  - agent: kubernetes
+    always_run: false
+    branches:
+    - ^redhat-3\.18$
+    - ^redhat-3\.18-
+    cluster: build03
     context: ci/prow/azure-ocp422-e2e-install-images
     decorate: true
     decoration_config:
@@ -312,6 +435,7 @@ presubmits:
       pj-rehearse.openshift.io/can-be-rehearsed: "true"
     name: pull-ci-quay-quay-redhat-3.18-azure-ocp422-e2e-install-images
     rerun_command: /test azure-ocp422-e2e-install-images
+    skip_if_only_changed: ^(\.agents/|\.claude/|ci-generator/|docs/|.*\.md$)
     spec:
       containers:
       - args:
@@ -354,70 +478,11 @@ presubmits:
           secretName: result-aggregator
     trigger: (?m)^/test( | .* )azure-ocp422-e2e-install-images,?($|\s.*)
   - agent: kubernetes
-    always_run: true
+    always_run: false
     branches:
     - ^redhat-3\.18$
     - ^redhat-3\.18-
-    cluster: build06
-    context: ci/prow/baremetal-ocp422-e2e-install-images
-    decorate: true
-    decoration_config:
-      sparse_checkout_files:
-      - web/Containerfile.playwright
-    labels:
-      ci-operator.openshift.io/variant: baremetal-ocp422-e2e-install
-      ci.openshift.io/generator: prowgen
-      job-release: "4.22"
-      pj-rehearse.openshift.io/can-be-rehearsed: "true"
-    name: pull-ci-quay-quay-redhat-3.18-baremetal-ocp422-e2e-install-images
-    rerun_command: /test baremetal-ocp422-e2e-install-images
-    spec:
-      containers:
-      - args:
-        - --gcs-upload-secret=/secrets/gcs/service-account.json
-        - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
-        - --report-credentials-file=/etc/report/credentials
-        - --target=[images]
-        - --variant=baremetal-ocp422-e2e-install
-        command:
-        - ci-operator
-        image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
-        imagePullPolicy: Always
-        name: ""
-        resources:
-          requests:
-            cpu: 10m
-        volumeMounts:
-        - mountPath: /secrets/gcs
-          name: gcs-credentials
-          readOnly: true
-        - mountPath: /secrets/manifest-tool
-          name: manifest-tool-local-pusher
-          readOnly: true
-        - mountPath: /etc/pull-secret
-          name: pull-secret
-          readOnly: true
-        - mountPath: /etc/report
-          name: result-aggregator
-          readOnly: true
-      serviceAccountName: ci-operator
-      volumes:
-      - name: manifest-tool-local-pusher
-        secret:
-          secretName: manifest-tool-local-pusher
-      - name: pull-secret
-        secret:
-          secretName: registry-pull-credentials
-      - name: result-aggregator
-        secret:
-          secretName: result-aggregator
-    trigger: (?m)^/test( | .* )baremetal-ocp422-e2e-install-images,?($|\s.*)
-  - agent: kubernetes
-    always_run: true
-    branches:
-    - ^redhat-3\.18$
-    - ^redhat-3\.18-
-    cluster: build06
+    cluster: build03
     context: ci/prow/gcp-ocp422-e2e-install-images
     decorate: true
     decoration_config:
@@ -430,6 +495,7 @@ presubmits:
       pj-rehearse.openshift.io/can-be-rehearsed: "true"
     name: pull-ci-quay-quay-redhat-3.18-gcp-ocp422-e2e-install-images
     rerun_command: /test gcp-ocp422-e2e-install-images
+    skip_if_only_changed: ^(\.agents/|\.claude/|ci-generator/|docs/|.*\.md$)
     spec:
       containers:
       - args:
@@ -472,11 +538,11 @@ presubmits:
           secretName: result-aggregator
     trigger: (?m)^/test( | .* )gcp-ocp422-e2e-install-images,?($|\s.*)
   - agent: kubernetes
-    always_run: true
+    always_run: false
     branches:
     - ^redhat-3\.18$
     - ^redhat-3\.18-
-    cluster: build06
+    cluster: build03
     context: ci/prow/libvirt-s390x-ocp422-e2e-install-images
     decorate: true
     decoration_config:
@@ -489,6 +555,7 @@ presubmits:
       pj-rehearse.openshift.io/can-be-rehearsed: "true"
     name: pull-ci-quay-quay-redhat-3.18-libvirt-s390x-ocp422-e2e-install-images
     rerun_command: /test libvirt-s390x-ocp422-e2e-install-images
+    skip_if_only_changed: ^(\.agents/|\.claude/|ci-generator/|docs/|.*\.md$)
     spec:
       containers:
       - args:
@@ -530,3 +597,63 @@ presubmits:
         secret:
           secretName: result-aggregator
     trigger: (?m)^/test( | .* )libvirt-s390x-ocp422-e2e-install-images,?($|\s.*)
+  - agent: kubernetes
+    always_run: false
+    branches:
+    - ^redhat-3\.18$
+    - ^redhat-3\.18-
+    cluster: build03
+    context: ci/prow/powervs-ppc64le-ocp422-e2e-install-images
+    decorate: true
+    decoration_config:
+      sparse_checkout_files:
+      - web/Containerfile.playwright
+    labels:
+      ci-operator.openshift.io/variant: powervs-ppc64le-ocp422-e2e-install
+      ci.openshift.io/generator: prowgen
+      job-release: "4.22"
+      pj-rehearse.openshift.io/can-be-rehearsed: "true"
+    name: pull-ci-quay-quay-redhat-3.18-powervs-ppc64le-ocp422-e2e-install-images
+    rerun_command: /test powervs-ppc64le-ocp422-e2e-install-images
+    skip_if_only_changed: ^(\.agents/|\.claude/|ci-generator/|docs/|.*\.md$)
+    spec:
+      containers:
+      - args:
+        - --gcs-upload-secret=/secrets/gcs/service-account.json
+        - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
+        - --report-credentials-file=/etc/report/credentials
+        - --target=[images]
+        - --variant=powervs-ppc64le-ocp422-e2e-install
+        command:
+        - ci-operator
+        image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
+        imagePullPolicy: Always
+        name: ""
+        resources:
+          requests:
+            cpu: 10m
+        volumeMounts:
+        - mountPath: /secrets/gcs
+          name: gcs-credentials
+          readOnly: true
+        - mountPath: /secrets/manifest-tool
+          name: manifest-tool-local-pusher
+          readOnly: true
+        - mountPath: /etc/pull-secret
+          name: pull-secret
+          readOnly: true
+        - mountPath: /etc/report
+          name: result-aggregator
+          readOnly: true
+      serviceAccountName: ci-operator
+      volumes:
+      - name: manifest-tool-local-pusher
+        secret:
+          secretName: manifest-tool-local-pusher
+      - name: pull-secret
+        secret:
+          secretName: registry-pull-credentials
+      - name: result-aggregator
+        secret:
+          secretName: result-aggregator
+    trigger: (?m)^/test( | .* )powervs-ppc64le-ocp422-e2e-install-images,?($|\s.*)

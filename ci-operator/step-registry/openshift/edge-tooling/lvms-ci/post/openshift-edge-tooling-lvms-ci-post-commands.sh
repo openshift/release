@@ -23,10 +23,10 @@ download_report() {
 #
 echo "Generating the report pages..."
 
-if [[ -f "${SHARED_DIR}/claude-report-available" ]]; then
+if [[ -f "${SHARED_DIR}/ci-doctor-report-available" ]]; then
     download_report
 else
-    echo "No Claude report found. Skipping."
+    echo "No CI doctor report found. Skipping."
 fi
 
 #

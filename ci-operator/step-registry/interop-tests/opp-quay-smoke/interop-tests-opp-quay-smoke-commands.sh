@@ -78,7 +78,7 @@ function GenerateJunit () {
     cat > "${junitFile}" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <testsuites>
-  <testsuite name="interop-tests-opp-quay-smoke" tests="${total}" failures="${failures}" errors="0" skipped="${skipped}" time="${elapsed}">
+  <testsuite name="lp-interop--Quay--OPP--quay-smoke" tests="${total}" failures="${failures}" errors="0" skipped="${skipped}" time="${elapsed}">
 EOF
 
     for t in "${allTests[@]}"; do
@@ -110,7 +110,22 @@ _propagate_junit () {
     find "${ARTIFACT_DIR}" -name '*.xml' -exec cp {} "${SHARED_DIR}/junit/" \; 2>/dev/null || true
 }
 
-trap '_opp_cleanup; GenerateJunit; _propagate_junit' EXIT
+_opp_remap_junit() {
+    # Idempotent remap (INTEROP-9647): derive the effective prefix from the
+    # lane config, falling back to the canonical prefix when unset; skip
+    # prefixing when the suite already starts with the effective prefix to
+    # avoid doubling and to preserve the configured prefix.
+    typeset _effective_prefix="${LP_QE__CR__TS_NAME__PFX__QUAY:-lp-interop--Quay--OPP}"
+    if grep -q "name=\"${_effective_prefix}--" "${junitFile}" 2>/dev/null; then
+        return 0
+    fi
+    # Custom prefix: construct mapped suite from effective prefix + literal suffix exactly once
+    # (do not substitute the complete existing suite name for %s, which doubles the prefix).
+    typeset _mapped_suite="${_effective_prefix}--quay-smoke"
+    sed -i "s/name=\"[^\"]*--quay-smoke\"/name=\"${_mapped_suite}\"/" "${junitFile}" 2>/dev/null || true
+}
+
+trap '_opp_cleanup; GenerateJunit; if [[ "${MAP_TESTS:-}" == "true" ]]; then _opp_remap_junit; fi; _propagate_junit' EXIT
 
 function DiscoverQuay () {
     typeset registryJson="" discoverErr=""
@@ -147,7 +162,7 @@ print(len(json.load(sys.stdin).get('items',[])))
     true
 }
 
-function GetQuayAuth () {
+function GetQuayAuthOnce () {
     QUAY_USER=""
     QUAY_PASSWORD=""
     QUAY_TOKEN=""
@@ -200,6 +215,49 @@ function GetQuayAuth () {
     echo "ERROR: Could not obtain Quay credentials from any source" >&2
     export QUAY_USER QUAY_PASSWORD QUAY_TOKEN
     return 1
+}
+
+function _quay_cred_present () {
+    # Any usable credential ends the wait: quayadmin token, quayadmin password
+    # or the quaydevel password. Each read is bounded, so a stalled API call
+    # cannot outlive the budget.
+    if oc get secret quayadmin -n "${QUAY_NS}" --ignore-not-found \
+         --request-timeout=5s -o jsonpath='{.data.token}{.data.password}' 2>/dev/null | grep -q .; then
+        return 0
+    fi
+    if oc get secret quaydevel -n "${QUAY_NS}" --ignore-not-found \
+         --request-timeout=5s -o jsonpath='{.data.password}' 2>/dev/null | grep -q .; then
+        return 0
+    fi
+    return 1
+}
+
+function GetQuayAuth () {
+    typeset -i authBudgetSeconds=600
+    typeset -i authDeadline=0
+    typeset -i authPollInterval=5
+    typeset -i authRemain=0 authSleep=0
+    if _quay_cred_present; then
+        : "existing Quay credential present, skipping wait"
+    else
+        authDeadline=$(( $(date +%s) + authBudgetSeconds ))
+        while (( $(date +%s) < authDeadline )); do
+            if _quay_cred_present; then
+                echo "INFO: a Quay credential appeared while waiting"
+                break
+            fi
+            authRemain=$(( authDeadline - $(date +%s) ))
+            if (( authRemain <= 0 )); then
+                break
+            fi
+            authSleep=$(( authPollInterval < authRemain ? authPollInterval : authRemain ))
+            sleep "${authSleep}"
+        done
+        if (( $(date +%s) >= authDeadline )); then
+            echo "WARN: no Quay credential appeared within $(( authBudgetSeconds / 60 ))m; falling back to the other credential sources" >&2
+        fi
+    fi
+    GetQuayAuthOnce
 }
 
 function PreflightCheck () {
@@ -630,19 +688,8 @@ function Main () {
 
     rm -f /tmp/quay-auth.json
 
-    if [[ "${MAP_TESTS}" == "true" ]]; then
-        eval "$(
-            typeset -a fetchCmd=()
-            type -t wget 1>/dev/null && fetchCmd=(wget --timeout=30 -qO-) || fetchCmd=(curl --connect-timeout 10 --max-time 30 -fsSL)
-            "${fetchCmd[@]}" \
-                https://raw.githubusercontent.com/RedHatQE/OpenShift-LP-QE--Tools/refs/heads/main/libs/bash/ci-operator/interop/common/ExitTrap--PostProcessPrep.sh
-        )" || true
-        if type -t ExitTrap--PostProcessPrep; then
-            LP_IO__ET_PPP__NEW_TS_NAME="${DR__RP__CR_COMP_NAME}--%s" \
-                ExitTrap--PostProcessPrep || true
-        fi
-    fi
-
+    # MAP_TESTS remap is handled idempotently in the EXIT trap via _opp_remap_junit
+    # to avoid doubling the already-prefixed suite name.
     exit "${status}"
 }
 

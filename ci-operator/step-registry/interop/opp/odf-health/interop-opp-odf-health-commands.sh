@@ -73,7 +73,22 @@ if (( totalBudget >= 1800 )); then
     exit 1
 fi
 
+# INTEROP-9629: canonical component-first suite name. When the lane opts in
+# via MAP_TESTS plus LP_QE__CR__TS_NAME__PFX__ODF, the suite name derives
+# from the component prefix (lp-interop--ODF--OPP--odf-health per ADR 0007);
+# otherwise the historical runtime-first name is preserved byte-identically
+# so unconfigured consumers see no change.
+typeset _ts_pfx="lp-interop--ODF--OPP"
+if [ "${MAP_TESTS:-}" = "true" ] && [ -n "${LP_QE__CR__TS_NAME__PFX__ODF:-}" ]; then
+    _ts_pfx="${LP_QE__CR__TS_NAME__PFX__ODF}"
+fi
+
 typeset junitFile="${ARTIFACT_DIR}/junit_odf_health.xml"
+
+# Stderr from oc reads is captured here, never discarded: a genuine
+# API error aids the post-mortem (BP: never redirect STDERR to /dev/null
+# on data fetches; reviewer direction 2026-12-07, openshift/release#89653).
+_OC_ERR_LOG="${ARTIFACT_DIR}/oc-read-errors.log"
 
 typeset -a tcNamesArr=()
 typeset -a tcResultsArr=()
@@ -129,12 +144,12 @@ function WriteJunit () {
 
     {
         echo '<?xml version="1.0" encoding="UTF-8"?>'
-        echo "<testsuite name=\"lp-interop--OPP--odf-health\" tests=\"${total}\" failures=\"${failCount}\" skipped=\"${skipCount}\">"
+        echo "<testsuite name=\"${_ts_pfx}--odf-health\" tests=\"${total}\" failures=\"${failCount}\" skipped=\"${skipCount}\">"
         typeset -i i=0
         for i in "${!tcNamesArr[@]}"; do
             typeset name=""
             name="$(XmlEscape "${tcNamesArr[$i]}")"
-            echo "  <testcase classname=\"lp-interop--OPP--odf-health\" name=\"${name}\">"
+            echo "  <testcase classname=\"interop-opp-odf-health\" name=\"${name}\">"
             if [[ "${tcResultsArr[$i]}" == "fail" ]]; then
                 typeset msg=""
                 msg="$(XmlEscape "${tcMessagesArr[$i]}")"
@@ -191,7 +206,10 @@ _propagate_junit () {
     find "${ARTIFACT_DIR}" -name '*.xml' -exec cp {} "${SHARED_DIR}/junit/" \; 2>/dev/null || true
 }
 
-trap '_jrc=$?; set +e; if [[ ${_in_product_test} -eq 1 ]]; then WriteJunit || true; _opp_cleanup ${_jrc}; CollectExitArtifacts; _propagate_junit; exit 0; else _opp_cleanup ${_jrc}; CollectExitArtifacts; exit ${_jrc}; fi' EXIT
+# Propagate the real exit code in the product-test branch too: Main's tail
+# exits 0 by design (advisory step), so normal runs are unchanged, but a
+# nonzero exit from an unguarded error path no longer reports green.
+trap '_jrc=$?; set +e; if [[ ${_in_product_test} -eq 1 ]]; then WriteJunit || true; _opp_cleanup ${_jrc}; CollectExitArtifacts; _propagate_junit; exit ${_jrc}; else _opp_cleanup ${_jrc}; CollectExitArtifacts; exit ${_jrc}; fi' EXIT
 
 # ---------------------------------------------------------------------------
 # Check 1: ODF Operator CSV in Succeeded phase
@@ -285,7 +303,7 @@ function CheckStorageClasses () {
     typeset scName=""
 
     for scName in ocs-storagecluster-ceph-rbd ocs-storagecluster-cephfs; do
-        if ! oc get sc "${scName}" -o name 2>/dev/null; then
+        if ! oc get sc "${scName}" -o name 2>>"${_OC_ERR_LOG}"; then
             if [[ -n "${failMsg}" ]]; then
                 failMsg="${failMsg}; StorageClass ${scName} not found"
             else
@@ -347,7 +365,7 @@ EOF
         typeset phase=""
         while (( elapsed < maxWait )); do
             typeset -i remaining=$(( maxWait - elapsed ))
-            phase="$(oc get pvc "${pvcName}" -n "${ODF_NAMESPACE}" -o jsonpath='{.status.phase}' --request-timeout="${remaining}s" 2>/dev/null || echo "")"
+            phase="$(oc get pvc "${pvcName}" -n "${ODF_NAMESPACE}" -o jsonpath='{.status.phase}' --request-timeout="${remaining}s" 2>>"${_OC_ERR_LOG}" || echo "")"
             if [[ "${phase}" == "Bound" ]]; then
                 break
             fi
@@ -419,7 +437,7 @@ EOF
     typeset obcPhase=""
     while (( elapsed < maxWait )); do
         typeset -i remaining=$(( maxWait - elapsed ))
-        obcPhase="$(oc get obc "${obcName}" -n "${ODF_NAMESPACE}" -o jsonpath='{.status.phase}' --request-timeout="${remaining}s" 2>/dev/null || echo "")"
+        obcPhase="$(oc get obc "${obcName}" -n "${ODF_NAMESPACE}" -o jsonpath='{.status.phase}' --request-timeout="${remaining}s" 2>>"${_OC_ERR_LOG}" || echo "")"
         if [[ "${obcPhase}" == "Bound" ]]; then
             break
         fi
@@ -441,7 +459,7 @@ EOF
         return
     fi
     typeset secretRef=""
-    secretRef="$(oc get obc "${obcName}" -n "${ODF_NAMESPACE}" -o jsonpath='{.spec.secretName}' 2>/dev/null)"
+    secretRef="$(oc get obc "${obcName}" -n "${ODF_NAMESPACE}" -o jsonpath='{.spec.secretName}' 2>>"${_OC_ERR_LOG}")"
     if [[ -z "${secretRef}" ]]; then
         secretRef="${obcName}"
     fi
@@ -609,7 +627,7 @@ function WaitForOdfReady () {
         typeset -i remaining=$(( deadline - SECONDS ))
         (( remaining < 1 )) && remaining=1
 
-        scPhase="$(oc get storagecluster -n "${ODF_NAMESPACE}" -o json --request-timeout="${remaining}s" 2>/dev/null | python3 -c "
+        scPhase="$(oc get storagecluster -n "${ODF_NAMESPACE}" -o json --request-timeout="${remaining}s" 2>>"${_OC_ERR_LOG}" | python3 -c "
 import sys,json; d=json.load(sys.stdin)
 print(d['items'][0]['status'].get('phase','') if d.get('items') else '')
 " 2>/dev/null)" || scPhase=""
@@ -617,7 +635,7 @@ print(d['items'][0]['status'].get('phase','') if d.get('items') else '')
         remaining=$(( deadline - SECONDS ))
         (( remaining < 1 )) && remaining=1
 
-        nbPhase="$(oc get noobaa -n "${ODF_NAMESPACE}" -o json --request-timeout="${remaining}s" 2>/dev/null | python3 -c "
+        nbPhase="$(oc get noobaa -n "${ODF_NAMESPACE}" -o json --request-timeout="${remaining}s" 2>>"${_OC_ERR_LOG}" | python3 -c "
 import sys,json; d=json.load(sys.stdin)
 print(d['items'][0]['status'].get('phase','') if d.get('items') else '')
 " 2>/dev/null)" || nbPhase=""
@@ -654,7 +672,7 @@ function CheckOdfInstalled () {
     fi
     typeset csvJson=""
     typeset -i ocExit=0
-    csvJson="$(oc get csv -n "${ODF_NAMESPACE}" -o json 2>/dev/null)" || ocExit=$?
+    csvJson="$(oc get csv -n "${ODF_NAMESPACE}" -o json 2>>"${_OC_ERR_LOG}")" || ocExit=$?
     if (( ocExit != 0 )); then
         printf '%s\n' "Error: oc get csv failed (exit ${ocExit}) in ${ODF_NAMESPACE}" >&2
         return 2
@@ -704,7 +722,7 @@ function Main () {
     # skip health checks instead of waiting 720s and failing.
     typeset scJson="" scCount=""
     set +x  # suppress xtrace for API response
-    if ! scJson="$(oc get storagecluster -n "${ODF_NAMESPACE}" -o json 2>/dev/null)"; then
+    if ! scJson="$(oc get storagecluster -n "${ODF_NAMESPACE}" -o json 2>>"${_OC_ERR_LOG}")"; then
         set -x
         : "Failed to query StorageClusters in ${ODF_NAMESPACE}"
         exit 1

@@ -181,6 +181,16 @@ if [[ -n "${DEVSCRIPTS_CONFIG:-}" ]]; then
   done
 fi
 
+# Pass through additional release payloads without requiring a job to replace
+# the whole DEVSCRIPTS_CONFIG block. The value may reference earlier pod
+# environment variables using Kubernetes $(NAME) expansion, for example
+# $(RELEASE_IMAGE_LATEST).
+if [[ -n "${OPENSHIFT_ADDITIONAL_RELEASE_IMAGES:-}" ]]; then
+  printf 'export OPENSHIFT_ADDITIONAL_RELEASE_IMAGES=%q\n' \
+    "${OPENSHIFT_ADDITIONAL_RELEASE_IMAGES}" \
+    >> "${SHARED_DIR}/dev-scripts-additional-config"
+fi
+
 # We always want to collect an installer log bundle for bootstrap,
 # even on success
 cat - <<EOF >> "${SHARED_DIR}/dev-scripts-additional-config"

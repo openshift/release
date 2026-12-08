@@ -3,6 +3,10 @@ base_images:
     name: ubi
     namespace: ocp
     tag: "9"
+  hypershift-operator:
+    name: hypershift-operator
+    namespace: hypershift
+    tag: latest
   ocm-cli:
     name: ocm-cli
     namespace: ci
@@ -23,7 +27,7 @@ build_root:
   image_stream_tag:
     name: builder
     namespace: ocp
-    tag: rhel-9-golang-1.25-openshift-4.22
+    tag: rhel-9-golang-1.26-openshift-4.22
 images:
   items:
   - additional_architectures:
@@ -92,29 +96,6 @@ tests:
   container:
     from: src
   skip_if_only_changed: ^.*(md|adoc)$|^LICENSE$
-- as: e2e-aws-serial
-  skip_if_only_changed: ^.*(md|adoc)$|^LICENSE$|^.github/workflows/*|^renovate\.json$
-  steps:
-    cluster_profile: aws-stackrox
-    env:
-      BASE_DOMAIN: perfscale.rox.systems
-      COMPUTE_NODE_REPLICAS: "6"
-    test:
-    - as: test
-      cli: latest
-      commands: make e2e-serial
-      dependencies:
-      - env: IMAGE_FROM_CI
-        name: compliance-operator
-      - env: CONTENT_IMAGE_FROM_CI
-        name: testcontent
-      - env: OPENSCAP_IMAGE_FROM_CI
-        name: testopenscap
-      from: src
-      resources:
-        requests:
-          cpu: 100m
-    workflow: ipi-aws
 - as: e2e-aws-deployment
   run_if_changed: ^(tests/e2e/(deployment|framework)/|pkg/controller/(metrics|compliancescan|profilebundle|common)/|pkg/apis/compliance/|config/|cmd/manager/|go\.(mod|sum)$|Makefile|Dockerfile\.ci$|main\.go$)
   steps:
@@ -596,9 +577,9 @@ tests:
 - as: e2e-aws-tailoring
   run_if_changed: ^(tests/e2e/(tailoring_tests|framework)/|pkg/controller/(tailoredprofile|scansettingbinding|profilebundle|compliancescan|compliancesuite|complianceremediation)/|pkg/apis/compliance/|pkg/profileparser/)
   steps:
-    cluster_profile: quay-aws
+    cluster_profile: aws-stackrox
     env:
-      BASE_DOMAIN: quay.devcluster.openshift.com
+      BASE_DOMAIN: perfscale.rox.systems
     test:
     - as: test
       cli: latest
@@ -618,9 +599,9 @@ tests:
 - as: e2e-aws-parsing
   run_if_changed: ^(tests/e2e/(parsing_tests|framework)/|pkg/controller/(profilebundle|tailoredprofile|compliancescan)/|pkg/apis/compliance/|pkg/profileparser/)
   steps:
-    cluster_profile: quay-aws
+    cluster_profile: aws-stackrox
     env:
-      BASE_DOMAIN: quay.devcluster.openshift.com
+      BASE_DOMAIN: perfscale.rox.systems
     test:
     - as: test
       cli: latest
@@ -640,9 +621,9 @@ tests:
 - as: e2e-aws-cel
   run_if_changed: ^(tests/e2e/(cel_tests|framework)/|pkg/controller/(customrule|tailoredprofile|scansettingbinding|compliancescan|compliancesuite)/|pkg/apis/compliance/|pkg/celcontent/|cmd/cel-bundler/|cmd/celctl/)
   steps:
-    cluster_profile: quay-aws
+    cluster_profile: aws-stackrox
     env:
-      BASE_DOMAIN: quay.devcluster.openshift.com
+      BASE_DOMAIN: perfscale.rox.systems
     test:
     - as: test
       cli: latest
@@ -659,6 +640,28 @@ tests:
         requests:
           cpu: 100m
     workflow: ipi-aws
+- always_run: false
+  as: e2e-hypershift
+  optional: true
+  run_if_changed: ^tests/e2e/hypershift/
+  steps:
+    cluster_profile: aws-stackrox
+    test:
+    - as: e2e-hypershift
+      cli: latest
+      commands: export KUBECONFIG=${SHARED_DIR}/nested_kubeconfig && SKIP_MCP_SETUP=1
+        make e2e-hypershift
+      dependencies:
+      - env: IMAGE_FROM_CI
+        name: compliance-operator
+      from: src
+      grace_period: 10m0s
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
+      timeout: 5h0m0s
+    workflow: hypershift-aws-conformance
 - always_run: false
   as: e2e-rosa
   optional: true
@@ -684,34 +687,6 @@ tests:
         requests:
           cpu: 100m
     workflow: rosa-aws-sts-hcp
-- always_run: false
-  as: e2e-aws-serial-arm
-  optional: true
-  steps:
-    cluster_profile: quay-aws
-    dependencies:
-      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:arm64-latest
-    env:
-      BASE_DOMAIN: quay.devcluster.openshift.com
-      COMPUTE_ARCH: arm64
-      CONTROL_ARCH: arm64
-      OCP_ARCH: arm64
-    test:
-    - as: test
-      cli: latest
-      commands: make e2e-serial
-      dependencies:
-      - env: IMAGE_FROM_CI
-        name: compliance-operator
-      - env: CONTENT_IMAGE_FROM_CI
-        name: testcontent
-      - env: OPENSCAP_IMAGE_FROM_CI
-        name: testopenscap
-      from: src
-      resources:
-        requests:
-          cpu: 100m
-    workflow: ipi-aws
 zz_generated_metadata:
   branch: master
   org: ComplianceAsCode

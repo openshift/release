@@ -218,7 +218,24 @@ role_assignment_absent() {
   local assignments
   local rc
 
-  if assignments="$(run_az_with_retry "role assignment lookup" az role assignment list --assignee "${object_id}" --role "${role}" --scope "${scope}" --query '[].id' -o tsv)"; then
+  if assignments="$(run_az_with_retry "role assignment lookup" az role assignment list --scope "${scope}" --query "[?principalId=='${object_id}' && roleDefinitionName=='${role}'].id" -o tsv)"; then
+    :
+  else
+    rc=$?
+    return "${rc}"
+  fi
+
+  [[ -z "${assignments}" ]] && AZURE_CLI_DESIRED_STATE=true
+  return 0
+}
+
+role_assignment_id_absent() {
+  local scope="${1}"
+  local assignment_id="${2}"
+  local assignments
+  local rc
+
+  if assignments="$(run_az_with_retry "role assignment lookup" az role assignment list --scope "${scope}" --query "[?id=='${assignment_id}'].id" -o tsv)"; then
     :
   else
     rc=$?
@@ -237,7 +254,7 @@ delete_role_assignments_once() {
   local rc
   local assignment_ids=()
 
-  if assignment_ids_text="$(run_az_with_retry "role assignment lookup" az role assignment list --assignee "${object_id}" --role "${role}" --scope "${scope}" --query '[].id' -o tsv)"; then
+  if assignment_ids_text="$(run_az_with_retry "role assignment lookup" az role assignment list --scope "${scope}" --query "[?principalId=='${object_id}' && roleDefinitionName=='${role}'].id" -o tsv)"; then
     :
   else
     rc=$?
@@ -249,6 +266,57 @@ delete_role_assignments_once() {
 
   mapfile -t assignment_ids <<<"${assignment_ids_text}"
   az role assignment delete --ids "${assignment_ids[@]}"
+}
+
+key_vault_metadata_path() {
+  if [[ "${USE_HYPERSHIFT_AZURE_CREDS}" == "true" ]]; then
+    printf '%s\n' "/etc/hypershift-ci-jobs-azurecreds/keyvault-info.json"
+  else
+    printf '%s\n' "/etc/hypershift-aro-azurecreds/keyvault-info.json"
+  fi
+}
+
+resolve_aks_kv_object_id() {
+  local recorded="${1}"
+  local live
+
+  if live="$(run_az_with_retry "AKS Key Vault identity lookup" az aks show --name "${CLUSTER}" --resource-group "${RESOURCEGROUP}" --query addonProfiles.azureKeyvaultSecretsProvider.identity.objectId -o tsv)" && [[ -n "${live}" ]]; then
+    if [[ -n "${recorded}" && "${recorded}" != "${live}" ]]; then
+      echo "Ignoring unexpected AKS Key Vault object ID metadata; using the live cluster identity" >&2
+    fi
+    printf '%s\n' "${live}"
+    return 0
+  fi
+  printf '%s\n' "${recorded}"
+}
+
+delete_recorded_shared_kv_role_assignment() {
+  local assignment_name assignment_scope assignment_id
+
+  [[ -f "${SHARED_DIR}/kv-role-assignment-name" && -f "${SHARED_DIR}/kv-role-assignment-scope" ]] || return 1
+  assignment_name="$(<"${SHARED_DIR}/kv-role-assignment-name")"
+  assignment_scope="$(<"${SHARED_DIR}/kv-role-assignment-scope")"
+  [[ -n "${assignment_name}" && -n "${assignment_scope}" ]] || return 1
+
+  assignment_id="${assignment_scope}/providers/Microsoft.Authorization/roleAssignments/${assignment_name}"
+  run_az_mutation_with_reconcile \
+    "role assignment deletion for the shared Key Vault resource group" \
+    role_assignment_id_absent "${assignment_scope}" "${assignment_id}" -- \
+    az role assignment delete --ids "${assignment_id}" || return $?
+  echo "Role assignment ${assignment_name} is absent for the shared Key Vault resource group."
+}
+
+delete_metadata_scoped_shared_kv_role_assignment() {
+  local object_id="${1}"
+  local kv_rg_name assignment_scope
+
+  kv_rg_name="$(jq -er '.keyvaultRGName | select(type == "string" and length > 0)' "$(key_vault_metadata_path)" 2>/dev/null)" || return 1
+  assignment_scope="/subscriptions/${AZURE_AUTH_SUBSCRIPTION_ID}/resourceGroups/${kv_rg_name}"
+  run_az_mutation_with_reconcile \
+    "role assignment deletion for KV_RG_NAME" \
+    role_assignment_absent "${object_id}" "Key Vault Secrets User" "${assignment_scope}" -- \
+    delete_role_assignments_once "${object_id}" "Key Vault Secrets User" "${assignment_scope}" || return $?
+  echo "Role assignment is absent for the KV_RG_NAME."
 }
 
 aks_cluster_absent() {
@@ -418,37 +486,25 @@ run_az_with_retry "login" az login --service-principal -u "${AZURE_AUTH_CLIENT_I
 
 AKS_KV_SECRETS_PROVIDER_OBJECT_ID=""
 if [[ -f "${SHARED_DIR}/kv-object-id" && ! -L "${SHARED_DIR}/kv-object-id" ]]; then
-  SHARED_AKS_KV_SECRETS_PROVIDER_OBJECT_ID="$(<"${SHARED_DIR}/kv-object-id")"
-  if LIVE_AKS_KV_SECRETS_PROVIDER_OBJECT_ID="$(run_az_with_retry "AKS Key Vault identity lookup" az aks show --name "${CLUSTER}" --resource-group "${RESOURCEGROUP}" --query addonProfiles.azureKeyvaultSecretsProvider.identity.objectId -o tsv)" && \
-    [[ -n "${SHARED_AKS_KV_SECRETS_PROVIDER_OBJECT_ID}" && "${SHARED_AKS_KV_SECRETS_PROVIDER_OBJECT_ID}" == "${LIVE_AKS_KV_SECRETS_PROVIDER_OBJECT_ID}" ]]; then
-    AKS_KV_SECRETS_PROVIDER_OBJECT_ID="${LIVE_AKS_KV_SECRETS_PROVIDER_OBJECT_ID}"
-  else
+  AKS_KV_SECRETS_PROVIDER_OBJECT_ID="$(resolve_aks_kv_object_id "$(<"${SHARED_DIR}/kv-object-id")")"
+  if [[ -z "${AKS_KV_SECRETS_PROVIDER_OBJECT_ID}" ]]; then
     echo "AKS Key Vault object ID metadata could not be verified; skipping role assignment cleanup."
   fi
 fi
 
 if [[ -n "${AKS_KV_SECRETS_PROVIDER_OBJECT_ID}" ]]; then
-  AZURE_KEY_VAULT_INFO_LOCATION="/etc/hypershift-ci-jobs-azurecreds/keyvault-info.json"
-
   # Delete role assignments before deleting the cluster. Each retry re-lists
   # the assignment IDs so a lost successful response is reconciled.
   RESOURCE_GROUP_SCOPE="/subscriptions/${AZURE_AUTH_SUBSCRIPTION_ID}/resourceGroups/${RESOURCEGROUP}"
   run_az_mutation_with_reconcile \
     "role assignment deletion for RESOURCEGROUP" \
-    role_assignment_absent "$AKS_KV_SECRETS_PROVIDER_OBJECT_ID" "Key Vault Secrets User" "$RESOURCE_GROUP_SCOPE" -- \
-    delete_role_assignments_once "$AKS_KV_SECRETS_PROVIDER_OBJECT_ID" "Key Vault Secrets User" "$RESOURCE_GROUP_SCOPE"
+    role_assignment_absent "${AKS_KV_SECRETS_PROVIDER_OBJECT_ID}" "Key Vault Secrets User" "${RESOURCE_GROUP_SCOPE}" -- \
+    delete_role_assignments_once "${AKS_KV_SECRETS_PROVIDER_OBJECT_ID}" "Key Vault Secrets User" "${RESOURCE_GROUP_SCOPE}"
   echo "Role assignment is absent for the RESOURCEGROUP."
 
-  if [[ -f "${AZURE_KEY_VAULT_INFO_LOCATION}" && ! -L "${AZURE_KEY_VAULT_INFO_LOCATION}" ]] && \
-    KV_RG_NAME="$(jq -er '.keyvaultRGName | select(type == "string" and length > 0)' "${AZURE_KEY_VAULT_INFO_LOCATION}" 2>/dev/null)"; then
-    KV_RESOURCE_GROUP_SCOPE="/subscriptions/${AZURE_AUTH_SUBSCRIPTION_ID}/resourceGroups/${KV_RG_NAME}"
-    run_az_mutation_with_reconcile \
-      "role assignment deletion for KV_RG_NAME" \
-      role_assignment_absent "$AKS_KV_SECRETS_PROVIDER_OBJECT_ID" "Key Vault Secrets User" "$KV_RESOURCE_GROUP_SCOPE" -- \
-      delete_role_assignments_once "$AKS_KV_SECRETS_PROVIDER_OBJECT_ID" "Key Vault Secrets User" "$KV_RESOURCE_GROUP_SCOPE"
-    echo "Role assignment is absent for the KV_RG_NAME."
-  else
-    echo "AKS Key Vault resource group metadata unavailable; skipping its role assignment cleanup."
+  if ! delete_recorded_shared_kv_role_assignment && \
+    ! delete_metadata_scoped_shared_kv_role_assignment "${AKS_KV_SECRETS_PROVIDER_OBJECT_ID}"; then
+    echo "WARNING: unable to resolve the shared Key Vault resource group; the Key Vault Secrets User assignment for ${AKS_KV_SECRETS_PROVIDER_OBJECT_ID} may leak" >&2
   fi
 fi
 

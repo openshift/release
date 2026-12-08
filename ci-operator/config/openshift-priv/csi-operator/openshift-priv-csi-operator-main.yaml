@@ -1,10 +1,10 @@
 base_images:
   aws-efs-driver-operand:
-    name: "5.1"
+    name: "5.2"
     namespace: ocp-priv
     tag: aws-efs-csi-driver
   csi-driver-smb-test:
-    name: "5.1"
+    name: "5.2"
     namespace: ocp-priv
     tag: csi-driver-smb-test
   hypershift-operator:
@@ -16,7 +16,7 @@ base_images:
     namespace: hypershift
     tag: latest
   livenessprobe-operand:
-    name: "5.1"
+    name: "5.2"
     namespace: ocp-priv
     tag: csi-livenessprobe
   operator-index:
@@ -24,19 +24,19 @@ base_images:
     namespace: ci
     tag: v4.10
   provisioner-operand:
-    name: "5.1"
+    name: "5.2"
     namespace: ocp-priv
     tag: csi-external-provisioner
   proxy-operand:
-    name: "5.1"
+    name: "5.2"
     namespace: ocp-priv
     tag: kube-rbac-proxy
   registrar-operand:
-    name: "5.1"
+    name: "5.2"
     namespace: ocp-priv
     tag: csi-node-driver-registrar
   smb-driver-operand:
-    name: "5.1"
+    name: "5.2"
     namespace: ocp-priv
     tag: csi-driver-smb
   tests-private:
@@ -123,19 +123,19 @@ operator:
     with: pipeline:proxy-operand
 promotion:
   to:
-  - name: "5.1"
+  - name: "5.2"
     namespace: ocp-priv
 prowgen:
   private: true
 releases:
   initial:
     integration:
-      name: "5.1"
+      name: "5.2"
       namespace: ocp-priv
   latest:
     integration:
       include_built_images: true
-      name: "5.1"
+      name: "5.2"
       namespace: ocp-priv
 resources:
   '*':
@@ -220,6 +220,24 @@ tests:
       SCANNER_MEMORY: 1Gi
       TLS_GROUPS: SecP384r1MLKEM1024
     test:
+    - ref: tls-groups-configure
+    - ref: tls-scanner-run
+    workflow: openshift-e2e-aws-csi
+- always_run: false
+  as: tls-groups-scanner-aws-ebs-fips
+  optional: true
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      EXPECTED_GROUPS: secp521r1
+      EXPECTED_GROUPS_MODE: exact
+      FIPS_ENABLED: "true"
+      SCAN_NAMESPACE: openshift-cluster-csi-drivers
+      SCANNER_CPU: "1"
+      SCANNER_MEMORY: 1Gi
+      TLS_GROUPS: secp521r1
+    test:
+    - ref: fips-check
     - ref: tls-groups-configure
     - ref: tls-scanner-run
     workflow: openshift-e2e-aws-csi

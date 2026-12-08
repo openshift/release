@@ -37,31 +37,32 @@ images:
       src:
         as:
         - src
+    optional: true
     to: rebase-cryptoscan-src
 promotion:
   to:
   - excluded_images:
     - microshift-test-rpm
     - rebase-cryptoscan-src
-    name: "5.1"
+    name: "5.2"
     namespace: ocp
 releases:
   latest:
     candidate:
       product: ocp
       stream: nightly
-      version: "5.1"
+      version: "5.2"
   nightly-amd64:
     candidate:
       product: ocp
       stream: nightly
-      version: "5.1"
+      version: "5.2"
   nightly-arm64:
     candidate:
       architecture: arm64
       product: ocp
       stream: nightly
-      version: "5.1"
+      version: "5.2"
 resources:
   '*':
     limits:
@@ -83,6 +84,11 @@ tests:
         requests:
           cpu: 100m
           memory: 200Mi
+- as: verify-ansible
+  commands: make verify-ansible
+  container:
+    from: src
+  run_if_changed: ^(ansible/.*|\.ansible-lint|scripts/verify/verify-ansible\.sh|scripts/requirements-ansible\.(txt|lock|yml)|scripts/fetch_tools\.sh)$
 - as: test-unit
   commands: make test-unit
   container:
@@ -90,6 +96,7 @@ tests:
 - as: verify-deps
   steps:
     env:
+      CHECK_GOPROXY_AVAILABILITY: "true"
       CHECK_MOD_LIST: "false"
     test:
     - ref: go-verify-deps
@@ -97,7 +104,7 @@ tests:
   commands: RPM_INFO=true make rpm srpm
   container:
     from: microshift-test-rpm
-  run_if_changed: ^(rpm/.*|packaging/.*|Makefile)$
+  run_if_changed: ^(packaging/.*|Makefile)$
 - as: security
   optional: true
   steps:
@@ -356,7 +363,7 @@ tests:
     workflow: openshift-microshift-e2e-bare-metal-tests
 - always_run: false
   as: e2e-aws-tests-release
-  pipeline_run_if_changed: ^(test/scenarios-bootc/releases/.*|test/scenarios/releases/.*)$
+  pipeline_run_if_changed: ^(test/scenarios/releases/.*)$
   steps:
     cluster_profile: openshift-org-aws
     env:
@@ -367,7 +374,7 @@ tests:
     workflow: openshift-microshift-e2e-metal-tests
 - always_run: false
   as: e2e-aws-tests-release-arm
-  pipeline_run_if_changed: ^(test/scenarios-bootc/releases/.*|test/scenarios/releases/.*)$
+  pipeline_run_if_changed: ^(test/scenarios/releases/.*)$
   steps:
     cluster_profile: openshift-org-aws
     env:
@@ -378,7 +385,7 @@ tests:
     workflow: openshift-microshift-e2e-metal-tests
 - always_run: false
   as: e2e-aws-tests-bootc-release-el9
-  pipeline_run_if_changed: ^(test/scenarios-bootc/releases/.*|test/scenarios/releases/.*)$
+  pipeline_run_if_changed: ^(test/scenarios-bootc/el9/releases/.*)$
   steps:
     cluster_profile: openshift-org-aws
     env:
@@ -389,7 +396,7 @@ tests:
     workflow: openshift-microshift-e2e-metal-tests
 - always_run: false
   as: e2e-aws-tests-bootc-release-el10
-  pipeline_run_if_changed: ^(test/scenarios-bootc/releases/.*|test/scenarios/releases/.*)$
+  pipeline_run_if_changed: ^(test/scenarios-bootc/el10/releases/.*)$
   steps:
     cluster_profile: openshift-org-aws
     env:
@@ -400,7 +407,7 @@ tests:
     workflow: openshift-microshift-e2e-metal-tests
 - always_run: false
   as: e2e-aws-tests-bootc-release-arm-el9
-  pipeline_run_if_changed: ^(test/scenarios-bootc/releases/.*|test/scenarios/releases/.*)$
+  pipeline_run_if_changed: ^(test/scenarios-bootc/el9/releases/.*)$
   steps:
     cluster_profile: openshift-org-aws
     env:
@@ -411,7 +418,7 @@ tests:
     workflow: openshift-microshift-e2e-metal-tests
 - always_run: false
   as: e2e-aws-tests-bootc-release-arm-el10
-  pipeline_run_if_changed: ^(test/scenarios-bootc/releases/.*|test/scenarios/releases/.*)$
+  pipeline_run_if_changed: ^(test/scenarios-bootc/el10/releases/.*)$
   steps:
     cluster_profile: openshift-org-aws
     env:

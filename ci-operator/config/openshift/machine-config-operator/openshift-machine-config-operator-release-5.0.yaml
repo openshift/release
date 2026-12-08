@@ -38,7 +38,7 @@ base_images:
   ocp_os:
     name: "5.0"
     namespace: ocp
-    tag: rhel-coreos
+    tag: rhel-coreos-10
   tls-scanner-tool:
     name: "5.0"
     namespace: ocp
@@ -128,12 +128,16 @@ tests:
     workflow: agent-e2e-compact-ipv4-iso-no-registry
 - always_run: false
   as: e2e-metal-ovn-two-node-arbiter
+  capabilities:
+  - intranet
   optional: true
   steps:
     cluster_profile: equinix-edge-enablement
     workflow: baremetalds-two-node-arbiter
 - always_run: false
   as: e2e-metal-ovn-two-node-fencing
+  capabilities:
+  - intranet
   optional: true
   steps:
     cluster_profile: equinix-edge-enablement
@@ -767,6 +771,7 @@ tests:
 - as: verify-deps
   steps:
     env:
+      CHECK_GOPROXY_AVAILABILITY: "true"
       CHECK_MOD_LIST: "false"
     test:
     - ref: go-verify-deps

@@ -42,7 +42,7 @@ base_images:
   ocp_os:
     name: "5.2"
     namespace: ocp
-    tag: rhel-coreos
+    tag: rhel-coreos-10
   tls-scanner-tool:
     name: "5.2"
     namespace: ocp
@@ -75,7 +75,8 @@ images:
     to: zacks-toolbox
 promotion:
   to:
-  - excluded_images:
+  - disabled: true
+    excluded_images:
     - custom-os-image
     - src-with-skopeo
     - zacks-toolbox
@@ -91,6 +92,11 @@ releases:
       include_built_images: true
       name: "5.2"
       namespace: ocp
+  stable-latest:
+    release:
+      architecture: amd64
+      channel: candidate
+      version: "5.0"
 resources:
   '*':
     requests:
@@ -134,12 +140,16 @@ tests:
     workflow: agent-e2e-compact-ipv4-iso-no-registry
 - always_run: false
   as: e2e-metal-ovn-two-node-arbiter
+  capabilities:
+  - intranet
   optional: true
   steps:
     cluster_profile: equinix-edge-enablement
     workflow: baremetalds-two-node-arbiter
 - always_run: false
   as: e2e-metal-ovn-two-node-fencing
+  capabilities:
+  - intranet
   optional: true
   steps:
     cluster_profile: equinix-edge-enablement
@@ -213,7 +223,6 @@ tests:
   commands: hack/markdown/markdownlint.sh
   container:
     from: test-bin
-  optional: true
   run_if_changed: \.md$
 - as: verify
   commands: |
@@ -230,6 +239,17 @@ tests:
   optional: true
   steps:
     cluster_profile: openshift-org-gcp
+    workflow: openshift-upgrade-gcp
+- always_run: true
+  as: e2e-gcp-mco-upgrade
+  optional: true
+  steps:
+    cluster_profile: openshift-org-gcp
+    dependencies:
+      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:stable-latest
+      OPENSHIFT_UPGRADE_RELEASE_IMAGE_OVERRIDE: release:latest
+    env:
+      TEST_TYPE: mco-upgrade
     workflow: openshift-upgrade-gcp
 - always_run: false
   as: e2e-gcp-rt-op
@@ -781,6 +801,7 @@ tests:
 - as: verify-deps
   steps:
     env:
+      CHECK_GOPROXY_AVAILABILITY: "true"
       CHECK_MOD_LIST: "false"
     test:
     - ref: go-verify-deps

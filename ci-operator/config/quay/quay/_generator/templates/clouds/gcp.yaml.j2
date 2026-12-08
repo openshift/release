@@ -2,11 +2,15 @@ tests:
 - steps:
     cluster_profile: gcp-quay-qe
     env:
+      CONTROL_PLANE_NODE_TYPE: e2-standard-8
       COMPUTE_NODE_TYPE: n1-standard-16
       QUAY_STORAGE_PROVIDER: gcp
     post:
     - ref: quay-gather-jaeger-traces
     - ref: quay-gather
     - ref: quay-deprovision
+{%- if database_deprovision_ref %}
+    - ref: "{{ database_deprovision_ref }}"
+{%- endif %}
     - chain: ipi-gcp-post
     workflow: ipi-gcp

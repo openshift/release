@@ -119,6 +119,18 @@ tests:
       METALLB_OPERATOR_SUB_SOURCE: metallb-konflux
       SKIP_QE_APP_REGISTRY: "true"
     workflow: hypershift-mce-agent-metal3-conformance
+- as: e2e-agent-connected-ovn-ipv4-nutanix-conformance
+  capabilities:
+  - intranet
+  cluster: build12
+  minimum_interval: 168h
+  steps:
+    cluster_profile: equinix-ocp-hcp-nutanix
+    env:
+      LVM_OPERATOR_SUB_CHANNEL: stable-5.1
+      MCE_VERSION: "5.1"
+      SKIP_QE_APP_REGISTRY: "true"
+    workflow: hypershift-mce-agent-nutanix-conformance
 - as: e2e-agent-connected-ovn-dualstack-metal-conformance
   capabilities:
   - intranet
@@ -231,12 +243,12 @@ tests:
       KONFLUX_DEPLOY_CATALOG_SOURCE: "true"
       KONFLUX_DEPLOY_OPERATORS: "true"
       KONFLUX_DEPLOY_SUBSCRIPTION: "false"
-      KONFLUX_TARGET_FBC_TAGS: ocp__5.1__metallb-rhel9-operator,oadp-operator-fbc-1.6.0-20260327171703
+      KONFLUX_TARGET_FBC_TAGS: ocp__5.1__metallb-rhel9-operator,oadp-operator-fbc-1.6.2-20261201035007.ocp5.0
       KONFLUX_TARGET_OPERATORS: ""
       LVM_OPERATOR_SUB_CHANNEL: stable-5.1
       MCE_VERSION: "5.1"
       METALLB_OPERATOR_SUB_SOURCE: ocp--5.1--metallb-rhel9-operator-konflux
-      OADP_OPERATOR_SUB_SOURCE: oadp-operator-fbc-1.6.0-20260327171703-konflux
+      OADP_OPERATOR_SUB_SOURCE: oadp-operator-fbc-1.6.2-20261201035007.ocp5.0-konflux
       SKIP_QE_APP_REGISTRY: "true"
     workflow: hypershift-mce-agent-metal3-backuprestore
 - as: e2e-kubevirt-metal-ovn
@@ -269,7 +281,7 @@ tests:
       KONFLUX_DEPLOY_CATALOG_SOURCE: "true"
       KONFLUX_DEPLOY_OPERATORS: "true"
       KONFLUX_DEPLOY_SUBSCRIPTION: "false"
-      KONFLUX_TARGET_FBC_TAGS: ocp__5.1__metallb-rhel9-operator,ocp__5.1__ose-local-storage-rhel9-operator,oadp-operator-fbc-1.6.0-20260327171703
+      KONFLUX_TARGET_FBC_TAGS: ocp__5.1__metallb-rhel9-operator,ocp__5.1__ose-local-storage-rhel9-operator,oadp-operator-fbc-1.6.2-20261201035007.ocp5.0
       KONFLUX_TARGET_OPERATORS: ""
       LOCAL_STORAGE_OPERATOR_SUB_SOURCE: ocp--5.1--ose-local-storage-rhel9-operator-konflux
       LVM_OPERATOR_SUB_CHANNEL: stable-5.1
@@ -277,7 +289,7 @@ tests:
       MCE_VERSION: "5.1"
       METALLB_OPERATOR_SUB_SOURCE: ocp--5.1--metallb-rhel9-operator-konflux
       OADP_OPERATOR_SUB_CHANNEL: stable
-      OADP_OPERATOR_SUB_SOURCE: oadp-operator-fbc-1.6.0-20260327171703-konflux
+      OADP_OPERATOR_SUB_SOURCE: oadp-operator-fbc-1.6.2-20261201035007.ocp5.0-konflux
       ODF_OPERATOR_SUB_CHANNEL: stable-4.22
       ODF_OPERATOR_SUB_SOURCE: redhat-operators-v4-22
       REDHAT_OPERATORS_INDEX_TAG: v4.22
@@ -505,7 +517,67 @@ tests:
       USE_EXTERNAL_DNS: "true"
       USE_RAMFS: "true"
     workflow: hypershift-mce-ibmz-conformance-s390xmgmt-kubevirt-oz
-  timeout: 8h0m0s
+  timeout: 5h30m0s
+- as: e2e-ibmz-s390x-mgmt-ovn-conformance-virt-extinfra-z-z
+  capabilities:
+  - intranet
+  cluster: build12
+  cron: 30 9 * * *
+  reporter_config:
+    channel: '#ibmz-prowci-notifier'
+    job_states_to_report:
+    - success
+    - failure
+    - error
+    report_template: '{{if eq .Status.State "success"}} :slack-green: Job *{{.Spec.Job}}*
+      ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs> {{else}} :failed:
+      Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs>
+      {{end}}'
+  steps:
+    cluster_profile: libvirt-s390x-vpn-hcp
+    dependencies:
+      OPENSHIFT_INSTALL_TARGET: release:initial
+    env:
+      ARCH: s390x
+      BRANCH: 5.1-hcpci
+      ETCD_DISK_SPEED: slow
+      MCE_VERSION: "5.1"
+      MULTISTAGE_PARAM_OVERRIDE_TEST_EXTRACT: "true"
+      NODE_TUNING: "true"
+      USE_EXTERNAL_DNS: "true"
+      USE_RAMFS: "true"
+    workflow: hypershift-mce-ibmz-conformance-s390xmgmt-kubevirt-extinfra
+  timeout: 7h0m0s
+- as: e2e-ibmz-multi-mgmt-ovn-conformance-hcpmulti-z-zx
+  capabilities:
+  - intranet
+  cluster: build12
+  cron: 0 5 * * *
+  reporter_config:
+    channel: '#ibmz-prowci-notifier'
+    job_states_to_report:
+    - success
+    - failure
+    - error
+    report_template: '{{if eq .Status.State "success"}} :slack-green: Job *{{.Spec.Job}}*
+      ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs> {{else}} :failed:
+      Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs>
+      {{end}}'
+  steps:
+    cluster_profile: libvirt-s390x-vpn-amd64
+    dependencies:
+      OPENSHIFT_INSTALL_TARGET: release:initial
+    env:
+      ARCH: s390x
+      BRANCH: 5.1-hcpci
+      ETCD_DISK_SPEED: slow
+      MCE_VERSION: "5.1"
+      MULTISTAGE_PARAM_OVERRIDE_TEST_EXTRACT: "true"
+      NODE_TUNING: "true"
+      USE_EXTERNAL_DNS: "true"
+      USE_RAMFS: "true"
+    workflow: hypershift-mce-ibmz-conformance-hcpmulti-kubevirt
+  timeout: 5h30m0s
 zz_generated_metadata:
   branch: release-5.1
   org: openshift

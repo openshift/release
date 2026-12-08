@@ -7,8 +7,6 @@ build_root:
   from_repository: true
 images:
   items:
-  - dockerfile_path: Dockerfile
-    to: monitoring-plugin
   - dockerfile_path: Dockerfile.test
     to: monitoring-plugin-test
   - dockerfile_path: Dockerfile.mcp
@@ -57,6 +55,7 @@ tests:
 - as: verify-deps
   steps:
     env:
+      CHECK_GOPROXY_AVAILABILITY: "true"
       CHECK_MOD_LIST: "false"
     test:
     - ref: go-verify-deps
@@ -136,7 +135,7 @@ tests:
     env:
       OPERATORS: |
         [
-          {"name": "cluster-observability-operator", "source": "redhat-operators", "channel": "stable", "install_namespace": "coo", "target_namespaces": "", "operator_group": "coo-og"}
+          {"name": "cluster-observability-operator", "source": "redhat-operators", "channel": "stable", "install_namespace": "openshift-cluster-observability-operator", "target_namespaces": "", "operator_group": "coo-og"}
         ]
     test:
     - ref: install-operators
@@ -162,11 +161,11 @@ tests:
     env:
       OPERATORS: |
         [
-          {"name": "cluster-observability-operator", "source": "redhat-operators", "channel": "stable", "install_namespace": "coo", "target_namespaces": "", "operator_group": "coo-og"}
+          {"name": "cluster-observability-operator", "source": "redhat-operators", "channel": "stable", "install_namespace": "openshift-cluster-observability-operator", "target_namespaces": "", "operator_group": "coo-og"}
         ]
     test:
     - ref: install-operators
-    - ref: monitoring-plugin-tests-perses-dev-ui
+    - ref: monitoring-plugin-tests-perses-dev-ui-coo15
     workflow: ipi-aws
 zz_generated_metadata:
   branch: release-coo-1.5-ocp-4.19

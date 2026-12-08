@@ -80,6 +80,12 @@ if [[ ! -z "${SEED_IMAGE_TAG_PREFIX}" ]]; then
   SEED_IMAGE_TAG="${SEED_IMAGE_TAG_PREFIX}-${SEED_IMAGE_TAG}"
 fi
 
+# Jobs with the same format, prefix and seed version would otherwise push the same tag and
+# install each other's seed. The Prow build ID is different for every job run.
+if [[ "${SEED_IMAGE_TAG_FORMAT}" != "latest" ]]; then
+  SEED_IMAGE_TAG="${SEED_IMAGE_TAG}-${BUILD_ID}"
+fi
+
 echo "${SEED_IMAGE_TAG}" > "${SHARED_DIR}/seed_tag"
 echo "${SEED_VM_NAME}" > "${SHARED_DIR}/seed_vm_name"
 
@@ -100,7 +106,7 @@ fi
 # - Other jobs: leave CI_LCA_GIT_* empty; ib-orchestrate-vm uses defaults.
 CI_LCA_GIT_REF=""
 CI_LCA_GIT_PULL=""
-if [[ "${REPO_OWNER}/${REPO_NAME}" == "openshift-kni/lifecycle-agent" ]]; then
+if [[ "${REPO_OWNER:-}/${REPO_NAME:-}" == "openshift-kni/lifecycle-agent" ]]; then
   CI_LCA_GIT_REF="${PULL_PULL_SHA:-}"
   CI_LCA_GIT_PULL="${PULL_NUMBER:-}"
   LCA_GIT_BRANCH="${PULL_BASE_REF:-${LCA_GIT_BRANCH:-}}"
@@ -169,7 +175,9 @@ set_openshift_clients \${SEED_RELEASE_IMAGE}
 cd ${remote_workdir}/ib-orchestrate-vm
 
 # Create the seed vm
-make seed-vm-create wait-for-seed
+# openshift-install prints the kubeadmin password when the install completes. The leak filter on
+# the CI bucket then replaces this whole log with a placeholder, so mask it.
+make seed-vm-create wait-for-seed 2>&1 | sed -u -E 's/(and password: [^A-Za-z0-9]*)[A-Za-z0-9]{5}(-[A-Za-z0-9]{5}){3}/\1REDACTED/'
 
 if [[ "${CREATE_CLUSTER_ONLY}" == "true" ]]; then
   echo "CREATE_CLUSTER_ONLY was specified, exiting"
@@ -191,6 +199,12 @@ echo "Waiting 5 minutes for seed creation to finish"
 # This results in a timeout on the job even though the process may finish successfully
 sleep 5m
 until oc --kubeconfig ${seed_kubeconfig} wait --timeout 5m seedgenerator seedimage --for=condition=SeedGenCompleted=true; do \
+  seedgen_conditions=\$(oc --kubeconfig ${seed_kubeconfig} get seedgenerator seedimage -o jsonpath='{range .status.conditions[*]}{.type}={.status} reason={.reason} message={.message}{"\n"}{end}' 2>/dev/null || true); \
+  echo "\${seedgen_conditions}"; \
+  if echo "\${seedgen_conditions}" | grep -q '^SeedGenCompleted=False reason=Failed'; then \
+    echo "Seed generation failed, not waiting any longer"; \
+    exit 1; \
+  fi; \
   echo "Cluster unavailable. Waiting 5 minutes and then trying again..."; \
   sleep 1m; \
 done;
