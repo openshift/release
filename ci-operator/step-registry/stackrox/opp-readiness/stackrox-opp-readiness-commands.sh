@@ -870,6 +870,10 @@ else:
 
 # Summarize matching operator Subscriptions, falling back on empty selectors.
 function SubscriptionStatus () {
+    if (( $(_budget_remaining) <= 0 )); then
+        echo "[readiness] SubscriptionStatus skipped: budget exhausted (budget remaining $(_budget_remaining)s)" >&2
+        return 1
+    fi
     typeset output=""
     if output="$(oc --request-timeout="$(_read_timeout_arg)" get sub -A -l 'operators.coreos.com/rhacs-operator.rhacs-operator' -o json 2>>"${_OC_ERR_LOG}" \
         | FormatDiagnosticStatus subscription)" && [[ -n "${output}" ]]; then
@@ -888,6 +892,10 @@ function SubscriptionStatus () {
 
 # Summarize StackRox/RHACS CSV state without printing CSV identifiers.
 function CsvStatus () {
+    if (( $(_budget_remaining) <= 0 )); then
+        echo "[readiness] CsvStatus skipped: budget exhausted (budget remaining $(_budget_remaining)s)" >&2
+        return 1
+    fi
     typeset output=""
     output="$(oc --request-timeout="$(_read_timeout_arg)" get csv -A -o json 2>>"${_OC_ERR_LOG}" \
         | FormatDiagnosticStatus csv 'stackrox,rhacs')" && [[ -n "${output}" ]] || return 1
@@ -896,6 +904,10 @@ function CsvStatus () {
 
 # Summarize matching operator pods, falling back on empty selectors.
 function OperatorPodStatus () {
+    if (( $(_budget_remaining) <= 0 )); then
+        echo "[readiness] OperatorPodStatus skipped: budget exhausted (budget remaining $(_budget_remaining)s)" >&2
+        return 1
+    fi
     typeset output=""
     if output="$(oc --request-timeout="$(_read_timeout_arg)" get pods -A -l app=rhacs-operator -o json 2>>"${_OC_ERR_LOG}" \
         | FormatDiagnosticStatus pod)" && [[ -n "${output}" ]]; then
@@ -914,6 +926,10 @@ function OperatorPodStatus () {
 
 # Summarize StackRox/RHACS InstallPlan state without printing identifiers.
 function InstallPlanStatus () {
+    if (( $(_budget_remaining) <= 0 )); then
+        echo "[readiness] InstallPlanStatus skipped: budget exhausted (budget remaining $(_budget_remaining)s)" >&2
+        return 1
+    fi
     typeset output=""
     output="$(oc --request-timeout="$(_read_timeout_arg)" get installplan -A -o json \
         | FormatDiagnosticStatus installplan 'stackrox,rhacs')" && [[ -n "${output}" ]] || return 1
@@ -922,6 +938,10 @@ function InstallPlanStatus () {
 
 # Summarize Central conditions without printing condition content.
 function CentralStatus () {
+    if (( $(_budget_remaining) <= 0 )); then
+        echo "[readiness] CentralStatus skipped: budget exhausted (budget remaining $(_budget_remaining)s)" >&2
+        return 1
+    fi
     typeset output=""
     output="$(oc --request-timeout="$(_read_timeout_arg)" get centrals.platform.stackrox.io -A -o json \
         | FormatDiagnosticStatus central)" && [[ -n "${output}" ]] || return 1
@@ -968,14 +988,20 @@ function PreFlightDiagnostics () {
     echo "[readiness] === Pre-flight operator diagnostics ==="
 
     echo "[readiness] Checking Central CRD registration..."
-    if oc --request-timeout="$(_read_timeout_arg)" get crd centrals.platform.stackrox.io -o name >/dev/null 2>&1; then
+    if (( $(_budget_remaining) <= 0 )); then
+        echo "[readiness]   Central CRD check skipped: budget exhausted (budget remaining $(_budget_remaining)s)" >&2
+        echo "[readiness]   Central CRD NOT found (budget exhausted, read not started)"
+    elif oc --request-timeout="$(_read_timeout_arg)" get crd centrals.platform.stackrox.io -o name >/dev/null 2>&1; then
         echo "[readiness]   Central CRD registered"
     else
         echo "[readiness]   Central CRD NOT found"
     fi
 
     echo "[readiness] Checking SecuredCluster CRD registration..."
-    if oc --request-timeout="$(_read_timeout_arg)" get crd securedclusters.platform.stackrox.io -o name >/dev/null 2>&1; then
+    if (( $(_budget_remaining) <= 0 )); then
+        echo "[readiness]   SecuredCluster CRD check skipped: budget exhausted (budget remaining $(_budget_remaining)s)" >&2
+        echo "[readiness]   SecuredCluster CRD NOT found (budget exhausted, read not started)"
+    elif oc --request-timeout="$(_read_timeout_arg)" get crd securedclusters.platform.stackrox.io -o name >/dev/null 2>&1; then
         echo "[readiness]   SecuredCluster CRD registered"
     else
         echo "[readiness]   SecuredCluster CRD NOT found"
@@ -1419,6 +1445,11 @@ if ! WaitFor "Central CR namespace discovery" DiscoverCentralNs PeriodicOperator
     # failure is distinguishable from a deterministic absence.
     _crd_state() {
         typeset _list=""
+        if (( $(_budget_remaining) <= 0 )); then
+            echo "[readiness] CRD list read skipped: budget exhausted (budget remaining $(_budget_remaining)s)" >&2
+            echo unverifiable
+            return 0
+        fi
         if _list="$(oc --request-timeout="$(_read_timeout_arg)" get crd -o name 2>>"${_OC_ERR_LOG}")"; then
             if grep -q "^customresourcedefinition\.apiextensions\.k8s\.io/${1}$" <<< "${_list}"; then
                 echo exists
@@ -1458,6 +1489,11 @@ if ! WaitFor "SecuredCluster CR namespace discovery" DiscoverScNs PeriodicSecure
     # A failed CRD list read must not be reported as missing registration.
     _crd_state_discovery() {
         typeset _list=""
+        if (( $(_budget_remaining) <= 0 )); then
+            echo "[readiness] CRD list read skipped: budget exhausted (budget remaining $(_budget_remaining)s)" >&2
+            echo unverifiable
+            return 0
+        fi
         if _list="$(oc --request-timeout="$(_read_timeout_arg)" get crd -o name 2>>"${_OC_ERR_LOG}")"; then
             if grep -q "^customresourcedefinition\.apiextensions\.k8s\.io/${1}$" <<< "${_list}"; then
                 echo exists
@@ -1483,7 +1519,9 @@ if ! WaitFor "SecuredCluster CR namespace discovery" DiscoverScNs PeriodicSecure
     # to separate them, so an API error or an authorization denial stays a
     # failure instead of a silent skip.
     typeset _scList=""
-    if _scList="$(oc --request-timeout="$(_read_timeout_arg)" get securedclusters.platform.stackrox.io --all-namespaces -o name)" \
+    if (( $(_budget_remaining) <= 0 )); then
+        echo "[readiness] SecuredCluster list recheck skipped: budget exhausted (budget remaining $(_budget_remaining)s)" >&2
+    elif _scList="$(oc --request-timeout="$(_read_timeout_arg)" get securedclusters.platform.stackrox.io --all-namespaces -o name)" \
         && [[ -z "${_scList}" ]]; then
         _add_case "central-route" skipped "NoSecuredCluster" "no SecuredCluster in lane: central-route not evaluated (budget remaining $(_budget_remaining)s)"
         _add_case "central-api-insecure-tls" skipped "NoSecuredCluster" "no SecuredCluster in lane: central-api not evaluated (budget remaining $(_budget_remaining)s)"
