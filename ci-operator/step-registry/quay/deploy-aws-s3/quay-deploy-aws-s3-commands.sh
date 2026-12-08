@@ -66,9 +66,7 @@ function write_quay_install_junit() {
 function on_exit() {
   local ec=$?
   if [ "${MAP_TESTS}" = "true" ]; then
-    _lpCrCompName="${LP_IO__CR_COMP_NAME:-${DR__RP__CR_COMP_NAME:-}}"
-    _lpCrCompName="${_lpCrCompName:-lp-ocp-compat--Quay}"
-    LP_IO__ET_PPP__NEW_TS_NAME="${_lpCrCompName}--%s" \
+    LP_IO__ET_PPP__NEW_TS_NAME="${DR__RP__CR_COMP_NAME}--%s" \
       ExitTrap--PostProcessPrep junit--quay-tests__deploy-quay-aws-s3__quay-tests-deploy-quay-aws-s3.xml || true
   fi
   write_quay_install_junit "${ec}"
