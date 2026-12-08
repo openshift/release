@@ -77,6 +77,17 @@ declare -a MIRRORED_IMAGES=(
   "quay.io/openshift/community-e2e-images:e2e-2-registry-k8s-io-e2e-test-images-agnhost-2-63-0-t_yPbigw-dJBrfQ9 $DEVSCRIPTS_TEST_IMAGE_REPO:e2e-2-registry-k8s-io-e2e-test-images-agnhost-2-63-0-t_yPbigw-dJBrfQ9"
   # new image coming in k8s 1.37
   "registry.k8s.io/e2e-test-images/sample-device-plugin:1.8 $DEVSCRIPTS_TEST_IMAGE_REPO:e2e-registry-k8s-io-e2e-test-images-sample-device-plugin-1-8-0-qeUHEuHnL6hGHUCw"
+  # new images coming in k8s 1.38, not yet mirrored to quay.io/openshift/community-e2e-images
+  # (origin is still on 1.37, so the "When rebasing" mirror runbook in
+  # openshift/origin/test/extended/util/image/README.md has not run for them yet).
+  # Remove these entries once the tags are available in community-e2e-images
+  # or k8s is bumped in openshift/origin.
+  "registry.k8s.io/e2e-test-images/agnhost:2.67.0 $DEVSCRIPTS_TEST_IMAGE_REPO:e2e-2-registry-k8s-io-e2e-test-images-agnhost-2-67-0-TmwKzAp41MKAleDt"
+  "registry.k8s.io/etcd:3.7.3-0 $DEVSCRIPTS_TEST_IMAGE_REPO:e2e-7-registry-k8s-io-etcd-3-7-3-0-5CpD-A_Sqe6o72CZ"
+  "registry.k8s.io/sig-storage/csi-resizer:v2.3.0 $DEVSCRIPTS_TEST_IMAGE_REPO:e2e-33-registry-k8s-io-sig-storage-csi-resizer-v2-3-0-CJwtgof3tgcPs2Si"
+  "registry.k8s.io/sig-storage/csi-provisioner:v6.4.0 $DEVSCRIPTS_TEST_IMAGE_REPO:e2e-31-registry-k8s-io-sig-storage-csi-provisioner-v6-4-0-KbJeIOojvGIxs3Do"
+  "registry.k8s.io/sig-storage/csi-snapshotter:v8.7.0 $DEVSCRIPTS_TEST_IMAGE_REPO:e2e-30-registry-k8s-io-sig-storage-csi-snapshotter-v8-7-0-uWmvr-Y-wXFiGdD1"
+  "registry.k8s.io/sig-storage/hostpathplugin:v1.19.0 $DEVSCRIPTS_TEST_IMAGE_REPO:e2e-36-registry-k8s-io-sig-storage-hostpathplugin-v1-19-0-NrU-yLFDlHV3pqtF"
 )
 
 function run-oc-image-mirror() {
