@@ -60,6 +60,13 @@ echo "[CI] the generated JUNIT_TEMP_DIR is $JUNIT_TEMP_DIR"
 # Generate running cmd
 FOCUS=""
 cmd=$(generate_running_cmd "$LABEL_FILTER_SWITCH"  "$FOCUS" "$TEST_TIMEOUT" "$JUNIT_XML")
+
+# Without this, a label filter that stops matching any case makes ginkgo exit 0 and the
+# job report a pass with no coverage at all.
+if [[ "${FAIL_ON_EMPTY}" == "true" ]]; then
+  cmd="${cmd} --ginkgo.fail-on-empty"
+fi
+
 log "INFO: Start e2e testing ...\n$cmd"
 
 # Execute the running cmd; preserve exit code for later
