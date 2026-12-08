@@ -103,6 +103,49 @@ tests:
       timeout: 5m0s
     workflow: cnv-storage-checkup-azure
   timeout: 5h0m0s
+- as: storage-checkup-ebs-io2
+  cron: 0 3 * * 1
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      CHECKUP_EXPECTED_PROVISIONER: ebs.csi.aws.com
+      CHECKUP_EXPECTED_RESULTS: |-
+        {
+          "pvcBound": "^PVC \"checkup-pvc\" bound$",
+          "vmBootFromGoldenImage": "^VMI \"[^\"]+\" successfully booted$",
+          "vmHotplugVolume": "^VMI \"[^\"]+\" hotplug volume ready\\nVMI \"[^\"]+\" hotplug volume removed$",
+          "concurrentVMBoot": "^Boot completed on all VMs on time$",
+          "vmSnapshot": "(^|\\n)ReadyToUse=true(\\n|$)",
+          "vmRestore": "(^|\\n)Complete=true(\\n|$)"
+        }
+      CHECKUP_JOB_TIMEOUT_SECONDS: "900"
+      CHECKUP_NUM_VMS: "10"
+      CHECKUP_POST_GATHER_HOLD_SECONDS: "7200"
+      CHECKUP_REQUIRE_LIVE_MIGRATION: "true"
+      CHECKUP_SKIP_TEARDOWN: always
+      CHECKUP_STORAGE_CLASS: checkup-ebs-io2
+      CHECKUP_STORAGE_CLASS_PARAMETERS: '{"type":"io2","iops":"1000"}'
+      CHECKUP_TIMEOUT: 10m
+      CHECKUP_VMI_TIMEOUT: 6m
+      CNV_CATALOG_IMAGE: ""
+      CNV_CATALOG_SOURCE: cnv-iib-catalog
+      CNV_FAIL_FAST: "true"
+      CNV_OPERATOR_CHANNEL: dev-preview
+      CNV_VERSION: "4.99"
+      COMPUTE_NODE_REPLICAS: "3"
+      COMPUTE_NODE_TYPE: m8i.4xlarge
+      ZONES_COUNT: "1"
+    pre:
+    - ref: ipi-conf-cpu-manager
+    - chain: ipi-aws-pre
+    - ref: cnv-enable-nested-virtualization-aws
+    - ref: cnv-storage-checkup-pull-secret
+    - ref: cnv-storage-checkup-configure-storage
+    - ref: cnv-deploy-cnv
+    - ref: cnv-storage-checkup-prepare
+    - ref: cnv-storage-checkup-snapshot-sources
+    workflow: cnv-storage-checkup-aws
+  timeout: 5h0m0s
 zz_generated_metadata:
   branch: main
   org: openshift
