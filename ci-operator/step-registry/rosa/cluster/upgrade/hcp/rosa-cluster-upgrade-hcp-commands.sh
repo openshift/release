@@ -18,6 +18,14 @@ cluster_id=$(cat "${SHARED_DIR}/cluster-id")
 
 HOLD_TIME_BEFORE_UPGRADE=${HOLD_TIME_BEFORE_UPGRADE:-"0"}
 CP_UPGRADE_TIMEOUT=${CP_UPGRADE_TIMEOUT:-"14400"}
+Z_STREAM_TARGET_VERSION=""
+if [[ "${Z_STREAM_UPGRADE:-false}" == "true" ]]; then
+  if [[ ! -s "${SHARED_DIR}/z-stream-target-version" ]]; then
+    log "error: Z-stream upgrade requested without a resolved target version"
+    exit 1
+  fi
+  Z_STREAM_TARGET_VERSION="$(<"${SHARED_DIR}/z-stream-target-version")"
+fi
 # Channel group discovery queries. This step only discovers when UPGRADE_CHANNEL is empty,
 # so it is always UPGRADE_CHANNEL_PREFIX; it stays "<not queried>" for an explicit channel
 # or target, or a Z-stream upgrade, so the artifact never names an unqueried group.
@@ -235,7 +243,11 @@ function get_cluster_upgrade_path () {
 
       if [[ "$Z_STREAM_UPGRADE" == "true" ]]; then
         for ver in "${sorted_versions[@]}"; do
-          if [[ "$ver" =~ ^${current_prefix}\. ]]; then
+          if [[ -n "${Z_STREAM_TARGET_VERSION}" && "$ver" == "${Z_STREAM_TARGET_VERSION}" ]]; then
+            available_version=$ver
+            log "Z Stream Upgrade version: ($available_version)"
+            break
+          elif [[ -z "${Z_STREAM_TARGET_VERSION}" && "$ver" =~ ^${current_prefix}\. ]]; then
             available_version=$ver
             log "Z Stream Upgrade version: ($available_version)"
             break
@@ -360,6 +372,23 @@ fi
 
 init_version=$(rosa describe cluster -c $cluster_id -o json | jq -r '.openshift_version')
 UPGRADE_FROM_VERSION="${init_version}"
+if [[ "${Z_STREAM_UPGRADE:-false}" == "true" ]]; then
+  if [[ ! "${Z_STREAM_TARGET_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    log "error: Invalid resolved Z-stream target '${Z_STREAM_TARGET_VERSION}'"
+    exit 1
+  fi
+  init_y_stream="$(cut -d'.' -f1,2 <<<"${init_version}")"
+  target_y_stream="$(cut -d'.' -f1,2 <<<"${Z_STREAM_TARGET_VERSION}")"
+  if [[ "${init_y_stream}" != "${target_y_stream}" ]]; then
+    log "error: Z-stream source ${init_version} and target ${Z_STREAM_TARGET_VERSION} are not in the same Y-stream"
+    exit 1
+  fi
+  if [[ "$(printf '%s\n%s\n' "${init_version}" "${Z_STREAM_TARGET_VERSION}" | sort -V | tail -n1)" != "${Z_STREAM_TARGET_VERSION}" || "${init_version}" == "${Z_STREAM_TARGET_VERSION}" ]]; then
+    log "error: Z-stream target ${Z_STREAM_TARGET_VERSION} is not newer than source ${init_version}"
+    exit 1
+  fi
+  log "Expecting Z-stream upgrade from ${init_version} to ${Z_STREAM_TARGET_VERSION}"
+fi
 write_pre_upgrade_snapshot
 UPGRADE_START_EPOCH="$(date +%s)"
 UPGRADE_START_ISO="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
@@ -415,7 +444,7 @@ if [[ -z "${UPGRADE_CHANNEL}" && "${Z_STREAM_UPGRADE:-false}" != "true" ]]; then
     log "Auto-derived upgrade channel: ${UPGRADE_CHANNEL} (available Y-streams: $(echo "${y_stream_list}" | tr '\n' ' '))"
   fi
 fi
-write_target_selection_diagnostics "${current_y_stream}" "${next_y_stream:-}" "${UPGRADE_CHANNEL}" "${y_stream_list:-}"
+write_target_selection_diagnostics "${current_y_stream}" "${Z_STREAM_TARGET_VERSION:-${next_y_stream:-}}" "${UPGRADE_CHANNEL}" "${y_stream_list:-}"
 if [[ -n "${UPGRADE_CHANNEL}" ]]; then
   log "Changing cluster channel to ${UPGRADE_CHANNEL}"
   rosa edit cluster -c $cluster_id --channel "${UPGRADE_CHANNEL}"
@@ -430,6 +459,10 @@ if [ -n "$available_version" ]; then
   upgraded_to_version=$available_version
   log "Upgrade control plane from $init_version to $upgraded_to_version"
 else
+  if [[ "${Z_STREAM_UPGRADE:-false}" == "true" ]]; then
+    log "error: Expected Z-stream target ${Z_STREAM_TARGET_VERSION} is not available for upgrade from ${init_version}"
+    exit 1
+  fi
   log "No available version for upgrade from $init_version"
 fi
 

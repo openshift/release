@@ -1,0 +1,27 @@
+ref:
+  as: rosa-cluster-upgrade-z-stream-resolve
+  from: rosa-aws-cli
+  commands: rosa-cluster-upgrade-z-stream-resolve-commands.sh
+  timeout: 20m0s
+  grace_period: 1m0s
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  env:
+  - name: OCM_LOGIN_ENV
+    default: staging
+    documentation: ROSA environment whose HCP stable catalog is validated.
+  - name: CHANNEL_GROUP
+    default: stable
+    documentation: ROSA version channel containing the source and target patches.
+  - name: SUPPORTED_STREAMS
+    default: 4.19 4.20 4.21 4.22 5.0
+    documentation: Space-separated OCP Y-streams supported by this ROSA HCP upgrade job.
+  - name: RELEASE_CONTROLLER_JOB
+    default: "false"
+    documentation: Set by release-controller for payload verification jobs.
+  documentation: |-
+    Reads the target version from the release-controller ProwJob ID and selects the newest earlier
+    enabled ROSA HCP patch in the same Y-stream with an advertised upgrade to
+    that target. Writes the pair for provisioning and upgrade steps.

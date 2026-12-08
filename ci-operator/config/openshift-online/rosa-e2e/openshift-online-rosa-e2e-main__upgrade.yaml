@@ -157,6 +157,41 @@ tests:
     - ref: rosa-cluster-upgrade-machinepool
     - ref: rosa-e2e-test
     workflow: rosa-e2e-hcp
+- as: rosa-hcp-z-stream-upgrade
+  cron: 0 0 31 2 *
+  reporter_config:
+    channel: '#rosa-prow-info'
+    job_states_to_report:
+    - failure
+    - error
+  steps:
+    cluster_profile: rosa-e2e-01
+    env:
+      CHANNEL_GROUP: stable
+      CLUSTER_SECTOR: rosa-e2e
+      ENABLE_BILLING_ACCOUNT: "yes"
+      HOSTED_CP: "true"
+      LABEL_FILTER: Platform:HCP
+      MULTI_AZ: "true"
+      OCM_LOGIN_ENV: staging
+      OPENSHIFT_VERSION: ""
+      REGION: us-west-2
+      REPLICAS: "3"
+      SUPPORTED_STREAMS: 4.19 4.20 4.21 4.22 5.0
+      Z_STREAM_UPGRADE: "true"
+      ZONES_COUNT: "3"
+    pre:
+    - ref: rosa-cluster-upgrade-z-stream-resolve
+    - chain: rosa-aws-sts-hcp-provision
+    - ref: rosa-cluster-wait-ready-hosted-cp
+    - ref: rosa-cluster-wait-ready-nodes
+    - ref: rosa-cluster-credentials-hypershift-mgmt
+    test:
+    - ref: rosa-cluster-upgrade-hcp
+    - ref: rosa-cluster-upgrade-machinepool
+    - ref: rosa-e2e-test
+    workflow: rosa-e2e-hcp
+  timeout: 4h0m0s
 zz_generated_metadata:
   branch: main
   org: openshift-online

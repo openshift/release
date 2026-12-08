@@ -56,6 +56,13 @@ fi
 VERSION_SWITCH=""
 MINIMUM_VERSION_SELECTED="false"
 
+# The Z-stream resolver runs before this step. Account roles stay at the Y
+# release level while the exact source patch is retained for provisioning.
+if [[ "${Z_STREAM_UPGRADE:-false}" == "true" && -s "${SHARED_DIR}/z-stream-source-version" ]]; then
+  OPENSHIFT_VERSION="$(cut -d'.' -f1,2 <"${SHARED_DIR}/z-stream-source-version")"
+  echo "Using Z-stream source Y-stream ${OPENSHIFT_VERSION} for account-role handoff"
+fi
+
 # Get the X.Y from the release payload pullspec if we're using the one from CI
 if [[ "$OPENSHIFT_VERSION" == "release:latest" ]]; then
   if [[ -n "${ORIGINAL_RELEASE_IMAGE_LATEST:-}" ]]; then

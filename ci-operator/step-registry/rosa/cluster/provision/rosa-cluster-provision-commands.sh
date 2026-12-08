@@ -322,6 +322,35 @@ fi
 versionList=$(eval $version_cmd)
 echo -e "Available cluster versions:\n${versionList}"
 
+# The release-controller hook resolves one immutable source/target pair before
+# provisioning starts. Keep account roles at the Y-stream level, but install
+# the exact source patch selected for this upgrade edge.
+if [[ "${Z_STREAM_UPGRADE:-false}" == "true" ]]; then
+  source_file="${SHARED_DIR}/z-stream-source-version"
+  target_file="${SHARED_DIR}/z-stream-target-version"
+  if [[ ! -s "${source_file}" || ! -s "${target_file}" ]]; then
+    log "ERROR: Z-stream upgrade requested without resolver output"
+    exit 1
+  fi
+  z_stream_source_version="$(<"${source_file}")"
+  z_stream_target_version="$(<"${target_file}")"
+  if [[ ! "${z_stream_source_version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! "${z_stream_target_version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    log "ERROR: Invalid Z-stream pair: ${z_stream_source_version} -> ${z_stream_target_version}"
+    exit 1
+  fi
+  if [[ "$(cut -d'.' -f1,2 <<<"${z_stream_source_version}")" != "$(cut -d'.' -f1,2 <<<"${z_stream_target_version}")" ]]; then
+    log "ERROR: Z-stream source and target are not in the same Y-stream: ${z_stream_source_version} -> ${z_stream_target_version}"
+    exit 1
+  fi
+  if ! grep -Fxq "${z_stream_source_version}" <<<"${versionList}"; then
+    log "ERROR: Z-stream source ${z_stream_source_version} is not in the ROSA HCP catalog"
+    exit 1
+  fi
+  OPENSHIFT_VERSION="${z_stream_source_version}"
+  z_stream_version_selected="true"
+  log "Using release-controller Z-stream pair: ${z_stream_source_version} -> ${z_stream_target_version}"
+fi
+
 # Resolve version from offset when OPENSHIFT_VERSION is not explicitly set
 if [[ -z "$OPENSHIFT_VERSION" && -n "${VERSION_OFFSET_FROM_LATEST:-}" ]]; then
   readarray -t y_streams < <(echo "$versionList" | cut -d'.' -f1,2 | sort -Vu)
@@ -346,8 +375,12 @@ if [[ -f "${SHARED_DIR}/openshift_version" ]]; then
     log "ERROR: Requested version ${OPENSHIFT_VERSION} but account-roles resolved ${RESOLVED_VERSION}. Version ${OPENSHIFT_VERSION} may not be available for this cluster type."
     exit 1
   fi
-  OPENSHIFT_VERSION="${RESOLVED_VERSION}"
-  log "Using version ${OPENSHIFT_VERSION} from account-roles-create step"
+  if [[ "${z_stream_version_selected:-false}" == "true" ]]; then
+    log "Using exact Z-stream source ${OPENSHIFT_VERSION} within account-role Y-stream ${RESOLVED_MAJOR_MINOR}"
+  else
+    OPENSHIFT_VERSION="${RESOLVED_VERSION}"
+    log "Using version ${OPENSHIFT_VERSION} from account-roles-create step"
+  fi
 fi
 
 # If OPENSHIFT_VERSION is set to "release:latest", look at the environment variable
