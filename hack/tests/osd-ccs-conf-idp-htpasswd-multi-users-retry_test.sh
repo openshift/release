@@ -149,6 +149,17 @@ case "${1:-}" in
         printf '%s\n' "W: a warning from ocm that must reach the job log" >&2
         exit 0
         ;;
+      # Announces that the request is in flight and then stays in flight
+      # before succeeding. Nothing in the step waits around a request that is
+      # going to succeed, so this is the only way to deliver a signal at that
+      # moment rather than hoping to hit it.
+      ok-in-flight)
+        : >"${state}/in-flight"
+        sleep "${MOCK_IN_FLIGHT_SECONDS:-6}"
+        echo '{"kind":"HTPasswdUser","id":"user-stub"}'
+        : >"${state}/last-stderr"
+        exit 0
+        ;;
       # The observed refusal, and three bodies that differ from it in exactly
       # one way. Deriving them from the one fixture keeps the difference under
       # test to the field each case is named for.
@@ -289,6 +300,69 @@ run_step_in_background() {
   build_step_invocation
   "${STEP_INVOCATION[@]}" >"${STDOUT_FILE}" 2>"${STDERR_FILE}" &
   STEP_PID=$!
+}
+
+# How long the handshakes below wait for the step to reach the moment a signal
+# is aimed at, and how long they then wait for it to exit. Both are generous:
+# they exist to stop a wedged step from hanging the suite, not to time it.
+HANDSHAKE_TIMEOUT_SECONDS=60
+STEP_EXIT_TIMEOUT_SECONDS=60
+
+# Block until the step has reached the moment a signal is meant to land on,
+# recognised by a line it writes to stdout or by a file the stub creates.
+#
+# Waiting for the step to say where it is replaces guessing how long it takes
+# to get there. A fixed delay is a race in both directions: too short and the
+# signal arrives before the step has installed its TERM trap, where the
+# default disposition kills it outright and the assertions below describe the
+# scheduler rather than the step; too long and the moment has passed, with
+# further attempts already sent. Returns non-zero if the moment never came.
+wait_for_step_marker() {
+  local waited=0
+  while ! step_marker_present "$@"; do
+    if [[ "${waited}" -ge "${HANDSHAKE_TIMEOUT_SECONDS}" ]]; then
+      return 1
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  return 0
+}
+
+step_marker_present() {
+  local kind="${1}" value="${2}"
+  case "${kind}" in
+    stdout) grep -Fq -- "${value}" "${STDOUT_FILE}" 2>/dev/null ;;
+    file) [[ -e "${value}" ]] ;;
+    *) return 1 ;;
+  esac
+}
+
+# Reap the backgrounded step, recording its status in STATUS. Returns non-zero
+# when it had to be killed because it outlasted the bound, so a step that
+# ignored the signal is reported as a failure of the step rather than as a
+# suite that never finishes.
+wait_for_step_exit() {
+  local waited=0
+  while kill -0 "${STEP_PID}" 2>/dev/null && [[ "${waited}" -lt "${STEP_EXIT_TIMEOUT_SECONDS}" ]]; do
+    sleep 1
+    waited=$((waited + 1))
+  done
+  if kill -0 "${STEP_PID}" 2>/dev/null; then
+    kill -KILL "${STEP_PID}" 2>/dev/null || true
+    wait "${STEP_PID}" 2>/dev/null || true
+    return 1
+  fi
+  STATUS=0
+  wait "${STEP_PID}" 2>/dev/null || STATUS=$?
+  return 0
+}
+
+# Stop a step that never reached its handshake, so one wedged case does not
+# leave a process behind for the rest of the suite.
+abandon_step() {
+  kill -KILL "${STEP_PID}" 2>/dev/null || true
+  wait "${STEP_PID}" 2>/dev/null || true
 }
 
 posts_for_user() {
@@ -445,37 +519,76 @@ test_backoff_doubles_up_to_the_ceiling() {
 # that has just asked for less traffic.
 #
 # Bash defers a trap until the foreground command finishes, so the signal does
-# not cut the `sleep` short; the step is expected to stop after that one wait,
-# at about three seconds, rather than after the remaining eight attempts.
+# not cut the `sleep` short; the step is expected to stop after that one wait
+# rather than after the remaining eight attempts.
 # --------------------------------------------------------------------------
 test_termination_stops_the_replay() {
   setup_case "termination-stops-the-replay"
   plan_for_user "testuser-1" busy busy busy busy busy busy busy busy busy
   USER_COUNT=1
   HTPASSWD_USER_MAX_ATTEMPTS=9
-  HTPASSWD_USER_RETRY_INITIAL_DELAY_SECONDS=3
-  HTPASSWD_USER_RETRY_MAX_DELAY_SECONDS=3
+  # Long enough that the signal is comfortably inside the wait even when the
+  # handshake below notices the step a moment after it got there.
+  HTPASSWD_USER_RETRY_INITIAL_DELAY_SECONDS=6
+  HTPASSWD_USER_RETRY_MAX_DELAY_SECONDS=6
 
-  local waited=0
   run_step_in_background
-  # The signal lands inside the first backoff, well before it elapses.
-  sleep 1
+  # The step announces the wait immediately before it sleeps, so the signal
+  # lands inside that wait rather than at whatever point a fixed delay would
+  # have reached.
+  if ! wait_for_step_marker stdout "retrying in 6s (attempt 2 of 9)"; then
+    abandon_step
+    fail "the step never reached its first backoff"
+    return
+  fi
   kill -TERM "${STEP_PID}" 2>/dev/null || true
-  while kill -0 "${STEP_PID}" 2>/dev/null && [[ "${waited}" -lt 10 ]]; do
-    sleep 1
-    waited=$((waited + 1))
-  done
 
-  if kill -0 "${STEP_PID}" 2>/dev/null; then
-    kill -KILL "${STEP_PID}" 2>/dev/null || true
-    wait "${STEP_PID}" 2>/dev/null || true
+  if ! wait_for_step_exit; then
     fail "the step kept going after it was asked to terminate"
     return
   fi
-  wait "${STEP_PID}" 2>/dev/null || true
 
   assert_equals "$(posts_for_user testuser-1)" "1" "no further attempt is made once the backoff is interrupted"
   assert_file_contains "${STDOUT_FILE}" "giving up because the step is terminating" "the step says why it stopped"
+}
+
+# --------------------------------------------------------------------------
+# Termination also stops the step between users. The retry loop refuses to
+# replay a refused request once TERM has arrived, but a request that succeeds
+# returns normally, and the loop over the user list would otherwise send the
+# next user's request straight after it: the same new traffic that stopping
+# the replay was there to avoid.
+#
+# The signal is delivered while the first user's request is in flight, which
+# is the case the retry loop cannot see, and the step is expected to stop once
+# that request returns rather than to continue with the users after it.
+# --------------------------------------------------------------------------
+test_termination_stops_before_the_next_user() {
+  setup_case "termination-stops-before-the-next-user"
+  plan_for_user "testuser-1" ok-in-flight
+  USER_COUNT=3
+
+  run_step_in_background
+  if ! wait_for_step_marker file "${MOCK_STATE}/in-flight"; then
+    abandon_step
+    fail "the first request was never in flight"
+    return
+  fi
+  kill -TERM "${STEP_PID}" 2>/dev/null || true
+
+  if ! wait_for_step_exit; then
+    fail "the step kept going after it was asked to terminate"
+    return
+  fi
+
+  assert_equals "${STATUS}" "1" "the step fails rather than reporting a user list it did not finish"
+  assert_equals "$(posts_for_user testuser-1)" "1" "the request that was already in flight still completes"
+  assert_equals "$(total_posts)" "1" "no request is sent for the users that were still to come"
+  assert_file_contains "${STDOUT_FILE}" "Stopping before user testuser-2 because the step is terminating" \
+    "the step names the user it stopped before and says why"
+  if [[ -e "${SHARED_DIR}/runtime_env" ]]; then
+    fail "the shared user list must not be written when the step stops early"
+  fi
 }
 
 # --------------------------------------------------------------------------
@@ -663,6 +776,7 @@ test_stops_at_the_attempt_limit
 test_preserves_the_cli_exit_status
 test_backoff_doubles_up_to_the_ceiling
 test_termination_stops_the_replay
+test_termination_stops_before_the_next_user
 test_each_user_gets_its_own_attempts
 test_default_attempt_limit_applies
 test_no_retry_for_terminal_failures
