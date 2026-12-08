@@ -30,14 +30,22 @@ fi
 S3_URL="$(<"${endpoint_file}")"
 
 oc create secret generic cloud-credentials -n openshift-adp --from-file=cloud="${credentials_file}"
-oc create secret generic rustfs-ca -n openshift-adp --from-file=ca-bundle="${ca_cert_file}"
 
 CLUSTER_NAME=$(cat "${SHARED_DIR}/cluster-name")
 
-# Create the BackupStorageLocation before the DataProtectionApplication so the
-# OADP operator aggregates the caCertRef into the velero pod's AWS_CA_BUNDLE
-# on its first reconcile.
-cat <<EOF | oc apply -f -
+# OADP 1.6 added the caCertRef secret reference to the BackupStorageLocation
+# CRD; OADP 1.5, which the 4.18-4.21 backup/restore jobs still install, only
+# supports the inline caCert field. Prefer the secret reference when the
+# installed CRD supports it and fall back to the inline base64-encoded CA
+# otherwise, so TLS verification against the RustFS endpoint stays enabled on
+# every branch regardless of the installed OADP version.
+if [[ -n "$(oc get crd backupstoragelocations.velero.io -o jsonpath='{.spec.versions[*].schema.openAPIV3Schema.properties.spec.properties.objectStorage.properties.caCertRef}' 2>/dev/null)" ]]; then
+  oc create secret generic rustfs-ca -n openshift-adp --from-file=ca-bundle="${ca_cert_file}"
+
+  # Create the BackupStorageLocation before the DataProtectionApplication so
+  # the OADP operator aggregates the caCertRef into the velero pod's
+  # AWS_CA_BUNDLE on its first reconcile.
+  cat <<EOF | oc apply -f -
 apiVersion: velero.io/v1
 kind: BackupStorageLocation
 metadata:
@@ -60,6 +68,32 @@ spec:
     s3Url: "${S3_URL}"
     profile: default
 EOF
+else
+  # Same manifest with the inline CA bundle that the OADP 1.5 CRD supports.
+  # The base64 command substitution runs inside the heredoc so the bundle
+  # stays out of the xtrace log.
+  cat <<EOF | oc apply -f -
+apiVersion: velero.io/v1
+kind: BackupStorageLocation
+metadata:
+  name: ${CLUSTER_NAME}
+  namespace: openshift-adp
+spec:
+  provider: aws
+  objectStorage:
+    bucket: oadp-backup
+    prefix: hcp
+    caCert: $(base64 -w0 < "${ca_cert_file}")
+  credential:
+    name: cloud-credentials
+    key: cloud
+  config:
+    region: minio
+    s3ForcePathStyle: "true"
+    s3Url: "${S3_URL}"
+    profile: default
+EOF
+fi
 
 cat <<EOF | oc apply -f -
 apiVersion: oadp.openshift.io/v1alpha1
