@@ -35,7 +35,7 @@ OCP_MAJOR_MINOR=$(echo "${CLUSTER_VERSION}" | cut -d '.' -f1,2)
 OCP_VERSION="${OCP_MAJOR_MINOR}"
 
 OCS_VERSION=$(
-  oc get csv -n openshift-storage -o json 2>/dev/null |
+  oc get csv -n openshift-storage -o json 2>>"${ARTIFACT_DIR}/oc-read-errors.log" |
     jq -r '
       [ .items[] | select(.metadata.name | test("^(ocs-(client-)?|odf-)operator")) ] |
       first | .spec.version // empty

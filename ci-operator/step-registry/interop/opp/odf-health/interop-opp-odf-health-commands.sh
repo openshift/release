@@ -459,7 +459,7 @@ EOF
         return
     fi
     typeset secretRef=""
-    secretRef="$(oc get obc "${obcName}" -n "${ODF_NAMESPACE}" -o jsonpath='{.spec.secretName}' 2>/dev/null)"
+    secretRef="$(oc get obc "${obcName}" -n "${ODF_NAMESPACE}" -o jsonpath='{.spec.secretName}' 2>>"${_OC_ERR_LOG}")"
     if [[ -z "${secretRef}" ]]; then
         secretRef="${obcName}"
     fi
@@ -627,7 +627,7 @@ function WaitForOdfReady () {
         typeset -i remaining=$(( deadline - SECONDS ))
         (( remaining < 1 )) && remaining=1
 
-        scPhase="$(oc get storagecluster -n "${ODF_NAMESPACE}" -o json --request-timeout="${remaining}s" 2>/dev/null | python3 -c "
+        scPhase="$(oc get storagecluster -n "${ODF_NAMESPACE}" -o json --request-timeout="${remaining}s" 2>>"${_OC_ERR_LOG}" | python3 -c "
 import sys,json; d=json.load(sys.stdin)
 print(d['items'][0]['status'].get('phase','') if d.get('items') else '')
 " 2>/dev/null)" || scPhase=""
@@ -635,7 +635,7 @@ print(d['items'][0]['status'].get('phase','') if d.get('items') else '')
         remaining=$(( deadline - SECONDS ))
         (( remaining < 1 )) && remaining=1
 
-        nbPhase="$(oc get noobaa -n "${ODF_NAMESPACE}" -o json --request-timeout="${remaining}s" 2>/dev/null | python3 -c "
+        nbPhase="$(oc get noobaa -n "${ODF_NAMESPACE}" -o json --request-timeout="${remaining}s" 2>>"${_OC_ERR_LOG}" | python3 -c "
 import sys,json; d=json.load(sys.stdin)
 print(d['items'][0]['status'].get('phase','') if d.get('items') else '')
 " 2>/dev/null)" || nbPhase=""
@@ -672,7 +672,7 @@ function CheckOdfInstalled () {
     fi
     typeset csvJson=""
     typeset -i ocExit=0
-    csvJson="$(oc get csv -n "${ODF_NAMESPACE}" -o json 2>/dev/null)" || ocExit=$?
+    csvJson="$(oc get csv -n "${ODF_NAMESPACE}" -o json 2>>"${_OC_ERR_LOG}")" || ocExit=$?
     if (( ocExit != 0 )); then
         printf '%s\n' "Error: oc get csv failed (exit ${ocExit}) in ${ODF_NAMESPACE}" >&2
         return 2
@@ -722,7 +722,7 @@ function Main () {
     # skip health checks instead of waiting 720s and failing.
     typeset scJson="" scCount=""
     set +x  # suppress xtrace for API response
-    if ! scJson="$(oc get storagecluster -n "${ODF_NAMESPACE}" -o json 2>/dev/null)"; then
+    if ! scJson="$(oc get storagecluster -n "${ODF_NAMESPACE}" -o json 2>>"${_OC_ERR_LOG}")"; then
         set -x
         : "Failed to query StorageClusters in ${ODF_NAMESPACE}"
         exit 1
