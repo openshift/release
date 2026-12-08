@@ -4,6 +4,23 @@ set -o nounset
 set -o errexit
 set -o pipefail
 
+# CRI-O releases that do not recognize the io.kubernetes.cri-o.LinkLogs
+# annotation reject a drop-in that lists it in allowed_annotations, so jobs
+# targeting those releases set CRUN_ENABLE_LINK_LOGS=false to omit only that
+# entry. The default ("true") renders the full list.
+case "${CRUN_ENABLE_LINK_LOGS-true}" in
+true)
+	link_logs_annotation=$'\n\t"io.kubernetes.cri-o.LinkLogs",'
+	;;
+false)
+	link_logs_annotation=""
+	;;
+*)
+	echo "CRUN_ENABLE_LINK_LOGS must be \"true\" or \"false\", got \"${CRUN_ENABLE_LINK_LOGS}\"" >&2
+	exit 1
+	;;
+esac
+
 cat > "/tmp/50-crun" << EOF
 [crio.runtime]
 default_runtime = "crun"
@@ -11,8 +28,7 @@ default_runtime = "crun"
 runtime_root = "/run/crun"
 allowed_annotations = [
 	"io.containers.trace-syscall",
-	"io.kubernetes.cri-o.Devices",
-	"io.kubernetes.cri-o.LinkLogs",
+	"io.kubernetes.cri-o.Devices",${link_logs_annotation}
 ]
 EOF
 
