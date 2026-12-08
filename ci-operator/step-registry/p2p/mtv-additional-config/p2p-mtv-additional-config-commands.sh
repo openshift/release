@@ -46,28 +46,28 @@ WaitControllerLiveMigrationEnv() {
     typeset -i pollInt=5
     typeset envVal
 
-    envWaitSeconds="$(ParseOcWaitDurationSeconds "${MTV_CONTROLLER_ENV_WAIT_TIMEOUT}")"
+    envWaitSeconds="$(ParseOcWaitDurationSeconds "${MTV__CONTROLLER_ENV_WAIT_TIMEOUT}")"
 
     (
         SECONDS=0
         while (( SECONDS < envWaitSeconds )); do
-            envVal="$(oc get "deployment/${MTV_FORKLIFT_CONTROLLER_NAME}" -n "${MTV_INSTALL_NAMESPACE}" \
+            envVal="$(oc get "deployment/${MTV__FORKLIFT_CONTROLLER_NAME}" -n "${MTV__INSTALL_NAMESPACE}" \
                 -o jsonpath='{.spec.template.spec.containers[*].env[?(@.name=="FEATURE_OCP_LIVE_MIGRATION")].value}' \
                 || true)"
             if [[ "${envVal}" == "true" ]]; then
-                oc rollout status "deployment/${MTV_FORKLIFT_CONTROLLER_NAME}" \
-                    -n "${MTV_INSTALL_NAMESPACE}" \
-                    --timeout="${MTV_CONTROLLER_WAIT_TIMEOUT}" 1>/dev/null
+                oc rollout status "deployment/${MTV__FORKLIFT_CONTROLLER_NAME}" \
+                    -n "${MTV__INSTALL_NAMESPACE}" \
+                    --timeout="${MTV__CONTROLLER_WAIT_TIMEOUT}" 1>/dev/null
                 exit 0
             fi
-            : "Waiting for FEATURE_OCP_LIVE_MIGRATION=true on ${MTV_FORKLIFT_CONTROLLER_NAME} (${SECONDS}/${envWaitSeconds}s)"
+            : "Waiting for FEATURE_OCP_LIVE_MIGRATION=true on ${MTV__FORKLIFT_CONTROLLER_NAME} (${SECONDS}/${envWaitSeconds}s)"
             sleep "${pollInt}"
         done
 
-        oc get "deployment/${MTV_FORKLIFT_CONTROLLER_NAME}" -n "${MTV_INSTALL_NAMESPACE}" \
+        oc get "deployment/${MTV__FORKLIFT_CONTROLLER_NAME}" -n "${MTV__INSTALL_NAMESPACE}" \
             -o jsonpath='{range .spec.template.spec.containers[*].env[*]}{.name}{"="}{.value}{"\n"}{end}' \
             1>&2 || true
-        : "FEATURE_OCP_LIVE_MIGRATION env not set to true after ${envWaitSeconds}s" >&2
+        printf 'ERROR: FEATURE_OCP_LIVE_MIGRATION env not set to true after %ss\n' "${envWaitSeconds}" >&2
         exit 1
     )
     true
@@ -76,13 +76,13 @@ WaitControllerLiveMigrationEnv() {
 {
     oc create -f - --dry-run=client -o json --save-config |
     jq -c \
-        --arg name "${MTV_FORKLIFT_CONTROLLER_NAME}" \
-        --arg ns   "${MTV_INSTALL_NAMESPACE}" \
-        --arg olm  "${MTV_OLM_MANAGED}" \
-        --arg ui   "${MTV_FEATURE_UI_PLUGIN}" \
-        --arg val  "${MTV_FEATURE_VALIDATION}" \
-        --arg vol  "${MTV_FEATURE_VOLUME_POPULATOR}" \
-        --arg lm   "${MTV_FEATURE_OCP_LIVE_MIGRATION}" \
+        --arg name "${MTV__FORKLIFT_CONTROLLER_NAME}" \
+        --arg ns   "${MTV__INSTALL_NAMESPACE}" \
+        --arg olm  "${MTV__OLM_MANAGED}" \
+        --arg ui   "${MTV__FEATURE_UI_PLUGIN}" \
+        --arg val  "${MTV__FEATURE_VALIDATION}" \
+        --arg vol  "${MTV__FEATURE_VOLUME_POPULATOR}" \
+        --arg lm   "${MTV__FEATURE_OCP_LIVE_MIGRATION}" \
         '
         .metadata.name = $name |
         .metadata.namespace = $ns |
@@ -107,24 +107,24 @@ spec:
 ocEOF
 
 # ForkliftController reconcile creates deployment asynchronously; wait for create then Available.
-if ! oc wait --for=create "deployment/${MTV_FORKLIFT_CONTROLLER_NAME}" \
-        -n "${MTV_INSTALL_NAMESPACE}" \
-        --timeout="${MTV_CONTROLLER_CREATE_WAIT_TIMEOUT}"; then
-    oc -n "${MTV_INSTALL_NAMESPACE}" get forkliftcontroller,deploy,pods -o wide || true
+if ! oc wait --for=create "deployment/${MTV__FORKLIFT_CONTROLLER_NAME}" \
+        -n "${MTV__INSTALL_NAMESPACE}" \
+        --timeout="${MTV__CONTROLLER_CREATE_WAIT_TIMEOUT}"; then
+    oc -n "${MTV__INSTALL_NAMESPACE}" get forkliftcontroller,deploy,pods -o wide || true
     exit 1
 fi
 
-if ! oc wait "deployment/${MTV_FORKLIFT_CONTROLLER_NAME}" \
-        -n "${MTV_INSTALL_NAMESPACE}" \
+if ! oc wait "deployment/${MTV__FORKLIFT_CONTROLLER_NAME}" \
+        -n "${MTV__INSTALL_NAMESPACE}" \
         --for=condition=Available \
-        --timeout="${MTV_CONTROLLER_WAIT_TIMEOUT}"; then
-    oc -n "${MTV_INSTALL_NAMESPACE}" get deploy,pods -o wide || true
+        --timeout="${MTV__CONTROLLER_WAIT_TIMEOUT}"; then
+    oc -n "${MTV__INSTALL_NAMESPACE}" get deploy,pods -o wide || true
     exit 1
 fi
 
 typeset liveMigrationEnabled
-liveMigrationEnabled="$(oc get "forkliftcontroller/${MTV_FORKLIFT_CONTROLLER_NAME}" \
-    -n "${MTV_INSTALL_NAMESPACE}" \
+liveMigrationEnabled="$(oc get "forkliftcontroller/${MTV__FORKLIFT_CONTROLLER_NAME}" \
+    -n "${MTV__INSTALL_NAMESPACE}" \
     -o jsonpath='{.spec.feature_ocp_live_migration}')"
 [[ "${liveMigrationEnabled}" == "true" ]]
 
