@@ -17,4 +17,18 @@ ref:
       [Shell Library](https://github.com/RedHatQE/OpenShift-LP-QE--Tools/blob/main/libs/bash/ci-operator/interop/common/ExitTrap--PostProcessPrep.sh)
       for details.
   documentation: |-
-    Runs the acm/policy/smoke suite from the acm-policy-tests OTE binary (standalone run-suite).
+    Runs the acm/policy/smoke suite from the acm-policy-tests OTE binary
+    (standalone run-suite). Invocation context, for reviewers tracing how the
+    test executes: OTE suites are reached either directly through a producer
+    binary's run-suite verb or via openshift-tests orchestration of extension
+    binaries (info, list, run-test); the test content itself is data -
+    scenario JSONs declare each test's command and a generic exec adapter
+    runs it as a subprocess in the step pod (for this producer, the Go test
+    catalog in stolostron/policy-collection openshift-tests-ext). The native
+    openshift-tests form is not usable for this suite yet: suite discovery
+    walks the release payload only, so a suite that exists only in a local
+    extension binary cannot be selected (see the commands script header).
+    Every step on the lane emits JUnit with a component-first suite name
+    (lp-interop--ACM--OPP-*) which ci-test-mapping joins on to route the row
+    to its Component Readiness component; unprefixed names route to Unknown
+    and are invisible on the dashboards.
