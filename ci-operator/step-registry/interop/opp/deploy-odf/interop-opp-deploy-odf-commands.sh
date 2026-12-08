@@ -695,6 +695,60 @@ else
 fi
 echo ">>> odf-operator CSV Succeeded"
 
+# --- Wait for the rest of the ODF operator stack. On ODF 5.x the
+#     odf-operator CSV Succeeds well before rook-ceph-operator,
+#     ocs-operator and mcg-operator install, and the storageclusters CRD
+#     only appears once the later operators are up. Creating the
+#     StorageCluster while rook-ceph-operator is not yet Succeeded makes
+#     the ocs-operator reconcile fail ("no rook-ceph-operator CSV found in
+#     Succeeded phase") and the StorageCluster enter phase Error. Wait
+#     until every CSV in the namespace reports Succeeded on two consecutive
+#     reads (a CSV that appears between reads restarts the stability
+#     check). ---
+echo ">>> PHASE: waiting for every CSV in ${INTEROP__OPP__ODF__NAMESPACE} to be Succeeded (timeout: ${INTEROP__OPP__ODF__INSTALL_TIMEOUT}s)"
+_stack_want=$(( $(date +%s) + INTEROP__OPP__ODF__INSTALL_TIMEOUT ))
+_poll_deadline=$(_clamp_deadline "${_stack_want}")
+if (( _poll_deadline < _stack_want )); then
+  echo ">>> NOTE: CSV-stack wait clamped to $(( _poll_deadline - $(date +%s) ))s (requested ${INTEROP__OPP__ODF__INSTALL_TIMEOUT}s) to stay inside the shared ${_work_budget}s work budget"
+fi
+_stack_stable=0
+_stack_fails=0
+_stack_n=0
+while :; do
+  if _csvs=$(oc get clusterserviceversions.operators.coreos.com -n "${INTEROP__OPP__ODF__NAMESPACE}" -o jsonpath='{range .items[*]}{.metadata.name}={.status.phase}{"\n"}{end}' 2>&1); then
+    _stack_fails=0
+    if [[ -z "${_csvs}" ]] || grep -qv '=Succeeded$' <<<"${_csvs}"; then
+      _stack_stable=0
+    else
+      if (( _stack_stable )); then
+        break
+      fi
+      _stack_stable=1
+    fi
+  else
+    (( _stack_fails += 1 )) || true
+    if (( _stack_fails >= 3 )); then
+      _classify "odf-stack-csv-query-failed" "3 consecutive CSV-list queries failed (last: $(printf '%s' "${_csvs}" | head -1))"
+      echo "ERROR: ${_class_detail}"
+      _dump_diagnostics
+      exit 1
+    fi
+  fi
+  if (( $(date +%s) >= _poll_deadline )); then
+    _classify "odf-stack-csv-timeout" "not every CSV in ${INTEROP__OPP__ODF__NAMESPACE} is Succeeded after ${INTEROP__OPP__ODF__INSTALL_TIMEOUT}s (last: $(printf '%s' "${_csvs}" | tr '\n' ' '))"
+    echo "ERROR: ${_class_detail}"
+    _dump_diagnostics
+    exit 1
+  fi
+  (( _stack_n += 1 )) || true
+  if (( _stack_n % 3 == 0 )); then
+    echo ">>> CSV-stack poll: $(( _poll_deadline - $(date +%s) ))s left, observed '$(printf '%s' "${_csvs}" | tr '\n' ' ')'"
+  fi
+  sleep "${_po_poll_interval}"
+done
+_prop "csv_stack" "succeeded"
+echo ">>> ODF operator stack CSVs Succeeded"
+
 # --- Deviceset storage class (policy-odf-cluster.yaml): VSphere uses
 #     thin-csi-odf (and the policy creates that StorageClass), every other
 #     platform the AWS lane runs on uses gp3-csi. INTEROP__OPP__ODF__DEVICESET_STORAGECLASS
@@ -772,7 +826,7 @@ fi
 # --- StorageCluster ocs-storagecluster (policy-odf-cluster.yaml): one
 #     ocs-deviceset, replica 3, portable, 100Gi ReadWriteOnce Block, plus the
 #     noobaa-* resource requests/limits. ---
-_crd_want=$(( $(date +%s) + 60 ))
+_crd_want=$(( $(date +%s) + 300 ))
 _poll_deadline=$(_clamp_deadline "${_crd_want}")
 if _poll_jsonpath customresourcedefinitions storageclusters.ocs.openshift.io "" '{range .status.conditions[*]}{.type}={.status}{"\n"}{end}' '@contains:Established=True' '' "storagecluster CRD"; then
   :
@@ -781,7 +835,7 @@ else
   if (( _prc == 2 )); then
     _classify "odf-storagecluster-query-failed" "3 consecutive CRD queries failed (API/RBAC error, not absence)"
   else
-    _classify "odf-storagecluster-crd-missing" "CRD storageclusters.ocs.openshift.io not established within 60s of CSV Succeeded"
+    _classify "odf-storagecluster-crd-missing" "CRD storageclusters.ocs.openshift.io not established within 300s of the operator stack being Succeeded"
   fi
   echo "ERROR: ${_class_detail}"
   _dump_diagnostics

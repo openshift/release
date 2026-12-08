@@ -21,6 +21,15 @@ ref:
     reports the storage layer that Subscription produces as working
     (odf_deployed=true), not the requested channel as installed.
 
+    After the odf-operator CSV reaches Succeeded, the step waits for every
+    CSV in the namespace to reach Succeeded (two consecutive stable reads,
+    bounded by INTEROP__OPP__ODF__INSTALL_TIMEOUT) before it creates the
+    StorageCluster: on ODF 5.x the rook-ceph-operator and ocs-operator CSVs
+    install after the odf-operator CSV, and the ocs-operator reconcile fails
+    with "no rook-ceph-operator CSV found in Succeeded phase" (StorageCluster
+    phase Error) when the StorageCluster is created earlier. The
+    storageclusters CRD is then waited for with a 300s budget.
+
     When operatorpolicy-odf-operator is Compliant, the live odf-operator
     Subscription runs the requested channel, the CSV is Succeeded and the
     StorageCluster is Ready, the step records workaround_removal_ready=true
@@ -44,7 +53,7 @@ ref:
       documentation: Seconds to wait for the Subscription to report status.currentCSV
       name: INTEROP__OPP__ODF__CSV_WAIT_TIMEOUT
     - default: "600"
-      documentation: Seconds to wait for the odf-operator CSV to reach Succeeded
+      documentation: Seconds to wait for the odf-operator CSV to reach Succeeded, and for every CSV in the namespace (the rook-ceph-operator and ocs-operator stack) to reach Succeeded after it
       name: INTEROP__OPP__ODF__INSTALL_TIMEOUT
     - default: "1800"
       documentation: Seconds to wait for StorageCluster ocs-storagecluster to reach status.phase Ready
