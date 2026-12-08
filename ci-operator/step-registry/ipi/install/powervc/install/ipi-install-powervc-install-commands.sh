@@ -26,9 +26,8 @@ readonly POWERVC_TOOL_VERSION="v2.4.14"
 readonly YQ_VERSION="v4.54.3"
 readonly IBMCLOUD_VERSION="2.49.0"
 
-# State for the optional zone-label observer (see observe_zone_labels)
-readonly ZONE_OBSERVER_STOP_FILE="/tmp/zone-observer.stop"
-ZONE_OBSERVER_PID=""
+# State for the background worker zone relabeler
+RELABELER_PID=""
 
 # Color codes for output (only use if terminal supports it)
 if [[ -t 2 ]]; then
@@ -1090,319 +1089,42 @@ function dump_resources() {
 }
 
 # ============================================================================
-# CI experiment: synthetic worker zone labels
+# Background worker zone relabeler
 # ============================================================================
-#
-# PowerVC CI runs on a single host, so every worker is created in the same
-# Nova availability zone and ends up with the same
-# topology.kubernetes.io/zone label. The ingress router's zone-spread rule is
-# a preference (ScheduleAnyway), so with a single zone it cannot keep the two
-# routers on separate workers, and we intermittently see a router scheduled
-# onto a worker whose host ports are already claimed. The kubelet then
-# rejects the pod and `create cluster` stalls waiting for ingress.
-#
-# The workaround below gives each worker Machine a distinct *synthetic* GA
-# zone label so the zone-spread preference has something to act on. The Nova
-# availabilityZone in the provider spec is left untouched, so VM placement is
-# unchanged. failure-domain.beta.kubernetes.io/zone is deliberately NOT set:
-# it is owned by the cloud provider and gets reconciled.
-#
-# This is opt-in (POWERVC_CI_SPLIT_WORKER_ZONES) and off by default.
-
-# split_worker_machinesets - Replace the generated two-replica worker
-# MachineSet with two one-replica MachineSets carrying distinct synthetic
-# topology.kubernetes.io/zone node labels.
-#
-# Must run after `openshift-install create manifests` and before the ignition
-# configs that ship these manifests to the bootstrap node are (re)generated.
-#
-# Globals:
-#   DIR, ARTIFACT_DIR, COMPUTE_NODE_TYPE
-# Returns:
-#   0 on success; non-zero if the generated manifests are not the shape this
-#   workaround was written for, in which case nothing is modified.
-function split_worker_machinesets() {
-	local manifest_dir="${DIR}/openshift"
-	local glob='99_openshift-cluster-api_worker-machineset-*.yaml'
-	local src="" found=0 item
-
-	log_info "Splitting the worker MachineSet so each worker gets its own zone label"
-
-	while IFS= read -r -d '' item; do
-		src="${item}"
-		found=$((found + 1))
-	done < <(find "${manifest_dir}" -maxdepth 1 -type f -name "${glob}" -print0)
-
-	# Bail out loudly rather than silently installing with the stock layout:
-	# a run that quietly ignored the flag would waste the whole experiment.
-	if [[ ${found} -ne 1 ]]; then
-		log_error "Expected exactly 1 worker MachineSet manifest in ${manifest_dir}, found ${found}"
-		find "${manifest_dir}" -maxdepth 1 -type f -name "${glob}" >&2 || true
-		return 1
-	fi
-
-	local doc_count
-	doc_count="$(yq-v4 eval-all 'documentIndex' "${src}" | wc -l | tr -d '[:space:]')"
-	if [[ "${doc_count}" != "1" ]]; then
-		log_error "Expected a single YAML document in ${src}, found ${doc_count}"
-		return 1
-	fi
-
-	local api_version kind replicas base_name zone
-	api_version="$(yq-v4 eval '.apiVersion' "${src}")"
-	kind="$(yq-v4 eval '.kind' "${src}")"
-	replicas="$(yq-v4 eval '.spec.replicas' "${src}")"
-	base_name="$(yq-v4 eval '.metadata.name' "${src}")"
-
-	if [[ "${api_version}" != "machine.openshift.io/v1beta1" || "${kind}" != "MachineSet" ]]; then
-		log_error "Unexpected worker manifest in ${src}: apiVersion=${api_version} kind=${kind}"
-		return 1
-	fi
-
-	if [[ "${replicas}" != "2" ]]; then
-		log_error "Expected the worker MachineSet to have replicas: 2, found '${replicas}'"
-		return 1
-	fi
-
-	if [[ -z "${base_name}" || "${base_name}" == "null" ]]; then
-		log_error "Worker MachineSet in ${src} has no metadata.name"
-		return 1
-	fi
-
-	# <infraID>-worker-0 -> <infraID>-worker, so the two generated sets are
-	# named the way the installer names a real multi-AZ cluster.
-	if [[ "${base_name}" =~ ^(.*)-[0-9]+$ ]]; then
-		base_name="${BASH_REMATCH[1]}"
-	fi
-
-	zone="$(yq-v4 eval '.spec.template.spec.providerSpec.value.availabilityZone // ""' "${src}")"
-	if [[ -z "${zone}" || "${zone}" == "null" ]]; then
-		zone="${COMPUTE_NODE_TYPE:-zone}"
-		log_warning "No availabilityZone in the provider spec; using COMPUTE_NODE_TYPE=${zone} as the synthetic zone prefix"
-	fi
-
-	local file_prefix="${src%-*.yaml}"
-	local work_dir
-	work_dir="$(mktemp -d)"
-
-	local i new_name new_zone out
-	for i in 0 1; do
-		new_name="${base_name}-${i}"
-		new_zone="${zone}-${i}"
-		out="${work_dir}/machineset-${i}.yaml"
-
-		if ! yq-v4 eval "
-			.metadata.name = \"${new_name}\" |
-			.spec.replicas = 1 |
-			.spec.selector.matchLabels.\"machine.openshift.io/cluster-api-machineset\" = \"${new_name}\" |
-			.spec.template.metadata.labels.\"machine.openshift.io/cluster-api-machineset\" = \"${new_name}\" |
-			.spec.template.spec.metadata.labels.\"topology.kubernetes.io/zone\" = \"${new_zone}\"
-		" "${src}" > "${out}"; then
-			log_error "Failed to render worker MachineSet ${new_name}"
-			rm -rf "${work_dir}"
-			return 1
-		fi
-	done
-
-	# Validate both outputs before touching the source, so a partial failure
-	# cannot leave the original MachineSet plus two extra workers behind.
-	local orig_provider_spec new_provider_spec beta_zone
-	orig_provider_spec="$(yq-v4 eval -o=json '.spec.template.spec.providerSpec' "${src}")"
-
-	for i in 0 1; do
-		new_name="${base_name}-${i}"
-		new_zone="${zone}-${i}"
-		out="${work_dir}/machineset-${i}.yaml"
-
-		if [[ "$(yq-v4 eval '.kind' "${out}")" != "MachineSet" ]] ||
-			[[ "$(yq-v4 eval '.metadata.name' "${out}")" != "${new_name}" ]] ||
-			[[ "$(yq-v4 eval '.spec.replicas' "${out}")" != "1" ]] ||
-			[[ "$(yq-v4 eval '.spec.selector.matchLabels."machine.openshift.io/cluster-api-machineset"' "${out}")" != "${new_name}" ]] ||
-			[[ "$(yq-v4 eval '.spec.template.metadata.labels."machine.openshift.io/cluster-api-machineset"' "${out}")" != "${new_name}" ]] ||
-			[[ "$(yq-v4 eval '.spec.template.spec.metadata.labels."topology.kubernetes.io/zone"' "${out}")" != "${new_zone}" ]]; then
-			log_error "Validation failed for generated worker MachineSet ${new_name}"
-			rm -rf "${work_dir}"
-			return 1
-		fi
-
-		# The beta label is cloud-provider owned; forcing it would hide what
-		# the controllers actually do, which is the point of the experiment.
-		beta_zone="$(yq-v4 eval '.spec.template.spec.metadata.labels."failure-domain.beta.kubernetes.io/zone" // ""' "${out}")"
-		if [[ -n "${beta_zone}" && "${beta_zone}" != "null" ]]; then
-			log_error "Generated MachineSet ${new_name} sets failure-domain.beta.kubernetes.io/zone; refusing to continue"
-			rm -rf "${work_dir}"
-			return 1
-		fi
-
-		new_provider_spec="$(yq-v4 eval -o=json '.spec.template.spec.providerSpec' "${out}")"
-		if [[ "${new_provider_spec}" != "${orig_provider_spec}" ]]; then
-			log_error "Provider spec changed while generating ${new_name}; refusing to continue"
-			rm -rf "${work_dir}"
-			return 1
-		fi
-	done
-
-	rm -f "${src}"
-	for i in 0 1; do
-		if ! cp "${work_dir}/machineset-${i}.yaml" "${file_prefix}-${i}.yaml"; then
-			log_error "Failed to install generated worker MachineSet ${file_prefix}-${i}.yaml"
-			rm -rf "${work_dir}"
-			return 1
-		fi
-	done
-	rm -rf "${work_dir}"
-
-	local summary="${ARTIFACT_DIR}/worker-machineset-split.txt"
-	{
-		echo "source: $(basename "${src}")"
-		echo "nova availabilityZone (unchanged): ${zone}"
-		for i in 0 1; do
-			echo "---"
-			echo "file: $(basename "${file_prefix}-${i}.yaml")"
-			yq-v4 eval '{
-				"name": .metadata.name,
-				"replicas": .spec.replicas,
-				"selector": .spec.selector.matchLabels,
-				"nodeLabels": .spec.template.spec.metadata.labels,
-				"availabilityZone": .spec.template.spec.providerSpec.value.availabilityZone
-			}' "${file_prefix}-${i}.yaml"
-		done
-	} > "${summary}" 2>&1 || log_warning "Could not write ${summary}"
-
-	log_info "Worker MachineSet split into ${base_name}-0 (${zone}-0) and ${base_name}-1 (${zone}-1)"
-}
-
-# verify_bootstrap_worker_manifests - Confirm the bootstrap ignition actually
-# carries the expected number of worker MachineSet manifests.
-#
-# Only file paths are read and logged, never file contents.
-#
-# Arguments:
-#   $1 - expected number of worker MachineSet manifests (default: 2)
-# Globals:
-#   DIR
-# Returns:
-#   0 if the count matches, 1 otherwise
-function verify_bootstrap_worker_manifests() {
-	local expected="${1:-2}"
-	local ign="${DIR}/bootstrap.ign"
-	local paths count
-
-	if [[ ! -f "${ign}" ]]; then
-		log_error "Bootstrap ignition not found: ${ign}"
-		return 1
-	fi
-
-	paths="$(jq -r '[.storage.files[]? | .path | select(test("worker-machineset"))] | sort | .[]' "${ign}")"
-	count="$(printf '%s\n' "${paths}" | grep -c . || true)"
-
-	if [[ "${count}" != "${expected}" ]]; then
-		log_error "Bootstrap ignition carries ${count} worker MachineSet manifests, expected ${expected}"
-		log_error "found: ${paths//$'\n'/ }"
-		return 1
-	fi
-
-	log_info "Bootstrap ignition carries ${count} worker MachineSet manifests: ${paths//$'\n'/ }"
-}
-
-# observe_zone_labels - Bounded, read-only watcher that records worker zone
-# labels and ingress router placement while the cluster comes up.
-#
-# A post-install snapshot can miss an early overwrite of the zone label by the
-# cloud provider, which is the main question this experiment has to answer, so
-# sampling has to run alongside `create cluster`. Only the fields below are
-# written out; the kubeconfig and the install assets are never copied.
-#
-# Runs in a subshell so the install script's traps and errexit do not apply.
-#
-# Globals:
-#   DIR, ARTIFACT_DIR, ZONE_OBSERVER_STOP_FILE
-function observe_zone_labels() (
+# PowerVC workers land in the same availability zone. To prevent ingress router
+# scheduling conflicts, we overwrite the zone label on one worker once registered.
+function relabel_worker_zones_background() (
 	trap - EXIT TERM
 	set +o errexit
 	set +o pipefail
 	set +o errtrace
 
 	local kubeconfig="${DIR}/auth/kubeconfig"
-	local out="${ARTIFACT_DIR}/zone-observer.jsonl"
-	local interval="${POWERVC_CI_ZONE_OBSERVER_INTERVAL:-15}"
-	local timeout="${POWERVC_CI_ZONE_OBSERVER_TIMEOUT:-5400}"
+	local timeout=5400
 	local deadline=$(($(date +%s) + timeout))
-	local ts nodes routers events
+	local interval=15
 
-	: > "${out}"
+	log_info "Background worker zone relabeler started"
 
 	while [[ "$(date +%s)" -lt "${deadline}" ]]; do
-		if [[ -f "${ZONE_OBSERVER_STOP_FILE}" ]]; then
-			break
-		fi
-
 		if [[ -f "${kubeconfig}" ]]; then
-			ts="$(date --utc '+%Y-%m-%dT%H:%M:%SZ')"
-
-			nodes="$(oc --kubeconfig "${kubeconfig}" --request-timeout=20s get nodes -o json 2>/dev/null |
-				jq -c '[.items[] | {
-					name: .metadata.name,
-					roles: [.metadata.labels | keys[] | select(startswith("node-role.kubernetes.io/"))],
-					gaZone: (.metadata.labels["topology.kubernetes.io/zone"] // null),
-					betaZone: (.metadata.labels["failure-domain.beta.kubernetes.io/zone"] // null),
-					ready: ([.status.conditions[]? | select(.type == "Ready") | .status] | first // null)
-				}]' 2>/dev/null)"
-
-			routers="$(oc --kubeconfig "${kubeconfig}" --request-timeout=20s -n openshift-ingress get pods -o json 2>/dev/null |
-				jq -c '[.items[] | {
-					name: .metadata.name,
-					node: (.spec.nodeName // null),
-					phase: .status.phase,
-					reason: (.status.reason // null),
-					message: (.status.message // null),
-					ready: ([.status.conditions[]? | select(.type == "Ready") | .status] | first // null)
-				}]' 2>/dev/null)"
-
-			events="$(oc --kubeconfig "${kubeconfig}" --request-timeout=20s -n openshift-ingress get events -o json 2>/dev/null |
-				jq -c '[.items[] | select(.type != "Normal") | {
-					ts: (.lastTimestamp // .eventTime),
-					object: "\(.involvedObject.kind)/\(.involvedObject.name)",
-					reason: .reason,
-					message: .message
-				}]' 2>/dev/null)"
-
-			jq -nc \
-				--arg ts "${ts}" \
-				--argjson nodes "${nodes:-[]}" \
-				--argjson routers "${routers:-[]}" \
-				--argjson events "${events:-[]}" \
-				'{ts: $ts, nodes: $nodes, routers: $routers, events: $events}' >> "${out}"
+			local workers
+			workers=$(oc --kubeconfig "${kubeconfig}" --request-timeout=20s get nodes -l node-role.kubernetes.io/worker= -o jsonpath='{.items[*].metadata.name}' 2>/dev/null)
+			if [[ -n "${workers}" ]]; then
+				read -r -a worker_arr <<< "${workers}"
+				if [[ ${#worker_arr[@]} -ge 2 ]]; then
+					local target_worker="${worker_arr[1]}"
+					log_info "Found workers: ${worker_arr[*]}. Relabeling ${target_worker}..."
+					if oc --kubeconfig "${kubeconfig}" --request-timeout=20s label node "${target_worker}" topology.kubernetes.io/zone=s1022-1 --overwrite; then
+						log_info "Successfully relabeled ${target_worker} to topology.kubernetes.io/zone=s1022-1"
+						break
+					fi
+				fi
+			fi
 		fi
-
 		sleep "${interval}"
 	done
 )
-
-# start_zone_observer - Launch observe_zone_labels in the background when
-# POWERVC_CI_ZONE_OBSERVER is enabled.
-function start_zone_observer() {
-	if [[ "${POWERVC_CI_ZONE_OBSERVER:-false}" != "true" ]]; then
-		return 0
-	fi
-
-	rm -f "${ZONE_OBSERVER_STOP_FILE}"
-	observe_zone_labels &
-	ZONE_OBSERVER_PID=$!
-	log_info "Started the read-only zone-label observer (pid ${ZONE_OBSERVER_PID})"
-}
-
-# stop_zone_observer - Ask the observer to finish and wait for it.
-function stop_zone_observer() {
-	if [[ -z "${ZONE_OBSERVER_PID}" ]]; then
-		return 0
-	fi
-
-	touch "${ZONE_OBSERVER_STOP_FILE}"
-	wait "${ZONE_OBSERVER_PID}" 2>/dev/null || true
-	ZONE_OBSERVER_PID=""
-	log_info "Zone-label observer stopped; samples in ${ARTIFACT_DIR}/zone-observer.jsonl"
-}
 
 # ============================================================================
 # Signal Handlers
@@ -1607,14 +1329,6 @@ if ! openshift-install --dir="${DIR}" create manifests; then
 	exit 3
 fi
 
-# CI experiment: give each worker its own synthetic topology zone label.
-# Off by default; see split_worker_machinesets for the rationale.
-if [[ "${POWERVC_CI_SPLIT_WORKER_ZONES:-false}" == "true" ]]; then
-	if ! split_worker_machinesets; then
-		log_error "Failed to split the worker MachineSet"
-		exit 3
-	fi
-fi
 
 # Remove channel from CVO overrides if it exists
 if [[ -f "${DIR}/manifests/cvo-overrides.yaml" ]]; then
@@ -1714,37 +1428,19 @@ else
 	log_warning "Could not find ${DIR}/metadata.json for send-metadata"
 fi
 
-# The ignition configs above were generated before `create manifests` ran, so
-# the bootstrap ignition predates every manifest edit made since. Regenerate
-# it here, after all manifest and TLS edits, so the bootstrap node actually
-# receives the split worker MachineSets, and fail fast if it does not.
-if [[ "${POWERVC_CI_SPLIT_WORKER_ZONES:-false}" == "true" ]]; then
-	log_info "Regenerating ignition configs so the bootstrap node gets the modified worker manifests..."
-	if ! openshift-install --dir="${DIR}" create ignition-configs; then
-		log_error "Failed to regenerate ignition configs"
-		exit 3
-	fi
-
-	if ! verify_bootstrap_worker_manifests 2; then
-		log_error "The split worker MachineSets did not reach the bootstrap ignition"
-		exit 3
-	fi
-fi
-
 # Create cluster
 log_info "========================================================================"
 log_info "BEGIN: Creating OpenShift cluster"
 log_info "DATE=$(date --utc '+%Y-%m-%dT%H:%M:%S%:z')"
 log_info "========================================================================"
 
-start_zone_observer
+relabel_worker_zones_background &
+RELABELER_PID=$!
 
 set +e  # Don't exit on error, we want to handle it
 openshift-install --dir="${DIR}" create cluster 2>&1 | grep --line-buffered -vi 'password\|X-Auth-Token\|UserData:\|apikey\|token'
 ret=${PIPESTATUS[0]}
 set -e
-
-stop_zone_observer
 
 log_info "========================================================================"
 log_info "END: Creating OpenShift cluster (exit code: ${ret})"
@@ -1774,6 +1470,12 @@ if ! ${SKIP_WAIT_FOR}; then
 	log_info "========================================================================"
 	log_info "END: Waiting for installation to complete (exit code: ${ret})"
 	log_info "========================================================================"
+fi
+
+if [[ -n "${RELABELER_PID}" ]]; then
+	kill "${RELABELER_PID}" 2>/dev/null || true
+	wait "${RELABELER_PID}" 2>/dev/null || true
+	RELABELER_PID=""
 fi
 
 # Record installation end time

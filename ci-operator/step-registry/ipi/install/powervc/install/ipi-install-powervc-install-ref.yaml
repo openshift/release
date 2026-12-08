@@ -31,36 +31,6 @@ ref:
   - name: OPENSHIFT_INSTALL_EXPERIMENTAL_DISABLE_IMAGE_POLICY
     default: "true"
     documentation: "Set to true to disable the Sigstore image signature policy to allow the installation of an unsigned release image. This is for internal CI testing only"
-  - name: POWERVC_CI_SPLIT_WORKER_ZONES
-    default: "false"
-    documentation: |-
-      CI-only experiment, off by default. PowerVC CI runs on a single host, so
-      both workers land in the same Nova availability zone and get the same
-      topology.kubernetes.io/zone label. The ingress router's zone-spread rule
-      is a preference (ScheduleAnyway), so a single zone gives it nothing to
-      act on and we intermittently see both routers placed on one worker,
-      where the kubelet then rejects the second one for unavailable host
-      ports and the install stalls waiting for ingress.
-      When set to "true", the single two-replica worker MachineSet generated
-      by `create manifests` is replaced with two one-replica MachineSets whose
-      Machines carry distinct synthetic topology.kubernetes.io/zone node
-      labels ("<az>-0" and "<az>-1"). The Nova availabilityZone in the
-      provider spec is left unchanged, so VM placement is not affected, and
-      failure-domain.beta.kubernetes.io/zone is not touched because the cloud
-      provider owns it. The step fails rather than installing silently
-      unmodified if the generated manifests are not the expected shape, or if
-      the replacement manifests do not reach the bootstrap ignition.
-  - name: POWERVC_CI_ZONE_OBSERVER
-    default: "false"
-    documentation: |-
-      CI-only diagnostic, off by default. When set to "true", a bounded,
-      read-only watcher runs alongside `create cluster` and appends samples to
-      ${ARTIFACT_DIR}/zone-observer.jsonl: per-node topology.kubernetes.io/zone
-      and failure-domain.beta.kubernetes.io/zone labels and readiness, the
-      ingress router pods' node placement, phase and status message, and
-      non-Normal events in openshift-ingress. This exists because the cloud
-      provider can overwrite the zone label early, which a post-install
-      snapshot would miss. No kubeconfig or install asset content is recorded.
   dependencies:
   - name: "release:latest"
     env: OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE
