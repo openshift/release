@@ -40,6 +40,11 @@ _SUITE="lp-interop--ACS--OPP--stackrox-opp-smoke"
 _CLASSNAME="stackrox-opp-smoke"
 _CARRIER="${ARTIFACT_DIR}/junit_${_SUITE}.xml"
 _junit_start=$(date +%s)
+
+# Stderr from oc reads is captured here, never discarded: a genuine
+# API error aids the post-mortem (BP: never redirect STDERR to /dev/null
+# on data fetches; reviewer direction 2026-12-07, openshift/release#89653).
+_OC_ERR_LOG="${ARTIFACT_DIR}/oc-read-errors.log"
 declare -a _CASES=()
 declare -i _FINALIZED=0
 _ACS_STATE="unclassified"
@@ -586,7 +591,7 @@ else
         typeset _scanTraceWasOff=0
         [[ $- == *x* ]] || _scanTraceWasOff=1
         set +x
-        if _scan_json="$(oc --request-timeout="${OC_READ_TIMEOUT:-10s}" get pods -n "${_centralNs}" -l app=scanner-v4-matcher -o json)"; then
+        if _scan_json="$(oc --request-timeout="${OC_READ_TIMEOUT:-10s}" get pods -n "${_centralNs}" -l app=scanner-v4-matcher -o json 2>>"${_OC_ERR_LOG}")"; then
             _scanSuccessfulReads+=1
             _scan_ready="$(printf '%s' "${_scan_json}" | python3 -c '
 import json, sys

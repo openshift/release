@@ -60,6 +60,11 @@ typeset -i budget=0
 _SUITE="lp-interop--ACS--OPP--stackrox-opp-readiness"
 _CLASSNAME="stackrox-opp-readiness"
 _CARRIER="${ARTIFACT_DIR}/junit_${_SUITE}.xml"
+
+# Stderr from oc reads is captured here, never discarded: a genuine
+# API error aids the post-mortem (BP: never redirect STDERR to /dev/null
+# on data fetches; reviewer direction 2026-12-07, openshift/release#89653).
+_OC_ERR_LOG="${ARTIFACT_DIR}/oc-read-errors.log"
 _junit_start=$(date +%s)
 declare -a _CASES=()
 declare -i _FINALIZED=0
@@ -854,14 +859,14 @@ else:
 # Summarize matching operator Subscriptions, falling back on empty selectors.
 function SubscriptionStatus () {
     typeset output=""
-    if output="$(oc --request-timeout="$(_read_timeout_arg)" get sub -A -l 'operators.coreos.com/rhacs-operator.rhacs-operator' -o json 2>/dev/null \
+    if output="$(oc --request-timeout="$(_read_timeout_arg)" get sub -A -l 'operators.coreos.com/rhacs-operator.rhacs-operator' -o json 2>>"${_OC_ERR_LOG}" \
         | FormatDiagnosticStatus subscription)" && [[ -n "${output}" ]]; then
         if [[ "${output}" != "resources=0" ]]; then
             echo "${output}"
             return 0
         fi
     fi
-    if output="$(oc --request-timeout="$(_read_timeout_arg)" get sub -A -o json 2>/dev/null \
+    if output="$(oc --request-timeout="$(_read_timeout_arg)" get sub -A -o json 2>>"${_OC_ERR_LOG}" \
         | FormatDiagnosticStatus subscription 'stackrox,rhacs')" && [[ -n "${output}" ]]; then
         echo "${output}"
         return 0
@@ -872,7 +877,7 @@ function SubscriptionStatus () {
 # Summarize StackRox/RHACS CSV state without printing CSV identifiers.
 function CsvStatus () {
     typeset output=""
-    output="$(oc --request-timeout="$(_read_timeout_arg)" get csv -A -o json 2>/dev/null \
+    output="$(oc --request-timeout="$(_read_timeout_arg)" get csv -A -o json 2>>"${_OC_ERR_LOG}" \
         | FormatDiagnosticStatus csv 'stackrox,rhacs')" && [[ -n "${output}" ]] || return 1
     echo "${output}"
 }
@@ -880,14 +885,14 @@ function CsvStatus () {
 # Summarize matching operator pods, falling back on empty selectors.
 function OperatorPodStatus () {
     typeset output=""
-    if output="$(oc --request-timeout="$(_read_timeout_arg)" get pods -A -l app=rhacs-operator -o json 2>/dev/null \
+    if output="$(oc --request-timeout="$(_read_timeout_arg)" get pods -A -l app=rhacs-operator -o json 2>>"${_OC_ERR_LOG}" \
         | FormatDiagnosticStatus pod)" && [[ -n "${output}" ]]; then
         if [[ "${output}" != "resources=0" ]]; then
             echo "${output}"
             return 0
         fi
     fi
-    if output="$(oc --request-timeout="$(_read_timeout_arg)" get pods -A -o json 2>/dev/null \
+    if output="$(oc --request-timeout="$(_read_timeout_arg)" get pods -A -o json 2>>"${_OC_ERR_LOG}" \
         | FormatDiagnosticStatus pod rhacs)" && [[ -n "${output}" ]]; then
         echo "${output}"
         return 0
@@ -914,7 +919,7 @@ function CentralStatus () {
 # Summarize SecuredCluster conditions without printing identifiers.
 function SecuredClusterStatus () {
     typeset output=""
-    output="$(timeout 10 oc get securedclusters.platform.stackrox.io --all-namespaces -o json 2>/dev/null \
+    output="$(timeout 10 oc get securedclusters.platform.stackrox.io --all-namespaces -o json 2>>"${_OC_ERR_LOG}" \
         | FormatDiagnosticStatus securedcluster)" || return 1
     echo "${output}"
 }
@@ -922,7 +927,7 @@ function SecuredClusterStatus () {
 # Summarize OPP policy compliance without printing policy names.
 function PolicyStatus () {
     typeset output=""
-    output="$(timeout 10 oc get policies -n policies -o json 2>/dev/null \
+    output="$(timeout 10 oc get policies -n policies -o json 2>>"${_OC_ERR_LOG}" \
         | FormatDiagnosticStatus policy)" || return 1
     echo "${output}"
 }
@@ -930,7 +935,7 @@ function PolicyStatus () {
 # Summarize sensor pods in the Central namespace without printing pod names.
 function SensorPodStatus () {
     typeset output=""
-    output="$(timeout 10 oc get pods -n "${centralNs}" -l app=sensor -o json 2>/dev/null \
+    output="$(timeout 10 oc get pods -n "${centralNs}" -l app=sensor -o json 2>>"${_OC_ERR_LOG}" \
         | FormatDiagnosticStatus pod)" || return 1
     echo "${output}"
 }
@@ -1164,7 +1169,7 @@ PreFlightDiagnostics
 # ---------------------------------------------------------------------------
 function DiscoverCentralNs () {
     typeset centralJson=""
-    centralJson="$(oc --request-timeout="$(_read_timeout_arg)" get centrals.platform.stackrox.io --all-namespaces -o json 2>/dev/null)" || return 1
+    centralJson="$(oc --request-timeout="$(_read_timeout_arg)" get centrals.platform.stackrox.io --all-namespaces -o json 2>>"${_OC_ERR_LOG}")" || return 1
     typeset distinctCentralNs=""
     distinctCentralNs="$(printf '%s' "${centralJson}" | python3 -c '
 import json,sys
@@ -1213,7 +1218,7 @@ function DiscoverScNs () {
     # only, so a stalled call would suspend the 900s readiness budget instead
     # of consuming it, and the timeout would be reported late.
     typeset scJson=""
-    scJson="$(timeout 10 oc get securedclusters.platform.stackrox.io -n "${centralNs}" -o json 2>/dev/null)" || true
+    scJson="$(timeout 10 oc get securedclusters.platform.stackrox.io -n "${centralNs}" -o json 2>>"${_OC_ERR_LOG}")" || true
     if [[ -n "${scJson}" ]]; then
         typeset scCount=""
         scCount="$(printf '%s' "${scJson}" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(len(d.get("items",[])))' 2>/dev/null)" || scCount=""
@@ -1226,7 +1231,7 @@ function DiscoverScNs () {
     fi
     # Fall back to all namespaces with deterministic selection
     typeset allScJson=""
-    allScJson="$(timeout 10 oc get securedclusters.platform.stackrox.io --all-namespaces -o json 2>/dev/null)" || return 1
+    allScJson="$(timeout 10 oc get securedclusters.platform.stackrox.io --all-namespaces -o json 2>>"${_OC_ERR_LOG}")" || return 1
     typeset distinctScNs=""
     distinctScNs="$(printf '%s' "${allScJson}" | python3 -c '
 import json,sys
@@ -1393,7 +1398,7 @@ if ! WaitFor "Central CR namespace discovery" DiscoverCentralNs PeriodicOperator
     # failure is distinguishable from a deterministic absence.
     _crd_state() {
         typeset _list=""
-        if _list="$(oc --request-timeout="$(_read_timeout_arg)" get crd -o name 2>/dev/null)"; then
+        if _list="$(oc --request-timeout="$(_read_timeout_arg)" get crd -o name 2>>"${_OC_ERR_LOG}")"; then
             if grep -q "^customresourcedefinition\.apiextensions\.k8s\.io/${1}$" <<< "${_list}"; then
                 echo exists
             else

@@ -85,6 +85,11 @@ fi
 
 typeset junitFile="${ARTIFACT_DIR}/junit_odf_health.xml"
 
+# Stderr from oc reads is captured here, never discarded: a genuine
+# API error aids the post-mortem (BP: never redirect STDERR to /dev/null
+# on data fetches; reviewer direction 2026-12-07, openshift/release#89653).
+_OC_ERR_LOG="${ARTIFACT_DIR}/oc-read-errors.log"
+
 typeset -a tcNamesArr=()
 typeset -a tcResultsArr=()
 typeset -a tcMessagesArr=()
@@ -298,7 +303,7 @@ function CheckStorageClasses () {
     typeset scName=""
 
     for scName in ocs-storagecluster-ceph-rbd ocs-storagecluster-cephfs; do
-        if ! oc get sc "${scName}" -o name 2>/dev/null; then
+        if ! oc get sc "${scName}" -o name 2>>"${_OC_ERR_LOG}"; then
             if [[ -n "${failMsg}" ]]; then
                 failMsg="${failMsg}; StorageClass ${scName} not found"
             else
@@ -360,7 +365,7 @@ EOF
         typeset phase=""
         while (( elapsed < maxWait )); do
             typeset -i remaining=$(( maxWait - elapsed ))
-            phase="$(oc get pvc "${pvcName}" -n "${ODF_NAMESPACE}" -o jsonpath='{.status.phase}' --request-timeout="${remaining}s" 2>/dev/null || echo "")"
+            phase="$(oc get pvc "${pvcName}" -n "${ODF_NAMESPACE}" -o jsonpath='{.status.phase}' --request-timeout="${remaining}s" 2>>"${_OC_ERR_LOG}" || echo "")"
             if [[ "${phase}" == "Bound" ]]; then
                 break
             fi
@@ -432,7 +437,7 @@ EOF
     typeset obcPhase=""
     while (( elapsed < maxWait )); do
         typeset -i remaining=$(( maxWait - elapsed ))
-        obcPhase="$(oc get obc "${obcName}" -n "${ODF_NAMESPACE}" -o jsonpath='{.status.phase}' --request-timeout="${remaining}s" 2>/dev/null || echo "")"
+        obcPhase="$(oc get obc "${obcName}" -n "${ODF_NAMESPACE}" -o jsonpath='{.status.phase}' --request-timeout="${remaining}s" 2>>"${_OC_ERR_LOG}" || echo "")"
         if [[ "${obcPhase}" == "Bound" ]]; then
             break
         fi
