@@ -172,6 +172,16 @@ users=""
 for i in $(seq 1 ${USER_COUNT});
 do
   username="testuser-${i}"
+  # A request that succeeds returns normally even when TERM arrived while it
+  # was in flight, so the retry loop never sees that termination: it only
+  # guards the request it is replaying. Starting the next user here would be
+  # the same new traffic the replay guard exists to avoid, so the step stops
+  # instead. It exits non-zero and leaves the shared user list unwritten,
+  # because the list it could write would be short of the users it promised.
+  if [[ "${terminating}" == true ]]; then
+    echo "Stopping before user ${username} because the step is terminating"
+    exit 1
+  fi
   password="HTPasswd_$(head /dev/urandom | tr -dc A-Za-z0-9 | head -c 6)"
   users+="${username}:${password},"
   # Built with jq rather than string interpolation so the values are escaped as
