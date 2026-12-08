@@ -13,30 +13,15 @@ export KUBECONFIG=${SHARED_DIR}/kubeconfig
 /usr/local/bin/fix_uid.sh
 ssh -F "${SHARED_DIR}/ssh_config" "root@ci_machine" "find \${KUBECONFIG} -type f -exec cat {} \;" > "${KUBECONFIG}"
 
-# When using an external LB (UMLB), the kubeconfig's API server URL
-# resolves to the external DNS hostname, which is not in the API server
-# certificate SANs. Rewrite the server URL to the LB IP address (from
-# vips.txt line 1) which the cert may cover, or fall back to skipping
-# TLS verification as a CI-only workaround.
+# When using an external LB (UMLB), the kubeconfig API server URL resolves to
+# an external DNS hostname that is not in the API server certificate SANs.
+# Use --insecure-skip-tls-verify on oc commands in this step only; do not
+# mutate the shared kubeconfig used by later steps.
 if [ -f "${SHARED_DIR}/external_lb" ]; then
-  echo "$(date -u --rfc-3339=seconds) - External LB detected, adjusting kubeconfig for TLS compatibility"
-  if [ -f "${SHARED_DIR}/vips.txt" ]; then
-    lb_ip=$(head -1 "${SHARED_DIR}/vips.txt")
-    current_server=$(oc config view --minify -o jsonpath='{.clusters[0].cluster.server}')
-    echo "  Current API server: ${current_server}"
-    echo "  LB IP from vips.txt: ${lb_ip}"
-    # Try rewriting server URL to the LB IP
-    oc config set-cluster "$(oc config view --minify -o jsonpath='{.clusters[0].name}')" \
-      --server="https://${lb_ip}:6443"
-    echo "  Rewrote kubeconfig server to https://${lb_ip}:6443"
-  fi
-  # If the cert still doesn't cover the LB IP, skip TLS verification
-  # as a CI-only workaround
-  if ! oc get nodes --request-timeout=10s >/dev/null 2>&1; then
-    echo "  LB IP not in cert SANs either, enabling insecure-skip-tls-verify"
-    oc config set-cluster "$(oc config view --minify -o jsonpath='{.clusters[0].name}')" \
-      --insecure-skip-tls-verify=true
-  fi
+  echo "$(date -u --rfc-3339=seconds) - External LB detected; using --insecure-skip-tls-verify for this step"
+  oc() {
+    command oc --insecure-skip-tls-verify "$@"
+  }
 fi
 
 oc get nodes
@@ -102,7 +87,9 @@ if [[ $(echo -e "4.13\n$version" | sort -V | tail -n 1) == "$version" ]]; then
     for NODE in $nodes; do
       oc adm taint node "$NODE" node.cloudprovider.kubernetes.io/uninitialized=true:NoSchedule
     done
-      oc get infrastructures.config.openshift.io -o yaml > infrastructures.config.openshift.io.yaml
+      # Fetch the named object (not a List) so identity-field stripping below
+      # matches the Infrastructure metadata indentation.
+      oc get infrastructures.config.openshift.io cluster -o yaml > infrastructures.config.openshift.io.yaml
       sed -i -e "s/vcenterplaceholder/${VSPHERE_VCENTER}/g" \
        -e "s/datacenterplaceholder/${bn_vsphere_datacenter}/g" \
        -e "s/clusterplaceholder\/\/Resources/${bn_vsphere_cluster}\/Resources/g" \
@@ -110,7 +97,23 @@ if [[ $(echo -e "4.13\n$version" | sort -V | tail -n 1) == "$version" ]]; then
        -e "s/defaultdatastoreplaceholder/${bn_vsphere_datastore}/g" \
        -e "s/networkplaceholder/${bn_vsphere_network}/g" \
        -e "s/folderplaceholder/${bn_vsphere_folder}/g" infrastructures.config.openshift.io.yaml
-      oc apply -f infrastructures.config.openshift.io.yaml --overwrite=true
+      # OCP 5.1+ rejects add+remove of vCenters in a single apply
+      # ("Cannot add and remove vCenters at the same time"). Clear
+      # placeholders first, then apply the real values. OCP 4.x accepts
+      # the single apply, so keep that path for backward compatibility.
+      ocp_major="${version%%.*}"
+      if [[ "${ocp_major}" -ge 5 ]]; then
+        echo "OCP ${version}: clearing placeholder vCenters before applying real values"
+        oc patch infrastructure cluster --type=json \
+          -p='[{"op": "replace", "path": "/spec/platformSpec/vsphere/vcenters", "value": []}]'
+        # Drop identity/status so apply is not blocked by the clear patch's
+        # newer resourceVersion. Match fields regardless of indentation.
+        sed -i -E '/^[[:space:]]*(resourceVersion|uid|generation):/d;/^status:/,$d' \
+          infrastructures.config.openshift.io.yaml
+        oc apply -f infrastructures.config.openshift.io.yaml --overwrite=true
+      else
+        oc apply -f infrastructures.config.openshift.io.yaml --overwrite=true
+      fi
 fi
 
 oc patch clusterversion version --type json -p '[{"op": "remove", "path": "/spec/channel"}]}]'

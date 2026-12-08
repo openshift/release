@@ -193,15 +193,6 @@ with open(vips_file_name, "w") as vip_file:
     logger.info(f"Creating vip address file {external_lb_ip_address}, {external_lb_ip_address}")
     vip_file.write(f"{external_lb_ip_address}\n{external_lb_ip_address}")
 
-# Publish the external API DNS name for downstream consumers (e.g. postinstall).
-# basedomain matches ipi-conf-vsphere-dns for vsphere-elastic leases.
-base_domain = "vmc-ci.devcluster.openshift.com"
-api_additional_san = f"api.{cluster_name}.{base_domain}"
-api_additional_sans_path = os.path.join(shared_dir, "api_additional_sans")
-with open(api_additional_sans_path, "w") as sans_file:
-    logger.info(f"Writing API additional SAN: {api_additional_san}")
-    sans_file.write(f"{api_additional_san}\n")
-
 haproxy = '''
 defaults
   mode tcp

@@ -182,6 +182,38 @@ for ip in ${master_ips}; do
     ) | tee -a "${DIAG_DIR}/master-reachability.txt"
 done
 
+# 12. Infrastructure CR (placeholder vs real vCenter values)
+echo "=== Infrastructure CR ===" | tee "${DIAG_DIR}/infrastructure-cr.txt"
+if [ -f "${SHARED_DIR}/kubeconfig" ]; then
+    KUBECONFIG="${SHARED_DIR}/kubeconfig" oc --insecure-skip-tls-verify \
+        get infrastructure cluster -o yaml 2>&1 \
+        | tee -a "${DIAG_DIR}/infrastructure-cr.txt" || true
+fi
+
+# 13. Controller log key lines for quick triage
+echo "=== Controller Log Key Events ===" | tee "${DIAG_DIR}/controller-events.txt"
+if [ -f "${SHARED_DIR}/kubeconfig" ]; then
+    KUBECONFIG="${SHARED_DIR}/kubeconfig" oc --insecure-skip-tls-verify \
+        -n assisted-installer logs deploy/assisted-installer-controller 2>/dev/null \
+        | grep -E "ready event|error|fatal|waiting for" \
+        | tail -50 \
+        | tee -a "${DIAG_DIR}/controller-events.txt" || true
+fi
+
+# 14. HAProxy state on LB VM
+echo "=== HAProxy State ===" | tee "${DIAG_DIR}/haproxy-state.txt"
+lb_vm=$(govc find . -type m -name "${cluster_name}-lb" 2>/dev/null | head -1)
+if [ -n "${lb_vm}" ]; then
+    # Try to get haproxy config via guest operations if VMware Tools is running
+    # LB butane config writes /etc/haproxy/haproxy.conf (not .cfg)
+    govc guest.run -vm "${lb_vm}" cat /etc/haproxy/haproxy.conf 2>&1 \
+        | tee -a "${DIAG_DIR}/haproxy-state.txt" || \
+    echo "  Could not read haproxy config (VMware Tools may not be running)" \
+        | tee -a "${DIAG_DIR}/haproxy-state.txt"
+else
+    echo "  LB VM not found" | tee -a "${DIAG_DIR}/haproxy-state.txt"
+fi
+
 echo "$(date -u --rfc-3339=seconds) - vSphere diagnostics collection complete"
 echo "Artifacts saved to: ${DIAG_DIR}"
 ls -la "${DIAG_DIR}/"
