@@ -38,6 +38,9 @@ workflow:
     - ref: hypershift-kubevirt-baremetalds-proxy
     - ref: hypershift-kubevirt-health-check
     env:
+      # Guaranteed QoS sets virt-launcher CPU/memory limits equal to the guest
+      # size, preventing CFS throttling of the guest vCPUs under load.
+      HYPERSHIFT_NODE_QOS_CLASS: "Guaranteed"
       KONFLUX_DEPLOY_OPERATORS: "false"
       KONFLUX_TARGET_OPERATORS: metallb,local-storage
       CLUSTERTYPE: host_384gb_el9
@@ -52,7 +55,7 @@ workflow:
         NETWORK_TYPE=OVNKubernetes
         NUM_WORKERS=0
         NUM_MASTERS=3
-        MASTER_VCPU=16
+        MASTER_VCPU=24
         MASTER_MEMORY=81920
         EXTRA_WORKER_VCPU=8
         EXTRA_WORKER_MEMORY=16384

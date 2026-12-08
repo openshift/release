@@ -5,6 +5,9 @@ workflow:
     The payload image should use the stable image to ensure that the DTK image and RHCOS version are consistent.
   steps:
     env:
+      # Guaranteed QoS sets virt-launcher CPU/memory limits equal to the guest
+      # size, preventing CFS throttling of the guest vCPUs under load.
+      HYPERSHIFT_NODE_QOS_CLASS: "Guaranteed"
       COMPUTE_NODE_REPLICAS: "1"
       TEST_ARGS: "--disable-monitor=required-scc-annotation-checker"
       COMPUTE_NODE_TYPE: g4dn.metal
