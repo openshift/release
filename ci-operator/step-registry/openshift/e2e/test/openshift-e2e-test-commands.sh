@@ -507,15 +507,8 @@ function suite() {
         --provider "${TEST_PROVIDER}" \
         -o "${ARTIFACT_DIR}/e2e.log" \
         --junit-dir "${ARTIFACT_DIR}/junit" &
-    local test_pid="$!"
-    local test_exit_code=0
-    if wait "${test_pid}"; then
-        test_exit_code=0
-    else
-        test_exit_code=$?
-    fi
+    wait "$!" &&
     set +x
-    return "${test_exit_code}"
 }
 
 function wait_for_ipsec_full_mode() {
