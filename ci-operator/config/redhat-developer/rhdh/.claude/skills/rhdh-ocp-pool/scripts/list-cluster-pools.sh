@@ -10,7 +10,7 @@
 
 set -euo pipefail
 
-POOL_DIR="clusters/hosted-mgmt/hive/pools/rhdh"
+POOL_DIR="clusters/hosted-mgmt/hive-pools-rhdh"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in

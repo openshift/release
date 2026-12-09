@@ -17,8 +17,8 @@
 
 set -euo pipefail
 
-POOL_DIR="clusters/hosted-mgmt/hive/pools/rhdh"
-ALL_POOLS_DIR="clusters/hosted-mgmt/hive/pools"
+POOL_DIR="clusters/hosted-mgmt/hive-pools-rhdh"
+ALL_POOLS_DIR="clusters/hosted-mgmt"
 OCP_VERSION=""
 REFERENCE_VERSION=""
 ARCHITECTURE="amd64"
@@ -184,6 +184,7 @@ yq -i "
   .metadata.labels.version = \"${OCP_VERSION}\" |
   .metadata.labels.version_lower = \"${MAJOR}.${MINOR}.0-0\" |
   .metadata.labels.version_upper = \"${MAJOR}.${NEXT_MINOR}.0-0\" |
+  .metadata.labels.version_stream = \"${MAJOR}-stable\" |
   .metadata.labels.architecture = \"${ARCHITECTURE}\" |
   .metadata.name = \"${POOL_NAME}\" |
   .spec.imageSetRef.name = \"${IMAGE_SET_REF}\" |
@@ -205,6 +206,7 @@ echo "Fields set:" >&2
 echo "  metadata.labels.version:      ${OCP_VERSION}" >&2
 echo "  metadata.labels.version_lower: ${MAJOR}.${MINOR}.0-0" >&2
 echo "  metadata.labels.version_upper: ${MAJOR}.${NEXT_MINOR}.0-0" >&2
+echo "  metadata.labels.version_stream: ${MAJOR}-stable" >&2
 echo "  metadata.labels.architecture: ${ARCHITECTURE}" >&2
 echo "  metadata.name:                ${POOL_NAME}" >&2
 echo "  spec.imageSetRef.name:        ${IMAGE_SET_REF}" >&2

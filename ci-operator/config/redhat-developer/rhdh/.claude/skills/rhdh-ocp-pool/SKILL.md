@@ -4,7 +4,7 @@ description: >-
   List existing RHDH OCP Hive ClusterPool configurations and generate new pool
   YAML for a target OCP version, with imageSetRef aligned from other pools in
   the openshift/release repository. Covers OCP pools only, not K8s platforms
-allowed-tools: Read, Bash(bash *list-cluster-pools.sh*), Bash(bash *generate-cluster-pool.sh*), Bash(rm clusters/hosted-mgmt/hive/pools/rhdh/*_clusterpool.yaml)
+allowed-tools: Read, Bash(bash *list-cluster-pools.sh*), Bash(bash *generate-cluster-pool.sh*), Bash(rm clusters/hosted-mgmt/hive-pools-rhdh/*_clusterpool.yaml)
 ---
 # RHDH OCP Cluster Pool Management
 
@@ -78,11 +78,11 @@ With `--dry-run`, the script outputs the generated YAML to stdout but does not w
 
 ### What the script does
 
-1. **Looks up the `imageSetRef`** by scanning ALL cluster pools across the entire `clusters/hosted-mgmt/hive/pools/` directory (not just RHDH pools). This ensures alignment with other teams' pools for the same OCP version.
+1. **Looks up the `imageSetRef`** by scanning ALL cluster pools across the entire `clusters/hosted-mgmt/` directory, i.e. every `hive-pools-*` directory (not just RHDH pools). This ensures alignment with other teams' pools for the same OCP version.
 2. **Copies an existing RHDH pool** as a structural template (defaults to the latest, or use `--reference` to pick one).
-3. **Updates version-specific fields**: `version`, `version_lower`, `version_upper`, `architecture`, pool `name`, `imageSetRef`, and `installConfigSecretTemplateRef`.
+3. **Updates version-specific fields**: `version`, `version_lower`, `version_upper`, `version_stream` (`<major>-stable`), `architecture`, pool `name`, `imageSetRef`, and `installConfigSecretTemplateRef`.
 4. **Sets conservative sizing**: `size: 1`, `maxSize: 2`, no `runningCount`.
-5. **Writes the file** directly to `clusters/hosted-mgmt/hive/pools/rhdh/`.
+5. **Writes the file** directly to `clusters/hosted-mgmt/hive-pools-rhdh/`.
 6. **Prints the generated YAML** to stdout for review.
 
 ### Error cases
@@ -111,10 +111,11 @@ To remove a cluster pool for an end-of-life OCP version:
 
 All cluster pool files live in:
 ```
-clusters/hosted-mgmt/hive/pools/rhdh/
+clusters/hosted-mgmt/hive-pools-rhdh/
 ├── OWNERS                                                    # Approvers/reviewers
 ├── admins_rhdh-cluster-pool_rbac.yaml                        # RBAC for pool admins
 ├── rhdh-aws-us-east-2.yaml                                   # Install config secret template
+├── rhdh-aws-arm64-us-east-2.yaml                             # ARM64 install config secret template
 └── rhdh-ocp-<major>-<minor>-0-amd64-aws-us-east-2_clusterpool.yaml  # One per OCP version
 ```
 
