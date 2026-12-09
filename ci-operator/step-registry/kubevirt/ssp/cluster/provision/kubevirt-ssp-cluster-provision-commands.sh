@@ -13,13 +13,29 @@ case "$action" in
   *) fail 'Unknown API action' ;;
 esac
 [[ ${CLUSTER_TYPE:-} == libvirt-s390x-vpn-virt ]] || fail 'Unexpected cluster profile'
-credentials=${CLUSTER_API_CREDENTIALS_DIR:-/var/run/cluster-api}
-for key in url slot ca.crt; do
-  [[ -s $credentials/$key ]] || fail "Missing API credential field: $key"
-done
-# Never send a slot to this API. Check the leased resource locally before any call.
-[[ -n ${LEASED_RESOURCE:-} && $(cat "$credentials/slot") == "$LEASED_RESOURCE" ]] || fail 'Lease does not match this API target'
-url=$(cat "$credentials/url")
+if [[ $action == status ]]; then
+  # Temporary read-only rehearsal until the installer CA is available in CI.
+  ip_file=${CLUSTER_PROFILE_DIR:?Missing cluster profile directory}/internal_ip
+  [[ -s $ip_file ]] || fail 'Missing cluster profile field: internal_ip'
+  internal_ip=$(cat "$ip_file")
+  [[ $internal_ip =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || fail 'Expected an IPv4 address in internal_ip'
+  IFS=. read -ra octets <<< "$internal_ip"
+  for octet in "${octets[@]}"; do
+    [[ $octet != 0?* ]] || fail 'Unexpected leading zero in internal_ip'
+    (( 10#$octet <= 255 )) || fail 'Invalid IPv4 address in internal_ip'
+  done
+  url="https://$internal_ip:8000"
+  tls_args=(--insecure)
+else
+  credentials=${CLUSTER_API_CREDENTIALS_DIR:-/var/run/cluster-api}
+  for key in url slot ca.crt; do
+    [[ -s $credentials/$key ]] || fail "Missing API credential field: $key"
+  done
+  # Never send a slot to this API. Check the leased resource locally before any call.
+  [[ -n ${LEASED_RESOURCE:-} && $(cat "$credentials/slot") == "$LEASED_RESOURCE" ]] || fail 'Lease does not match this API target'
+  url=$(cat "$credentials/url")
+  tls_args=(--cacert "$credentials/ca.crt")
+fi
 [[ $url =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?(/[a-zA-Z0-9._~/-]*)?$ ]] || fail 'Expected an HTTPS base URL'
 url=${url%/}
 budget=${CLUSTER_API_TIMEOUT_SECONDS:-9000}
@@ -43,26 +59,42 @@ trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 request() {
-  local method=$1 route=$2 expected=$3 code attempt remaining
+  local method=$1 route=$2 expected=$3 code attempt remaining rc reason
   for attempt in 1 2 3; do
     remaining=$((budget - (SECONDS - started)))
     (( remaining > 0 )) || fail 'Installer deadline exceeded'
     (( remaining <= 60 )) || remaining=60
     # No redirect following or curl retries. The POST has an empty body.
-    if code=$(curl -q --silent --proto '=https' --tlsv1.2 --cacert "$credentials/ca.crt" \
+    if code=$(curl -q --silent --proto '=https' --tlsv1.2 "${tls_args[@]}" \
       --header 'Accept: application/json' --request "$method" \
       --connect-timeout 15 --max-time "$remaining" --output "$tmp/response" \
       --write-out '%{http_code}' "$url/$route" 2>/dev/null); then
       [[ $code != "$expected" ]] || return 0
+      echo "$method /$route attempt $attempt: HTTP $code (expected $expected)" >&2
       case "$code" in
         401|403) fail 'API denied access. Confirm that this endpoint permits requests from CI without a bearer token.' ;;
         409) fail 'API reports an active rebuild. This job will not adopt it.' ;;
         5??) ;;
         *) fail 'Unexpected API HTTP status' ;;
       esac
+    else
+      rc=$?
+      # Raw curl errors may include the private endpoint. Log the category instead.
+      case "$rc" in
+        5) reason='proxy DNS lookup failed' ;;
+        6) reason='host DNS lookup failed' ;;
+        7) reason='connection could not be established' ;;
+        28) reason='request timed out' ;;
+        35) reason='TLS handshake failed' ;;
+        60) reason='certificate verification failed' ;;
+        52) reason='empty reply' ;;
+        56) reason='failed to receive data' ;;
+        *) reason='transfer failed' ;;
+      esac
+      echo "$method /$route attempt $attempt: curl exit $rc ($reason)" >&2
     fi
     [[ $method == GET ]] || fail 'Rebuild result is uncertain. Check the installer before another run.'
-    (( attempt < 3 && SECONDS - started + 2 < budget )) || fail 'API read failed. Check connectivity, server certificate and service status.'
+    (( attempt < 3 && SECONDS - started + 2 < budget )) || fail "API read failed after $attempt attempt(s)"
     sleep 2
   done
 }

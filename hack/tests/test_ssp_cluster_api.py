@@ -33,8 +33,12 @@ cid = '00000000-0000-0000-0000-000000000001'
 if pathlib.Path(sys.argv[0]).name == 'curl':
     method = value('--request')
     assert value('--proto') == '=https' and '--tlsv1.2' in a
-    assert a[0] == '-q' and not {'-k','--insecure','--location','--retry'}.intersection(a)
-    assert pathlib.Path(value('--cacert')).read_text() == 'fixture CA'
+    assert a[0] == '-q' and not {'--location','--retry'}.intersection(a)
+    if os.environ['CLUSTER_API_ACTION'] == 'status':
+        assert method == 'GET' and '--insecure' in a and '--cacert' not in a
+    else:
+        assert not {'--insecure', '-k'}.intersection(a)
+        assert pathlib.Path(value('--cacert')).read_text() == 'fixture CA'
     headers = [a[i+1] for i, arg in enumerate(a) if arg in ('--header', '-H')]
     assert headers == ['Accept: application/json']
     assert all('TEST-SECRET' not in arg for arg in a)
@@ -49,7 +53,8 @@ if pathlib.Path(sys.argv[0]).name == 'curl':
         body, code = {'state':'STARTED'}, '202'
         if scenario == 'conflict': body, code = {'state':'RUNNING'}, '409'
     else:
-        assert method == 'GET' and a[-1] == 'https://private-api.example.test/status'
+        host = '192.0.2.10:8000' if os.environ['CLUSTER_API_ACTION'] == 'status' else 'private-api.example.test'
+        assert method == 'GET' and a[-1] == f'https://{host}/status'
         state, start, phase = 'READY', old, 'complete'
         if (p/'posted').exists():
             if not (p/'observed').exists():
@@ -67,6 +72,10 @@ if pathlib.Path(sys.argv[0]).name == 'curl':
         elif scenario == 'first': state, start, phase = 'NONE', '', ''
         elif scenario == 'busy': state, phase = 'REBUILDING', 'bootstrap'
         elif scenario == 'needs-recovery': state = 'ERROR'
+        elif scenario == 'dns-error':
+            print('PRIVATE-ERROR', file=sys.stderr)
+            sys.exit(6)
+        elif scenario == 'unavailable': code = '503'
         elif scenario == 'unauthorized': code = '401'
         elif scenario == 'redirect': code = '302'
         elif scenario == 'transient' and not (p/'retried').exists():
@@ -99,6 +108,7 @@ class ProvisioningTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         for name in ('bin', 'shared', 'artifacts', 'credentials'):
             (self.root/name).mkdir()
+        (self.root/'internal_ip').write_text('192.0.2.10\n')
         for name in ('curl', 'oc'):
             p = self.root/'bin'/name
             p.write_text(SHIM)
@@ -112,7 +122,7 @@ class ProvisioningTests(unittest.TestCase):
         (self.root/'kubeconfig').write_text(json.dumps(config))
         self.env = dict(os.environ, PATH=str(self.root/'bin')+os.pathsep+os.environ['PATH'], FIXTURE=str(self.root),
                         SHARED_DIR=str(self.root/'shared'), ARTIFACT_DIR=str(self.root/'artifacts'),
-                        CLUSTER_API_CREDENTIALS_DIR=str(self.root/'credentials'),
+                        CLUSTER_PROFILE_DIR=str(self.root), CLUSTER_API_CREDENTIALS_DIR=str(self.root/'credentials'),
                         CLUSTER_TYPE='libvirt-s390x-vpn-virt', LEASED_RESOURCE=SLOT, PROW_JOB_ID='test-job-1',
                         CLUSTER_API_ACTION='rebuild', CLUSTER_API_POLL_SECONDS='1',
                         CLUSTER_API_TIMEOUT_SECONDS='9000', CLUSTER_API_VERIFY_SECONDS='10')
@@ -123,7 +133,7 @@ class ProvisioningTests(unittest.TestCase):
         result = subprocess.run(['bash', str(STEPS/name/f'kubevirt-ssp-cluster-{name}-commands.sh')],
                                 env=dict(self.env, **env), capture_output=True, text=True, timeout=20)
         public = result.stdout+result.stderr+''.join(p.read_text() for p in (self.root/'artifacts').iterdir())
-        for secret in ('TEST-SECRET', 'KUBECONFIG-SECRET', 'PRIVATE-ERROR', 'private-api.example.test', 'private-cluster.example.test'):
+        for secret in ('192.0.2.10', 'TEST-SECRET', 'KUBECONFIG-SECRET', 'PRIVATE-ERROR', 'private-api.example.test', 'private-cluster.example.test'):
             self.assertNotIn(secret, public)
         return result
 
@@ -135,10 +145,20 @@ class ProvisioningTests(unittest.TestCase):
         return sum('POST' in call for call in self.calls())
 
     def test_read_only_rehearsal_without_token(self):
-        result = self.run_step('provision', CLUSTER_API_ACTION='status')
+        result = self.run_step('provision', CLUSTER_API_ACTION='status', LEASED_RESOURCE='',
+                               CLUSTER_API_CREDENTIALS_DIR=str(self.root/'absent'))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(self.calls()), 1)
         self.assertEqual(self.post_count(), 0)
+
+    def test_status_failure_diagnostics(self):
+        for scenario, diagnostic in [('dns-error', 'curl exit 6 (host DNS lookup failed)'),
+                                     ('unavailable', 'HTTP 503 (expected 200)')]:
+            with self.subTest(scenario=scenario):
+                result = self.run_step('provision', CLUSTER_API_ACTION='status', SCENARIO=scenario)
+                self.assertNotEqual(result.returncode, 0)
+                for attempt in (1, 2, 3):
+                    self.assertIn(f'GET /status attempt {attempt}: {diagnostic}', result.stderr)
 
     def test_lease_is_bound_to_one_endpoint(self):
         result = self.run_step('provision', LEASED_RESOURCE='other')
