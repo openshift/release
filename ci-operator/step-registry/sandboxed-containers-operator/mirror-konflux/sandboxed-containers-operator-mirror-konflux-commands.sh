@@ -89,14 +89,17 @@ function wait_until() {
   return 1
 }
 
-# Every CatalogSource in openshift-marketplace must report READY. OLM lists
+# Every CatalogSource in openshift-marketplace must be healthy. OLM lists
 # bundles from all of them when it resolves any Subscription in the cluster.
+# IDLE is a normal gRPC state when the catalog-operator's client has no active
+# RPCs (observed for community-operators on 5.0); accept it alongside READY and
+# let only the failure states block.
 function olm_catalogs_ready() {
   local states
   states=$(oc get catalogsource -n openshift-marketplace \
     -o jsonpath='{range .items[*]}{.metadata.name}={.status.connectionState.lastObservedState}{"\n"}{end}' 2>/dev/null) || return 1
   [[ -n "${states}" ]] || return 1
-  ! grep -qv '=READY$' <<<"${states}"
+  ! grep -qvE '=(READY|IDLE)$' <<<"${states}"
 }
 
 # Every catalog pod must be Ready; an empty list counts as not ready, so the
@@ -140,9 +143,10 @@ if ! wait_until "all catalog pods Ready" 600 10 "catalog_pods_ready"; then
 fi
 
 # OLM resolves against every catalog in openshift-marketplace, so require all
-# of them to be READY and to stay READY: a catalog can report READY between
+# of them to be healthy and to stay healthy: a catalog can report READY between
 # two restarts and still refuse or time out ListBundles.
-if ! wait_until "all CatalogSources READY and stable (60s)" 900 5 "olm_catalogs_ready" 60; then
+if ! wait_until "all CatalogSources healthy and stable (60s)" 900 5 "olm_catalogs_ready" 60; then
+  echo ">>> ERROR: CatalogSources did not stay healthy after the rollout" >&2
   oc get catalogsource -n openshift-marketplace \
     -o custom-columns=NAME:.metadata.name,STATE:.status.connectionState.lastObservedState || true
   oc get pods -n openshift-marketplace -o wide || true
