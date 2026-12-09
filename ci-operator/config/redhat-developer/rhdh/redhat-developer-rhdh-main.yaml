@@ -540,6 +540,18 @@ tests:
   steps:
     test:
     - ref: redhat-developer-rhdh-osd-gcp-claim-cluster-cleanup
+- as: eol-release-prow-config-check
+  cron: 0 8 * * MON
+  reporter_config:
+    channel: '#rhdh-e2e-alerts'
+    job_states_to_report:
+    - failure
+    - error
+    report_template: ':failed: `{{.Spec.Job}}` ended with *{{.Status.State}}*, :scroll:
+      <{{.Status.URL}}| logs>'
+  steps:
+    test:
+    - ref: redhat-developer-rhdh-eol-check
 - always_run: false
   as: e2e-ocp-helm-upgrade-nightly
   cluster_claim:
