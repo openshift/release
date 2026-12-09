@@ -1,35 +1,26 @@
 #!/usr/bin/env python3
 import argparse
 import os
-from datetime import datetime, timezone
 
 def build_yaml(group_name: str) -> str:
-    secret_name = f"api-token-secret-{datetime.now(timezone.utc):%d-%m-%Y}"
     return f"""apiVersion: v1
 kind: Namespace
 metadata:
-  labels:
-    ci.openshift.io/gitops-managed: 'true'
   name: {group_name}
   annotations:
-    argocd.argoproj.io/sync-options: Prune=false,Delete=confirm
     openshift.io/description: Service Accounts for {group_name}
     openshift.io/display-name: {group_name} CI
 ---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  labels:
-    ci.openshift.io/gitops-managed: 'true'
   name: periodic-job-bot
   namespace: {group_name}
 ---
 apiVersion: v1
 kind: Secret
 metadata:
-  labels:
-    ci.openshift.io/gitops-managed: 'true'
-  name: {secret_name}
+  name: api-token-secret
   namespace: {group_name}
   annotations:
     kubernetes.io/service-account.name: periodic-job-bot
@@ -38,14 +29,12 @@ type: kubernetes.io/service-account-token
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  labels:
-    ci.openshift.io/gitops-managed: 'true'
   name: secret-owner
   namespace: {group_name}
 rules:
   - apiGroups: [""]
     resources: ["secrets"]
-    resourceNames: ["{secret_name}"]
+    resourceNames: ["api-token-secret"]
     verbs:
       - get
       - create
@@ -56,8 +45,6 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  labels:
-    ci.openshift.io/gitops-managed: 'true'
   name: secret-owner-{group_name}
   namespace: {group_name}
 subjects:
@@ -71,9 +58,9 @@ roleRef:
 """
 
 def main():
-    parser = argparse.ArgumentParser(description="Generate OpenShift YAML for a new Gangway token owner.")
+    parser = argparse.ArgumentParser(description="Generate Openshift YAML for gangway token owner setup.")
     parser.add_argument("-g", "--group", dest="group", required=True, help="Name of the group/namespace (e.g. logging-qe)")
-    parser.add_argument("-o", "--output", default=None, help="Output file path (defaults to clusters/core-ci/gangway-tokens/{group}/admin_rbac.yaml)")
+    parser.add_argument("-o", "--output", default=None, help="Output file path (defaults to clusters/app.ci/gangway-tokens/{group}/admin_rbac.yaml)")
     args = parser.parse_args()
 
     group = args.group
@@ -82,15 +69,14 @@ def main():
     if args.output:
         out_path = args.output
     else:
-        out_path = os.path.join(repo_root, "clusters", "core-ci", "gangway-tokens", group, "admin_rbac.yaml")
+        out_dir = os.path.join(repo_root, "clusters", "app.ci", "gangway-tokens", group)
+        os.makedirs(out_dir, exist_ok=True)
+        out_path = os.path.join(out_dir, "admin_rbac.yaml")
 
     yaml_content = build_yaml(group)
-    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
-    try:
-        with open(out_path, "x", encoding="utf-8") as f:
-            f.write(yaml_content)
-    except FileExistsError:
-        parser.error(f"{out_path} already exists; edit the existing manifest to rotate its token explicitly")
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    with open(out_path, "w", encoding="utf-8") as f:
+        f.write(yaml_content)
     print(f"Generated YAML file at: {out_path}")
 
     gangway_path = os.path.join(repo_root, "clusters", "app.ci", "prow", "03_deployment", "gangway.yaml")
