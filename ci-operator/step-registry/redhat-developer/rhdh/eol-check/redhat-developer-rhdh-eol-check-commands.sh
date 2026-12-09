@@ -6,14 +6,20 @@ CONFIG_DIRS=(
   ci-operator/config/redhat-developer/rhdh-plugin-export-overlays
 )
 LIFECYCLE=/tmp/lifecycle.ts
+RELEASE_REPO=/tmp/release
 
 curl -fsSL --retry 3 -o "${LIFECYCLE}" \
   https://raw.githubusercontent.com/redhat-developer/rhdh/main/scripts/lifecycle.ts
 
+# Trees only, no blobs: a few MB, and no GitHub API rate limit.
+git clone --quiet --depth 1 --filter=tree:0 --no-checkout \
+  https://github.com/openshift/release "${RELEASE_REPO}"
+
 stale=()
 for dir in "${CONFIG_DIRS[@]}"; do
-  files=$(curl -fsSL --retry 3 "https://api.github.com/repos/openshift/release/contents/${dir}?ref=main" | jq -r '.[].name')
-  while read -r file; do
+  files=$(git -C "${RELEASE_REPO}" ls-tree --name-only HEAD "${dir}/")
+  while read -r path; do
+    file="${path##*/}"
     [[ "${file}" =~ -release-([0-9]+\.[0-9]+)\.yaml$ ]] || continue
     stream="${BASH_REMATCH[1]}"
     # is-eol exits 0 when EOL, 1 when supported or unknown, 2+ on error.
@@ -36,7 +42,7 @@ text=":warning: RHDH releases past end of life still have Prow jobs in openshift
 for path in "${stale[@]}"; do
   text+=$'\n'"• <https://github.com/openshift/release/blob/main/${path}|${path##*/}>"
 done
-text+=$'\n'"Remove each config, its branch protection and its generated jobs (make update)."
+text+=$'\n'"Decommission them with the rhdh-decommission-release skill in ci-operator/config/redhat-developer/rhdh."
 echo "${text}"
 
 webhook=$(cat /tmp/secrets/SLACK_ALERTS_WEBHOOK_URL)
