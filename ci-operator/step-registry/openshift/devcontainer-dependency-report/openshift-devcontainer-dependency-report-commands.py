@@ -388,12 +388,11 @@ def ceiling_pattern_key(dependency_id: str) -> str:
 
 def required_files(dependencies: list[tuple[str, dict[str, Any]]]) -> list[str]:
     """Every file the selected rows read: declarations and repository pin ceilings."""
-    file_paths = [dependency["file"] for _, dependency in dependencies]
-    file_paths += [
-        dependency["ceiling"]["file"]
-        for _, dependency in dependencies
-        if dependency.get("ceiling")
-    ]
+    file_paths: list[str] = []
+    for _, dependency in dependencies:
+        file_paths.append(dependency["file"])
+        if dependency.get("ceiling"):
+            file_paths.append(dependency["ceiling"]["file"])
     return file_paths
 
 
@@ -462,9 +461,11 @@ def validate_policy() -> dict[str, re.Pattern[str]]:
             policy = dependency.get("policy")
             if not isinstance(policy, dict):
                 raise CheckError(f"dependency {dependency_id!r} requires policy bounds")
-            minimum = require_string(
-                policy.get("min_inclusive"),
-                f"dependency {dependency_id!r} minimum policy bound",
+            minimum = parse_version(
+                require_string(
+                    policy.get("min_inclusive"),
+                    f"dependency {dependency_id!r} minimum policy bound",
+                )
             )
             ceiling = dependency.get("ceiling")
             if not set(policy) <= {"min_inclusive", "max_exclusive"}:
@@ -478,7 +479,7 @@ def validate_policy() -> dict[str, re.Pattern[str]]:
                     policy.get("max_exclusive"),
                     f"dependency {dependency_id!r} maximum policy bound",
                 )
-                if parse_version(minimum) >= parse_version(maximum):
+                if minimum >= parse_version(maximum):
                     raise CheckError(
                         f"dependency {dependency_id!r} policy range is empty"
                     )
