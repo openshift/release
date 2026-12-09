@@ -75,8 +75,16 @@ while [ $ELAPSED -lt $TIMEOUT ]; do
 		break
 	fi
 
-	if [[ "$POD_PHASE" == "Failed" ]] || [[ "$POD_PHASE" == "CrashLoopBackOff" ]]; then
+	if [[ "$POD_PHASE" == "Failed" ]]; then
 		echo "ERROR: Catalog pod is in a failed state: ${POD_PHASE}"
+		oc get pod "$POD_NAME" -n openshift-marketplace -o yaml
+		oc logs "$POD_NAME" -n openshift-marketplace --tail=50 || true
+		exit 1
+	fi
+
+	WAITING_REASON=$(oc get pod "$POD_NAME" -n openshift-marketplace -o jsonpath='{.status.containerStatuses[0].state.waiting.reason}' 2>/dev/null || true)
+	if [[ "$WAITING_REASON" == "CrashLoopBackOff" ]] || [[ "$WAITING_REASON" == "ImagePullBackOff" ]] || [[ "$WAITING_REASON" == "ErrImagePull" ]]; then
+		echo "ERROR: Catalog pod container is in a failing state: ${WAITING_REASON}"
 		oc get pod "$POD_NAME" -n openshift-marketplace -o yaml
 		oc logs "$POD_NAME" -n openshift-marketplace --tail=50 || true
 		exit 1
@@ -88,6 +96,12 @@ done
 
 if ! $RUNNING; then
 	echo "ERROR: Catalog pod for netobserv-dev did not become ready within ${TIMEOUT} seconds"
+	if [[ -n "${POD_NAME:-}" ]]; then
+		echo "--- Pod YAML ---"
+		oc get pod "$POD_NAME" -n openshift-marketplace -o yaml 2>/dev/null || true
+		echo "--- Pod logs (last 50 lines) ---"
+		oc logs "$POD_NAME" -n openshift-marketplace --tail=50 2>/dev/null || true
+	fi
 	exit 1
 fi
 
