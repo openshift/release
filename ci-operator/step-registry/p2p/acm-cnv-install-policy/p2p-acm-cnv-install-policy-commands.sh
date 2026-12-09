@@ -312,15 +312,27 @@ GetInstalledCnvCsv() {
 #=====================
 # ODF virt StorageClass — annotate after all spokes have HyperConverged Available.
 # ODF creates ocs-storagecluster-ceph-rbd-virtualization when it detects the
-# virtualmachines.kubevirt.io CRD. Called after WaitForCNV completes so the virt SC
-# is guaranteed to exist. Skipped when ODF_DEFAULT_STORAGE_CLASS is empty or not the virt SC
-# (e.g. CCLM job which installs ODF after this step).
+# virtualmachines.kubevirt.io CRD *and* StorageCluster is Ready.
+# Skipped when:
+#   - ODF_DEFAULT_STORAGE_CLASS is empty or not the virt SC, or
+#   - ODF StorageCluster is not Ready yet (CNV-before-ODF upgrade/CCLM order;
+#     p2p-install-odf-spokes asserts and annotates the virt SC after install).
 #=====================
 # Called per-spoke (with spoke KUBECONFIG) after all spokes have HyperConverged Available.
 ConfigureOdfVirtStorageClassDefaults() {
     typeset kubeconfig="${1:?}"
     typeset -r virtSc="${ODF_DEFAULT_STORAGE_CLASS}"
+    typeset -r odfNs='openshift-storage'
+    typeset scPhase=''
+
     [[ -n "${virtSc}" && "${virtSc}" == *-ceph-rbd-virtualization ]] || return 0
+
+    scPhase="$(oc --kubeconfig="${kubeconfig}" get storagecluster \
+        -n "${odfNs}" -o jsonpath='{.items[0].status.phase}' 2>/dev/null || true)"
+    if [[ "${scPhase}" != 'Ready' ]]; then
+        : "ODF StorageCluster not Ready on spoke (phase=${scPhase:-absent}); skipping virt SC defaults — p2p-install-odf-spokes will assert/annotate after install"
+        return 0
+    fi
 
     oc --kubeconfig="${kubeconfig}" wait crd/virtualmachines.kubevirt.io --for=create \
         --timeout="${ODF_VIRT_STORAGE_CLASS_WAIT_TIMEOUT}"
@@ -330,7 +342,7 @@ ConfigureOdfVirtStorageClassDefaults() {
         oc --kubeconfig="${kubeconfig}" get sc || true
         oc --kubeconfig="${kubeconfig}" get crd/virtualmachines.kubevirt.io -o yaml \
             > "${ARTIFACT_DIR}/kubevirt-crd.yaml" 2>&1 || true
-        oc --kubeconfig="${kubeconfig}" get storageconsumer -n openshift-storage -o yaml \
+        oc --kubeconfig="${kubeconfig}" get storageconsumer -n "${odfNs}" -o yaml \
             > "${ARTIFACT_DIR}/storageconsumer.yaml" 2>&1 || true
         exit 1
     fi
@@ -657,11 +669,9 @@ done
 
 (( failedCount == 0 ))
 
-# Per-spoke: configure virt StorageClass and snapshot defaults after all spokes have CNV Available.
-# ODF creates ocs-storagecluster-ceph-rbd-virtualization when it detects the
-# virtualmachines.kubevirt.io CRD registered by CNV. HyperConverged Available on all spokes
-# guarantees the CRD and virt SC both exist. Sequential so annotations settle before downstream
-# steps (openshift-virtualization-upgrade-prep) begin boot-image operations.
+# Per-spoke: configure virt StorageClass defaults when ODF is already Ready (ODF-before-CNV).
+# When CNV runs before ODF, ConfigureOdfVirtStorageClassDefaults no-ops and
+# p2p-install-odf-spokes asserts/annotates the virt SC after StorageCluster Ready.
 for ((idx = 0; idx < ${#clusterNamesArr[@]}; idx++)); do
     ConfigureOdfVirtStorageClassDefaults "${spokeKubeconfigsArr[idx]}"
 done
