@@ -113,7 +113,10 @@ END
 # See https://issues.redhat.com/browse/OCPQE-31328
 # Specific images need to be pulled from stage registry as they're no longer available in Brew.
 function deploy_image_digest_mirror_set() {
-  local mirror=${1:?mirror is required}
+  local mirror_prod=${1:?prod mirror is required}
+  local mirror_stage=${2:?stage mirror is required}
+  # Prefer the production (registry.redhat.io, 6005) proxy and fall back to stage (6003):
+  # some MCE-pinned postgresql digests are GA on registry.redhat.io but absent from stage.
   oc apply -f - <<END
 apiVersion: config.openshift.io/v1
 kind: ImageDigestMirrorSet
@@ -123,16 +126,20 @@ metadata:
 spec:
   imageDigestMirrors:
   - mirrors:
-    - ${mirror}/rhel8/postgresql-12
+    - ${mirror_prod}/rhel8/postgresql-12
+    - ${mirror_stage}/rhel8/postgresql-12
     source: registry.redhat.io/rhel8/postgresql-12
   - mirrors:
-    - ${mirror}/rhel9/postgresql-13
+    - ${mirror_prod}/rhel9/postgresql-13
+    - ${mirror_stage}/rhel9/postgresql-13
     source: registry.redhat.io/rhel9/postgresql-13
   - mirrors:
-    - ${mirror}/rhel9/postgresql-15
+    - ${mirror_prod}/rhel9/postgresql-15
+    - ${mirror_stage}/rhel9/postgresql-15
     source: registry.redhat.io/rhel9/postgresql-15
   - mirrors:
-    - ${mirror}/rhel9/postgresql-16
+    - ${mirror_prod}/rhel9/postgresql-16
+    - ${mirror_stage}/rhel9/postgresql-16
     source: registry.redhat.io/rhel9/postgresql-16
 END
 }
@@ -337,9 +344,11 @@ if [ "${DISCONNECTED}" = "true" ]; then
     exit 1
   fi
   mirror_registry_url=$(head -n 1 "${SHARED_DIR}/mirror_registry_url")
+  mirror_registry_prod_url="${mirror_registry_url//5000/6005}"
   mirror_registry_stage_url="${mirror_registry_url//5000/6003}"
+  set_cluster_auth_stage "${mirror_registry_prod_url}"
   set_cluster_auth_stage "${mirror_registry_stage_url}"
-  deploy_image_digest_mirror_set "${mirror_registry_stage_url}"
+  deploy_image_digest_mirror_set "${mirror_registry_prod_url}" "${mirror_registry_stage_url}"
 fi
 
 deploy_mirror_config_map

@@ -11,6 +11,7 @@ scp "${SSHOPTS[@]}" "/var/run/vault/mirror-registry/registry_creds_encrypted_htp
 scp "${SSHOPTS[@]}" "/var/run/vault/mirror-registry/registry_brew.json" "root@${IP}:/home/registry_brew.json"
 scp "${SSHOPTS[@]}" "/var/run/vault/mirror-registry/registry_quay_proxy.json" "root@${IP}:/home/registry_quay_proxy.json"
 scp "${SSHOPTS[@]}" "/var/run/vault/mirror-registry/registry_stage.json" "root@${IP}:/home/registry_stage.json"
+scp "${SSHOPTS[@]}" "/var/run/vault/mirror-registry/registry_redhat.json" "root@${IP}:/home/registry_redhat.json"
 
 ssh "${SSHOPTS[@]}" "root@${IP}" bash - << 'EOF' |& sed -e 's/.*auths\{0,1\}".*/*** PULL_SECRET ***/g'
 set -eo pipefail
@@ -60,6 +61,13 @@ setup_proxy_registry 6002 "brew.registry.redhat.io" "https://brew.registry.redha
 setup_proxy_registry 6003 "registry.stage.redhat.io" "https://registry.stage.redhat.io" \
   "$(jq -r '.user' /home/registry_stage.json)" \
   "$(jq -r '.password' /home/registry_stage.json)"
+
+# Production registry.redhat.io pull-through (6005): some MCE-pinned RHEL images (e.g.
+# rhel9/postgresql-15) are GA on registry.redhat.io but not mirrored to stage, so the
+# stage (6003) redirect 404s for them. Used as the primary mirror for those images.
+setup_proxy_registry 6005 "registry.redhat.io" "https://registry.redhat.io" \
+  "$(jq -r '.user' /home/registry_redhat.json)" \
+  "$(jq -r '.password' /home/registry_redhat.json)"
 EOF
 
 if [ ! -f "${SHARED_DIR}/mirror_registry_url" ] ; then
