@@ -27,9 +27,12 @@ candidate at or below that pin, so the devcontainer can catch up to the
 repository but is never advised past it. golangci-lint uses this: sippy and
 ship-status-dash cap it at `ARG GOLANGCI_LINT_VERSION` in their CI build root
 `Dockerfile.buildroot`, and origin at the golangci-lint tool pinned in
-`test/shared/go.mod`. The ceiling file is captured and hashed like any other
-inventoried file. A missing or ambiguous ceiling, or one outside the policy
-range, is a row error.
+`test/shared/go.mod`. Because the repository pin bounds the proposal, an entry
+with a ceiling may omit `max_exclusive`; golangci-lint does, so a new major
+version needs no policy change once the repository adopts it. Entries without a
+ceiling still require both bounds. The ceiling file is captured and hashed like
+any other inventoried file. A missing or ambiguous ceiling, or one below the
+policy minimum, is a row error.
 
 Only declarations containing an actual version token are inventory rows.
 Unversioned OS package sets, installer URLs, module graphs, lockfiles, and

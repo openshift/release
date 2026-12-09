@@ -97,7 +97,7 @@ DEPENDENCIES: dict[str, dict[str, Any]] = {
         "file": ".devcontainer/Dockerfile",
         "pattern": r"^ARG GOLANGCI_LINT_VERSION=(?P<version>\S+)$",
         "source": "golangci-lint",
-        "policy": {"min_inclusive": "2.0.0", "max_exclusive": "3.0.0"},
+        "policy": {"min_inclusive": "2.0.0"},
         "ceiling": {
             "file": "Dockerfile.buildroot",
             "pattern": (
@@ -106,8 +106,8 @@ DEPENDENCIES: dict[str, dict[str, Any]] = {
             ),
         },
         "rationale": (
-            "Report a stable 2.x candidate no newer than the repository's CI build "
-            "root pin, so the devcontainer lints with the version CI uses."
+            "Report a stable candidate no newer than the repository's CI build root "
+            "pin, so the devcontainer lints with the version CI uses."
         ),
     },
     "golangci-lint-tool-module": {
@@ -116,18 +116,18 @@ DEPENDENCIES: dict[str, dict[str, Any]] = {
         "file": ".devcontainer/Dockerfile",
         "pattern": r"^ARG GOLANGCI_LINT_VERSION=(?P<version>\S+)$",
         "source": "golangci-lint",
-        "policy": {"min_inclusive": "2.0.0", "max_exclusive": "3.0.0"},
+        "policy": {"min_inclusive": "2.0.0"},
         "ceiling": {
             "file": "test/shared/go.mod",
             "pattern": (
-                r"^(?:require)?[ \t]+github\.com/golangci/golangci-lint/v2[ \t]+"
+                r"^(?:require)?[ \t]+github\.com/golangci/golangci-lint(?:/v[0-9]+)?[ \t]+"
                 r"v(?P<version>\S+)(?:[ \t]+//[ \t]*indirect)?[ \t]*$"
             ),
         },
         "rationale": (
-            "Report a stable 2.x candidate no newer than the golangci-lint tool "
-            "pinned in the repository's Go module, so the devcontainer lints with "
-            "the version the repository uses."
+            "Report a stable candidate no newer than the golangci-lint tool pinned "
+            "in the repository's Go module, so the devcontainer lints with the "
+            "version the repository uses."
         ),
     },
     "github-cli": {
@@ -357,11 +357,18 @@ def parse_version(value: str, prefix: str = "") -> tuple[int, int, int]:
 
 
 def version_in_policy(version: tuple[int, int, int], policy: dict[str, str]) -> bool:
-    return (
-        parse_version(policy["min_inclusive"])
-        <= version
-        < parse_version(policy["max_exclusive"])
+    if version < parse_version(policy["min_inclusive"]):
+        return False
+    # No max_exclusive only with a ceiling: the repository pin is the upper bound.
+    return "max_exclusive" not in policy or version < parse_version(
+        policy["max_exclusive"]
     )
+
+
+def policy_range_text(policy: dict[str, str]) -> str:
+    if "max_exclusive" not in policy:
+        return f"at or above {policy['min_inclusive']}"
+    return f"inside [{policy['min_inclusive']}, {policy['max_exclusive']})"
 
 
 def validate_repository_name(repository: str) -> None:
@@ -459,13 +466,22 @@ def validate_policy() -> dict[str, re.Pattern[str]]:
                 policy.get("min_inclusive"),
                 f"dependency {dependency_id!r} minimum policy bound",
             )
-            maximum = require_string(
-                policy.get("max_exclusive"),
-                f"dependency {dependency_id!r} maximum policy bound",
-            )
-            if parse_version(minimum) >= parse_version(maximum):
-                raise CheckError(f"dependency {dependency_id!r} policy range is empty")
             ceiling = dependency.get("ceiling")
+            if not set(policy) <= {"min_inclusive", "max_exclusive"}:
+                raise CheckError(
+                    f"dependency {dependency_id!r} has unknown policy bounds"
+                )
+            if "max_exclusive" in policy or ceiling is None:
+                # Only a ceiling, the repository's own pin, may stand in for the
+                # upper bound.
+                maximum = require_string(
+                    policy.get("max_exclusive"),
+                    f"dependency {dependency_id!r} maximum policy bound",
+                )
+                if parse_version(minimum) >= parse_version(maximum):
+                    raise CheckError(
+                        f"dependency {dependency_id!r} policy range is empty"
+                    )
             if ceiling is not None:
                 if not isinstance(ceiling, dict) or set(ceiling) != {"file", "pattern"}:
                     raise CheckError(
@@ -1148,7 +1164,7 @@ def check(
                 cache_key = (
                     source_name,
                     dependency["policy"]["min_inclusive"],
-                    dependency["policy"]["max_exclusive"],
+                    dependency["policy"].get("max_exclusive", ""),
                     ceiling_parsed,
                 )
                 if cache_key not in source_cache:
@@ -1160,9 +1176,8 @@ def check(
                     row["proposed"] = proposed
                     row["status"] = "update_available"
                     row["rationale"] = (
-                        f"{dependency['rationale']} Newest stable version inside "
-                        f"[{dependency['policy']['min_inclusive']}, "
-                        f"{dependency['policy']['max_exclusive']}){ceiling_text} "
+                        f"{dependency['rationale']} Newest stable version "
+                        f"{policy_range_text(dependency['policy'])}{ceiling_text} "
                         f"is {proposed}."
                     )
                 else:
