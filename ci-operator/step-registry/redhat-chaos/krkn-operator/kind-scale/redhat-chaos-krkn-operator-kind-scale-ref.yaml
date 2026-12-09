@@ -1,0 +1,71 @@
+ref:
+  as: redhat-chaos-krkn-operator-kind-scale
+  from_image:
+    namespace: ocp
+    name: builder
+    tag: rhel-9-golang-1.25-openshift-4.22
+  commands: redhat-chaos-krkn-operator-kind-scale-commands.sh
+  env:
+    - name: TARGET_NAMESPACE
+      default: "krkn-operator-system"
+    - name: KIND_CLUSTER_NAME
+      default: "krkn-scale"
+    - name: KRKN_OPERATOR_VERSION
+      default: "1.0.0"
+    - name: KRKN_OPERATOR_REPOSITORY
+      default: "https://github.com/krkn-chaos/krkn-operator.git"
+      documentation: Repository containing the k6 API scale test.
+    - name: KRKN_OPERATOR_REF
+      default: "main"
+      documentation: Git ref containing test/scale/api/api-load-test-minimal.js.
+    - name: KUBE_BURNER_OCP_REPOSITORY
+      default: "https://github.com/kube-burner/kube-burner-ocp.git"
+      documentation: Repository containing the kube-burner-ocp workload.
+    - name: KUBE_BURNER_OCP_REF
+      default: "pull/576/head"
+      documentation: Git ref containing the Krkn CRD scale workload.
+    - name: KRKN_CRD_SCALE_ITERATIONS
+      default: "100"
+      documentation: Number of Krkn CRD bundles created by the scale run.
+    - name: KRKN_CRD_SCALE_CATEGORY_REPLICAS
+      default: "5"
+    - name: KRKN_CRD_SCALE_USER_REPLICAS
+      default: "6"
+    - name: KRKN_CRD_SCALE_USER_GROUP_REPLICAS
+      default: "8"
+    - name: KRKN_CRD_SCALE_PROVIDER_CONFIG_REPLICAS
+      default: "3"
+    - name: KRKN_CRD_SCALE_CHURN_CYCLES
+      default: "0"
+    - name: KRKN_CRD_SCALE_CHURN_DURATION
+      default: "0"
+    - name: KRKN_CRD_SCALE_CHURN_DELAY
+      default: "2m"
+    - name: KRKN_CRD_SCALE_CHURN_PERCENT
+      default: "10"
+    - name: KRKN_CRD_SCALE_CHURN_MODE
+      default: "objects"
+    - name: K6_VERSION
+      default: "0.56.0"
+    - name: PROMETHEUS_STACK_VERSION
+      default: "94.6.0"
+      documentation: kube-prometheus-stack version provisioned on the disposable Kind cluster.
+    - name: KRKN_API_RUN_WEBSOCKET
+      default: "false"
+    - name: KRKN_API_CRUD_VUS
+      default: "5"
+    - name: KRKN_API_CRUD_DURATION
+      default: "2m"
+    - name: KRKN_API_TEST_PREFIX
+      default: "prow-kind-api-scale"
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+  timeout: 3h0m0s
+  grace_period: 10m0s
+  documentation: >-
+    Runs the kube-burner CRD workload and k6 API profiles against the Krkn
+    Operator installed on the disposable KinD VM created by ocm-e2e-kind.
+    ACM is disabled; ACM integration is covered separately. Prometheus is
+    provisioned on the same Kind VM for kube-burner and operator metrics.

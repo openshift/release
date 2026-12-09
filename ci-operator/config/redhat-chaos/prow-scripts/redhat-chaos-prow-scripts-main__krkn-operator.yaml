@@ -1,0 +1,42 @@
+resources:
+  '*':
+    limits:
+      memory: 4Gi
+    requests:
+      cpu: 100m
+      memory: 200Mi
+tests:
+- as: scale
+  cron: 0 8 * * 0
+  reporter_config:
+    channel: '#chaos-ci-results'
+    job_states_to_report:
+    - success
+    - failure
+    - error
+    report_template: '{{if eq .Status.State "success"}} :white_check_mark: Job *{{.Spec.Job}}*
+      ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs> :white_check_mark:
+      {{else}} :warning:  Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View
+      logs> :warning: {{end}}'
+  steps:
+    env:
+      AWS_CREDENTIALS_SECRET: ocm-cicd-aws-kind
+      AWS_INSTANCE_TYPE: t3.xlarge
+      AWS_REGION: us-east-1
+      KRKN_API_RUN_WEBSOCKET: "false"
+      KRKN_CRD_SCALE_ITERATIONS: "100"
+      KRKN_OPERATOR_REF: pull/200/head
+      KUBE_BURNER_OCP_REF: pull/576/head
+    post:
+    - ref: ocm-e2e-kind-destroy
+    pre:
+    - ref: ocm-ci-rbac
+    - ref: ocm-e2e-kind-create
+    test:
+    - ref: redhat-chaos-krkn-operator-kind-scale
+    workflow: ocm-e2e-kind
+zz_generated_metadata:
+  branch: main
+  org: redhat-chaos
+  repo: prow-scripts
+  variant: krkn-operator
