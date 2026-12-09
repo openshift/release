@@ -257,12 +257,25 @@ run_tls_scan() {
       oc delete pod/tls-scanner -n "${NAMESPACE}" --ignore-not-found --wait=true --timeout=60s || true
   fi
 
+  # CI-only metrics allowance: temporary policy for regular-pod mode (main job)
+  local ci_netpol_name="ci-tls-scanner-allow-metrics-8443"
+  local ci_netpol_namespace="openshift-nmstate"
+  # Use global for cleanup trap (locals go out of scope after function returns)
+  _CI_NETPOL_NAME="${ci_netpol_name}"
+  _CI_NETPOL_NAMESPACE="${ci_netpol_namespace}"
+  _CI_NETPOL_CREATED="false"
+
   # Snapshot locals into global variables so the EXIT trap can reference them
   # after run_tls_scan returns and locals go out of scope.
   _CLEANUP_NAMESPACE="${NAMESPACE}"
   _CLEANUP_OWNS_NAMESPACE="${OWNS_NAMESPACE}"
   cleanup() {
       echo "Cleaning up..."
+      # Remove CI-owned NetworkPolicy if created (preserve scan result, ignore delete errors)
+      if [[ "${_CI_NETPOL_CREATED:-false}" == "true" ]]; then
+          echo "Removing CI metrics allowance NetworkPolicy ${_CI_NETPOL_NAME}..."
+          oc delete networkpolicy "${_CI_NETPOL_NAME}" -n "${_CI_NETPOL_NAMESPACE}" --ignore-not-found --wait=false || true
+      fi
       if [[ "${_CLEANUP_OWNS_NAMESPACE}" == "true" ]]; then
           oc delete namespace "${_CLEANUP_NAMESPACE}" --ignore-not-found --wait=false || true
       else
@@ -311,6 +324,41 @@ ${run_as_user_yaml}
           dns_policy_yaml="  dnsPolicy: ClusterFirst"
       fi
       echo "Explicit targets: using ${dns_policy_yaml#*: } DNS policy for Service name resolution"
+  fi
+
+  # CI-only metrics allowance for regular-pod mode (main job): allow 8443 to metrics only from tls-scanner pods
+  if [[ "${scanner_pod_mode}" == "true" ]]; then
+      echo "Applying CI metrics allowance NetworkPolicy ${ci_netpol_name} in ${ci_netpol_namespace}..."
+      cat <<EOF | oc apply -f - || { echo "Failed to apply CI metrics allowance policy ${ci_netpol_name}" >&2; exit 1; }
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ${ci_netpol_name}
+  namespace: ${ci_netpol_namespace}
+  labels:
+    ci.openshift.io/owned: tls-scanner
+    ci.openshift.io/job: tls-adherence
+spec:
+  podSelector:
+    matchLabels:
+      app: kubernetes-nmstate
+      component: kubernetes-nmstate-metrics
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: tls-scanner
+      podSelector:
+        matchLabels:
+          app: tls-scanner
+    ports:
+    - port: 8443
+      protocol: TCP
+  policyTypes:
+  - Ingress
+EOF
+      _CI_NETPOL_CREATED="true"
+      echo "CI metrics allowance policy ${ci_netpol_name} applied"
   fi
 
   # Grant cluster-admin to the default service account for full API access
