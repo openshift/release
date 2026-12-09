@@ -41,13 +41,17 @@ workflow:
     post:
     - chain: rosa-cluster-deprovision
       best_effort: true
+    - chain: rosa-sts-oidc-config-delete
+      best_effort: true
+    # VPC dependency cleanup (endpoints etc.) BEFORE stack deletion, as the KMS
+    # workflow does: aws-deprovision-stacks removes the bastion and VPC stacks,
+    # and its retry does not delete endpoints, so a leftover endpoint would
+    # leave the VPC stack in DELETE_FAILED.
+    - ref: rosa-e2e-cleanup-vpc
+      best_effort: true
     # Remove the bastion stack after the cluster is gone: it is not known to
     # the standard deprovision chain.
     - ref: aws-deprovision-stacks
-      best_effort: true
-    - chain: rosa-sts-oidc-config-delete
-      best_effort: true
-    - ref: rosa-e2e-cleanup-vpc
       best_effort: true
   documentation: |-
     The proxy row of the ROSAENG-308 provision x validate matrix
