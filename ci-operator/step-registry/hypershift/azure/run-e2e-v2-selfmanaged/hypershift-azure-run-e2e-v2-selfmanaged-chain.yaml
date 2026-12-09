@@ -29,6 +29,11 @@ chain:
       group: ops/clusters/sm-azure-root-ci
       field: azure-encryption-key-id
       as: azure-encryption-key-id
+    - mount_path: /etc/hypershift-ci-jobs-self-managed-azure-kms-alternate
+      collection: hypershift-team
+      group: ops/clusters/sm-azure-root-ci
+      field: azure-encryption-key-version-alternate
+      as: azure-encryption-key-version-alternate
     env:
     - name: AZURE_SA_TOKEN_ISSUER_KEY_PATH
       default: /etc/hypershift-ci-jobs-self-managed-azure-signer/serviceaccount-signer.private
@@ -42,6 +47,12 @@ chain:
     - name: HYPERSHIFT_PLATFORM
       default: ""
       documentation: "The cloud platform for the self-managed clusters (e.g. azure). Set in the workflow env block."
+    - name: E2E_AZURE_KMS_ROTATION_ENABLED
+      default: ""
+      documentation: "Set to 'true' to enable Azure KMS key rotation re-encryption tests (AzureKMSKeyRotationTest, AzureKMSConsecutiveKeyRotationTest). The alternate key version is read from the GSM-mounted secret. Leave empty to skip Azure KMS re-encryption tests."
+    - name: E2E_AZURE_KMS_KEY_VERSION_ALTERNATE
+      default: ""
+      documentation: "Alternate Azure Key Vault key version for etcd KMS key-rotation re-encryption tests. When empty and E2E_AZURE_KMS_ROTATION_ENABLED=true, it is read from the GSM-mounted secret. Leave empty to skip Azure KMS re-encryption tests."
     commands: |-
       set -xuo pipefail
       export KUBECONFIG="${SHARED_DIR}/management_cluster_kubeconfig"
@@ -50,6 +61,12 @@ chain:
       export AZURE_OIDC_ISSUER_URL AZURE_ENCRYPTION_KEY_ID
       if [[ -f "${SHARED_DIR}/test-plan.yaml" ]]; then
         export TEST_PLAN="${SHARED_DIR}/test-plan.yaml"
+      fi
+      if [[ "${E2E_AZURE_KMS_ROTATION_ENABLED:-}" == "true" && -z "${E2E_AZURE_KMS_KEY_VERSION_ALTERNATE:-}" ]]; then
+        { set +x; } 2>/dev/null
+        E2E_AZURE_KMS_KEY_VERSION_ALTERNATE="$(cat /etc/hypershift-ci-jobs-self-managed-azure-kms-alternate/azure-encryption-key-version-alternate)" || exit 1
+        set -x
+        export E2E_AZURE_KMS_KEY_VERSION_ALTERNATE
       fi
       /hypershift/bin/run-tests
     timeout: 150m
