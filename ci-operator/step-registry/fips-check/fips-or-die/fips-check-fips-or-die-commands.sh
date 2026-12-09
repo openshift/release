@@ -137,10 +137,11 @@ images=("quay.io/openshifttest/fips-or-die:go1.16-s1-1.2.0"
     )
 
 set_proxy
-run_command "${OC} whoami"
-run_command "${OC} version -o yaml"
+run_command "retry ${RETRIES} ${RETRY_DELAY} ${OC} whoami"
+run_command "retry ${RETRIES} ${RETRY_DELAY} ${OC} version -o yaml"
 
-run_command "${OC} extract secret/pull-secret -n openshift-config --confirm --to /tmp"; ret=$?
+ret=0
+run_command "retry ${RETRIES} ${RETRY_DELAY} ${OC} extract secret/pull-secret -n openshift-config --confirm --to /tmp" || ret=$?
 if [[ $ret -eq 0 ]]; then
     auths=`cat /tmp/.dockerconfigjson`
     if [[ $auths =~ "5000" ]]; then
@@ -210,13 +211,15 @@ for image in "${images[@]}"; do
     tag=$(echo $image | cut -d: -f2)
     pod_name=${tag//./}
     echo "checking Pod $pod_name"
-    # waiting for pod ready
-    COUNTER=0
-    while [ $COUNTER -lt 600 ]
+    # waiting for pod ready, bounded by a wall-clock deadline: request time
+    # and retry delays count against the budget so the total wait stays at
+    # ~10 minutes instead of scaling with retries.
+    deadline=$(( SECONDS + 600 ))
+    wait_start=$SECONDS
+    while [ $SECONDS -lt $deadline ]
     do
         sleep 20
-        COUNTER=`expr $COUNTER + 20`
-        echo "waiting ${COUNTER}s"
+        echo "waiting $(( SECONDS - wait_start ))s of 600s"
         # A transient API error here previously aborted the whole step
         # (set -e); retry and keep waiting instead.
         if ! STATUS=$(retry ${RETRIES} ${RETRY_DELAY} ${OC} -n $project get pod $pod_name -o=jsonpath="{.status.phase}"); then
