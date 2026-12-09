@@ -263,22 +263,37 @@ function mirror_capi_specific_release() {
 
   # Use oc adm release mirror which preserves digests in the target registry
   # Same as the one defined in support/backwardcompat/backwardcompat.go in openshift/hypershift
-  if [[ "${CLUSTER_VERSION}" == "4.22" ]]; then
-    oc adm release mirror \
+  #
+  # Retry wrapper: parallel blob PATCHes to the local registry can trigger HTTP/2
+  # CANCEL / "unexpected EOF" under load (MGMT-25074). oc only retries REFUSED_STREAM
+  # (not EOF) and defaults to 6 parallel uploads, so one EOF kills the step. Cap
+  # concurrency and retry, matching assisted-service's deploy/operator/mirror_utils.sh.
+  mirror_release_with_retry() {
+    local from=$1 retries=0
+    until oc adm release mirror \
       --insecure=true --keep-manifest-list=true \
-      -a ${PULL_SECRET_FILE}  \
-      --from quay.io/openshift-release-dev/ocp-release@sha256:7f183e9b5610a2c9f9aabfd5906b418adfbe659f441b019933426a19bf6a5962 \
-      --to ${LOCAL_REGISTRY_DNS_NAME}:${LOCAL_REGISTRY_PORT}/localimages/local-release-image
+      --max-per-registry=2 \
+      -a ${PULL_SECRET_FILE} \
+      --from "${from}" \
+      --to ${LOCAL_REGISTRY_DNS_NAME}:${LOCAL_REGISTRY_PORT}/localimages/local-release-image; do
+      if [[ ${retries} -ge 5 ]]; then
+        echo "oc adm release mirror failed after 5 attempts"
+        return 1
+      fi
+      retries=$((retries + 1))
+      echo "release mirror failed (registry EOF under load?), retry ${retries}/5 in 60s..."
+      sleep 60
+    done
+  }
+
+  if [[ "${CLUSTER_VERSION}" == "4.22" ]]; then
+    mirror_release_with_retry "quay.io/openshift-release-dev/ocp-release@sha256:7f183e9b5610a2c9f9aabfd5906b418adfbe659f441b019933426a19bf6a5962"
   fi
 
   # Might need to be udpated in the future when a backport is merged for
   # https://github.com/openshift/hypershift/pull/7575
   if [[ "${CLUSTER_VERSION}" == "4.21" ]]; then
-    oc adm release mirror \
-      --insecure=true --keep-manifest-list=true \
-      -a ${PULL_SECRET_FILE}  \
-      --from quay.io/openshift-release-dev/ocp-release@sha256:1f2c28ac126453a3b9e83b349822b9f1fb7662973a212f936b90fdc40e06eb58 \
-      --to ${LOCAL_REGISTRY_DNS_NAME}:${LOCAL_REGISTRY_PORT}/localimages/local-release-image
+    mirror_release_with_retry "quay.io/openshift-release-dev/ocp-release@sha256:1f2c28ac126453a3b9e83b349822b9f1fb7662973a212f936b90fdc40e06eb58"
   fi
 
   oc apply -f - <<END
