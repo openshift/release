@@ -28,12 +28,16 @@ ref:
 
     Emits one JUnit testcase, lp-interop--OPP--compliance-deploy, and a
     properties file for the skip-ratio/evidence gates.
-    Runs from the opp-deploy-scripts image, built by the ocp-5.x lpMainline
+    Runs from the opp-deploy-compliance-scripts image, built by the ocp-5.x lpMainline
     lp-interop--opp configs: the registry command script is a thin bootstrap
     and the full deploy logic is baked into that image at build time, keeping
-    the multi-stage test command configmap under the Kubernetes 1MiB limit.
-    Any config wiring this step must build that image (see the
-    opp-deploy-scripts dockerfile_literal in those configs).
+    the multi-stage test command configmap under the Kubernetes 1MiB limit
+    (the whole step script would otherwise not fit beside the lane's other
+    steps). The readable source of that logic is
+    interop-opp-deploy-compliance-commands.txt next to this ref; the image carries it
+    as base64(gzip(...)) in its dockerfile_literal. Regenerate the blob with:
+    base64 -w0 < <(gzip -9c interop-opp-deploy-compliance-commands.txt). Any config
+    wiring this step must build the opp-deploy-compliance-scripts image.
 
   env:
     - default: stable
@@ -51,7 +55,7 @@ ref:
     - default: "0"
       documentation: When 1, report observed object states and exit 0 without installing (detection only)
       name: INTEROP__OPP__COMPLIANCE__REPORT_ONLY
-  from: opp-deploy-scripts
+  from: opp-deploy-compliance-scripts
   grace_period: 2m30s
   resources:
     requests:
