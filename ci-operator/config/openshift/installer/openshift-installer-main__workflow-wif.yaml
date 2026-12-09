@@ -74,13 +74,6 @@ tests:
           echo "gcloud zone lookup failed" >&2
           result=1
         fi
-        export GOOGLE_APPLICATION_CREDENTIALS="$scratch/installer-wif.json"
-        jq 'del(.credential_source.url, .credential_source.region_url, .credential_source.imdsv2_session_token_url)' \
-          "$CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE" > "$GOOGLE_APPLICATION_CREDENTIALS"
-        session=$(aws configure export-credentials --profile hub --format env-no-export)
-        while IFS= read -r assignment; do export "$assignment"; done <<< "$session"
-        unset session assignment
-        : "${AWS_ACCESS_KEY_ID:?}" "${AWS_SECRET_ACCESS_KEY:?}" "${AWS_SESSION_TOKEN:?}"
         cat > "$scratch/install/install-config.yaml" <<CONFIG
         apiVersion: v1
         metadata:
@@ -92,6 +85,8 @@ tests:
             region: ${LEASED_RESOURCE:?}
         pullSecret: '{"auths":{"example.invalid":{"auth":"dGVzdDp0ZXN0"}}}'
         CONFIG
+        prepare_gcp_installer_credentials || exit 1
+        [[ "$GOOGLE_APPLICATION_CREDENTIALS" == "$CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE" ]]
         if timeout 180 openshift-install create install-config --dir "$scratch/install" </dev/null; then
           echo "installer GCP config validation passed"
         else
