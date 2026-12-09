@@ -1,0 +1,37 @@
+build_root:
+  project_image:
+    dockerfile_literal: |
+      FROM registry.access.redhat.com/ubi9/python-312
+      USER root
+      RUN yum install -y git && yum clean all && rm -rf /var/cache/dnf/*
+images:
+  items:
+  - dockerfile_path: src/api/Dockerfile
+    to: intelliaide-api
+  - dockerfile_path: frontend/Dockerfile
+    to: intelliaide-frontend
+resources:
+  '*':
+    limits:
+      memory: 4Gi
+    requests:
+      cpu: 100m
+      memory: 200Mi
+tests:
+- as: unit
+  commands: |
+    pip install -e ".[dev]"
+    make test
+  container:
+    from: src
+- as: pre-commit
+  commands: |
+    pip install pre-commit
+    pre-commit run --all-files
+  container:
+    from: src
+  optional: true
+zz_generated_metadata:
+  branch: main
+  org: openshift
+  repo: IntelliAide-RCA
