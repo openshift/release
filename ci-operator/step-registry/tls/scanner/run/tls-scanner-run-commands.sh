@@ -112,10 +112,21 @@ run_tls_scan() {
               exit 1
           fi
       done
+      # Modern-only opt-in: require TLS_PROFILE_TYPE to be explicitly Modern before scanning
+      if [[ -z "${TLS_PROFILE_TYPE:-}" ]]; then
+          echo "Invalid TARGETS: TLS_PROFILE_TYPE must be set to Modern for explicit Service scan (Modern-only opt-in)" >&2
+          exit 1
+      fi
+      local tls_profile_check="${TLS_PROFILE_TYPE//[[:space:]]/}"
+      tls_profile_check="${tls_profile_check,,}"
+      if [[ "${tls_profile_check}" != "modern" ]]; then
+          echo "Invalid TLS_PROFILE_TYPE '${TLS_PROFILE_TYPE}' for explicit TARGETS scan: expected Modern (only Modern is allowed for this opt-in)" >&2
+          exit 1
+      fi
       # Safe to pass as one --targets argument: validated to contain only safe characters, no spaces
       SCANNER_ARGS="--targets=${targets_trimmed}"
       echo "Explicit targets mode: ${targets_trimmed}"
-      echo "TLS compliance will be enforced via --tls-profile-type if set (require Modern for nmstate)"
+      echo "TLS profile enforcement: Modern (verified via APIServer compliance)"
       if [[ -n "${SCAN_NAMESPACE:-}" ]]; then
           echo "Note: SCAN_NAMESPACE is set but ignored in explicit TARGETS mode (all targets scanned directly)" >&2
       fi
@@ -469,16 +480,18 @@ for t in targets:
         continue
     comp = pr.get('api_server_tls_config_compliance')
     if comp is None:
-        comp = pr.get('ingress_tls_config_compliance') or pr.get('kubelet_tls_config_compliance')
-    if comp is None:
         non_compliant.append(t)
-        print(f"NON_COMPLIANT: target {t} has no compliance result (TLS_PROFILE_TYPE may not be Modern?)", file=sys.stderr)
+        print(f"NON_COMPLIANT: target {t} has no APIServer compliance result (expected Modern APIServer verdict; ingress/kubelet fallback not allowed for this opt-in)", file=sys.stderr)
+        continue
+    if comp.get('configured_profile') != 'Modern':
+        non_compliant.append(t)
+        print(f"NON_COMPLIANT: target {t} has wrong profile '{comp.get('configured_profile')}' (expected Modern)", file=sys.stderr)
         continue
     if not (comp.get('version') and comp.get('ciphers')):
         non_compliant.append(t)
-        print(f"NON_COMPLIANT: target {t} Modern compliance failed: version={comp.get('version')} ciphers={comp.get('ciphers')} profile={comp.get('configured_profile')}", file=sys.stderr)
+        print(f"NON_COMPLIANT: target {t} Modern APIServer compliance failed: version={comp.get('version')} ciphers={comp.get('ciphers')} profile={comp.get('configured_profile')}", file=sys.stderr)
         continue
-    print(f"OK: target {t} status OK and Modern compliant (version={comp.get('version')} ciphers={comp.get('ciphers')})")
+    print(f"OK: target {t} status OK and Modern APIServer compliant (version={comp.get('version')} ciphers={comp.get('ciphers')} profile={comp.get('configured_profile')})")
 # CSV cross-check (informational)
 if os.path.exists(csv_path):
     try:
