@@ -32,6 +32,33 @@ run_tls_scan() {
       exit 1
   fi
 
+  # Explicit opt-in for CI metrics allowance (nmstate main only, default off)
+  local ci_allow_metrics="${CI_ALLOW_METRICS_8443:-false}"
+  case "${ci_allow_metrics}" in
+    true|false) ;;
+    *) echo "Invalid CI_ALLOW_METRICS_8443: expected true or false" >&2; exit 1 ;;
+  esac
+  if [[ "${ci_allow_metrics}" == "true" ]]; then
+      # Reject incompatible modes before touching cluster state
+      if [[ "${scanner_pod_mode}" != "true" ]]; then
+          echo "Invalid CI_ALLOW_METRICS_8443=true: requires SCANNER_POD_MODE=true" >&2
+          exit 1
+      fi
+      if [[ -n "${SCANNER_NAMESPACE:-}" ]]; then
+          echo "Invalid CI_ALLOW_METRICS_8443=true: incompatible with SCANNER_NAMESPACE override (must use owned tls-scanner namespace)" >&2
+          exit 1
+      fi
+      if [[ -n "${TLS_SCANNER_CLUSTER_LABEL:-}" ]]; then
+          echo "Invalid CI_ALLOW_METRICS_8443=true: incompatible with TLS_SCANNER_CLUSTER_LABEL (must be empty)" >&2
+          exit 1
+      fi
+      if [[ -z "${TARGETS:-}" ]]; then
+          echo "Invalid CI_ALLOW_METRICS_8443=true: requires TARGETS to be set" >&2
+          exit 1
+      fi
+      echo "CI metrics allowance opt-in enabled (per-run policy will be created)"
+  fi
+
   # TLS Scanner - scans TLS configurations of all pods in the cluster
   local NAMESPACE="${SCANNER_NAMESPACE:-tls-scanner}"
   local OWNS_NAMESPACE=true
@@ -257,11 +284,10 @@ run_tls_scan() {
       oc delete pod/tls-scanner -n "${NAMESPACE}" --ignore-not-found --wait=true --timeout=60s || true
   fi
 
-  # CI-only metrics allowance: temporary policy for regular-pod mode (main job)
-  local ci_netpol_name="ci-tls-scanner-allow-metrics-8443"
+  # CI-only metrics allowance: per-run unique policy (only when CI_ALLOW_METRICS_8443=true)
   local ci_netpol_namespace="openshift-nmstate"
-  # Use global for cleanup trap (locals go out of scope after function returns)
-  _CI_NETPOL_NAME="${ci_netpol_name}"
+  local ci_netpol_name=""
+  _CI_NETPOL_NAME=""
   _CI_NETPOL_NAMESPACE="${ci_netpol_namespace}"
   _CI_NETPOL_CREATED="false"
 
@@ -327,17 +353,33 @@ ${run_as_user_yaml}
   fi
 
   # CI-only metrics allowance for regular-pod mode (main job): allow 8443 to metrics only from tls-scanner pods
-  if [[ "${scanner_pod_mode}" == "true" ]]; then
-      echo "Applying CI metrics allowance NetworkPolicy ${ci_netpol_name} in ${ci_netpol_namespace}..."
-      cat <<EOF | oc apply -f - || { echo "Failed to apply CI metrics allowance policy ${ci_netpol_name}" >&2; exit 1; }
+  if [[ "${ci_allow_metrics}" == "true" ]]; then
+      # Generate per-run unique name to avoid adopting existing policy (record API name)
+      local ci_netpol_suffix
+      ci_netpol_suffix="$(date +%s)-$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n' 2>/dev/null || printf '%04x' $RANDOM)"
+      if [[ -n "${BUILD_ID:-}" ]]; then
+          ci_netpol_suffix="${BUILD_ID}-${ci_netpol_suffix}"
+      fi
+      ci_netpol_name="ci-tls-scanner-allow-metrics-8443-${ci_netpol_suffix}"
+      ci_netpol_name="${ci_netpol_name,,}"
+      ci_netpol_name="${ci_netpol_name//_/-}"
+      ci_netpol_name="${ci_netpol_name:0:253}"
+      if ! [[ "${ci_netpol_name}" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]]; then
+          echo "Invalid generated NetworkPolicy name ${ci_netpol_name}" >&2; exit 1
+      fi
+      _CI_NETPOL_NAME="${ci_netpol_name}"
+      echo "Applying CI metrics allowance NetworkPolicy ${_CI_NETPOL_NAME} in ${ci_netpol_namespace} (per-run)..."
+      local create_output
+      create_output=$(cat <<EOF | oc create -f - 2>&1
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: ${ci_netpol_name}
+  name: ${_CI_NETPOL_NAME}
   namespace: ${ci_netpol_namespace}
   labels:
     ci.openshift.io/owned: tls-scanner
     ci.openshift.io/job: tls-adherence
+    ci.openshift.io/build-id: "${BUILD_ID:-unknown}"
 spec:
   podSelector:
     matchLabels:
@@ -357,8 +399,12 @@ spec:
   policyTypes:
   - Ingress
 EOF
+) || { echo "Failed to create CI metrics allowance policy ${_CI_NETPOL_NAME}: ${create_output}" >&2; exit 1; }
+      if ! echo "${create_output}" | grep -q "${_CI_NETPOL_NAME}"; then
+          echo "Warning: unexpected create output: ${create_output}" >&2
+      fi
       _CI_NETPOL_CREATED="true"
-      echo "CI metrics allowance policy ${ci_netpol_name} applied"
+      echo "CI metrics allowance policy ${_CI_NETPOL_NAME} created: ${create_output}"
   fi
 
   # Grant cluster-admin to the default service account for full API access

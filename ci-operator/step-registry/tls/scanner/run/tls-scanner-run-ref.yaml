@@ -89,6 +89,17 @@ ref:
         HyperShift scan target label. Set to "management" to scan the shared
         management cluster hosted control plane namespace, or "guest" to scan the
         hosted cluster. Empty uses the step KUBECONFIG and scans all namespaces.
+    - name: CI_ALLOW_METRICS_8443
+      default: "false"
+      documentation: |-
+        When "true", create a per-run CI-owned NetworkPolicy in openshift-nmstate
+        allowing TCP 8443 to app=kubernetes-nmstate, component=kubernetes-nmstate-metrics
+        only from app=tls-scanner pods in namespace tls-scanner (namespaceSelector
+        + podSelector in same peer). For nmstate main tls-adherence only; default
+        off (false). Requires SCANNER_POD_MODE true, no SCANNER_NAMESPACE override,
+        and no TLS_SCANNER_CLUSTER_LABEL; incompatible settings fail before any
+        cluster write. Policy is created per-run with a unique name and deleted
+        after the scan (success or failure) without masking the scan result.
     - name: TARGETS
       default: ""
       documentation: |-
