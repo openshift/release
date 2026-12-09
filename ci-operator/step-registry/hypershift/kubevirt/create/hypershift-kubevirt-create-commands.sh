@@ -181,7 +181,7 @@ if [[ "${HYPERSHIFT_NODE_QOS_CLASS}" == "Guaranteed" ]]; then
   # when the hcp binary supports it: older binaries (e.g. the one shipped
   # with MCE 2.4) reject the flag entirely and would abort cluster creation
   # before any test can run.
-  if "${HCP_CLI}" create cluster kubevirt --help 2>&1 | grep -q -- '--qos-class'; then
+  if grep -q -- '--qos-class' <<<"$("${HCP_CLI}" create cluster kubevirt --help 2>&1)"; then
     EXTRA_ARGS="${EXTRA_ARGS} --qos-class Guaranteed"
   else
     echo "WARNING: ${HCP_CLI} does not support --qos-class, keeping the Burstable default"
