@@ -148,6 +148,9 @@ class ProvisioningTests(unittest.TestCase):
         result = self.run_step('provision', CLUSTER_API_ACTION='status', LEASED_RESOURCE='',
                                CLUSTER_API_CREDENTIALS_DIR=str(self.root/'absent'))
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Sending GET /status (attempt 1)", result.stdout)
+        self.assertIn("GET /status returned HTTP 200", result.stdout)
+        self.assertIn("state=READY phase=complete startedTimestamp=2026-11-20T15:15:58+00:00", result.stdout)
         self.assertEqual(len(self.calls()), 1)
         self.assertEqual(self.post_count(), 0)
 

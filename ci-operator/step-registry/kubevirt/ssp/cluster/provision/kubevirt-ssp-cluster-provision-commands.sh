@@ -65,11 +65,15 @@ request() {
     (( remaining > 0 )) || fail 'Installer deadline exceeded'
     (( remaining <= 60 )) || remaining=60
     # No redirect following or curl retries. The POST has an empty body.
+    echo "Sending $method /$route (attempt $attempt)"
     if code=$(curl -q --silent --proto '=https' --tlsv1.2 "${tls_args[@]}" \
       --header 'Accept: application/json' --request "$method" \
       --connect-timeout 15 --max-time "$remaining" --output "$tmp/response" \
       --write-out '%{http_code}' "$url/$route" 2>/dev/null); then
-      [[ $code != "$expected" ]] || return 0
+      if [[ $code == "$expected" ]]; then
+        echo "$method /$route returned HTTP $code"
+        return 0
+      fi
       echo "$method /$route attempt $attempt: HTTP $code (expected $expected)" >&2
       case "$code" in
         401|403) fail 'API denied access. Confirm that this endpoint permits requests from CI without a bearer token.' ;;
@@ -100,6 +104,7 @@ request() {
 }
 
 read_status() {
+  local public_phase
   request GET status 200
   state=$(jq -er '.state | strings' "$tmp/response") || fail 'Missing API state'
   case "$state" in NONE|READY|REBUILDING|ERROR) ;; *) fail 'Unknown API state' ;; esac
@@ -108,11 +113,17 @@ read_status() {
   start=$(jq -er '.startedTimestamp | strings' "$tmp/response") || fail 'Missing installer timestamp'
   phase=$(jq -er '.phase | strings' "$tmp/response") || fail 'Missing installer phase'
   [[ -z $start || $start =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\+00:00$ ]] || fail 'Invalid installer timestamp'
+  # Only publish known phase names from the private API.
+  case "$phase" in
+    preflight|toolchain|image|teardown|nodes|bootstrap|finalize|complete) public_phase=$phase ;;
+    '') public_phase='unset' ;;
+    *) public_phase=unknown ;;
+  esac
+  echo "Installer status: state=$state phase=$public_phase startedTimestamp=${start:-unset}"
 }
 
 read_status
 if [[ $action == status ]]; then
-  echo "HTTPS status check succeeded. Installer state: $state"
   outcome=status_read
   exit 0
 fi
