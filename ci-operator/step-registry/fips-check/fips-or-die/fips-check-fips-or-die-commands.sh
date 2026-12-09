@@ -8,12 +8,17 @@ set -o pipefail
 # analysis: claimed-cluster API blips and an awk-exit SIGPIPE race killed
 # bundle-e2e jobs with no actual FIPS finding).
 # Usage: retry <retries> <delay_seconds> command...
+# Stdout of each attempt is buffered and only emitted when that attempt
+# succeeds, so a partially-successful attempt (output already flushed, then
+# a connection error) cannot pollute the captured output of a later attempt
+# (e.g. a duplicated FIPS flag would fail the '^[01]$' match downstream).
+# Diagnostics go to stderr.
 function retry() {
     local retries=$1 delay=$2
     shift 2
-    local attempt=1 rc=0
+    local attempt=1 rc=0 output
     while true; do
-        "$@" && return 0
+        output=$("$@") && { printf '%s\n' "$output"; return 0; }
         rc=$?
         if (( attempt >= retries )); then
             echo "ERROR: command failed after ${attempt} attempts (rc=${rc}): $*" >&2
