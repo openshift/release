@@ -4,6 +4,15 @@ Hive cluster pools for the Quay QE team, backing `cluster_claim` tests in
 `ci-operator/config/quay/quay/` (the quay/quay master storage e2e presubmits:
 aws-s3, gcp-gcs, azure-blob, aws-odf).
 
+Two versions per cloud: **OCP 5.0** pools (`version: "5.0"`, 5.0.3 multi
+payload, `5-stable` stream — the master presubmits claim these) and **OCP
+4.22** pools (`version: "4.22"`, 4.22.24 multi payload, `4-stable` stream —
+reserved for the periodic/release-branch migration, a later phase; the
+periodics stay on IPI cluster profiles for now). Both versions share the same
+per-cloud install-config secrets and credentials. Patch releases float inside
+each pool's `version_lower..version_upper` bounds as DPTP bumps the
+ClusterImageSets; jobs pin only the minor (`cluster_claim.version`).
+
 - Pools install clusters into the **quay-qe cloud accounts** using credentials
   synced from the `quay-tests` GSM collection via
   `core-services/ci-secret-bootstrap/gsm-config.yaml`.
