@@ -21,7 +21,7 @@ files=(
   devscripts-logs-collected
   unset-proxy.sh must-gather-image.sh custom-links.txt install-duration.log
   install-post-check-status.txt install-pre-config-status.txt
-  install_infrastructure_failure.log
+  install_infrastructure_failure.log redhat_operators_catalog_source_name
 )
 
 save_active() {
