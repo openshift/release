@@ -9,6 +9,7 @@
 # Usage:
 #   generate-cluster-pool.sh --version 4.22
 #   generate-cluster-pool.sh --version 4.22 --reference 4.21
+#   generate-cluster-pool.sh --version 4.22 --architecture arm64
 #   generate-cluster-pool.sh --version 4.22 --pool-dir <path> --all-pools-dir <path>
 #
 # Must be run from the root of the openshift/release repository.
@@ -20,6 +21,7 @@ POOL_DIR="clusters/hosted-mgmt/hive/pools/rhdh"
 ALL_POOLS_DIR="clusters/hosted-mgmt/hive/pools"
 OCP_VERSION=""
 REFERENCE_VERSION=""
+ARCHITECTURE="amd64"
 DRY_RUN=false
 
 while [[ $# -gt 0 ]]; do
@@ -30,6 +32,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --reference|-r)
       REFERENCE_VERSION="$2"
+      shift 2
+      ;;
+    --architecture|-a)
+      ARCHITECTURE="$2"
       shift 2
       ;;
     --pool-dir|-d)
@@ -45,7 +51,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     *)
-      echo "Usage: $0 --version X.Y [--reference X.Y] [--dry-run] [--pool-dir <path>] [--all-pools-dir <path>]" >&2
+      echo "Usage: $0 --version X.Y [--reference X.Y] [--architecture amd64|arm64] [--dry-run] [--pool-dir <path>] [--all-pools-dir <path>]" >&2
       exit 1
       ;;
   esac
@@ -61,6 +67,14 @@ if ! echo "$OCP_VERSION" | grep -qE '^[0-9]+\.[0-9]+$'; then
   exit 1
 fi
 
+case "$ARCHITECTURE" in
+  amd64|arm64) ;;
+  *)
+    echo "ERROR: Architecture must be amd64 or arm64, got: ${ARCHITECTURE}" >&2
+    exit 1
+    ;;
+esac
+
 if ! command -v yq &>/dev/null; then
   echo "ERROR: yq (v4+) is required but not found" >&2
   exit 1
@@ -75,7 +89,18 @@ MAJOR="${OCP_VERSION%%.*}"
 MINOR="${OCP_VERSION#*.}"
 NEXT_MINOR=$((MINOR + 1))
 DASH_VER="${MAJOR}-${MINOR}"
-TARGET_FILE="${POOL_DIR}/rhdh-ocp-${DASH_VER}-0-amd64-aws-us-east-2_clusterpool.yaml"
+TARGET_FILE="${POOL_DIR}/rhdh-ocp-${DASH_VER}-0-${ARCHITECTURE}-aws-us-east-2_clusterpool.yaml"
+
+# amd64 pools reuse the original install-config secret and name, other
+# architectures get a dedicated secret and an architecture token in the name
+# (e.g. rhdh-arm64-4-22-us-east-2 with rhdh-aws-arm64-us-east-2)
+if [[ "$ARCHITECTURE" == "amd64" ]]; then
+  INSTALL_CONFIG_SECRET="rhdh-aws-us-east-2"
+  POOL_NAME="rhdh-${DASH_VER}-us-east-2"
+else
+  INSTALL_CONFIG_SECRET="rhdh-aws-${ARCHITECTURE}-us-east-2"
+  POOL_NAME="rhdh-${ARCHITECTURE}-${DASH_VER}-us-east-2"
+fi
 
 # Check if target already exists
 if [[ -f "$TARGET_FILE" ]]; then
@@ -116,7 +141,13 @@ echo "Found imageSetRef: ${IMAGE_SET_REF}" >&2
 if [[ -n "$REFERENCE_VERSION" ]]; then
   REF_MAJOR="${REFERENCE_VERSION%%.*}"
   REF_MINOR="${REFERENCE_VERSION#*.}"
-  REF_FILE="${POOL_DIR}/rhdh-ocp-${REF_MAJOR}-${REF_MINOR}-0-amd64-aws-us-east-2_clusterpool.yaml"
+  REF_FILE="${POOL_DIR}/rhdh-ocp-${REF_MAJOR}-${REF_MINOR}-0-${ARCHITECTURE}-aws-us-east-2_clusterpool.yaml"
+  if [[ ! -f "$REF_FILE" && "$ARCHITECTURE" != "amd64" ]]; then
+    # No pool of this architecture for the reference version yet: fall back to
+    # the amd64 pool as the structural template, only the arch-specific fields
+    # are rewritten below.
+    REF_FILE="${POOL_DIR}/rhdh-ocp-${REF_MAJOR}-${REF_MINOR}-0-amd64-aws-us-east-2_clusterpool.yaml"
+  fi
   if [[ ! -f "$REF_FILE" ]]; then
     echo "ERROR: Reference pool not found: ${REF_FILE}" >&2
     exit 1
@@ -153,8 +184,10 @@ yq -i "
   .metadata.labels.version = \"${OCP_VERSION}\" |
   .metadata.labels.version_lower = \"${MAJOR}.${MINOR}.0-0\" |
   .metadata.labels.version_upper = \"${MAJOR}.${NEXT_MINOR}.0-0\" |
-  .metadata.name = \"rhdh-${DASH_VER}-us-east-2\" |
+  .metadata.labels.architecture = \"${ARCHITECTURE}\" |
+  .metadata.name = \"${POOL_NAME}\" |
   .spec.imageSetRef.name = \"${IMAGE_SET_REF}\" |
+  .spec.installConfigSecretTemplateRef.name = \"${INSTALL_CONFIG_SECRET}\" |
   .spec.size = 1 |
   .spec.maxSize = 2 |
   del(.spec.runningCount)
@@ -172,8 +205,10 @@ echo "Fields set:" >&2
 echo "  metadata.labels.version:      ${OCP_VERSION}" >&2
 echo "  metadata.labels.version_lower: ${MAJOR}.${MINOR}.0-0" >&2
 echo "  metadata.labels.version_upper: ${MAJOR}.${NEXT_MINOR}.0-0" >&2
-echo "  metadata.name:                rhdh-${DASH_VER}-us-east-2" >&2
+echo "  metadata.labels.architecture: ${ARCHITECTURE}" >&2
+echo "  metadata.name:                ${POOL_NAME}" >&2
 echo "  spec.imageSetRef.name:        ${IMAGE_SET_REF}" >&2
+echo "  spec.installConfigSecretTemplateRef.name: ${INSTALL_CONFIG_SECRET}" >&2
 echo "  spec.size:                    1" >&2
 echo "  spec.maxSize:                 2" >&2
 echo "  spec.runningCount:            (removed — lean start)" >&2

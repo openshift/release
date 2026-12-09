@@ -60,6 +60,14 @@ bash "${CLAUDE_SKILL_DIR}/scripts/generate-cluster-pool.sh" --version 4.22
 bash "${CLAUDE_SKILL_DIR}/scripts/generate-cluster-pool.sh" --version 4.22 --reference 4.21
 ```
 
+### For a non-amd64 architecture
+
+```bash
+bash "${CLAUDE_SKILL_DIR}/scripts/generate-cluster-pool.sh" --version 4.22 --architecture arm64
+```
+
+`--architecture` defaults to `amd64`. For `arm64` the script names the pool `rhdh-arm64-<major>-<minor>-us-east-2`, sets the `architecture: arm64` label, and points `installConfigSecretTemplateRef` at `rhdh-aws-arm64-us-east-2`. That install-config secret must exist (see `rhdh-aws-arm64-us-east-2.yaml`); the script does not create it.
+
 ### Preview without writing (dry-run)
 
 ```bash
@@ -72,7 +80,7 @@ With `--dry-run`, the script outputs the generated YAML to stdout but does not w
 
 1. **Looks up the `imageSetRef`** by scanning ALL cluster pools across the entire `clusters/hosted-mgmt/hive/pools/` directory (not just RHDH pools). This ensures alignment with other teams' pools for the same OCP version.
 2. **Copies an existing RHDH pool** as a structural template (defaults to the latest, or use `--reference` to pick one).
-3. **Updates version-specific fields**: `version`, `version_lower`, `version_upper`, pool `name`, and `imageSetRef`.
+3. **Updates version-specific fields**: `version`, `version_lower`, `version_upper`, `architecture`, pool `name`, `imageSetRef`, and `installConfigSecretTemplateRef`.
 4. **Sets conservative sizing**: `size: 1`, `maxSize: 2`, no `runningCount`.
 5. **Writes the file** directly to `clusters/hosted-mgmt/hive/pools/rhdh/`.
 6. **Prints the generated YAML** to stdout for review.
@@ -113,7 +121,7 @@ clusters/hosted-mgmt/hive/pools/rhdh/
 ## Key Details
 
 - **Region**: All RHDH pools use `us-east-2`
-- **Architecture**: `amd64`
+- **Architecture**: `amd64` for most pools; `arm64` pools use `rhdh-aws-arm64-us-east-2` and `-architecture arm64`
 - **Base domain**: `rhdh-qe.devcluster.openshift.com`
 - **Worker nodes**: `m6i.2xlarge` (configured in `rhdh-aws-us-east-2` install config)
 - **Credentials**: `rhdh-aws-credentials` secret
