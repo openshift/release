@@ -1,0 +1,1 @@
+../hypershift-karpenter-override-operator-image-commands.sh
