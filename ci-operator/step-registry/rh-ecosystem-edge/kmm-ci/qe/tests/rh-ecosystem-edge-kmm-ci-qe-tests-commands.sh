@@ -68,7 +68,16 @@ test_rc="$?"
   oc get modulebuildsignconfigs.kmm.sigs.x-k8s.io --all-namespaces -o yaml || true
   echo
   echo "===== ManifestWorks (hub) ====="
-  oc get manifestworks.work.open-cluster-management.io --all-namespaces -o yaml || true
+  # ManifestWork workloads can embed Secret objects; keep readiness metadata only.
+  oc get manifestworks.work.open-cluster-management.io --all-namespaces -o json |
+    jq '{apiVersion, kind, items: [.items[] | {
+      metadata: {
+        name: .metadata.name,
+        namespace: .metadata.namespace,
+        labels: .metadata.labels
+      },
+      status: .status
+    }]}' || true
   echo
   echo "===== ManagedCluster (hub) ====="
   oc get managedclusters.cluster.open-cluster-management.io -o yaml || true
