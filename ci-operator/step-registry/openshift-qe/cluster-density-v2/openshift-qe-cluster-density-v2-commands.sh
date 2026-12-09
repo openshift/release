@@ -70,6 +70,10 @@ EXTRA_FLAGS="${KB_FLAGS} ${CD_V2_EXTRA_FLAGS} --gc=${GC} --gc-metrics=${GC_METRI
 
 export ES_SERVER="https://$ES_USERNAME:$ES_PASSWORD@$ES_HOST"
 
+if [[ "${ES_CONNECTION,,}" != "true" ]]; then
+    unset ES_SERVER
+fi
+
 if [[ -n "${USER_METADATA}" ]]; then
   echo "${USER_METADATA}" > user-metadata.yaml
   EXTRA_FLAGS+=" --user-metadata=user-metadata.yaml"
