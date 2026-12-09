@@ -146,7 +146,7 @@ then
 fi
 
 oc create namespace "${CLUSTER_NAMESPACE_PREFIX}" --dry-run=client -o yaml | oc apply -f -
-oc create ns "${CONTROL_PLANE_NAMESPACE}"
+oc create namespace "${CONTROL_PLANE_NAMESPACE}" --dry-run=client -o yaml | oc apply -f -
 if [[ -n "${ATTACH_DEFAULT_NETWORK}" ]]; then
   # The longest namespace is 34 bytes (local-cluster- plus a 20-character hash).
   # With the slash and this 19-byte name, the reference is at most 54 bytes (NodePool limit: 55).
@@ -188,7 +188,7 @@ if [[ $HYPERSHIFT_NP_AUTOREPAIR == "true" ]]; then
   EXTRA_ARGS="${EXTRA_ARGS} --auto-repair"
 fi
 
-if [[ "${HYPERSHIFT_NODE_QOS_CLASS}" == "Guaranteed" ]]; then
+if [[ "${HYPERSHIFT_NODE_QOS_CLASS:-}" == "Guaranteed" ]]; then
   # Only pass --qos-class when explicitly opting into Guaranteed. Older hcp
   # binaries (e.g. the one shipped with MCE 2.4) reject the flag entirely,
   # even with the default Burstable value.
