@@ -21,6 +21,16 @@ ls-remote`; the report deliberately describes them as tags, not as GitHub
 Release publication metadata. npm uses its abbreviated install metadata and
 filters deprecated releases. PyPI candidates require a non-yanked file.
 
+A pinned entry may also name a `ceiling`: a file and extraction pattern for the
+version the target repository itself uses. The proposal is then the newest
+candidate at or below that pin, so the devcontainer can catch up to the
+repository but is never advised past it. golangci-lint uses this: sippy and
+ship-status-dash cap it at `ARG GOLANGCI_LINT_VERSION` in their CI build root
+`Dockerfile.buildroot`, and origin at the golangci-lint tool pinned in
+`test/shared/go.mod`. The ceiling file is captured and hashed like any other
+inventoried file. A missing or ambiguous ceiling, or one outside the policy
+range, is a row error.
+
 Only declarations containing an actual version token are inventory rows.
 Unversioned OS package sets, installer URLs, module graphs, lockfiles, and
 repository build targets remain owned by the target repository and are noted in
