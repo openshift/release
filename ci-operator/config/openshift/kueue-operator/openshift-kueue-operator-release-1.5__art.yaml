@@ -252,6 +252,34 @@ tests:
     - chain: kueue-operator-post
     test:
     - chain: kueue-operator-test-e2e-downstream-disruptive-art
+- as: test-e2e-downstream-olmv1-5-1
+  capabilities:
+  - arm64
+  cron: '@daily'
+  reporter_config:
+    channel: '#forum-node-jira'
+    job_states_to_report:
+    - failure
+    - error
+    report_template: ':failed: Job *{{.Spec.Job}}* ended with *{{.Status.State}}*.
+      <{{.Status.URL}}|View logs>'
+  steps:
+    cluster_profile: openshift-org-aws
+    dependencies:
+      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:ocp-5-1-latest
+    env:
+      AWS_INSTALL_USE_MINIMAL_PERMISSIONS: "yes"
+      FEATURE_SET: TechPreviewNoUpgrade
+      KUEUE_INDEX_IMAGE_REPO: quay.io/redhat-user-workloads/ocp-art-tenant/art-fbc
+      KUEUE_INDEX_IMAGE_TAG: kueue-1.5__v5.0__kueue-rhel9-operator
+      KUEUE_OPERATOR_SOURCE: fbc-operator-catalog
+    post:
+    - chain: kueue-operator-post-must-gather
+    - chain: ipi-aws-post
+    - ref: send-results-to-reportportal
+    test:
+    - chain: kueue-operator-test-e2e-downstream-art-olmv1
+    workflow: ipi-aws
 - as: test-e2e-downstream-dra-cc-5-0
   capabilities:
   - arm64
