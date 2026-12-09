@@ -146,7 +146,7 @@ then
 fi
 
 oc create namespace "${CLUSTER_NAMESPACE_PREFIX}" --dry-run=client -o yaml | oc apply -f -
-oc create ns "${CONTROL_PLANE_NAMESPACE}"
+oc create namespace "${CONTROL_PLANE_NAMESPACE}" --dry-run=client -o yaml | oc apply -f -
 if [[ -n "${ATTACH_DEFAULT_NETWORK}" ]]; then
   oc apply -f - <<EOF
 apiVersion: "k8s.cni.cncf.io/v1"
@@ -184,7 +184,7 @@ if [[ $HYPERSHIFT_NP_AUTOREPAIR == "true" ]]; then
   EXTRA_ARGS="${EXTRA_ARGS} --auto-repair"
 fi
 
-if [[ "${HYPERSHIFT_NODE_QOS_CLASS}" == "Guaranteed" ]]; then
+if [[ "${HYPERSHIFT_NODE_QOS_CLASS:-}" == "Guaranteed" ]]; then
   # Only pass --qos-class when explicitly opting into Guaranteed. Older hcp
   # binaries (e.g. the one shipped with MCE 2.4) reject the flag entirely,
   # even with the default Burstable value.
