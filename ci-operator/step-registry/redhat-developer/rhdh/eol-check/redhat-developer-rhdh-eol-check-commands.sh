@@ -6,10 +6,15 @@ CONFIG_DIRS=(
   ci-operator/config/redhat-developer/rhdh-plugin-export-overlays
 )
 LIFECYCLE=/tmp/lifecycle.ts
+LIFECYCLE_API_URL="https://access.redhat.com/product-life-cycles/api/v1/products?name=Red%20Hat%20Developer%20Hub"
+export LIFECYCLE_API_URL
 RELEASE_REPO=/tmp/release
 
 curl -fsSL --retry 3 -o "${LIFECYCLE}" \
   https://raw.githubusercontent.com/redhat-developer/rhdh/main/scripts/lifecycle.ts
+
+# is-eol answers "not EOL" when the API is down, which would pass silently.
+curl -fsSL --retry 3 "${LIFECYCLE_API_URL}" | jq -e '.data[0].versions | length > 0' >/dev/null
 
 # Trees only, no blobs: a few MB, and no GitHub API rate limit.
 git clone --quiet --depth 1 --filter=tree:0 --no-checkout \
@@ -22,12 +27,12 @@ for dir in "${CONFIG_DIRS[@]}"; do
     file="${path##*/}"
     [[ "${file}" =~ -release-([0-9]+\.[0-9]+)\.yaml$ ]] || continue
     stream="${BASH_REMATCH[1]}"
-    # is-eol exits 0 when EOL, 1 when supported or unknown, 2+ on error.
+    # is-eol exits 0 when EOL, 1 when not EOL, 2+ on error.
     status=0
     node "${LIFECYCLE}" is-eol "${stream}" || status=$?
     case "${status}" in
       0) stale+=("${dir}/${file}") ;;
-      1) echo "release-${stream} is supported: ${dir}/${file}" ;;
+      1) echo "release-${stream} is not EOL: ${dir}/${file}" ;;
       *) exit "${status}" ;;
     esac
   done <<< "${files}"
@@ -42,8 +47,14 @@ text=":warning: RHDH releases past end of life still have Prow jobs in openshift
 for path in "${stale[@]}"; do
   text+=$'\n'"• <https://github.com/openshift/release/blob/main/${path}|${path##*/}>"
 done
-text+=$'\n'"Decommission them with the rhdh-decommission-release skill in ci-operator/config/redhat-developer/rhdh."
+text+=$'\n'"Remove each config, its branch protection and its generated jobs (make update). For rhdh, the rhdh-decommission-release skill does all three."
 echo "${text}"
+
+# Rehearsals run as presubmits: show the message, do not post it.
+if [[ "${JOB_TYPE:-}" != "periodic" ]]; then
+  echo "JOB_TYPE is '${JOB_TYPE:-}', not posting to Slack."
+  exit 0
+fi
 
 webhook=$(cat /tmp/secrets/SLACK_ALERTS_WEBHOOK_URL)
 jq -n --arg text "${text}" '{text: $text}' \
