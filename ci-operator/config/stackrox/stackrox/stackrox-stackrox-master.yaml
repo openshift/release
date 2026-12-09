@@ -116,33 +116,56 @@ tests:
   optional: true
   steps:
     workflow: stackrox-stackrox-e2e-job
-- as: gke-operator-e2e-tests
+- as: gke-operator-e2e-tests-1ns
   optional: true
   run_if_changed: ^((generated|image|operator|pkg|make|deploy|scripts)/.*|Makefile|status\.sh|[A-Z_]+_VERSION)
   steps:
+    env:
+      OPERATOR_E2E_SC_NS: same
+      TEST_SUITE: gke-operator-e2e-tests
     workflow: stackrox-stackrox-e2e-job
-- always_run: false
-  as: gke-operator-e2e-tests-2ns
+- as: gke-operator-e2e-tests-2ns
   optional: true
+  run_if_changed: ^((generated|image|operator|pkg|make|deploy|scripts)/.*|Makefile|status\.sh|[A-Z_]+_VERSION)
   steps:
     env:
       OPERATOR_E2E_SC_NS: separate
       TEST_SUITE: gke-operator-e2e-tests
     workflow: stackrox-stackrox-e2e-job
 - always_run: false
-  as: gke-oldest-operator-e2e-tests
+  as: gke-oldest-operator-e2e-tests-1ns
   optional: true
   steps:
     env:
       GKE_CLUSTER_VERSION: oldest
+      OPERATOR_E2E_SC_NS: same
       TEST_SUITE: gke-operator-e2e-tests
     workflow: stackrox-stackrox-e2e-job
 - always_run: false
-  as: gke-latest-operator-e2e-tests
+  as: gke-oldest-operator-e2e-tests-2ns
+  optional: true
+  steps:
+    env:
+      GKE_CLUSTER_VERSION: oldest
+      OPERATOR_E2E_SC_NS: separate
+      TEST_SUITE: gke-operator-e2e-tests
+    workflow: stackrox-stackrox-e2e-job
+- always_run: false
+  as: gke-latest-operator-e2e-tests-1ns
   optional: true
   steps:
     env:
       GKE_CLUSTER_VERSION: latest
+      OPERATOR_E2E_SC_NS: same
+      TEST_SUITE: gke-operator-e2e-tests
+    workflow: stackrox-stackrox-e2e-job
+- always_run: false
+  as: gke-latest-operator-e2e-tests-2ns
+  optional: true
+  steps:
+    env:
+      GKE_CLUSTER_VERSION: latest
+      OPERATOR_E2E_SC_NS: separate
       TEST_SUITE: gke-operator-e2e-tests
     workflow: stackrox-stackrox-e2e-job
 - always_run: false
@@ -205,10 +228,21 @@ tests:
   optional: true
   steps:
     workflow: stackrox-automation-flavors-aks-e2e
-- as: merge-gke-operator-e2e-tests
+- as: merge-gke-operator-e2e-tests-1ns
   max_concurrency: 6
   postsubmit: true
   steps:
+    env:
+      OPERATOR_E2E_SC_NS: same
+      TEST_SUITE: gke-operator-e2e-tests
+    workflow: stackrox-stackrox-e2e-job
+- as: merge-gke-operator-e2e-tests-2ns
+  max_concurrency: 6
+  postsubmit: true
+  steps:
+    env:
+      OPERATOR_E2E_SC_NS: separate
+      TEST_SUITE: gke-operator-e2e-tests
     workflow: stackrox-stackrox-e2e-job
 - as: merge-gke-qa-e2e-tests
   max_concurrency: 6
