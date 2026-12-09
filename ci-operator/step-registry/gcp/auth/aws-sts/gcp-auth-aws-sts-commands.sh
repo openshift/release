@@ -25,18 +25,36 @@ CLOUDSDK_CONFIG=$(mktemp -d) || return 1
 export CLOUDSDK_CONFIG AWS_CONFIG_FILE="$aws_config"
 export AWS_REGION="${AWS_REGION:-us-east-1}"
 command gcloud iam workload-identity-pools create-cred-config "$provider" \
-  --aws --service-account="$service_account" --output-file="$CLOUDSDK_CONFIG/wif.json" || return 1
+  --aws --service-account="$service_account" --output-file="$CLOUDSDK_CONFIG/generated.json" || return 1
+jq -e 'select(.type == "external_account" and .credential_source.environment_id == "aws1")
+  | del(.credential_source.url, .credential_source.region_url, .credential_source.imdsv2_session_token_url)' \
+  "$CLOUDSDK_CONFIG/generated.json" > "$CLOUDSDK_CONFIG/wif.json" || return 1
 export CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE="$CLOUDSDK_CONFIG/wif.json"
 
 # Google reads AWS credentials from the environment. Get current hub credentials
 # for each command so later commands can still run after the first session expires.
-gcloud() (
-  set +x
+load_gcp_hub_session() {
   local credentials assignment
   credentials=$(aws configure export-credentials --profile hub --format env-no-export) || return 1
   while IFS= read -r assignment; do
     export "$assignment" || return 1
   done <<< "$credentials"
+  [[ -n "${AWS_ACCESS_KEY_ID:-}" && -n "${AWS_SECRET_ACCESS_KEY:-}" && -n "${AWS_SESSION_TOKEN:-}" ]]
+}
+
+prepare_gcp_installer_credentials() {
+  local traced=false status=0
+  [[ $- == *x* ]] && traced=true
+  set +x
+  load_gcp_hub_session || status=$?
+  if [[ "$traced" == true ]]; then set -x; fi
+  (( status == 0 )) || return "$status"
+  export GOOGLE_APPLICATION_CREDENTIALS="$CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE"
+}
+
+gcloud() (
+  set +x
+  load_gcp_hub_session || return 1
   command gcloud "$@"
 )
 LOGIN
