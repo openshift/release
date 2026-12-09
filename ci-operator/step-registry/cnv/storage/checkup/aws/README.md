@@ -5,16 +5,9 @@ configuration selects the OCP payload, CNV catalog image/channel, worker sizing,
 cloud profile, and schedule. These registry components do not pin a product
 version. Release configurations can reuse them when coverage is cascaded later.
 The other periodics are tracked separately. [Azure PR #89611](https://github.com/openshift/release/pull/89611) · [GCP PR #89612](https://github.com/openshift/release/pull/89612)
-The initial job follows the existing `cnv-dev-preview-konflux` development lane:
-`CNV_VERSION=4.99` and `CNV_OPERATOR_CHANNEL=dev-preview`. With
-`CNV_CATALOG_SOURCE=cnv-iib-catalog`, the installer resolves the current catalog
-from [CNV CI's version mapping](https://github.com/openshift-cnv/cnv-ci/blob/master/version-mapping.json)
-on every run. The mapping is updated independently of this configuration. An
-explicit `CNV_CATALOG_IMAGE` overrides it for a reproducible rehearsal.
-The selected mapping must contain a non-empty image pullspec. A missing, null,
-or malformed entry fails catalog resolution before a CatalogSource is created.
-If publication of the development catalog is broken, restore the mapping or
-explicitly select a valid development image for the rehearsal.
+The weekly job uses OCP 5.2 nightlies and pins the CNV 5.2 nightly catalog
+through `CNV_CATALOG_IMAGE`. This is the build tested in the
+[AWS snapshot-skip rehearsal](https://prow.ci.openshift.org/view/gs/test-platform-results-public/pr-logs/pull/openshift_release/90065/rehearse-90065-pull-ci-openshift-release-main-cnv-storage-checkup-cnv52-storage-checkup-ebs-io2/2130626191697121280).
 
 ## Flow
 
@@ -63,7 +56,6 @@ source PVC for each clone.
 The failed AWS run selected `gp3-csi`, whose StorageProfile reported
 `cloneStrategy=snapshot` and `dataImportCronSourceFormat=pvc`; its managed
 DataSources referenced PVCs.
-The job also requires VM snapshot and restore.
 
 For ODF or HPP, insert backend installation and default-class configuration
 before installing CNV so CDI imports the golden images to the selected backend.
@@ -84,9 +76,7 @@ before CNV imports golden images.
 
 `CHECKUP_REQUIRE_LIVE_MIGRATION=true` requires the checkup's migration completion
 result and a matching KubeVirt success event for the migration in the checkup
-namespace. The job requires this evidence and a successful VM snapshot and
-restore. The snapshot failure after live migration is tracked in
-[CNV-102195](https://redhat.atlassian.net/browse/CNV-102195).
+namespace.
 
 ## Results and artifacts
 
@@ -101,27 +91,22 @@ shipped product's result schema when defining the job's coverage expectations.
 
 ### Main job expectations
 
-Each job that runs the shipped checkup configures `CHECKUP_EXPECTED_RESULTS` to require these complete
-lines in the multiline result values:
+The weekly job temporarily sets `spec.param.skipChecks: "vmSnapshot,vmRestore"`
+while [CNV-102195](https://redhat.atlassian.net/browse/CNV-102195) blocks VM
+snapshots after live migration. Both results must report exactly
+`Skipped - listed in spec.param.skipChecks`. Golden-image snapshots still run.
 
-| Result | Required line |
-| --- | --- |
-| `status.result.vmSnapshot` | `ReadyToUse=true` |
-| `status.result.vmRestore` | `Complete=true` |
-
-Missing, empty, skipped, or unsuccessful snapshot/restore results fail these
-expectations. The expressions allow generated resource names, timestamps, and
-durations to vary. These checks supplement the runner's required Job completion,
-successful overall result, empty failure reason, and core operation results.
-They match the result format observed in the successful manual CNV 5.0.0 run.
+Once the fix is available in the selected CNV build, remove the
+`CHECKUP_CONFIGMAP_MANIFEST` override, require `ReadyToUse=true` for VM snapshot
+and `Complete=true` for VM restore, and drop `-skip-snapshot` from the job name.
+Rehearse the full checkup, including teardown.
 The job sets `CHECKUP_EXPECTED_PROVISIONER` to `ebs.csi.aws.com`. Preparation
 fails if the selected class uses a different driver. The resolved class and provisioner
 are captured in the run context.
 
-The job requires a successful migration and VM snapshot and restore. It also
-requires positive results for PVC binding, golden-image boot, hotplug and
-unplug, and ten concurrent VM boots. The runner requires the checkup's overall
-success and an empty failure reason.
+The job requires successful migration and positive results for PVC binding,
+golden-image boot, cloning, hotplug and unplug, and ten concurrent VM boots. The
+runner requires the checkup's overall success and an empty failure reason.
 
 ### Timeout budgets
 
@@ -203,17 +188,14 @@ per-check outcomes, and available runtime image IDs from the checkup Pod.
 The CSV pullspec and runtime image IDs are retained separately because a
 multi-architecture image index can resolve to a different platform digest.
 
-## Initial periodic configuration
+## Periodic configuration
 
-The [AWS configuration](../../../../../config/openshift/release/openshift-release-main__cnv-storage-checkup.yaml)
+The [AWS configuration](../../../../../config/openshift/release/openshift-release-main__aws-cnv-storage-checkup.yaml)
 uses a shared profile, three VM-capable workers, and ten checkup VMs.
 
 | Job | Profile | Worker type | Expected CSI provisioner | Schedule |
 | --- | --- | --- | --- | --- |
-| AWS | `openshift-org-aws` | `m8i.4xlarge` | `ebs.csi.aws.com` | Mondays 03:00 UTC |
-
-The job selects the OCP 5.1 nightly stream and resolves the CNV development
-build separately.
+| `ebs-io2-skip-snapshot` | `openshift-org-aws` | `m8i.4xlarge` | `ebs.csi.aws.com` | Mondays 03:00 UTC |
 
 The job adds the existing CNV CI Brew and Konflux credentials to the cluster pull
 secret before CNV installation using a helper pinned to a reviewed CNV CI commit.
