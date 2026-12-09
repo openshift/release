@@ -126,6 +126,12 @@ if [[ -s "${META}" ]]; then
   # derived from is deleted before that spec runs.
   LOG_FORWARDER_LOG_GROUP=$(jq -r '.log_forwarder_log_group // empty' "${META}")
   [[ -n "${LOG_FORWARDER_LOG_GROUP}" ]] && export LOG_FORWARDER_LOG_GROUP
+  # Bastion public address (aws-provision-bastionhost): the proxy egress spec
+  # attributes the cluster's external egress address to the bastion.
+  if [[ -s "${SHARED_DIR}/bastion_public_address" ]]; then
+    BASTION_PUBLIC_ADDRESS=$(< "${SHARED_DIR}/bastion_public_address")
+    export BASTION_PUBLIC_ADDRESS
+  fi
   log "Loaded feature flags from cluster-metadata.json (topology=${CLUSTER_TOPOLOGY:-unset})"
 else
   log "WARNING: ${META} not found; running without contract-driven feature selection"

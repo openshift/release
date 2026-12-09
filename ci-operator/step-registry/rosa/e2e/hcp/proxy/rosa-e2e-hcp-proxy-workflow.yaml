@@ -1,0 +1,65 @@
+workflow:
+  as: rosa-e2e-hcp-proxy
+  steps:
+    env:
+      CHANNEL_GROUP: stable
+      HOSTED_CP: "true"
+      STS: "true"
+      REPLICAS: "3"
+      # Proxy/firewall posture (ROSAENG-63352): all cluster egress — image
+      # pulls, builds, workload traffic — routes through the squid proxy on
+      # the bastion host. Recorded as feature_flags.proxy in
+      # cluster-metadata.json so the Feature:Proxy specs self-select via
+      # FEATURE_PROXY.
+      ENABLE_PROXY: "true"
+    pre:
+    - ref: aws-provision-vpc-shared
+    - ref: aws-provision-tags-for-byo-vpc-ocm-pre
+    # Bastion host running squid; writes proxy_private_url / proxy_public_url
+    # (consumed by rosa-cluster-provision via ENABLE_PROXY) and
+    # bastion_public_address (exported by the validation tail as
+    # BASTION_PUBLIC_ADDRESS for the egress-routing spec).
+    - chain: aws-provision-bastionhost
+    - chain: rosa-sts-oidc-config-create
+    # The chain includes rosa-cluster-wait-ready-cluster, -notify-error,
+    # rosa-conf-idp-htpasswd and rosa-cluster-wait-ready-operators.
+    - chain: rosa-cluster-provision
+    # Publish the SHARED_DIR provisioner-to-validator contract (cluster-id,
+    # kubeconfig, cluster-metadata.json incl. feature_flags.proxy).
+    - ref: rosa-e2e-rosa-cli-publish-contract
+    - ref: aws-provision-tags-for-byo-vpc
+    - ref: rosa-cluster-wait-ready-hosted-cp
+    - ref: rosa-cluster-wait-ready-nodes
+    test:
+    # Default customer-plane selection (Area:DataPlane || Area:CustomerFeatures):
+    # the row proves normal cluster operation works through the proxy, and the
+    # Feature:Proxy specs (self-selecting via FEATURE_PROXY) assert the
+    # configuration via OCM, egress routing through the bastion, and builds.
+    # No platform tail: proxy is a customer-plane concern and the row runs on
+    # a public cluster, so no MC/SC access is provisioned.
+    - ref: rosa-e2e-validate-customer
+    post:
+    - chain: rosa-cluster-deprovision
+      best_effort: true
+    # Remove the bastion stack after the cluster is gone: it is not known to
+    # the standard deprovision chain.
+    - ref: aws-deprovision-stacks
+      best_effort: true
+    - chain: rosa-sts-oidc-config-delete
+      best_effort: true
+    - ref: rosa-e2e-cleanup-vpc
+      best_effort: true
+  documentation: |-
+    The proxy row of the ROSAENG-308 provision x validate matrix
+    (ROSAENG-63352): the rosa-CLI head provisions a standard public HCP
+    cluster whose http_proxy/https_proxy point at the squid proxy on the
+    bastion host (aws-provision-bastionhost + ENABLE_PROXY=true — the same
+    provisioning the CLI suite's private-proxy job uses, on a public cluster
+    to isolate the proxy variable). All cluster egress — image pulls, builds,
+    workload traffic — routes through the proxy.
+
+    The customer validation tail runs its default selection, proving normal
+    cluster operation works through the proxy, plus the Feature:Proxy specs:
+    the proxy configuration via OCM, egress routing (a pod's external address
+    must be the bastion's, not the cluster NAT's), and builds pulling public
+    base images and fetching external content.
