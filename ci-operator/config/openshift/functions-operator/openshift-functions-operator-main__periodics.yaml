@@ -84,45 +84,6 @@ tests:
   steps:
     allow_best_effort_post_steps: true
     allow_skip_on_success: true
-    test:
-    - as: install
-      cli: latest
-      commands: |
-        ./hack/openshift/install-release.sh --mode staged \
-          --registry-authfile /var/run/secrets/ci-pull-credentials/.dockerconfigjson \
-          --fail-if-installed
-      credentials:
-      - mount_path: /var/run/secrets/ci-pull-credentials
-        namespace: ci
-        bundle: ci-pull-credentials
-      from: verify-release-tools
-      resources:
-        requests:
-          cpu: 100m
-      timeout: 30m0s
-    - as: verify
-      cli: latest
-      commands: |
-        ln -s "$(command -v oc)" "$(dirname "$(command -v oc)")/kubectl"
-        GOFLAGS="" ./hack/openshift/verify-release.sh run \
-          --mode staged \
-          --registry-authfile /var/run/secrets/ci-pull-credentials/.dockerconfigjson \
-          --stages a,c,d \
-          --github-token-file /var/run/secrets/github/github-pat \
-          --report "${ARTIFACT_DIR}/verify-release-report.json" \
-          --junit "${ARTIFACT_DIR}/junit-verify-release.xml"
-      credentials:
-      - mount_path: /var/run/secrets/ci-pull-credentials
-        namespace: ci
-        bundle: ci-pull-credentials
-      - collection: openshift-knative
-        group: functions-operator-testing
-        mount_path: /var/run/secrets/github
-      from: verify-release-tools
-      resources:
-        requests:
-          cpu: 100m
-      timeout: 90m0s
     post:
     - as: openshift-must-gather
       best_effort: true
@@ -147,6 +108,45 @@ tests:
           cpu: 300m
           memory: 300Mi
       timeout: 20m0s
+    test:
+    - as: install
+      cli: latest
+      commands: |
+        ./hack/openshift/install-release.sh --mode staged \
+          --registry-authfile /var/run/secrets/ci-pull-credentials/.dockerconfigjson \
+          --fail-if-installed
+      credentials:
+      - bundle: ci-pull-credentials
+        mount_path: /var/run/secrets/ci-pull-credentials
+        namespace: ci
+      from: verify-release-tools
+      resources:
+        requests:
+          cpu: 100m
+      timeout: 30m0s
+    - as: verify
+      cli: latest
+      commands: |
+        ln -s "$(command -v oc)" "$(dirname "$(command -v oc)")/kubectl"
+        GOFLAGS="" ./hack/openshift/verify-release.sh run \
+          --mode staged \
+          --registry-authfile /var/run/secrets/ci-pull-credentials/.dockerconfigjson \
+          --stages a,c,d \
+          --github-token-file /var/run/secrets/github/github-pat \
+          --report "${ARTIFACT_DIR}/verify-release-report.json" \
+          --junit "${ARTIFACT_DIR}/junit-verify-release.xml"
+      credentials:
+      - bundle: ci-pull-credentials
+        mount_path: /var/run/secrets/ci-pull-credentials
+        namespace: ci
+      - collection: openshift-knative
+        group: functions-operator-testing
+        mount_path: /var/run/secrets/github
+      from: verify-release-tools
+      resources:
+        requests:
+          cpu: 100m
+      timeout: 1h30m0s
     workflow: generic-claim
 zz_generated_metadata:
   branch: main
