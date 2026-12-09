@@ -34,6 +34,7 @@ function notify_qe_agent() {
     "INSTRUMENTATION_PYTHON_IMG": "${INSTRUMENTATION_PYTHON_IMG:-}",
     "INSTRUMENTATION_DOTNET_IMG": "${INSTRUMENTATION_DOTNET_IMG:-}",
     "INSTRUMENTATION_APACHE_HTTPD_IMG": "${INSTRUMENTATION_APACHE_HTTPD_IMG:-}",
+    "OTLPSINK_IMG": "${OTLPSINK_IMG:-}",
     "RUN_TESTS": "${RUN_TESTS:-}",
     "SKIP_TESTS": "${SKIP_TESTS:-}"
   }
@@ -46,20 +47,28 @@ trap notify_qe_agent EXIT
 OPERATOR_NAMESPACE="opentelemetry-operator-system"
 OPERATOR_DEPLOYMENT="opentelemetry-operator-controller-manager"
 WEBHOOK_DEPLOYMENT="opentelemetry-operator-webhook"
-# The full suite. Two directories run on their own, after everything else: tests/e2e-metadata-filters needs the
-# metadata filter variables set on the operator first, and tests/e2e-openshift-tls-profile changes the cluster-wide
-# TLS profile, which rolls out a MachineConfig update that disrupts any test running next to it, so it runs last.
+# The full suite. Three directories run on their own: tests/e2e-instrumentation-go is a Go test suite, not chainsaw
+# tests (see below), tests/e2e-metadata-filters needs the metadata filter variables set on the operator first, and
+# tests/e2e-openshift-tls-profile changes the cluster-wide TLS profile, which rolls out a MachineConfig update that
+# disrupts any test running next to it, so it runs last.
 FULL_SUITE="tests/e2e tests/e2e-autoscale tests/e2e-crd-validations tests/e2e-openshift tests/e2e-instrumentation
-tests/e2e-pdb tests/e2e-opampbridge tests/e2e-otel tests/e2e-multi-instrumentation tests/e2e-targetallocator-cr
-tests/e2e-targetallocator tests/e2e-prometheuscr tests/e2e-sidecar tests/e2e-metadata-filters tests/e2e-openshift-tls-profile"
+tests/e2e-instrumentation-go tests/e2e-pdb tests/e2e-opampbridge tests/e2e-otel tests/e2e-multi-instrumentation
+tests/e2e-targetallocator-cr tests/e2e-targetallocator tests/e2e-ta-collector-mtls tests/e2e-prometheuscr tests/e2e-sidecar
+tests/e2e-metadata-filters tests/e2e-openshift-tls-profile"
 METADATA_FILTERS_DIR="tests/e2e-metadata-filters"
 # The instrumentation tests run twice in the full suite: first with the default auto-instrumentation images of the
 # operator, then with the images built in this CI run (see below).
 INSTRUMENTATION_DIRS=("tests/e2e-instrumentation" "tests/e2e-multi-instrumentation")
+# The Go auto-instrumentation suite: each test deploys an OTLP sink (OTLPSINK_IMG), a collector and an instrumented app
+# into a namespace of its own, and asserts on the telemetry the sink received. It runs through the make targets of the
+# repository, which write a JUnit report: e2e-instrumentation-go-default with the default auto-instrumentation images
+# of the operator, e2e-instrumentation-go with the images built in this CI run.
+GO_INSTRUMENTATION_DIR="tests/e2e-instrumentation-go"
 TLS_PROFILE_DIR="tests/e2e-openshift-tls-profile"
 
 for required in OPERATOR_IMG TARGETALLOCATOR_IMG OPERATOROPAMPBRIDGE_IMG OPAMP_BRIDGE_SERVER INSTRUMENTATION_JAVA_IMG \
-  INSTRUMENTATION_NODEJS_IMG INSTRUMENTATION_PYTHON_IMG INSTRUMENTATION_DOTNET_IMG INSTRUMENTATION_APACHE_HTTPD_IMG; do
+  INSTRUMENTATION_NODEJS_IMG INSTRUMENTATION_PYTHON_IMG INSTRUMENTATION_DOTNET_IMG INSTRUMENTATION_APACHE_HTTPD_IMG \
+  OTLPSINK_IMG; do
   if [[ -z "${!required:-}" ]]; then
     echo "ERROR: ${required} must be set. The image variables are filled from the pipeline images that the ci-operator config builds."
     exit 1
@@ -95,6 +104,10 @@ if [[ -n "${RUN_TESTS:-}" ]]; then
   echo "Running the tests of RUN_TESTS: ${RUN_TESTS}"
   # shellcheck disable=SC2206 # RUN_TESTS is a space separated list
   selected=(${RUN_TESTS})
+  # A trailing slash is removed: the directories that run on their own are told apart by their exact names.
+  for i in "${!selected[@]}"; do
+    selected[i]="${selected[i]%/}"
+  done
   for dir in "${selected[@]}"; do
     if [[ ! -d "${dir}" ]]; then
       echo "ERROR: the test directory ${dir} of RUN_TESTS does not exist in the repository."
@@ -142,12 +155,15 @@ else
   done
 fi
 
-# The metadata filters and the TLS profile tests run on their own after the rest, in that order (see FULL_SUITE).
+# The Go instrumentation suite, the metadata filters and the TLS profile tests run on their own after the rest, in that
+# order (see FULL_SUITE).
 main_dirs=()
+run_go_instrumentation=false
 run_metadata_filters=false
 run_tls_profile=false
 for dir in "${selected[@]}"; do
   case "${dir}" in
+    "${GO_INSTRUMENTATION_DIR}") run_go_instrumentation=true ;;
     "${METADATA_FILTERS_DIR}") run_metadata_filters=true ;;
     "${TLS_PROFILE_DIR}") run_tls_profile=true ;;
     *) main_dirs+=("${dir}") ;;
@@ -168,14 +184,74 @@ oc get nodes -l node-role.kubernetes.io/worker -o jsonpath='{range .items[*]}{.m
 
 # The tests are only meaningful if the installed operator is the image built from the PR. The bundle references it
 # through the ci-operator substitution, so fail loudly when the substitution did not apply.
+# For multi-arch images OPERATOR_IMG is a manifest list digest while OLM resolves it to the per-arch member digest
+# in the deployment. Collect all valid digests (the manifest list itself and every per-arch member) so the check
+# works regardless of whether OLM kept the manifest list digest or resolved it.
+valid_digests="${OPERATOR_IMG##*@}"
+if resolved_digest=$(oc image info "${OPERATOR_IMG}" -o json 2>/dev/null | jq -r '.digest // empty' 2>/dev/null) && [[ -n "${resolved_digest}" ]]; then
+  valid_digests+=$'\n'"${resolved_digest}"
+else
+  echo "WARNING: could not resolve OPERATOR_IMG via oc image info; multi-arch digest check may fail"
+fi
 for deployment in "${OPERATOR_DEPLOYMENT}" "${WEBHOOK_DEPLOYMENT}"; do
   installed_image=$(oc -n "${OPERATOR_NAMESPACE}" get deployment "${deployment}" -o jsonpath='{.spec.template.spec.containers[0].image}')
   echo "Image of ${deployment}: ${installed_image}"
-  if [[ "${installed_image##*@}" != "${OPERATOR_IMG##*@}" ]]; then
+  if ! grep -qF "${installed_image##*@}" <<< "${valid_digests}"; then
     echo "ERROR: ${deployment} does not run the operator image built from the PR (${OPERATOR_IMG})."
     exit 1
   fi
 done
+
+# If cert-manager CRDs are installed (from install-operators), grant the operator cert-manager RBAC and restart it
+# so it detects cert-manager at startup. The operator checks for cert-manager CRDs only once, at startup.
+# Also download cmctl, which the e2e-ta-collector-mtls tests use to renew certificates.
+if oc get crd certificates.cert-manager.io > /dev/null 2>&1; then
+  echo "Cert-manager CRDs detected, granting the operator cert-manager RBAC and restarting."
+  for _ in $(seq 1 60); do
+    oc -n cert-manager get deployment cert-manager-webhook > /dev/null 2>&1 && break
+    sleep 5
+  done
+  oc -n cert-manager wait --for=condition=Available deployment --all --timeout=5m
+  if [[ ! -x bin/cmctl ]]; then
+    mkdir -p bin
+    curl -fSL --retry 5 --retry-delay 2 --retry-all-errors -o /tmp/cmctl.tar.gz \
+      https://github.com/jetstack/cert-manager/releases/download/v1.10.0/cmctl-linux-amd64.tar.gz
+    tar xzf /tmp/cmctl.tar.gz -C /tmp cmctl
+    mv /tmp/cmctl bin/cmctl
+    rm -f /tmp/cmctl.tar.gz
+  fi
+  sa=$(oc -n "${OPERATOR_NAMESPACE}" get deployment "${OPERATOR_DEPLOYMENT}" -o jsonpath='{.spec.template.spec.serviceAccountName}')
+  jq -n --arg sa "${sa}" --arg ns "${OPERATOR_NAMESPACE}" '{
+    apiVersion: "v1",
+    kind: "List",
+    items: [
+      {apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRole", metadata: {name: "opentelemetry-operator-cert-manager-permissions"},
+       rules: [{apiGroups: ["cert-manager.io"], resources: ["issuers", "certificaterequests", "certificates"],
+                verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]}]},
+      {apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRoleBinding", metadata: {name: "opentelemetry-operator-cert-manager-permissions"},
+       roleRef: {apiGroup: "rbac.authorization.k8s.io", kind: "ClusterRole", name: "opentelemetry-operator-cert-manager-permissions"},
+       subjects: [{kind: "ServiceAccount", name: $sa, namespace: $ns}]}
+    ]}' | oc apply -f -
+  oc -n "${OPERATOR_NAMESPACE}" delete pods -l app.kubernetes.io/name=opentelemetry-operator
+  for operator_deployment in "${OPERATOR_DEPLOYMENT}" "${WEBHOOK_DEPLOYMENT}"; do
+    pod_selector=$(oc -n "${OPERATOR_NAMESPACE}" get deployment "${operator_deployment}" -o json |
+      jq -r '.spec.selector.matchLabels | to_entries | map("\(.key)=\(.value)") | join(",")')
+    deadline=$((SECONDS + 300))
+    pods_ready=false
+    while (( SECONDS < deadline )); do
+      if oc -n "${OPERATOR_NAMESPACE}" wait --for=condition=Ready pod -l "${pod_selector}" --timeout=10s 2>/dev/null; then
+        pods_ready=true
+        break
+      fi
+      sleep 5
+    done
+    if [[ "${pods_ready}" != "true" ]]; then
+      echo "ERROR: the replacement pods of ${operator_deployment} did not become ready after cert-manager RBAC grant."
+      exit 1
+    fi
+    oc -n "${OPERATOR_NAMESPACE}" rollout status "deployment/${operator_deployment}" --timeout=300s
+  done
+fi
 
 # Sets environment variables on the operator: set_operator_env NAME=VALUE [NAME=VALUE ...]
 # The product CSV (bundle/art.yaml) sets the RELATED_IMAGE_* variables on the manager and on the webhook deployment,
@@ -244,6 +320,31 @@ instrumentation_env=(
   "RELATED_IMAGE_AUTO_INSTRUMENTATION_APACHE_HTTPD=${INSTRUMENTATION_APACHE_HTTPD_IMG}"
 )
 
+# Runs the Go instrumentation suite through the make target $1 and copies its JUnit report to ARTIFACT_DIR as $2.xml,
+# also when tests failed. Returns non-zero when the tests failed or no report was written.
+# e2e-instrumentation-go sets the images built in this CI run in the Instrumentation CRs. The suite sets every
+# INSTRUMENTATION_*_IMG variable of its environment in the CRs, so e2e-instrumentation-go-default runs without them, and
+# the agents come from the operator.
+function go_instrumentation_suite() {
+  local target=$1 report=$2 rc=0
+  local junit=".testresults/e2e/${target}.xml"
+  local make_env=(env)
+  if [[ "${target}" == "e2e-instrumentation-go-default" ]]; then
+    make_env+=(-u INSTRUMENTATION_JAVA_IMG -u INSTRUMENTATION_NODEJS_IMG -u INSTRUMENTATION_PYTHON_IMG
+      -u INSTRUMENTATION_DOTNET_IMG -u INSTRUMENTATION_APACHE_HTTPD_IMG)
+  fi
+  echo "=== Running: ${GO_INSTRUMENTATION_DIR} (make ${target})"
+  rm -f "${junit}"
+  "${make_env[@]}" make "${target}" OTLPSINK_IMG="${OTLPSINK_IMG}" || rc=$?
+  if [[ -s "${junit}" ]]; then
+    cp "${junit}" "${ARTIFACT_DIR}/${report}.xml" || rc=1
+  else
+    echo "ERROR: make ${target} did not write the JUnit report ${junit}."
+    rc=1
+  fi
+  return "${rc}"
+}
+
 # Point the operator at the target allocator and OpAMP bridge images built in this CI run. The collector image is the
 # default of the operator. PHP and Ruby auto-instrumentation are not enabled in the OpenShift bundle and the PHP and Ruby
 # tests of tests/e2e-instrumentation fail without it, so enable them. A job that names its tests (RUN_TESTS) runs them
@@ -284,6 +385,17 @@ if [[ ${#main_dirs[@]} -gt 0 ]]; then
     "${main_dirs[@]}" || any_errors=true
 fi
 
+# The Go instrumentation suite runs once for a job with RUN_TESTS, with the auto-instrumentation images built in this CI
+# run, which are also the defaults of its operator. The full suite runs it here with the default images of the operator,
+# and a second time with the images built in this CI run (see below).
+if [[ "${run_go_instrumentation}" == "true" ]]; then
+  if [[ -n "${RUN_TESTS:-}" ]]; then
+    go_instrumentation_suite e2e-instrumentation-go junit_otel_e2e_instrumentation_go_pipeline_images || any_errors=true
+  else
+    go_instrumentation_suite e2e-instrumentation-go-default junit_otel_e2e_instrumentation_go_default || any_errors=true
+  fi
+fi
+
 if [[ "${run_metadata_filters}" == "true" ]]; then
   set_operator_env "ANNOTATIONS_FILTER=.*filter.out,config.*.gke.io.*" "LABELS_FILTER=.*filter.out"
   echo "=== Running: ${METADATA_FILTERS_DIR} (selector ${selector})"
@@ -297,8 +409,8 @@ if [[ "${run_metadata_filters}" == "true" ]]; then
     "${METADATA_FILTERS_DIR}" || any_errors=true
 fi
 
-# The instrumentation tests of the full suite run a second time with the auto-instrumentation images built in this CI
-# run. The directories that SKIP_TESTS removed as a whole are left out.
+# The instrumentation tests of the full suite, chainsaw and Go, run a second time with the auto-instrumentation images
+# built in this CI run. The directories that SKIP_TESTS removed as a whole are left out.
 if [[ -z "${RUN_TESTS:-}" ]]; then
   instrumentation_dirs=()
   for dir in "${INSTRUMENTATION_DIRS[@]}"; do
@@ -315,6 +427,9 @@ if [[ -z "${RUN_TESTS:-}" ]]; then
       --selector "${selector}" \
       --test-dir \
       "${instrumentation_dirs[@]}" || any_errors=true
+  fi
+  if [[ "${run_go_instrumentation}" == "true" ]]; then
+    go_instrumentation_suite e2e-instrumentation-go junit_otel_e2e_instrumentation_go_pipeline_images || any_errors=true
   fi
 fi
 

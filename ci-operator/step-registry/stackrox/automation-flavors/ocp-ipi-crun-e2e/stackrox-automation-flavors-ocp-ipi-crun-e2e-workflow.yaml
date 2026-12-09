@@ -1,0 +1,58 @@
+workflow:
+  as: stackrox-automation-flavors-ocp-ipi-crun-e2e
+  steps:
+    allow_best_effort_post_steps: true
+    pre:
+    - ref: stackrox-stackrox-begin
+    - ref: openshift-manifests-crun
+    - as: ocp-ipi-create
+      commands: |
+        echo "Running openshift-ipi ${OCP_VERSION} automation"
+        /usr/bin/openshift-ci.sh create openshift-ipi "${OCP_VERSION}"
+      credentials:
+      - mount_path: /tmp/vault/stackrox-automation-flavors
+        group: credentials
+        collection: stackrox-automation-flavors
+      env:
+      - name: OCP_VERSION
+        default: 'ocp/stable-4.13'
+      - name: FIPS_ENABLED
+        default: 'false'
+      - name: OPENSHIFT_INSTALL_SKIP_HOSTCRYPT_VALIDATION
+        default: 'true'
+      - name: CREDENTIALS_MODE
+        default: 'Passthrough'
+      - name: SSD_STORAGE_CLASS
+        default: 'true'
+      - name: MASTER_NODE_SERVICE_ACCOUNT
+        default: 'openshift-master-node@acs-san-stackroxci.iam.gserviceaccount.com'
+      - name: WORKER_NODE_SERVICE_ACCOUNT
+        default: 'openshift-worker-node@acs-san-stackroxci.iam.gserviceaccount.com'
+      from: ocp-ipi
+      resources:
+        requests:
+          cpu: 2000m
+          memory: 4000Mi
+    test:
+    - ref: stackrox-stackrox-e2e-test
+    post:
+    - as: ocp-ipi-destroy
+      best_effort: true
+      commands: |
+        /usr/bin/openshift-ci.sh destroy openshift-ipi "${OCP_VERSION}"
+      credentials:
+      - mount_path: /tmp/vault/stackrox-automation-flavors
+        group: credentials
+        collection: stackrox-automation-flavors
+      env:
+      - name: OCP_VERSION
+        default: 'ocp/stable-4.13'
+      from: ocp-ipi
+      resources:
+        requests:
+          cpu: 2000m
+          memory: 4000Mi
+      timeout: 30m0s
+    - ref: stackrox-stackrox-end
+  documentation: |-
+    Run StackRox e2e QA tests on an installer-provisioned OpenShift cluster.

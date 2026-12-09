@@ -30,6 +30,35 @@ elif [[ "${DPF_REQUIRE_SHARED_OPENSHIFT_VERSION:-false}" == "true" ]]; then
   exit 1
 fi
 
+# Signed jobs can hand off a release selected from the driver's kernel.
+# Check the pull spec and release metadata before connecting to the lab.
+REQUESTED_DPF_RELEASE_PAYLOAD=""
+if [[ -f "${SHARED_DIR}/dpf-release-payload" ]]; then
+  if [[ "${DPF_ALLOW_SHARED_RELEASE_PAYLOAD:-false}" != "true" ]]; then
+    echo "ERROR: workflow does not allow ${SHARED_DIR}/dpf-release-payload"
+    exit 1
+  fi
+  if [[ -z "${REQUESTED_DPF_OPENSHIFT_VERSION}" ]]; then
+    echo "ERROR: dpf-release-payload requires dpf-openshift-version"
+    exit 1
+  fi
+  REQUESTED_DPF_RELEASE_PAYLOAD="$(<"${SHARED_DIR}/dpf-release-payload")"
+  if [[ ! "${REQUESTED_DPF_RELEASE_PAYLOAD}" =~ ^quay\.io/openshift-release-dev/ocp-release@sha256:[0-9a-f]{64}$ ]]; then
+    echo "ERROR: dpf-release-payload must be an OpenShift release image on quay.io/openshift-release-dev/ocp-release pinned by digest"
+    exit 1
+  fi
+  if ! payload_metadata=$(oc adm release info "${REQUESTED_DPF_RELEASE_PAYLOAD}" \
+    --registry-config="${CLUSTER_PROFILE_DIR}/openshift-pull-secret" \
+    --filter-by-os=linux/amd64 -o 'jsonpath={.metadata.version}{" "}{.config.os}{"/"}{.config.architecture}'); then
+    echo "ERROR: failed to read the OpenShift release payload"
+    exit 1
+  fi
+  if [[ "${payload_metadata}" != "${REQUESTED_DPF_OPENSHIFT_VERSION} linux/amd64" ]]; then
+    echo "ERROR: release payload must match OpenShift ${REQUESTED_DPF_OPENSHIFT_VERSION} on linux/amd64"
+    exit 1
+  fi
+fi
+
 echo "Checking access to SHARED_DIR ..."
 echo "Testing SHARED_DIR" > ${SHARED_DIR}/testing.txt
 ls -ltra ${SHARED_DIR}
@@ -49,7 +78,7 @@ echo "" >> /tmp/id_rsa
 chmod 600 /tmp/id_rsa
 
 # Define SSH command with explicit options (don't rely on ~/.ssh/config)
-SSH_OPTS="-q -i /tmp/id_rsa -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=QUIET -o ConnectTimeout=30 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -o BatchMode=yes"
+SSH_OPTS="-i /tmp/id_rsa -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=30 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -o BatchMode=yes"
 
 # Test SSH connection
 echo "Testing SSH connection to DPF hypervisor..."
@@ -190,8 +219,10 @@ fi
 echo "File ${REMOTE_MAIN_WORK_DIR}/env/env.user_${CLUSTER_NAME} was found on hypervisor"
 
 echo "Copy the env.user file in ${REMOTE_MAIN_WORK_DIR}/env to ${REMOTE_WORK_DIR}/openshift-dpf, source the file, then generate .env file"
-# Pass the CI release payload (resolved by ci-operator from the releases.latest config)
-if [[ "${DPF_SKIP_CI_PAYLOAD:-false}" == "true" ]]; then
+if [[ -n "${REQUESTED_DPF_RELEASE_PAYLOAD}" ]]; then
+  PAYLOAD_URL="${REQUESTED_DPF_RELEASE_PAYLOAD}"
+  echo "Using the selected release payload for on-prem Assisted Installer"
+elif [[ "${DPF_SKIP_CI_PAYLOAD:-false}" == "true" ]]; then
   PAYLOAD_URL=""
   echo "DPF_SKIP_CI_PAYLOAD is set; skipping CI release payload injection"
 else
@@ -229,7 +260,7 @@ if ssh ${SSH_OPTS} root@${REMOTE_HOST} "export PAYLOAD_URL='${PAYLOAD_URL}'; \
   source env.user_${CLUSTER_NAME}; \
   if [[ -n '${REQUESTED_DPF_OPENSHIFT_VERSION}' ]]; then \
     export DPF_OPENSHIFT_VERSION='${REQUESTED_DPF_OPENSHIFT_VERSION}'; \
-    export PAYLOAD_URL=''; \
+    export PAYLOAD_URL='${REQUESTED_DPF_RELEASE_PAYLOAD}'; \
   fi; \
   if [[ -n \"\${DPF_OPENSHIFT_VERSION:-}\" ]]; then \
     export OPENSHIFT_VERSION=\"\${DPF_OPENSHIFT_VERSION}\"; \
@@ -297,6 +328,55 @@ else
 fi
 
 
+# Deployment must survive a lost SSH session without starting make again.
+run_remote_deployment() {
+  local result_file="${DEPLOYMENT_LOG}.exit-status"
+  local result chunk offset=1 deadline=$((SECONDS + 10800))
+  chunk=$(mktemp) || return 1
+
+  if ssh ${SSH_OPTS} root@${REMOTE_HOST} bash -s -- "${REMOTE_WORK_DIR}/openshift-dpf" "${DPF_DEPLOY_MAKE_TARGET}" "${DEPLOYMENT_LOG}" "${result_file}" <<'REMOTE'
+nohup bash -c '
+  set -o pipefail
+  (cd "$1" && make "$2") > "$3" 2>&1
+  rc=$?
+  printf "%s\n" "$rc" > "$4.tmp"
+  mv "$4.tmp" "$4"
+' dpf-deploy "$1" "$2" "$3" "$4" </dev/null >/dev/null 2>&1 &
+REMOTE
+  then
+    echo "Deployment started on hypervisor"
+  else
+    echo "WARNING: Deployment launch SSH exited with status $?; checking the remote result without relaunching"
+  fi
+
+  while (( SECONDS < deadline )); do
+    if result=$(ssh ${SSH_OPTS} root@${REMOTE_HOST} "if test -f '${result_file}'; then cat '${result_file}'; else echo running; fi"); then
+      if ssh ${SSH_OPTS} root@${REMOTE_HOST} "tail -c +${offset} '${DEPLOYMENT_LOG}'" > "${chunk}"; then
+        cat "${chunk}"
+        offset=$((offset + $(wc -c < "${chunk}")))
+      else
+        echo "WARNING: Reading deployment log over SSH failed with status $?; will retry"
+      fi
+
+      if [[ "${result}" == "0" ]]; then
+        rm -f "${chunk}"
+        return 0
+      elif [[ "${result}" != "running" ]]; then
+        echo "ERROR: Remote deployment returned exit status '${result}'"
+        rm -f "${chunk}"
+        return 1
+      fi
+    else
+      echo "WARNING: Reading deployment status over SSH failed with status $?; will reconnect"
+    fi
+    sleep 30
+  done
+
+  echo "ERROR: No completed deployment result received within 3 hours; remote deployment may still be running"
+  rm -f "${chunk}"
+  return 1
+}
+
 # SSH session to hypervisor
 echo "Starting DPF deployment with 'make ${DPF_DEPLOY_MAKE_TARGET}'..."
 echo "Logs will be saved to: ${DEPLOYMENT_LOG}"
@@ -318,15 +398,9 @@ if ssh ${SSH_OPTS} root@${REMOTE_HOST} "set -euo pipefail; \
   # Execute the configured make target on hypervisor with comprehensive logging
   echo "Execute make ${DPF_DEPLOY_MAKE_TARGET} on hypervisor with comprehensive logging"
 
-  if ssh ${SSH_OPTS} root@${REMOTE_HOST} "set -euo pipefail; \
-    cd ${REMOTE_WORK_DIR}/openshift-dpf ; \
-    mkdir -p ${REMOTE_LOGS_DIR} ; \
-    make ${DPF_DEPLOY_MAKE_TARGET} 2>&1 | tee ${DEPLOYMENT_LOG}"; then
+  if run_remote_deployment; then
 
     DEPLOYMENT_SUCCESS=true
-
-    # Note:  here we often get here but make failed, so we need to ssh again
-    # and run oc commands to confirm the deployment is success and we got the DPU workers ready
 
     echo "DPF deployment completed successfully, DEPLOYMENT_SUCCESS is set to: ${DEPLOYMENT_SUCCESS}"
 

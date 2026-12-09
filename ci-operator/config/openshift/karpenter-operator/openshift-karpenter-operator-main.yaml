@@ -15,17 +15,21 @@ images:
     to: karpenter-operator
 promotion:
   to:
-  - name: "5.1"
+  - name: "5.2"
     namespace: ocp
+  - namespace: autoscaling
+    tag: latest
+prowgen:
+  enable_secrets_store_csi_driver: true
 releases:
   initial:
     integration:
-      name: "5.1"
+      name: "5.2"
       namespace: ocp
   latest:
     integration:
       include_built_images: true
-      name: "5.1"
+      name: "5.2"
       namespace: ocp
 resources:
   '*':
@@ -50,6 +54,26 @@ resources:
       cpu: 200m
       memory: 400Mi
 tests:
+- always_run: false
+  as: e2e-karpenter-core-regression
+  optional: true
+  pipeline_skip_if_only_changed: ^docs/|^\.github|\.md$|\.mdc$|^(?:.*/)?(?:\.gitignore|\.coderabbit\.yaml|OWNERS|OWNERS_ALIASES|PROJECT|LICENSE)$
+  steps:
+    cluster_profile: hypershift-aws
+    env:
+      HYPERSHIFT_AUTONODE: "true"
+      HYPERSHIFT_NODE_COUNT: "2"
+    test:
+    - as: karpenter-core-regression
+      cli: latest
+      commands: make karpenter-core-regression
+      from: src
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
+      timeout: 4h0m0s
+    workflow: hypershift-aws-e2e-cluster
 - always_run: false
   as: e2e-aws
   pipeline_skip_if_only_changed: ^docs/|^\.github|\.md$|\.mdc$|^(?:.*/)?(?:\.gitignore|\.coderabbit\.yaml|OWNERS|OWNERS_ALIASES|PROJECT|LICENSE)$

@@ -74,17 +74,7 @@ function update_global_auth () {
     reg_brew_password=$(cat "/var/run/vault/mirror-registry/registry_brew.json" | jq -r '.password')
     brew_registry_auth=`echo -n "${reg_brew_user}:${reg_brew_password}" | base64 -w 0`
 
-    # Merge konflux operator art image share credentials if available
-    konflux_dockerconfig="/var/run/vault/deploy-konflux-operator-art-image-share/.dockerconfigjson"
-    if [[ -f "${konflux_dockerconfig}" ]]; then
-      echo "Merging konflux operator art image share credentials..."
-      # Extract auths from konflux dockerconfig and merge with other auths
-      konflux_auths=$(cat "${konflux_dockerconfig}" | jq -r '.auths')
-      jq --argjson a "{\"brew.registry.redhat.io\": {\"auth\": \"${brew_registry_auth}\"},\"quay.io/openshifttest\": {\"auth\": \"${openshifttest_registry_auth}\"},\"registry.stage.redhat.io\": {\"auth\": \"$stage_registry_auth\"}}" --argjson konflux "$konflux_auths" '.auths |= . + $a + $konflux' "/tmp/.dockerconfigjson" > ${new_dockerconfig}
-    else
-      echo "Konflux credentials not found at ${konflux_dockerconfig}, skipping..."
-      jq --argjson a "{\"brew.registry.redhat.io\": {\"auth\": \"${brew_registry_auth}\"},\"quay.io/openshifttest\": {\"auth\": \"${openshifttest_registry_auth}\"},\"registry.stage.redhat.io\": {\"auth\": \"$stage_registry_auth\"}}" '.auths |= . + $a' "/tmp/.dockerconfigjson" > ${new_dockerconfig}
-    fi
+    jq --argjson a "{\"brew.registry.redhat.io\": {\"auth\": \"${brew_registry_auth}\"},\"quay.io/openshifttest\": {\"auth\": \"${openshifttest_registry_auth}\"},\"registry.stage.redhat.io\": {\"auth\": \"$stage_registry_auth\"}}" '.auths |= . + $a' "/tmp/.dockerconfigjson" > ${new_dockerconfig}
 
     # run_command "cat ${new_dockerconfig} | jq"
 
@@ -139,7 +129,13 @@ function create_catalog_source()
 {
     local catalogsource_name="$1"
     local operator_name="$2"
-    index_image="quay.io/redhat-user-workloads/ocp-art-tenant/art-fbc:logging-${test_version}__v${ocp_version}__${operator_name}-rhel9-operator"
+    local default_image="quay.io/redhat-user-workloads/ocp-art-tenant/art-fbc:logging-${test_version}__v${ocp_version}__${operator_name}-rhel9-operator"
+    local custom_image=""
+    case "${operator_name}" in
+        "cluster-logging") custom_image="${MULTISTAGE_PARAM_OVERRIDE_LOGGING_CLO_CUSTOM_ART_FBC}" ;;
+        "loki")            custom_image="${MULTISTAGE_PARAM_OVERRIDE_LOGGING_LOKI_CUSTOM_ART_FBC}" ;;
+    esac
+    index_image="${custom_image:-${default_image}}"
 
     # get cluster Major.Minor version
     kube_major=$(oc version -o json |jq -r '.serverVersion.major')

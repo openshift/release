@@ -79,13 +79,14 @@ ResolveStartingCsv() {
     (
         SECONDS=0
         while (( SECONDS < odfPkgPollMax )); do
+            # PackageManifest channels expose currentCSV (not currentCSVName).
             startingCsv="$(oc --kubeconfig="${KUBECONFIG}" get packagemanifest odf-operator \
                 -n openshift-marketplace \
-                -o jsonpath="{.status.channels[?(@.name==\"${ODF_OPERATOR_CHANNEL}\")].currentCSVName}" \
+                -o jsonpath="{.status.channels[?(@.name==\"${ODF_OPERATOR_CHANNEL}\")].currentCSV}" \
                 || true)"
             [[ -n "${startingCsv}" ]] && break
             : "Waiting for odf-operator packagemanifest (${SECONDS}/${odfPkgPollMax}s)"
-            # oc wait --for=jsonpath requires an exact value; currentCSVName is unknown
+            # oc wait --for=jsonpath requires an exact value; currentCSV is unknown
             # before the packagemanifest is populated, so a poll loop is necessary here.
             sleep "${odfPkgPollInt}"
         done

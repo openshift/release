@@ -3,7 +3,10 @@ base_images:
     name: hi-go
     namespace: ci
     tag: "1.27"
-binary_build_commands: make terraform-init
+  ocp-5-0-cli:
+    name: "5.0"
+    namespace: ocp
+    tag: cli
 build_root:
   image_stream_tag:
     name: gcp-hcp-infra-base
@@ -16,9 +19,20 @@ images:
     to: gcp-hcp-infra-src
   - context_dir: test
     dockerfile_path: Dockerfile.e2e
+    inputs:
+      hi-go-1-27:
+        as:
+        - registry.access.redhat.com/hi/go:1.27
+      ocp-5-0-cli:
+        as:
+        - registry.ci.openshift.org/ocp/5.0:cli
     to: gcp-hcp-e2e-tests
   - context_dir: test
     dockerfile_path: Dockerfile.firestore
+    inputs:
+      hi-go-1-27:
+        as:
+        - registry.access.redhat.com/hi/go:1.27
     to: gcp-hcp-firestore-tests
 promotion:
   to:
@@ -38,7 +52,7 @@ releases:
   latest:
     release:
       channel: stable
-      version: "4.22"
+      version: "5.0"
 resources:
   '*':
     limits:
@@ -46,6 +60,16 @@ resources:
     requests:
       cpu: "8"
       memory: 4Gi
+  gcp-hcp-e2e-tests:
+    limits:
+      memory: 8Gi
+    requests:
+      memory: 8Gi
+  gcp-hcp-firestore-tests:
+    limits:
+      memory: 8Gi
+    requests:
+      memory: 8Gi
 tests:
 - as: terraform-validate
   steps:
@@ -150,6 +174,17 @@ tests:
       HC_VERSION_MINOR: "5.0"
     workflow: gcp-hcp-e2e
 - always_run: false
+  as: 5-1-e2e-platform
+  cron: 0 2,14 * * 1-5
+  presubmit: true
+  steps:
+    cluster_profile: platform-gcp
+    env:
+      E2E_STATUS_CONTEXT: e2e/platform-5-1
+      HC_CHANNEL_GROUP: candidate
+      HC_VERSION_MINOR: "5.1"
+    workflow: gcp-hcp-e2e
+- always_run: false
   as: e2e-hostedcluster-int
   cron: 0 3,15 * * 1-5
   presubmit: true
@@ -188,25 +223,6 @@ tests:
       HC_CLEANUP_ON_FAILURE: "true"
       HC_VERSION_MINOR: "5.0"
     workflow: gcp-hcp-e2e-on-demand
-- as: generate-bin
-  postsubmit: true
-  steps:
-    test:
-    - as: generate
-      commands: |
-        export TF_CLI_CONFIG_FILE=/etc/terraform-cloud/credentials.tfrc.json
-        make terraform-init
-      credentials:
-      - as: credentials.tfrc.json
-        collection: gcp-hcp-infra-terraform-cloud
-        field: credentials
-        group: tfcloud-token
-        mount_path: /etc/terraform-cloud
-      from: bin
-      resources:
-        requests:
-          cpu: "8"
-          memory: 4Gi
 zz_generated_metadata:
   branch: main
   org: openshift-online

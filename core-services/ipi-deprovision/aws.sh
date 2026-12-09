@@ -348,6 +348,186 @@ function delete_vpc_load_balancers() {
 	return "${failed}"
 }
 
+# KMM pool cleanup uses the same AWS teardown path as the regular IPI
+# deprovisioner, but has a narrower candidate inventory.  In particular, a
+# VPC is eligible only when its KMM Hive infraID is no longer present and its
+# candidate marker has survived the configured grace period.
+function kmm_cleanup() {
+	local hive_kubeconfig="${KMM_HIVE_KUBECONFIG:?KMM_HIVE_KUBECONFIG is required}"
+	local pool_namespace="${KMM_HIVE_POOL_NAMESPACE:-rh-ecosystem-edge-cluster-pool}"
+	local namespace_prefix="${KMM_HIVE_NAMESPACE_PREFIX:-rh-ecosystem-edge-}"
+	local name_prefix="${KMM_AWS_NAME_PREFIX:-rh-ecosystem-edge-}"
+	local candidate_tag="${KMM_CLEANUP_CANDIDATE_TAG:-rh-ecosystem-edge/kmm-cleanup-candidate-at}"
+	local apply="${KMM_CLEANUP_APPLY:-false}"
+	local mark_orphans="${KMM_CLEANUP_MARK_ORPHANS:-true}"
+	local grace_hours="${KMM_CLEANUP_GRACE_HOURS:-24}"
+	local max_vpcs="${KMM_CLEANUP_MAX_VPCS:-2}"
+	local logdir="${ARTIFACTS}/kmm-stale-resources"
+	local deprovision_logdir="${ARTIFACTS}/deprovision"
+
+	if [[ ! -r "${hive_kubeconfig}" ]]; then
+		echo "ERROR: Hive kubeconfig is not readable: ${hive_kubeconfig}"
+		return 1
+	fi
+	if [[ ! "${grace_hours}" =~ ^[0-9]+$ || ! "${max_vpcs}" =~ ^[0-9]+$ ]]; then
+		echo "ERROR: KMM_CLEANUP_GRACE_HOURS and KMM_CLEANUP_MAX_VPCS must be non-negative integers"
+		return 1
+	fi
+	grace_hours="$(printf '%s' "${grace_hours}" | sed 's/^0*//')"
+	max_vpcs="$(printf '%s' "${max_vpcs}" | sed 's/^0*//')"
+	grace_hours="${grace_hours:-0}"
+	max_vpcs="${max_vpcs:-0}"
+	if (( ${#grace_hours} > 4 || ${#max_vpcs} > 3 || grace_hours > 8760 || max_vpcs > 100 )); then
+		echo "ERROR: KMM cleanup limits are grace_hours<=8760 and max_vpcs<=100"
+		return 1
+	fi
+
+	mkdir -p "${logdir}" "${deprovision_logdir}"
+	echo "Collecting active KMM Hive inventory ..."
+	oc --kubeconfig "${hive_kubeconfig}" get clusterdeployments -A -o json > "${logdir}/clusterdeployments.json"
+	oc --kubeconfig "${hive_kubeconfig}" get clusterclaims -A -o json > "${logdir}/clusterclaims.json"
+	oc --kubeconfig "${hive_kubeconfig}" -n "${pool_namespace}" get clusterpools -o json > "${logdir}/clusterpools.json"
+
+	jq -r --arg prefix "${namespace_prefix}" '
+		.items[]
+		| select((.metadata.namespace // "") | startswith($prefix))
+		| .spec.clusterMetadata.infraID // empty
+	' "${logdir}/clusterdeployments.json" | sort -u > "${logdir}/active-infra-ids.txt"
+
+	local -a regions=()
+	mapfile -t regions < <(jq -r '
+		.items[]
+		| select((.metadata.labels.owner // "") == "rh-ecosystem-edge")
+		| (.spec.platform.aws.region // .metadata.labels.region // empty)
+	' "${logdir}/clusterpools.json" | sort -u)
+	if (( ${#regions[@]} == 0 )); then
+		echo "ERROR: no AWS regions found in KMM ClusterPools"
+		return 1
+	fi
+
+	echo "KMM protected infraIDs: $(wc -l < "${logdir}/active-infra-ids.txt" | tr -d ' ')"
+	echo "KMM AWS regions: ${regions[*]}"
+	echo "KMM cleanup mode: apply=${apply}, mark=${mark_orphans}, grace=${grace_hours}h, max-vpcs=${max_vpcs}"
+
+	local inventory_dir
+	inventory_dir="$(mktemp -d)"
+	local inventory_failed=0
+	for region in "${regions[@]}"; do
+		echo "collecting load balancer inventory in AWS region ${region} ..."
+		if ! aws elbv2 describe-load-balancers --region "${region}" --output json > "${inventory_dir}/elbv2-${region}.json"; then
+			echo "ERROR: elbv2 inventory failed in ${region}"
+			inventory_failed=1
+			continue
+		fi
+		if ! aws elb describe-load-balancers --region "${region}" --output json > "${inventory_dir}/classic-${region}.json"; then
+			echo "ERROR: Classic ELB inventory failed in ${region}"
+			inventory_failed=1
+		fi
+	done
+	if (( inventory_failed != 0 )); then
+		rm -rf "${inventory_dir}"
+		echo "ERROR: incomplete load balancer inventory; no KMM VPC will be destroyed"
+		return 1
+	fi
+
+	local candidate_count=0 processed_count=0 failed=0
+	: > "${logdir}/candidates.tsv"
+	for region in "${regions[@]}"; do
+		local vpcs_json
+		vpcs_json="$(aws ec2 describe-vpcs --region "${region}" --filters "Name=tag:Name,Values=${name_prefix}*" --output json)"
+		while IFS= read -r vpc; do
+			[[ -z "${vpc}" ]] && continue
+			local vpc_id name infra_id cluster_tag marker marker_epoch now_epoch
+			vpc_id="$(jq -r '.VpcId' <<<"${vpc}")"
+			name="$(jq -r '[.Tags[]? | select(.Key == "Name") | .Value][0] // ""' <<<"${vpc}")"
+			cluster_tag="$(jq -r '[.Tags[]? | select((.Key | startswith("kubernetes.io/cluster/")) and .Value == "owned") | .Key][0] // ""' <<<"${vpc}")"
+			[[ -z "${cluster_tag}" ]] && continue
+			infra_id="${cluster_tag#kubernetes.io/cluster/}"
+			marker="$(jq -r --arg key "${candidate_tag}" '[.Tags[]? | select(.Key == $key) | .Value][0] // ""' <<<"${vpc}")"
+
+			if grep -Fqx "${infra_id}" "${logdir}/active-infra-ids.txt"; then
+				if [[ -n "${marker}" ]]; then
+					if aws ec2 delete-tags --region "${region}" --resources "${vpc_id}" --tags "Key=${candidate_tag}"; then
+						echo "Cleared candidate marker from active KMM VPC ${vpc_id}"
+					else
+						echo "ERROR: failed to clear candidate marker from active KMM VPC ${vpc_id}"
+						failed=1
+						if ! aws ec2 create-tags --region "${region}" --resources "${vpc_id}" --tags "Key=${candidate_tag},Value=active"; then
+							echo "ERROR: failed to invalidate candidate marker on active KMM VPC ${vpc_id}"
+						fi
+					fi
+				fi
+				continue
+			fi
+
+			candidate_count=$((candidate_count + 1))
+			printf '%s\t%s\t%s\t%s\t%s\n' "${region}" "${vpc_id}" "${infra_id}" "${name}" "${marker}" >> "${logdir}/candidates.tsv"
+			if [[ -z "${marker}" ]]; then
+				echo "KMM orphan candidate: ${vpc_id} (${infra_id})"
+				if [[ "${mark_orphans}" == "true" ]]; then
+					marker="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+					if ! aws ec2 create-tags --region "${region}" --resources "${vpc_id}" --tags "Key=${candidate_tag},Value=${marker}"; then
+						echo "ERROR: failed to mark ${vpc_id}; it will not be deleted"
+						failed=1
+					fi
+				fi
+				continue
+			fi
+
+			marker_epoch="$(date -u -d "${marker}" +%s 2>/dev/null || echo 0)"
+			now_epoch="$(date -u +%s)"
+			if (( marker_epoch == 0 )); then
+				echo "KMM candidate ${vpc_id} has an invalid marker; resetting its grace period"
+				if [[ "${mark_orphans}" == "true" ]]; then
+					marker="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+					aws ec2 create-tags --region "${region}" --resources "${vpc_id}" --tags "Key=${candidate_tag},Value=${marker}" || failed=1
+				fi
+				continue
+			fi
+			if (( now_epoch - marker_epoch < grace_hours * 3600 )); then
+				echo "KMM candidate ${vpc_id} is younger than the ${grace_hours}h grace period"
+				continue
+			fi
+			if [[ "${apply}" != "true" ]]; then
+				echo "DRY RUN: would remove load balancers and destroy ${vpc_id} (${infra_id})"
+				continue
+			fi
+			if (( processed_count >= max_vpcs )); then
+				echo "Reached KMM_CLEANUP_MAX_VPCS=${max_vpcs}; deferring remaining candidates"
+				continue
+			fi
+
+			local workdir
+			workdir="$(mktemp -d "${deprovision_logdir}/kmm.XXXXXX")"
+			processed_count=$((processed_count + 1))
+			if ! delete_vpc_load_balancers "${region}" "${vpc_id}" "$(<"${inventory_dir}/elbv2-${region}.json")" "$(<"${inventory_dir}/classic-${region}.json")"; then
+				echo "ERROR: load balancer cleanup failed for ${vpc_id}; deferring VPC destroy"
+				rm -rf "${workdir}"
+				failed=1
+				continue
+			fi
+			jq -n --arg region "${region}" --arg cluster "${cluster_tag}" \
+				'{aws:{region:$region,identifier:[{($cluster):"owned"}]}}' > "${workdir}/metadata.json"
+			echo "Queued KMM VPC ${vpc_id} (${infra_id}) for the standard IPI destroy path"
+			queue deprovision "${workdir}"
+		done < <(jq -c '.Vpcs[]?' <<<"${vpcs_json}")
+	done
+
+	rm -rf "${inventory_dir}"
+	wait
+	if find "${deprovision_logdir}" -mindepth 2 -name failure -print -quit | grep -q .; then
+		echo "ERROR: one or more KMM VPC deprovisions failed"
+		failed=1
+	fi
+	echo "KMM cleanup candidates=${candidate_count}; processed=${processed_count}"
+	return "${failed}"
+}
+
+if [[ "${KMM_CLEANUP_MODE:-false}" == "true" ]]; then
+	kmm_cleanup
+	exit $?
+fi
+
 if [[ -n ${HYPERSHIFT_PRUNER:-} ]]; then
 	hypershift_pruner_rc=0
 	hypershift_pruner || hypershift_pruner_rc=$?

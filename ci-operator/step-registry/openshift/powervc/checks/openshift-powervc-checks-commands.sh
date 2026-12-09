@@ -12,6 +12,10 @@ readonly POWERVC_TOOL_VERSION="v2.4.10"
 export SECRETS_DIR="/var/run/powervc-ipi-cicd-secrets/powervc-creds"
 readonly SECRETS_DIR
 
+# Private HOME directory created by install_required_tools; it holds copies of
+# the credentials and is removed on exit by cleanup_on_exit.
+PRIVATE_HOME=""
+
 #######################################
 # Log an informational message with a timestamp.
 # Arguments:
@@ -40,12 +44,34 @@ function log_warning() {
 }
 
 #######################################
-# Log a final failure message when the script exits non-zero.
+# Print a visually distinct banner that separates the main phases of the step
+# in the CI log.
+# Arguments:
+#   Section title.
+#######################################
+function log_section() {
+	local line
+	line="$(printf '=%.0s' {1..70})"
+	echo ""
+	echo "${line}"
+	echo "== $*"
+	echo "${line}"
+}
+
+#######################################
+# Remove the private HOME directory (it holds copies of clouds.yaml and the SSH
+# key) and log a final failure message when the script exits non-zero.
 # Arguments:
 #   Exit code.
+# Globals:
+#   PRIVATE_HOME – (in) directory to remove; ignored when empty.
 #######################################
 function cleanup_on_exit() {
 	local rc="${1:-0}"
+
+	if [[ -n "${PRIVATE_HOME}" && -d "${PRIVATE_HOME}" ]]; then
+		rm -rf "${PRIVATE_HOME}"
+	fi
 
 	if [[ "${rc}" -eq 0 ]]; then
 		return 0
@@ -54,8 +80,9 @@ function cleanup_on_exit() {
 	log_warning "PowerVC checks failed with exit code ${rc}"
 }
 
-# On any non-zero exit, log a warning; cleanup_on_exit suppresses the message
-# for a clean (rc=0) exit so it only fires on genuine failures.
+# On exit, remove the private HOME directory. On any non-zero exit also log a
+# warning; cleanup_on_exit suppresses the message for a clean (rc=0) exit so it
+# only fires on genuine failures.
 trap 'cleanup_on_exit $?' EXIT
 
 #######################################
@@ -221,40 +248,90 @@ function download_tool_w_sha() {
 }
 
 #######################################
+# Make sure the current UID has an /etc/passwd entry.
+#
+# OpenShift runs the step pod under a random UID that has no passwd entry, and
+# OpenSSH refuses to start in that case ("No user exists for uid N"), which
+# would make every bastion SSH probe fail instantly. The CI images make
+# /etc/passwd group-writable for exactly this purpose, so append an entry for
+# the current UID, using HOME as its home directory.
+#
+# Globals:
+#   HOME – (in) home directory recorded in the new passwd entry.
+# Returns:
+#   0 when the UID resolves to a user afterwards (or already did); 1 with a
+#   warning when /etc/passwd is not writable and no entry exists.
+#######################################
+function ensure_passwd_entry() {
+	if whoami &>/dev/null; then
+		return 0
+	fi
+
+	if [[ ! -w /etc/passwd ]]; then
+		log_warning "UID $(id -u) has no /etc/passwd entry and /etc/passwd is not writable; ssh will not work"
+		return 1
+	fi
+
+	echo "default:x:$(id -u):0:default user:${HOME}:/sbin/nologin" >> /etc/passwd
+	log_info "Added /etc/passwd entry for UID $(id -u)"
+}
+
+#######################################
 # Download helper binaries, configure a private HOME directory, and install
 # OpenStack credentials so subsequent steps can reach the PowerVC cloud.
 #
 # The function performs the following steps in order:
-#   1. Changes to /tmp and creates a private, mode-0700 HOME directory under
+#   1. Verifies that clouds.yaml, ocp-ci-ca.pem, and bastion-ssh-privatekey exist in
+#      SECRETS_DIR, before anything is downloaded, so a missing secret fails
+#      the step immediately.
+#   2. Changes to /tmp and creates a private, mode-0700 HOME directory under
 #      /var/tmp/powervc-checks.XXXXXX so secrets written there are not world-
-#      readable.
-#   2. Creates /tmp/bin and prepends it to PATH.
-#   3. Detects the host architecture (x86_64 → amd64, ppc64le stays as-is)
+#      readable. The directory is removed on exit by cleanup_on_exit.
+#      Adds an /etc/passwd entry for the random pod UID if it has none, which
+#      OpenSSH requires in order to run.
+#   3. Creates /tmp/bin and prepends it to PATH.
+#   4. Detects the host architecture (x86_64 → amd64, ppc64le stays as-is)
 #      and downloads the matching ocp-ipi-powervc binary together with
-#      current-servers.sh from the GitHub release at POWERVC_TOOL_VERSION.
-#      Each download is retried up to 3 times with a constant 5-second delay
-#      before the function exits non-zero.
-#   4. Copies clouds.yaml (to both $HOME and $HOME/.config/openstack/) and
-#      ocp-ci-ca.pem from SECRETS_DIR, then rewrites any hardcoded
-#      /tmp/ocp-ci-ca.pem path in both copies to the real $HOME path.
-#   5. Verifies that PowerVC-Tool, current-servers.sh, jq, and openstack are
-#      resolvable on PATH.
+#      current-servers.sh and list-bastions.sh from the GitHub release at
+#      POWERVC_TOOL_VERSION. Each download is retried up to 3 times with a
+#      constant 5-second delay before the function exits non-zero.
+#   5. Copies clouds.yaml (to both $HOME and $HOME/.config/openstack/),
+#      ocp-ci-ca.pem, and bastion-ssh-privatekey from SECRETS_DIR, adds the missing
+#      trailing newline to the SSH key so OpenSSH accepts it, then rewrites
+#      any hardcoded /tmp/ocp-ci-ca.pem path in both clouds.yaml copies to the
+#      real $HOME path.
+#   6. Verifies that PowerVC-Tool, current-servers.sh, list-bastions.sh, jq,
+#      openstack, and ssh are resolvable on PATH.
 #
 # Globals:
 #   POWERVC_TOOL_VERSION – (in)  GitHub release tag used to build the download
 #                                URL.
-#   SECRETS_DIR          – (in)  directory containing clouds.yaml and
-#                                ocp-ci-ca.pem mounted from the CI secret.
+#   SECRETS_DIR          – (in)  directory containing clouds.yaml,
+#                                ocp-ci-ca.pem, and bastion-ssh-privatekey mounted from
+#                                the CI secret.
 #   HOME                 – (out) overwritten with the newly created private
 #                                temp directory.
+#   PRIVATE_HOME         – (out) set to the private temp directory so it can be
+#                                removed on exit.
 #   PATH                 – (out) /tmp/bin prepended so downloaded tools are
 #                                found first.
+#   BASTION_RSA          – (out) exported path to the installed SSH private key,
+#                                read by list-bastions.sh.
 # Returns:
 #   0 on success; exits non-zero if any download (after all retries), copy,
 #   or tool-check fails.
 #######################################
 function install_required_tools() {
 	log_info "Installing required tools..."
+
+	# Fail fast: confirm every secret is present before downloading anything.
+	local secret_file
+	for secret_file in clouds.yaml ocp-ci-ca.pem bastion-ssh-privatekey; do
+		if [[ ! -f "${SECRETS_DIR}/${secret_file}" ]]; then
+			log_error "${secret_file} not found at ${SECRETS_DIR}/${secret_file}"
+			exit 1
+		fi
+	done
 
 	local tmp_bin_dir="/tmp/bin"
 
@@ -266,6 +343,10 @@ function install_required_tools() {
 	# Make a private directory that is only readable by us.
 	HOME="$(mktemp -d /var/tmp/powervc-checks.XXXXXX)"
 	chmod 0700 "${HOME}"
+	PRIVATE_HOME="${HOME}"
+	# Non-fatal: ensure_passwd_entry already warns, and only the bastion SSH
+	# probes depend on it.
+	ensure_passwd_entry || true
 	log_info "HOME is now ${HOME}"
 	export HOME
 
@@ -307,22 +388,18 @@ function install_required_tools() {
 		exit 1
 	fi
 
+	local list_bastions_url="https://github.com/IBM/ocp-ipi-powervc/releases/download/${POWERVC_TOOL_VERSION}/list-bastions.sh"
+	if ! download_tool_w_sha "${list_bastions_url}" "${tmp_bin_dir}/list-bastions.sh" "list-bastions ${POWERVC_TOOL_VERSION}"; then
+		log_error "Could not download ${list_bastions_url}"
+		exit 1
+	fi
+
 	# Install the OpenStack credentials.
 	log_info "Setting up OpenStack credentials..."
 	mkdir -p "${HOME}/.config/openstack/" || {
 		log_error "Failed to create OpenStack config directory"
 		exit 1
 	}
-
-	if [[ ! -f "${SECRETS_DIR}/clouds.yaml" ]]; then
-		log_error "clouds.yaml not found at ${SECRETS_DIR}/clouds.yaml"
-		exit 1
-	fi
-
-	if [[ ! -f "${SECRETS_DIR}/ocp-ci-ca.pem" ]]; then
-		log_error "ocp-ci-ca.pem not found at ${SECRETS_DIR}/ocp-ci-ca.pem"
-		exit 1
-	fi
 
 	install -m 0600 "${SECRETS_DIR}/clouds.yaml" "${HOME}/.config/openstack/clouds.yaml" || {
 		log_error "Failed to copy clouds.yaml to .config/openstack/"
@@ -339,15 +416,31 @@ function install_required_tools() {
 		exit 1
 	}
 
+	# Install the bastion SSH key where list-bastions.sh will find it.
+	install -m 0600 "${SECRETS_DIR}/bastion-ssh-privatekey" "${HOME}/bastion-ssh-privatekey" || {
+		log_error "Failed to copy bastion-ssh-privatekey"
+		exit 1
+	}
+	# The secret's key has no trailing newline after the END line; OpenSSH
+	# rejects such a key as "invalid format". Append one only if it is missing
+	# (sed '$a\' is a no-op on a key that already ends in a newline).
+	sed -i -e '$a\' "${HOME}/bastion-ssh-privatekey" || {
+		log_error "Failed to normalize bastion-ssh-privatekey"
+		exit 1
+	}
+	BASTION_RSA="${HOME}/bastion-ssh-privatekey"
+	export BASTION_RSA
+
 	# The secret's clouds.yaml hard-codes /tmp/ocp-ci-ca.pem as the CA path,
-	# but the working directory is HOME (set earlier in this function), not /tmp.
-	# Rewrite both installed copies so the tools find the CA file at its real location.
+	# but the CA file is installed under HOME (set earlier in this function),
+	# not /tmp. Rewrite both installed copies so the tools find the CA file at
+	# its real location.
 	sed -i -e "s|/tmp/ocp-ci-ca.pem|${HOME}/ocp-ci-ca.pem|" "${HOME}/clouds.yaml"
 	sed -i -e "s|/tmp/ocp-ci-ca.pem|${HOME}/ocp-ci-ca.pem|" "${HOME}/.config/openstack/clouds.yaml"
 
 	# Verify all required tools are available.
 	log_info "Verifying installed tools..."
-	local tools=("PowerVC-Tool" "current-servers.sh" "jq" "openstack")
+	local tools=("PowerVC-Tool" "current-servers.sh" "list-bastions.sh" "jq" "openstack" "ssh")
 	for tool in "${tools[@]}"; do
 		if ! command -v "${tool}" &>/dev/null; then
 			log_error "Required tool '${tool}' is not available"
@@ -460,6 +553,68 @@ function check_current_servers() {
 }
 
 #######################################
+# List the bastion (standalone) VMs on the target cloud.
+#
+# Invokes list-bastions.sh with --cloud so the script does not prompt
+# interactively and --bastionRSA so bastion liveness is probed. The key file
+# must be present before the script runs; the function exits otherwise.
+#
+# list-bastions.sh logs a warning and drops each bastion that fails its SSH
+# probe or has no IP address, and still exits 0 (even when no bastion
+# responds). The function therefore captures the helper's output and:
+#   - fails if it reports any excluded, unreachable, or IP-less bastion, so the
+#     job cannot pass with a dead bastion;
+#   - also fails if the output contains none of the helper's known terminal
+#     messages, so a changed message format in a newer helper version cannot
+#     make the check pass silently. Review these patterns whenever
+#     POWERVC_TOOL_VERSION is bumped.
+#
+# Globals:
+#   CLOUD       – (in) name of the target cloud passed to list-bastions.sh.
+#   BASTION_RSA – (in) path to the SSH private key; set by
+#                      install_required_tools.
+# Returns:
+#   0 if list-bastions.sh succeeds and every bastion responded (or there are
+#   no servers or bastions to check); exits non-zero if BASTION_RSA is unset or
+#   the file is missing; returns non-zero if list-bastions.sh fails, reports an
+#   unreachable or IP-less bastion, or prints output that is not recognized.
+#######################################
+function check_bastions() {
+	if [[ -z "${BASTION_RSA:-}" || ! -f "${BASTION_RSA}" ]]; then
+		log_error "BASTION_RSA is not set or the key file does not exist: ${BASTION_RSA:-<unset>}"
+		exit 1
+	fi
+
+	local output_file
+	output_file="$(mktemp)"
+
+	local rc=0
+	list-bastions.sh --cloud "${CLOUD}" --bastionRSA "${BASTION_RSA}" 2>&1 | tee "${output_file}" || rc=$?
+
+	if (( rc != 0 )); then
+		log_error "list-bastions.sh failed with exit code ${rc}"
+		rm -f "${output_file}"
+		return "${rc}"
+	fi
+
+	if grep -q -E 'did not respond|No reachable bastion VMs found|Skipping .*: no IP address' "${output_file}"; then
+		log_error "One or more bastions did not respond to the SSH liveness probe or have no IP address"
+		rm -f "${output_file}"
+		return 1
+	fi
+
+	# Require a known terminal message: bastions were all verified, or there was
+	# nothing to check.
+	if ! grep -q -E 'reachable bastion VM\(s\) after liveness check|No servers found|No bastion VMs found' "${output_file}"; then
+		log_error "Unrecognized list-bastions.sh output; cannot confirm that all bastions are alive (helper ${POWERVC_TOOL_VERSION})"
+		rm -f "${output_file}"
+		return 1
+	fi
+
+	rm -f "${output_file}"
+}
+
+#######################################
 # Entry point for the PowerVC checks step.
 #
 # Orchestrates the full check sequence in order:
@@ -472,6 +627,7 @@ function check_current_servers() {
 #      API outage will not prevent the server inventory from running).
 #   5. Calls check_current_servers to list the servers currently running on the
 #      target cloud.
+#   6. Calls check_bastions to list the bastion VMs on the target cloud.
 #
 # Globals:
 #   SECRETS_DIR – (in) top-level readonly constant set at module load;
@@ -500,8 +656,15 @@ function main() {
 	# block the server inventory check.
 	find_openshift_releases || log_warning "Could not determine OpenShift releases; continuing"
 
+	log_section "Check: Current servers"
+
 	# Execute the server inventory check.
 	check_current_servers
+
+	log_section "Check: Bastions"
+
+	# Execute the bastion listing.
+	check_bastions
 
 	log_info "=== PowerVC Checks Script Completed ==="
 }

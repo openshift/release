@@ -9,7 +9,9 @@
 # Environment Variables:
 #   OSC_INSTALL                   - "true" to install, "false" to skip (default: false)
 #   OSC_NAMESPACE                 - Namespace for operator (default: openshift-sandboxed-containers-operator)
-#   CATALOG_SOURCE_IMAGE      - Custom catalog image (optional)
+#   CATALOG_SOURCE_IMAGE      - Custom catalog image (optional). A quay.io image
+#                               tagged :latest is resolved at runtime to the
+#                               newest <X.Y.Z>-<unix_epoch> build tag.
 #   OSC_CHARTS_REPO               - Charts repo URL
 #   OSC_CHARTS_REF                - Charts git ref (default: main)
 #   CREDENTIALS_MODE                 - Credentials mode when peer-pods enabled (default: cco)
@@ -51,6 +53,12 @@ ENABLEPEERPODS=${ENABLEPEERPODS:-false}
 WORKLOAD_TO_TEST=${WORKLOAD_TO_TEST:-kata}
 USE_OLMV1=${USE_OLMV1:-false}
 OSC_DEV_CATALOG_NAME="osc-operator-dev-catalog"
+# Marker that the Konflux mirror sets are applied and that the OLM catalogs
+# have settled after the resulting rollout. It is written by
+# sandboxed-containers-operator-mirror-konflux, which runs earlier in the pre
+# chain, and also tells the helm chart not to recreate the mirror sets with its
+# own narrower copy.
+KONFLUX_MIRRORS_MARKER="${SHARED_DIR}/konflux-mirrors-applied"
 
 OC_RETRY_COUNT=${OC_RETRY_COUNT:-3}
 OC_RETRY_INTERVAL=${OC_RETRY_INTERVAL:-20}
@@ -130,6 +138,11 @@ function wait_until() {
   local timeout_seconds="$2"
   local check_interval="$3"
   local condition_command="$4"
+  # Require the condition to hold for this many seconds before declaring
+  # success. Protects against conditions that are only transiently true
+  # (see wait_for_kataconfig). 0 keeps the check-when-polled behavior of
+  # the short waits (existence checks, rollout complete, ...).
+  local stability_seconds="${5:-0}"
 
   local max_iterations=$((timeout_seconds / check_interval))
   local progress_interval=$((60 / check_interval))
@@ -137,14 +150,33 @@ function wait_until() {
 
   echo ">>> Waiting for ${description} (timeout: ${timeout_seconds}s, interval: ${check_interval}s)..." >&2
 
+  local stable_since=-1
   for (( i = 1; i <= max_iterations; i++ )); do
     if eval "${condition_command}" 2>/dev/null; then
-      echo ">>> ${description} - SUCCESS (after $((i * check_interval))s)" >&2
-      return 0
+      if (( stability_seconds == 0 )); then
+        echo ">>> ${description} - SUCCESS (after $((i * check_interval))s)" >&2
+        return 0
+      fi
+      if (( stable_since < 0 )); then
+        stable_since=${SECONDS}
+        echo ">>> ${description} - condition met, confirming it holds for ${stability_seconds}s..." >&2
+      elif (( SECONDS - stable_since >= stability_seconds )); then
+        echo ">>> ${description} - SUCCESS (condition held for ${stability_seconds}s)" >&2
+        return 0
+      fi
+    elif (( stable_since >= 0 )); then
+      # The condition was met and then lost: it was a passing window, not a
+      # settled state. Start over.
+      echo ">>> ${description} - condition was met but did not hold, waiting again..." >&2
+      stable_since=-1
     fi
 
     if [[ $((i % progress_interval)) -eq 0 ]]; then
-      echo ">>> Still waiting for ${description} (${i}/${max_iterations}, $((i * check_interval))s elapsed)..." >&2
+      if (( stable_since >= 0 )); then
+        echo ">>> ${description} - condition holding, $((SECONDS - stable_since))s/${stability_seconds}s confirmed..." >&2
+      else
+        echo ">>> Still waiting for ${description} (${i}/${max_iterations}, $((i * check_interval))s elapsed)..." >&2
+      fi
     fi
 
     [[ ${i} -lt ${max_iterations} ]] && sleep "${check_interval}"
@@ -230,10 +262,18 @@ function mirror_konflux() {
     oc get mcp || true
     return 1
   fi
+
+  touch "${KONFLUX_MIRRORS_MARKER}"
 }
 
+# Resolve the newest immutable "<X.Y.Z>-<unix_epoch>" release tag of a Quay
+# repository. The Quay tag API lists tags newest-first, so the first regex
+# match in page order is the newest release build.
+# Args: $1 - repository path on quay.io (e.g. redhat-user-workloads/ose-osc-tenant/osc-test-fbc-v1-14)
+# Echoes: the newest matching tag, or "latest" as a fallback when none is found.
 function latest_catsrc_image_tag() {
-    local api_url="https://quay.io/api/v1/repository/redhat-user-workloads/ose-osc-tenant/osc-test-fbc/tag/"
+    local quay_repo="$1"
+    local api_url="https://quay.io/api/v1/repository/${quay_repo}/tag/"
     local page=1
     local max_pages=20
 
@@ -273,13 +313,26 @@ function setup_catalog_source() {
 
   echo ">>> Setting up catalog source image for Pre-GA install"
 
-  mirror_konflux
+  # sandboxed-containers-operator-mirror-konflux applies the mirror sets and
+  # waits for the rollout and for OLM to settle before this step runs. Applying
+  # them here as well would roll the nodes a second time and put the
+  # Subscription back in the cold-catalog window that step exists to avoid.
+  if [[ -f "${KONFLUX_MIRRORS_MARKER}" ]]; then
+    echo ">>> Konflux mirror sets already applied by sandboxed-containers-operator-mirror-konflux"
+  else
+    mirror_konflux
+  fi
 
-  local default_catsrc_image="quay.io/redhat-user-workloads/ose-osc-tenant/osc-test-fbc"
-  if [[ "${CATALOG_SOURCE_IMAGE}" = "${default_catsrc_image}:latest" ]]; then
+  # Resolve a floating :latest tag to the newest immutable <X.Y.Z>-<unix_epoch>
+  # build tag of whatever quay.io repository is configured, so the exact catalog
+  # tested is recorded (catalog-source-image.env) and reproducible. Works for
+  # any quay.io repository (e.g. the per-release osc-test-fbc-vN-M catalogs).
+  # Digest references, specific tags and non-quay.io images are used as-is.
+  if [[ "${CATALOG_SOURCE_IMAGE}" =~ ^quay\.io/([^@]+):latest$ ]]; then
+    local catsrc_repo_path="${BASH_REMATCH[1]}"
     local catsrc_image_tag
-    catsrc_image_tag=$(latest_catsrc_image_tag)
-    CATALOG_SOURCE_IMAGE="${default_catsrc_image}:${catsrc_image_tag}"
+    catsrc_image_tag=$(latest_catsrc_image_tag "${catsrc_repo_path}")
+    CATALOG_SOURCE_IMAGE="quay.io/${catsrc_repo_path}:${catsrc_image_tag}"
     echo ">>> Resolved :latest to tag: ${catsrc_image_tag}"
   else
     echo ">>> Using provided catalog image: ${CATALOG_SOURCE_IMAGE}"
@@ -353,6 +406,17 @@ function render_osc_operator_chart() {
     "--namespace" "${OSC_NAMESPACE}"
     "--set" "namespaceOverride=${OSC_NAMESPACE}"
   )
+
+  # The chart ships an ImageTagMirrorSet/ImageDigestMirrorSet of its own, named
+  # "osc-registry" just like the one mirror_konflux applied from the operator
+  # repository. Letting the chart create it would overwrite the authoritative
+  # set with a narrower copy that covers neither the per-release osc-*-vN-M
+  # repositories nor every component, breaking digest pulls for the bundle and
+  # operands. Keep the mirrors already on the cluster.
+  if [[ -f "${KONFLUX_MIRRORS_MARKER}" ]]; then
+    helm_args+=("--set" "dev.createMirrorSets=false")
+    echo ">>> Helm: dev.createMirrorSets=false (konflux mirror sets already applied)" >&2
+  fi
 
   if [[ "${CATALOG_SOURCE_NAME}" == "redhat-operators" ]]; then
     helm_args+=("--set" "dev.enabled=false")
@@ -793,9 +857,18 @@ function wait_for_kataconfig() {
   kataconfig_name=$(oc get kataconfig -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || echo "")
   echo ">>> KataConfig name: ${kataconfig_name}"
 
-  # Wait for KataConfig InProgress condition to be False (7200s / 2h)
+  # Wait for the KataConfig InProgress condition to be False, and to stay
+  # False (7200s / 2h timeout, 300s stability window). The condition is not
+  # monotonic: when the podvm image creation job fails, the operator resets
+  # InProgress at the end of that reconcile, and the next reconcile
+  # (retriggered by the deleted job and the crash-looping cloud-api-adaptor
+  # pods) recreates the job and sets InProgress back to True. A single False
+  # reading can therefore be a passing window in a failing loop rather than
+  # the final state, so the condition must hold before the KataConfig is
+  # called ready.
   if ! wait_until "KataConfig ready (InProgress=False)" 7200 30 \
-    "[[ \"\$(oc get kataconfig '${kataconfig_name}' -o jsonpath='{.status.conditions[?(@.type==\"InProgress\")].status}' 2>/dev/null)\" == \"False\" ]]"; then
+    "[[ \"\$(oc get kataconfig '${kataconfig_name}' -o jsonpath='{.status.conditions[?(@.type==\"InProgress\")].status}' 2>/dev/null)\" == \"False\" ]]" \
+    300; then
     echo ">>> ERROR: KataConfig not ready after 2 hours"
     oc get kataconfig "${kataconfig_name}" -o yaml || true
     oc get nodes || true
