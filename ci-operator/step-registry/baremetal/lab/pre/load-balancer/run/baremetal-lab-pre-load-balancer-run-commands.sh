@@ -122,7 +122,7 @@ done
 
 echo "Injecting static IP assignments to eth2 (Internal interface)..."
 if [ "${ipv4_enabled}" == "true" ]; then
-  if { [ "${LOAD_BALANCER_TYPE:-cluster-managed}" == "user-managed" ] || [ "${AGENT_PLATFORM_TYPE:-}" == "none" ]; }; then
+  if { [ "${LOAD_BALANCER_TYPE:-cluster-managed}" == "user-managed" ] || [ "${AGENT_PLATFORM_TYPE:-}" == "none" ] || [ "${AGENT_PLATFORM_TYPE:-}" == "external" ]; }; then
     if [ "${DISCONNECTED}" == "true" ]; then
       nsenter -t "$CONTAINER_PID" -n /sbin/ip addr add "$INTERNAL_API_IPV4"/22 dev eth2
       echo "Disconnected environment: Adding Ingress IP address to eth2 as alias..."
@@ -145,7 +145,7 @@ if [ "${ipv4_enabled}" == "true" ]; then
   fi
 fi
 if [ "${ipv6_enabled}" == "true" ]; then
-  if { [ "${LOAD_BALANCER_TYPE:-cluster-managed}" == "user-managed" ] || [ "${AGENT_PLATFORM_TYPE:-}" == "none" ]; }; then
+  if { [ "${LOAD_BALANCER_TYPE:-cluster-managed}" == "user-managed" ] || [ "${AGENT_PLATFORM_TYPE:-}" == "none" ] || [ "${AGENT_PLATFORM_TYPE:-}" == "external" ]; }; then
     if [ "${DISCONNECTED}" == "true" ]; then
       nsenter -t "$CONTAINER_PID" -n /sbin/ip addr add "$INTERNAL_API_IPV6"/64 dev eth2
       echo "Disconnected environment: Adding Ingress IPv6 address to eth2 as alias..."
@@ -253,7 +253,7 @@ if [ "${ipv4_enabled:-false}" == "true" ]; then
   fi
   api_int_ip="$api_ip"
   if [ "${DISCONNECTED}" != "true" ] && \
-     { [ "${LOAD_BALANCER_TYPE}" == "user-managed" ] || [ "${AGENT_PLATFORM_TYPE}" == "none" ]; }; then
+     { [ "${LOAD_BALANCER_TYPE}" == "user-managed" ] || [ "${AGENT_PLATFORM_TYPE}" == "none" ] || [ "${AGENT_PLATFORM_TYPE}" == "external" ]; }; then
     # Connected user-managed LBs use the reserved ingress VIP on eth2 for
     # both API and ingress listeners. Keep node-to-API traffic on that network.
     api_int_ip="$INTERNAL_INGRESS_IPV4"
@@ -274,7 +274,7 @@ if [ "${ipv6_enabled:-false}" == "true" ]; then
   fi
   api_int_ip_v6="$api_ip_v6"
   if [ "${DISCONNECTED}" != "true" ] && \
-     { [ "${LOAD_BALANCER_TYPE}" == "user-managed" ] || [ "${AGENT_PLATFORM_TYPE}" == "none" ]; }; then
+     { [ "${LOAD_BALANCER_TYPE}" == "user-managed" ] || [ "${AGENT_PLATFORM_TYPE}" == "none" ] || [ "${AGENT_PLATFORM_TYPE}" == "external" ]; }; then
     # Using eth1 here makes internal IPv6 clients traverse AUX on the way out,
     # while HAProxy replies directly over eth2, bypassing AUX's connection tracking.
     api_int_ip_v6="$INTERNAL_INGRESS_IPV6"
