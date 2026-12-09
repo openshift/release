@@ -125,11 +125,21 @@ done
 
 if [[ "$i" == "max" ]]; then
   echo "Error: Failed to deploy ${LVM_OPERATOR_SUB_PACKAGE}"
-  echo "csv ${CSV} YAML"
-  oc get csv "${CSV}" -n "${LVM_OPERATOR_SUB_INSTALL_NAMESPACE}" -o yaml
-  echo
-  echo "csv ${CSV} Describe"
-  oc describe csv "${CSV}" -n "${LVM_OPERATOR_SUB_INSTALL_NAMESPACE}"
+  oc --request-timeout=15s -n "${LVM_OPERATOR_SUB_INSTALL_NAMESPACE}" \
+    get subscription "${LVM_OPERATOR_SUB_PACKAGE}" -o 'jsonpath-as-json={.status}' \
+    > "${ARTIFACT_DIR}/lvms-subscription-status.txt" 2>&1 || true
+  oc --request-timeout=15s -n "${LVM_OPERATOR_SUB_INSTALL_NAMESPACE}" \
+    get installplans -o 'jsonpath={range .items[*]}{.metadata.name}{"\t"}{.status.phase}{"\t"}{.status.conditions}{"\n"}{end}' \
+    > "${ARTIFACT_DIR}/lvms-installplans.txt" 2>&1 || true
+  oc --request-timeout=15s -n openshift-marketplace \
+    get catalogsource "${LVM_OPERATOR_SUB_SOURCE}" -o 'jsonpath-as-json={.status}' \
+    > "${ARTIFACT_DIR}/lvms-catalogsource-status.txt" 2>&1 || true
+  if [[ -n "${CSV}" ]]; then
+    oc --request-timeout=15s -n "${LVM_OPERATOR_SUB_INSTALL_NAMESPACE}" \
+      get csv "${CSV}" -o 'jsonpath-as-json={.status}' \
+      > "${ARTIFACT_DIR}/lvms-csv-status.txt" 2>&1 || true
+  fi
+  echo "LVMS installation diagnostics are in ${ARTIFACT_DIR}."
   exit 1
 fi
 
