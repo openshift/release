@@ -5,6 +5,11 @@ ref:
     name: tests-private-base
     tag: latest
   cli: latest
+  # The copy phase runs around 20 minutes and the machine config rollout that
+  # follows is waited on for up to 20 more, so the step needs more than the
+  # default budget; without this the wait could be cut short by the step
+  # timeout rather than reporting its own failure.
+  timeout: 1h0m0s
   grace_period: 10m
   commands: sandboxed-containers-operator-post-install-isolation-common-mirror-operator-commands.sh
   resources:
@@ -38,10 +43,29 @@ ref:
       IDMS redirect.
       An image carrying a cosign signature has it mirrored alongside,
       under the digest-derived tag image-rs looks for, so a workload
-      pulled from the mirror can still be verified in the pod VM.
-      What each image was mirrored to, and whether its signature came
-      along, is recorded in ${SHARED_DIR}/mirrored_images for the
-      later steps.
+      pulled from the mirror can still be verified in the pod VM. The
+      digest is resolved before the image is copied, so image and
+      signature always refer to the same build. An image with no
+      signature is mirrored unverified; one whose signature exists but
+      cannot be copied fails the step rather than quietly losing its
+      verification. Only a manifest-unknown response counts as an absent
+      signature: any other failure, including one merely phrased like a
+      missing tag, stops the step instead of admitting the image
+      unverified on a guess. The artifact is copied without the source
+      registry's signature policy, a signature not being signed itself:
+      registry.redhat.io refuses to serve one under its own policy, while
+      what it attests is verified in the guest against the KBS key. What each image was mirrored to, and whether its
+      signature came along, is recorded in
+      ${SHARED_DIR}/mirrored_images for the later steps.
+
+      The mirror sets the product repositories publish are incomplete:
+      the Trustee console plugin and the s390x dm-verity image are
+      published to Konflux but not listed by them. Lookups therefore
+      fall back to the naming convention those sets use, reading the
+      release suffixes from the set rather than assuming them. An image
+      that still cannot be resolved fails the step: it is not published
+      anywhere reachable, and leaving it out of the mirror would only
+      surface later as an image pull error.
   - name: TRUSTEE_CATALOG_SOURCE_IMAGE
     default: ""
     documentation: |-
@@ -52,8 +76,11 @@ ref:
       ${SHARED_DIR}/trustee_catalog_source_image for the
       install-trustee-operator step, and the marker
       ${SHARED_DIR}/trustee-catalog-mirrored tells that step the
-      mirrored images are authoritative. Required for CoCo workloads
-      on disconnected clusters.
+      mirrored images are authoritative. The marker is written only
+      after the redirects are applied and the machine config rollout
+      that activates them has completed, so it never stands for an
+      install that would start before the nodes can pull. Required for
+      CoCo workloads on disconnected clusters.
   - name: ENABLE_MUST_GATHER
     default: "false"
     documentation: Whether to mirror the OSC must-gather image for collection.

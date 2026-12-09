@@ -57,6 +57,42 @@ if test -s "${SHARED_DIR}/proxy-conf.sh"; then
     source "${SHARED_DIR}/proxy-conf.sh"
 fi
 
+# Repositories a mirror set does not list, derived from the naming it does use.
+#
+# The repository published by each product repository's mirror set is
+# incomplete: the Trustee catalog's console plugin and the s390x dm-verity image
+# are built and published to Konflux, but neither is listed, so a lookup
+# restricted to the set silently leaves them out of the mirror.
+#
+# The conventions below are the set's own, not invented: registry.redhat.io
+# <name>-rhel9 is published as <name> under the tenant, with trustee images
+# under a trustee/ sub-namespace and a release image carrying a -vN-M suffix.
+# Release suffixes are read from the mirror set rather than assumed, so a new
+# release line needs no change here.
+#
+# Args: $1 source repository, $2 mirror set
+function fallback_konflux_repositories() {
+    local source_repo="$1"
+    local mirror_set="$2"
+    local tenant="quay.io/redhat-user-workloads/ose-osc-tenant"
+    local base suffix
+
+    base="${source_repo##*/}"
+    base="${base%-rhel9}"
+
+    case "${source_repo}" in
+        registry.redhat.io/build-of-trustee/*|registry.redhat.io/confidential-compute-attestation-tech-preview/*)
+            printf '%s\n' "${tenant}/trustee/${base}"
+            ;;
+        registry.redhat.io/openshift-sandboxed-containers/*)
+            printf '%s\n' "${tenant}/${base}"
+            for suffix in $(grep -oE '\-v[0-9]+-[0-9]+' "${mirror_set}" 2>/dev/null | sort -u); do
+                printf '%s\n' "${tenant}/${base}${suffix}"
+            done
+            ;;
+    esac
+}
+
 # Print the Konflux repository that actually carries the requested digest, for
 # a source repository listed in a mirror set.
 #
@@ -76,11 +112,18 @@ function konflux_mirror_for() {
 
     while IFS= read -r candidate; do
         [[ -z "${candidate}" ]] && continue
-        if skopeo inspect "docker://${candidate}${digest_ref}" "${DEST_TLS_ARGS[@]}" &>/dev/null; then
+        # No TLS switch: these are public Konflux repositories with valid
+        # certificates, and skopeo inspect does not take the copy-only
+        # --dest-tls-verify/--src-tls-verify flags at all. Passing them makes
+        # every probe fail on argument parsing, which reads as "no mirror
+        # carries the digest" and fails the step with no clue why.
+        if skopeo inspect "docker://${candidate}${digest_ref}" &>/dev/null; then
             printf '%s\n' "${candidate}"
             return 0
         fi
-    done < <(awk -v src="${source_repo}" '
+    # Mirror-set entries first, so an image the set does list resolves exactly as
+    # before; the fallback only adds candidates for the ones it omits.
+    done < <({ awk -v src="${source_repo}" '
         /^[[:space:]]*- mirrors:/ { inblock=1; mirrors=""; next }
         inblock && /^[[:space:]]*- quay\.io/ {
             line=$0
@@ -99,7 +142,9 @@ function konflux_mirror_for() {
             }
             inblock=0; mirrors=""; next
         }
-    ' "${mirror_set}" | awk '!seen[$0]++')
+    ' "${mirror_set}"
+      fallback_konflux_repositories "${source_repo}" "${mirror_set}"
+    } | awk '!seen[$0]++')
 
     return 1
 }
@@ -188,6 +233,16 @@ if [[ "${USE_ACR}" != "true" ]]; then
     DEST_TLS_ARGS=(--dest-tls-verify=false --src-tls-verify=false)
 fi
 
+# skopeo inspect spells the TLS switch differently from skopeo copy: it has only
+# --tls-verify and rejects --dest-tls-verify/--src-tls-verify as unknown flags,
+# aborting before it looks at the image. Probes of the mirror registry, whose
+# certificate may be self-signed, need this form; probes of a public registry
+# need none, its certificate being valid.
+INSPECT_TLS_ARGS=()
+if [[ "${USE_ACR}" != "true" ]]; then
+    INSPECT_TLS_ARGS=(--tls-verify=false)
+fi
+
 if [[ "${ENABLE_MUST_GATHER:-false}" == "true" ]]; then
     must_gather_source=$(resolve_must_gather_image "${MUST_GATHER_IMAGE}")
     must_gather_mirror="${MIRROR_REGISTRY_HOST}/extra/osc-must-gather:ci-must-gather"
@@ -237,11 +292,19 @@ if [[ -n "${EXTRA_IMAGES}" ]]; then
         fi
         dest_path="${src_repo##*/}"
         dest_repo="${MIRROR_REGISTRY_HOST}/extra/${dest_path}"
-        # Keep the source reference. Always copy: a tag may have moved to a new
-        # build since the last run.
+        # Resolve the digest first and copy that digest, not the tag. The
+        # signature is named after the digest, so resolving it afterwards would
+        # pair the mirrored image with the signature of whatever build the tag
+        # had moved to in between, and the guest would then reject the image it
+        # pulled.
+        img_digest=$(skopeo inspect --format '{{.Digest}}' "docker://${img}" 2>/dev/null || true)
+        if [[ "${img_digest}" != sha256:* ]]; then
+            echo "ERROR: could not resolve the digest of ${img}" >&2
+            exit 1
+        fi
         echo "  Copying ${img} -> ${dest_repo}${src_ref}"
         skopeo copy --retry-times 3 --retry-delay 10s --all \
-            "docker://${img}" \
+            "docker://${src_repo}@${img_digest}" \
             "docker://${dest_repo}${src_ref}" \
             "${DEST_TLS_ARGS[@]}" || { echo "ERROR: failed to copy ${img}" >&2; exit 1; }
 
@@ -249,23 +312,41 @@ if [[ -n "${EXTRA_IMAGES}" ]]; then
         # signature is a separate tag in the same repository, named after the
         # image digest, and copying the image does not bring it along. image-rs
         # looks for it beside the image it pulled, so it has to land in the
-        # mirrored repository too. The tag is resolved here rather than listed
-        # in the job configuration: it changes whenever the source tag is moved
-        # to a new build, and a stale one fails verification inside the guest,
-        # long after this step reported success.
+        # mirrored repository too. The tag is derived here rather than listed in
+        # the job configuration: it changes whenever the source tag is moved to a
+        # new build, and a stale one fails verification inside the guest.
         #
-        # Most images are unsigned, so a missing signature is not an error.
+        # Absent and unreachable are not the same thing. An image with no
+        # signature is mirrored unverified, but one whose signature exists and
+        # cannot be fetched must not quietly lose its verification: that is a
+        # failure, not a fallback.
+        #
+        # Only a manifest-unknown answer, the distribution error for a manifest
+        # that does not exist, proves the image carries no signature. A looser
+        # match such as "not found" would also accept a registry that hides
+        # existence behind a generic 404, or an authentication failure phrased
+        # that way, and would then admit the image unverified on a guess.
         sig_state=unsigned
-        img_digest=$(skopeo inspect --format '{{.Digest}}' "docker://${img}" 2>/dev/null || true)
-        if [[ "${img_digest}" == sha256:* ]]; then
-            sig_tag="sha256-${img_digest#sha256:}.sig"
-            if skopeo copy --retry-times 3 --retry-delay 10s --all \
+        sig_tag="sha256-${img_digest#sha256:}.sig"
+        if sig_err=$(skopeo inspect --raw "docker://${src_repo}:${sig_tag}" 2>&1 >/dev/null); then
+            # --insecure-policy: a signature artifact is not itself signed, and a
+            # registry like registry.redhat.io requires a signature on everything
+            # it serves, so the default policy rejects copying the signature
+            # with "A signature was required, but no signature exists". What the
+            # artifact attests is checked by cosign in the guest against the KBS
+            # key, not by the registry policy, so the policy adds nothing here.
+            if ! skopeo --insecure-policy copy --retry-times 3 --retry-delay 10s --all \
                 "docker://${src_repo}:${sig_tag}" \
                 "docker://${dest_repo}:${sig_tag}" \
-                "${DEST_TLS_ARGS[@]}" >/dev/null 2>&1; then
-                echo "    mirrored cosign signature ${sig_tag}"
-                sig_state=signed
+                "${DEST_TLS_ARGS[@]}" >/dev/null; then
+                echo "ERROR: could not mirror the signature ${src_repo}:${sig_tag}" >&2
+                exit 1
             fi
+            echo "    mirrored cosign signature ${sig_tag}"
+            sig_state=signed
+        elif ! grep -qiE 'manifest unknown' <<<"${sig_err}"; then
+            echo "ERROR: could not determine whether ${src_repo}:${sig_tag} exists: ${sig_err}" >&2
+            exit 1
         fi
         printf '%s %s %s\n' "${src_repo}" "${dest_repo}" "${sig_state}" >> "${MIRRORED_IMAGES_MAP}"
 
@@ -276,6 +357,22 @@ if [[ -n "${EXTRA_IMAGES}" ]]; then
         fi
     done
 fi
+
+# Apply a mirror set or catalog source and stop the step if that fails. Copying
+# the images is only half the job: without the redirect that points at them the
+# cluster keeps pulling from the original registry, which a restricted network
+# cannot reach. Reporting success on a failed apply leaves the failure to appear
+# later, as an image pull error inside a workload.
+#
+# Reads the object on stdin, so it takes the place of `oc apply -f -`.
+function apply_required() {
+    local what="$1"
+
+    if ! oc apply -f -; then
+        echo "ERROR: failed to apply ${what}" >&2
+        exit 1
+    fi
+}
 
 if [[ -n "${CATALOG_SOURCE_IMAGE:-}" ]]; then
     echo "Mirroring Pre-GA catalog image to local registry..."
@@ -291,7 +388,7 @@ if [[ -n "${CATALOG_SOURCE_IMAGE:-}" ]]; then
         "${DEST_TLS_ARGS[@]}" || { echo "ERROR: failed to copy catalog image" >&2; exit 1; }
 
     echo "Creating ITMS for catalog image..."
-    cat <<EOFITMS | oc apply -f - || true
+    cat <<EOFITMS | apply_required "the catalog tag mirror set"
 apiVersion: config.openshift.io/v1
 kind: ImageTagMirrorSet
 metadata:
@@ -341,7 +438,12 @@ if [[ -n "${CATALOG_SOURCE_IMAGE:-}" ]]; then
     echo "${fbc_images}"
 
     # For each image, find the Konflux source and copy to mirror
+    # A copy that fails is recorded rather than swallowed: the count below only
+    # has to be non-zero, so one failed image among several successful ones used
+    # to let the step report success with an image missing from the mirror. The
+    # operator then failed to pull it, hours later, as ImagePullBackOff.
     mirrored_count=0
+    mirrored_failed=()
     for img in ${fbc_images}; do
         img_repo=$(echo "${img}" | sed 's|@.*||')
         img_digest=$(echo "${img}" | grep -o '@sha256:.*' || echo "")
@@ -352,24 +454,35 @@ if [[ -n "${CATALOG_SOURCE_IMAGE:-}" ]]; then
 
         # Find a Konflux mirror that carries this digest.
         if ! konflux_src=$(konflux_mirror_for "${img_repo}" "${img_digest}" "${work_dir}/konflux-mirror-set.yaml"); then
-            echo "  WARNING: No Konflux mirror carries ${img_repo}${img_digest}, skipping"
+            echo "  ERROR: no Konflux repository carries ${img_repo}${img_digest}" >&2
+            mirrored_failed+=("${img_repo}${img_digest}")
             continue
         fi
 
         dest_path=$(echo "${img_repo}" | sed 's|[^/]*/||')
         dest="docker://${MIRROR_REGISTRY_HOST}/${dest_path}"
-        if skopeo inspect "${dest}${img_digest}" "${DEST_TLS_ARGS[@]}" &>/dev/null; then
+        if skopeo inspect "${dest}${img_digest}" "${INSPECT_TLS_ARGS[@]}" &>/dev/null; then
             echo "  ${dest_path}${img_digest} already mirrored, skipping"
             mirrored_count=$((mirrored_count + 1))
             continue
         fi
         echo "  ${konflux_src}${img_digest} -> ${MIRROR_REGISTRY_HOST}/${dest_path}"
-        skopeo copy --retry-times 3 --retry-delay 10s --all \
+        if ! skopeo copy --retry-times 3 --retry-delay 10s --all \
             "docker://${konflux_src}${img_digest}" \
             "${dest}" \
-            "${DEST_TLS_ARGS[@]}" || { echo "  WARNING: failed to copy"; continue; }
+            "${DEST_TLS_ARGS[@]}"; then
+            echo "  ERROR: failed to copy ${img_repo}${img_digest}" >&2
+            mirrored_failed+=("${img_repo}${img_digest}")
+            continue
+        fi
         mirrored_count=$((mirrored_count + 1))
     done
+
+    if [[ ${#mirrored_failed[@]} -gt 0 ]]; then
+        echo "ERROR: ${#mirrored_failed[@]} operator image(s) could not be mirrored:" >&2
+        printf '  %s\n' "${mirrored_failed[@]}" >&2
+        exit 1
+    fi
 
     if [[ "${mirrored_count}" -eq 0 ]]; then
         echo "ERROR: no operator image was mirrored from Konflux" >&2
@@ -377,7 +490,7 @@ if [[ -n "${CATALOG_SOURCE_IMAGE:-}" ]]; then
     fi
 
     echo "Creating IDMS for operator images..."
-    cat <<EOFIDMS | oc apply -f - || true
+    cat <<EOFIDMS | apply_required "the Konflux operator IDMS"
 apiVersion: config.openshift.io/v1
 kind: ImageDigestMirrorSet
 metadata:
@@ -393,7 +506,7 @@ EOFIDMS
     echo "${cs_name}" > "${SHARED_DIR}/disconnected_catalog_source_name"
 
     echo "Creating CatalogSource ${cs_name}..."
-    cat <<EOFCS | oc apply -f - || true
+    cat <<EOFCS | apply_required "the ${cs_name} CatalogSource"
 apiVersion: operators.coreos.com/v1alpha1
 kind: CatalogSource
 metadata:
@@ -511,7 +624,10 @@ if [[ -n "${TRUSTEE_CATALOG_SOURCE_IMAGE}" ]]; then
     echo "Images to mirror from Konflux:"
     echo "${trustee_images}"
 
+    # As above: record failed copies so a partial mirror cannot pass the
+    # non-zero count and let install-trustee skip its own mirror sets.
     trustee_mirrored_count=0
+    trustee_failed=()
     for img in ${trustee_images}; do
         img_repo="${img%%@*}"
         img_digest=""
@@ -522,24 +638,35 @@ if [[ -n "${TRUSTEE_CATALOG_SOURCE_IMAGE}" ]]; then
         fi
 
         if ! konflux_src=$(konflux_mirror_for "${img_repo}" "${img_digest}" "${trustee_mirror_set}"); then
-            echo "  WARNING: No Konflux mirror carries ${img_repo}${img_digest}, skipping"
+            echo "  ERROR: no Konflux repository carries ${img_repo}${img_digest}" >&2
+            trustee_failed+=("${img_repo}${img_digest}")
             continue
         fi
 
         dest_path="${img_repo#*/}"
         dest="docker://${MIRROR_REGISTRY_HOST}/${dest_path}"
-        if skopeo inspect "${dest}${img_digest}" "${DEST_TLS_ARGS[@]}" &>/dev/null; then
+        if skopeo inspect "${dest}${img_digest}" "${INSPECT_TLS_ARGS[@]}" &>/dev/null; then
             echo "  ${dest_path}${img_digest} already mirrored, skipping"
             trustee_mirrored_count=$((trustee_mirrored_count + 1))
             continue
         fi
         echo "  ${konflux_src}${img_digest} -> ${MIRROR_REGISTRY_HOST}/${dest_path}"
-        skopeo copy --retry-times 3 --retry-delay 10s --all \
+        if ! skopeo copy --retry-times 3 --retry-delay 10s --all \
             "docker://${konflux_src}${img_digest}" \
             "${dest}" \
-            "${DEST_TLS_ARGS[@]}" || { echo "  WARNING: failed to copy"; continue; }
+            "${DEST_TLS_ARGS[@]}"; then
+            echo "  ERROR: failed to copy ${img_repo}${img_digest}" >&2
+            trustee_failed+=("${img_repo}${img_digest}")
+            continue
+        fi
         trustee_mirrored_count=$((trustee_mirrored_count + 1))
     done
+
+    if [[ ${#trustee_failed[@]} -gt 0 ]]; then
+        echo "ERROR: ${#trustee_failed[@]} Trustee image(s) could not be mirrored:" >&2
+        printf '  %s\n' "${trustee_failed[@]}" >&2
+        exit 1
+    fi
 
     if [[ "${trustee_mirrored_count}" -eq 0 ]]; then
         echo "ERROR: no Trustee operator image was mirrored from Konflux" >&2
@@ -563,10 +690,8 @@ if [[ -n "${TRUSTEE_CATALOG_SOURCE_IMAGE}" ]]; then
                 echo "    - ${MIRROR_REGISTRY_HOST}/${ns}"
                 echo "    source: registry.redhat.io/${ns}"
             done
-        } | oc apply -f - || true
+        } | apply_required "the Trustee operator IDMS"
     fi
-
-    touch "${SHARED_DIR}/trustee-catalog-mirrored"
 fi
 
 if [[ ${#EXTRA_TAG_MIRRORS[@]} -gt 0 ]]; then
@@ -583,7 +708,7 @@ if [[ ${#EXTRA_TAG_MIRRORS[@]} -gt 0 ]]; then
             echo "    - ${entry##*|}"
             echo "    source: ${entry%%|*}"
         done
-    } | oc apply -f - || true
+    } | apply_required "the extra image tag mirror set"
 fi
 
 if [[ ${#EXTRA_DIGEST_MIRRORS[@]} -gt 0 ]]; then
@@ -600,7 +725,7 @@ if [[ ${#EXTRA_DIGEST_MIRRORS[@]} -gt 0 ]]; then
             echo "    - ${entry##*|}"
             echo "    source: ${entry%%|*}"
         done
-    } | oc apply -f - || true
+    } | apply_required "the extra image digest mirror set"
 fi
 
 if [[ "${USE_ACR}" == "true" ]]; then
@@ -630,10 +755,18 @@ oc patch operatorhub cluster --type=merge -p '{"spec":{"disableAllDefaultSources
 
 echo "Waiting for MCP to stabilize..."
 sleep 30
-oc wait mcp --all --for=condition=Updated --timeout=600s || {
-    echo "WARNING: MCP did not finish updating in time"
+if ! oc wait mcp --all --for=condition=Updated --timeout=1200s; then
+    echo "ERROR: machine config pools did not finish updating; the image redirects are not live on every node" >&2
     oc get mcp || true
-}
+    exit 1
+fi
+
+# Recorded only now: the marker tells install-trustee-operator that the mirrored
+# catalog and its redirects are authoritative and that it can skip applying and
+# waiting for its own, so it has to mean "applied and rolled out", not "applied".
+if [[ -n "${TRUSTEE_CATALOG_SOURCE_IMAGE:-}" ]]; then
+    touch "${SHARED_DIR}/trustee-catalog-mirrored"
+fi
 
 if [[ -n "${cs_name}" ]]; then
     echo "Waiting for CatalogSource ${cs_name} to be READY..."
