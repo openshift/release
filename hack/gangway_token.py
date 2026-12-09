@@ -71,7 +71,7 @@ roleRef:
 """
 
 def main():
-    parser = argparse.ArgumentParser(description="Generate Openshift YAML for gangway token owner setup.")
+    parser = argparse.ArgumentParser(description="Generate OpenShift YAML for a new Gangway token owner.")
     parser.add_argument("-g", "--group", dest="group", required=True, help="Name of the group/namespace (e.g. logging-qe)")
     parser.add_argument("-o", "--output", default=None, help="Output file path (defaults to clusters/core-ci/gangway-tokens/{group}/admin_rbac.yaml)")
     args = parser.parse_args()
@@ -82,14 +82,15 @@ def main():
     if args.output:
         out_path = args.output
     else:
-        out_dir = os.path.join(repo_root, "clusters", "core-ci", "gangway-tokens", group)
-        os.makedirs(out_dir, exist_ok=True)
-        out_path = os.path.join(out_dir, "admin_rbac.yaml")
+        out_path = os.path.join(repo_root, "clusters", "core-ci", "gangway-tokens", group, "admin_rbac.yaml")
 
     yaml_content = build_yaml(group)
-    os.makedirs(os.path.dirname(out_path), exist_ok=True)
-    with open(out_path, "w", encoding="utf-8") as f:
-        f.write(yaml_content)
+    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+    try:
+        with open(out_path, "x", encoding="utf-8") as f:
+            f.write(yaml_content)
+    except FileExistsError:
+        parser.error(f"{out_path} already exists; edit the existing manifest to rotate its token explicitly")
     print(f"Generated YAML file at: {out_path}")
 
     gangway_path = os.path.join(repo_root, "clusters", "app.ci", "prow", "03_deployment", "gangway.yaml")
