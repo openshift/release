@@ -8,7 +8,8 @@ export MANIFEST_LOCATION="${SHARED_DIR}/${TEST_CSI_DRIVER_MANIFEST}"
 export AWS_SHARED_CREDENTIALS_FILE="${CLUSTER_PROFILE_DIR}/.awscred"
 
 CSI_DRIVER_NAMESPACE="openshift-cluster-csi-drivers"
-CSI_DRIVER_SECRETS="aws-efs-cloud-credentials node-aws-efs-cloud-credentials"
+CSI_DRIVER_CONTROLLER_SECRET="aws-efs-cloud-credentials"
+CSI_DRIVER_NODE_SECRET="node-aws-efs-cloud-credentials"
 CSI_DRIVER_SECRETS_TIMEOUT="${CSI_DRIVER_SECRETS_TIMEOUT:-600}"
 
 if test -f "${SHARED_DIR}/proxy-conf.sh"
@@ -33,7 +34,8 @@ echo "Created cluster CSI driver object"
 # "/usr/bin/volume-create s3 create" below needs the Secret (and IAM role in AWS) to exist.
 echo "Waiting up to ${CSI_DRIVER_SECRETS_TIMEOUT}s for the EFS CSI driver credentials in ${CSI_DRIVER_NAMESPACE}"
 deadline=$((SECONDS + CSI_DRIVER_SECRETS_TIMEOUT))
-for SECRET in ${CSI_DRIVER_SECRETS}; do
+wait_for_secret() {
+    local SECRET="$1"
     until oc get secret "${SECRET}" -n "${CSI_DRIVER_NAMESPACE}" >/dev/null 2>&1; do
         if [ "${SECONDS}" -ge "${deadline}" ]; then
             echo "Timed out waiting for secret ${SECRET} in namespace ${CSI_DRIVER_NAMESPACE}"
@@ -45,7 +47,16 @@ for SECRET in ${CSI_DRIVER_SECRETS}; do
         sleep 5
     done
     echo "Found secret ${SECRET}"
-done
+}
+wait_for_secret "${CSI_DRIVER_CONTROLLER_SECRET}"
+# STS (manual credentials mode) clusters provision only the controller secret, holding a
+# web-identity role ARN. The node secret is not created; the node driver authenticates
+# with the node's instance role instead. Only wait for the node secret on non-STS clusters.
+if oc get secret "${CSI_DRIVER_CONTROLLER_SECRET}" -n "${CSI_DRIVER_NAMESPACE}" -o jsonpath='{.data.aws_access_key_id}' | grep -q .; then
+    wait_for_secret "${CSI_DRIVER_NODE_SECRET}"
+else
+    echo "STS credentials detected in ${CSI_DRIVER_CONTROLLER_SECRET}, skipping wait for ${CSI_DRIVER_NODE_SECRET}"
+fi
 
 /usr/bin/volume-create s3 create --kubeconfig "${KUBECONFIG}" --local-aws-creds=true
 echo "Using storageclass ${STORAGECLASS_LOCATION}"

@@ -320,6 +320,18 @@ tests:
       OO_CHANNEL: stable
       TEST_SUITE: openshift/csi
     workflow: openshift-e2e-aws-csi-efs-s3files
+- as: aws-efs-s3files-sts-operator-e2e
+  optional: true
+  run_if_changed: ^(Dockerfile\.aws-efs|Dockerfile\.volume_create|assets\/overlays\/aws-(efs|s3files)\/.*|cmd\/volume-create\/.*|pkg\/driver\/aws-efs\/.*|pkg\/operator\/.*|pkg\/volumecreate\/.*|test\/e2e\/aws-s3files\/.*)
+  steps:
+    cluster_profile: aws-qe
+    dependencies:
+      OO_INDEX: ci-index-aws-efs-csi-driver-operator-bundle
+    env:
+      BASE_DOMAIN: qe.devcluster.openshift.com
+      OO_CHANNEL: stable
+      TEST_SUITE: openshift/csi
+    workflow: openshift-e2e-aws-csi-efs-s3files-sts
 - as: aws-efs-single-zone-operator-e2e
   run_if_changed: ^(Dockerfile\.aws-efs|assets\/overlays\/aws-efs\/.*|pkg\/driver\/aws-efs\/.*|pkg\/operator\/.*)
   steps:
