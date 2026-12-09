@@ -57,8 +57,8 @@ applies the Konflux image mirror sets published by the
 sandboxed-containers-operator and trustee-fbc repositories, waits for the
 MachineConfigPool rollout to finish, and then waits for the restarted
 catalog-operator, the catalog pods, and every CatalogSource in
-`openshift-marketplace` to be READY and to stay READY for a hold period. It
-runs first in the
+`openshift-marketplace` to be READY or IDLE and to stay so for a hold period.
+It runs first in the
 `sandboxed-containers-operator-pre` chain so the node reboots and OLM catalog
 restarts happen before any operator Subscription is created; a Subscription
 created during that window fails resolution and times out waiting for an
