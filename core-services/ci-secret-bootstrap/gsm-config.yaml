@@ -12616,6 +12616,48 @@ bundles:
       - cluster: hosted-mgmt
         namespace: konflux-cluster-pool
 
+  # Hive cluster-pool credentials for the quay-qe pools
+  # (clusters/hosted-mgmt/hive-pools-quay-qe). AWS: QE must add the split
+  # aws_access_key_id/aws_secret_access_key fields to the quay-tests/aws-quay-qe
+  # GSM secret if it only holds the .awscred ini - the sync cannot split the ini.
+  # GCP: the gce.json installer SA key is re-mounted under the field name Hive
+  # expects. Azure: the installer SP is re-mounted unchanged.
+  - name: quay-qe-aws-credentials
+    gsm_secrets:
+      - collection: quay-tests
+        group: aws-quay-qe
+        fields:
+          - aws_access_key_id
+          - aws_secret_access_key
+    sync_to_cluster: true
+    targets:
+      - cluster: hosted-mgmt
+        namespace: quay-qe-cluster-pool
+
+  - name: quay-qe-gcp-credentials
+    gsm_secrets:
+      - collection: quay-tests
+        group: gcp-quay-qe
+        fields:
+          - as: osServiceAccount.json
+            name: gce--dot--json
+    sync_to_cluster: true
+    targets:
+      - cluster: hosted-mgmt
+        namespace: quay-qe-cluster-pool
+
+  - name: quay-qe-azure-credentials
+    gsm_secrets:
+      - collection: quay-tests
+        group: azure-quay-qe
+        fields:
+          - as: osServicePrincipal.json
+            name: osServicePrincipal--dot--json
+    sync_to_cluster: true
+    targets:
+      - cluster: hosted-mgmt
+        namespace: quay-qe-cluster-pool
+
   - name: cvp-aws-credentials
     gsm_secrets:
       - collection: cvp

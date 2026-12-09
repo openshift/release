@@ -1,0 +1,47 @@
+# First Azure-backed Hive pool in openshift/release - no in-repo precedent for
+# the platform.azure stanza; reviewed with DPTP per their 2026-12-09 confirmation
+# that Hive supports Azure pools (osServicePrincipal.json credentials secret).
+apiVersion: hive.openshift.io/v1
+kind: ClusterPool
+metadata:
+  labels:
+    architecture: amd64
+    ci.openshift.io/gitops-managed: "true"
+    cloud: azure
+    owner: quay-qe
+    product: ocp
+    region: eastus
+    version: "4.22"
+    version_lower: 4.22.0-0
+    version_stream: 4-stable
+    version_upper: 4.23.0-0
+  name: quay-qe-ocp-4-22-amd64-azure-eastus
+  namespace: quay-qe-cluster-pool
+spec:
+  # QE-CONFIRM before merge: hosted zone for this base domain in the quay-qe
+  # Azure subscription (must match the install-config template secret).
+  baseDomain: quayqe.devcluster.openshift.com
+  hibernationConfig:
+    resumeTimeout: 20m0s
+  imageSetRef:
+    name: ocp-release-4.22.24-multi-for-4.22.0-0-to-4.23.0-0
+  installAttemptsLimit: 1
+  installConfigSecretTemplateRef:
+    name: quay-qe-azure-eastus
+  labels:
+    tp.openshift.io/owner: quay-qe
+  maxSize: 4
+  platform:
+    azure:
+      credentialsSecretRef:
+        name: quay-qe-azure-credentials
+      region: eastus
+  pullSecretRef:
+    name: pull-secret
+  runningCount: 0
+  size: 2
+  skipMachinePools: true
+status:
+  ready: 0
+  size: 0
+  standby: 0
