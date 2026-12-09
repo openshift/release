@@ -74,7 +74,9 @@ tests:
           echo "gcloud zone lookup failed" >&2
           result=1
         fi
-        export GOOGLE_APPLICATION_CREDENTIALS="$CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE"
+        export GOOGLE_APPLICATION_CREDENTIALS="$scratch/installer-wif.json"
+        jq 'del(.credential_source.url, .credential_source.region_url, .credential_source.imdsv2_session_token_url)' \
+          "$CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE" > "$GOOGLE_APPLICATION_CREDENTIALS"
         session=$(aws configure export-credentials --profile hub --format env-no-export)
         while IFS= read -r assignment; do export "$assignment"; done <<< "$session"
         unset session assignment
