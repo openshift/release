@@ -3,10 +3,12 @@
 set -euo pipefail
 
 source "${SHARED_DIR}/packet-conf.sh"
-# The OADP clients run in the management cluster guests, which reach the
-# virthost through the libvirt network. This address is calculated in
-# baremetalds-devscripts-setup-commands.sh as ${EXTERNAL_SUBNET_V4%.*}.1.
+# A single management cluster can use its libvirt gateway. Clusters on
+# separate hosts share the source host's OFCIR address.
 virthost_ip="192.168.111.1"
+if [[ "${RUSTFS_USE_OFCIR_IP:-false}" == "true" ]]; then
+  virthost_ip="${IP:?OFCIR host IP is required for the RustFS endpoint}"
+fi
 access_key="rustfs"
 secret_key="$(openssl rand -hex 24)"
 
