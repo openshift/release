@@ -33,44 +33,51 @@ workflow:
         # Mirror OPCT images to the bastion registry so pods inside the
         # disconnected cluster can pull them. The sonobuoy image is mirrored
         # with the versioned tag (v0.57.3, pinned by the OPCT build's
-        # sonobuoy library): `opct run --image-repository` rewrites the
-        # sonobuoy pod image to <repo>/sonobuoy:<version>, not :latest.
-        # The :latest sonobuoy tag does not exist upstream and is skipped.
+        # OPCT tool images are mirrored into the same repository the
+        # e2e test images already live in (<mirror>/e2e/tests, populated
+        # by mirror-images-community-e2e-images from
+        # quay.io/openshift/community-e2e-images). openshift-tests
+        # rewrites every test image to <from-repository>/<name>:<tag>
+        # when --image-repository is set, and those tags only exist in
+        # that repository - pointing OPCT anywhere else leaves the test
+        # pods in ImagePullBackOff and every affected test burns its
+        # multi-minute timeout.
+        # `opct run --image-repository` rewrites the sonobuoy pod image
+        # to <repo>/sonobuoy:<version>, not :latest. The :latest sonobuoy
+        # tag does not exist upstream and is skipped.
         OPCT_IMAGES=(
           "quay.io/opct/sonobuoy:v0.57.3"
           "quay.io/opct/plugin-artifacts-collector:latest"
           "quay.io/opct/must-gather-monitoring:latest"
         )
         for img in "${OPCT_IMAGES[@]}"; do
-          target="${MIRROR_REGISTRY_HOST}/${img#*/}"
+          target="${MIRROR_REGISTRY_HOST}/e2e/tests/${img#*/}"
           echo "Mirroring ${img} -> ${target}"
           oc image mirror "${img}" "${target}" \
             --registry-config="${new_pull_secret}" \
             --insecure=true || echo "WARN: failed to mirror ${img}"
         done
 
-        # Mirror custom plugin image (pr-102 build) to the opct/ path.
+        # Mirror custom plugin image (pr-102 build).
         # Also mirror the :latest tag: `opct run --image-repository`
         # rewrites the plugin image to <repo>/plugin-openshift-tests:latest
         # (the --plugins-image flag value is currently clobbered by the
         # rewrite), so both tags must exist in the mirror.
         PLUGIN_SRC="quay.io/rhn-support-bshaw/plugin-openshift-tests:v0.0.7-opct512"
-        PLUGIN_DST="${MIRROR_REGISTRY_HOST}/opct/plugin-openshift-tests:v0.0.7-opct512"
+        PLUGIN_DST="${MIRROR_REGISTRY_HOST}/e2e/tests/plugin-openshift-tests:v0.0.7-opct512"
         echo "Mirroring custom plugin ${PLUGIN_SRC} -> ${PLUGIN_DST}"
         oc image mirror "${PLUGIN_SRC}" "${PLUGIN_DST}" \
           --registry-config="${new_pull_secret}" \
           --insecure=true
-        oc image mirror "${PLUGIN_SRC}" "${MIRROR_REGISTRY_HOST}/opct/plugin-openshift-tests:latest" \
+        oc image mirror "${PLUGIN_SRC}" "${MIRROR_REGISTRY_HOST}/e2e/tests/plugin-openshift-tests:latest" \
           --registry-config="${new_pull_secret}" \
           --insecure=true
 
         # Mirror the custom OPCT build. The dedicated-e2e-controller
         # deployment pulls <image-repository>/opct:<cli-version> (not
-        # quay.io) since the v0.0.2-opct512 controller-image fix, and
-        # --image-repository is passed as <mirror>/opct, so the mirror
-        # path is nested: <mirror>/opct/opct:<cli-version>.
+        # quay.io) since the v0.0.2-opct512 controller-image fix.
         OPCT_SRC="quay.io/rhn-support-bshaw/opct:v0.0.4-opct512"
-        OPCT_DST="${MIRROR_REGISTRY_HOST}/opct/opct:v0.0.4-opct512"
+        OPCT_DST="${MIRROR_REGISTRY_HOST}/e2e/tests/opct:v0.0.4-opct512"
         echo "Mirroring custom OPCT ${OPCT_SRC} -> ${OPCT_DST}"
         oc image mirror "${OPCT_SRC}" "${OPCT_DST}" \
           --registry-config="${new_pull_secret}" \
@@ -163,7 +170,11 @@ workflow:
         }
         trap dump_opct_namespace EXIT TERM INT
 
-        MIRROR_REPO="${OPCT_MIRROR_REGISTRY}/opct"
+        # Use the repository the e2e test images are mirrored into
+        # (<mirror>/e2e/tests by mirror-images-community-e2e-images):
+        # openshift-tests rewrites test images to <from-repository>/<name>
+        # and only that repository holds the e2e-* tags.
+        MIRROR_REPO="${OPCT_MIRROR_REGISTRY}/e2e/tests"
         echo "Running OPCT with disconnected workflow on External platform"
         echo "  image-repository: ${MIRROR_REPO}"
 
