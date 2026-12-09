@@ -89,6 +89,20 @@ ref:
         HyperShift scan target label. Set to "management" to scan the shared
         management cluster hosted control plane namespace, or "guest" to scan the
         hosted cluster. Empty uses the step KUBECONFIG and scans all namespaces.
+    - name: TARGETS
+      default: ""
+      documentation: |-
+        Comma-separated list of host:port targets for explicit scan mode. When set,
+        the scanner runs with --targets <value> instead of discovering pod endpoints
+        via --all-pods. Each entry must be a host:port pair where host is a DNS name
+        (letters, digits, hyphens, dots, underscores; e.g. my-svc.my-ns.svc:443) and
+        port is 1-65535. The list is validated strictly and passed as a single
+        --targets argument without shell or YAML interpretation; any shell metacharacters
+        or malformed entries fail the step before scanning. TLS compliance is enforced
+        via --tls-profile-type when set (use Modern for explicit nmstate Service scan);
+        the explicit scan must have an OK Modern-compliant result for every listed target
+        and preserves result artifacts on failure. Empty (default) preserves legacy
+        discovery for existing callers.
     - name: TLS_PROFILE_TYPE
       default: ""
       documentation: |-

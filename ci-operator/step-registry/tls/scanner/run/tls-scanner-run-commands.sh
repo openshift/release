@@ -76,33 +76,88 @@ run_tls_scan() {
     echo "Namespace filter: ${SCAN_NAMESPACE}"
   fi
 
-  # Determine scanner arguments based on whether a specific namespace is requested
-  if [[ -n "${SCAN_NAMESPACE:-}" ]]; then
-      SCANNER_ARGS="--all-pods --namespace-filter ${SCAN_NAMESPACE}"
-  else
-      SCANNER_ARGS="--all-pods"
-  fi
-
-  if [[ -n "${COMPONENT_FILTER:-}" ]]; then
-      local component_name='[a-zA-Z0-9]([a-zA-Z0-9_.-]*[a-zA-Z0-9])?'
-      local component_list="^[[:blank:]]*${component_name}[[:blank:]]*(,[[:blank:]]*${component_name}[[:blank:]]*)*$"
-      if [[ ! "${COMPONENT_FILTER}" =~ ${component_list} ]]; then
-          echo "Invalid COMPONENT_FILTER: expected comma-separated component names" >&2
+  # Determine scanner arguments: explicit Service targets (opt-in) or legacy discovery
+  if [[ -n "${TARGETS:-}" ]]; then
+      # Validate TARGETS as comma-separated host:port list without shell/YAML interpretation
+      # Reject whitespace entirely to avoid shell word splitting and YAML quoting issues
+      if [[ "${TARGETS}" =~ [[:space:]] ]]; then
+          echo "Invalid TARGETS: must not contain whitespace" >&2
+          echo "Value: ${TARGETS}" >&2
           exit 1
       fi
-      local component_filter_arg
-      printf -v component_filter_arg '%q' "--component-filter=${COMPONENT_FILTER}"
-      SCANNER_ARGS="${SCANNER_ARGS} ${component_filter_arg}"
-      echo "Component filter: ${COMPONENT_FILTER}"
+      local targets_trimmed="${TARGETS}"
+      if [[ -z "${targets_trimmed}" ]]; then
+          echo "Invalid TARGETS: must not be empty" >&2
+          exit 1
+      fi
+      # Reject any shell metacharacters beyond allowed set (alphanumerics, dot, hyphen, underscore, colon, comma)
+      # This ensures the value can be passed as one --targets argument without shell interpolation
+      if [[ "${targets_trimmed}" =~ [^a-zA-Z0-9.,:_-] ]]; then
+          echo "Invalid TARGETS: contains disallowed characters (only alphanumeric, dot, hyphen, underscore, colon, comma allowed)" >&2
+          echo "Value: ${TARGETS}" >&2
+          exit 1
+      fi
+      local host_pat='[a-zA-Z0-9]([a-zA-Z0-9_.-]*[a-zA-Z0-9])?'
+      local target_pat="^${host_pat}:[0-9]{1,5}(,${host_pat}:[0-9]{1,5})*$"
+      if ! [[ "${targets_trimmed}" =~ ${target_pat} ]]; then
+          echo "Invalid TARGETS: expected comma-separated host:port list (e.g. svc.ns.svc:443,svc2.ns.svc:8443)" >&2
+          echo "Value: ${TARGETS}" >&2
+          exit 1
+      fi
+      IFS=',' read -ra target_array <<< "${targets_trimmed}"
+      for t in "${target_array[@]}"; do
+          local port="${t##*:}"
+          if ! [[ "${port}" =~ ^[0-9]+$ ]] || (( 10#${port} < 1 || 10#${port} > 65535 )); then
+              echo "Invalid TARGETS: port ${port} out of range (1-65535) in target ${t}" >&2
+              exit 1
+          fi
+      done
+      # Safe to pass as one --targets argument: validated to contain only safe characters, no spaces
+      SCANNER_ARGS="--targets=${targets_trimmed}"
+      echo "Explicit targets mode: ${targets_trimmed}"
+      echo "TLS compliance will be enforced via --tls-profile-type if set (require Modern for nmstate)"
+      if [[ -n "${SCAN_NAMESPACE:-}" ]]; then
+          echo "Note: SCAN_NAMESPACE is set but ignored in explicit TARGETS mode (all targets scanned directly)" >&2
+      fi
+      if [[ -n "${COMPONENT_FILTER:-}" ]]; then
+          echo "Note: COMPONENT_FILTER is set but ignored in explicit TARGETS mode" >&2
+      fi
+      if [[ -n "${SCAN_LIMIT_IPS:-}" && "${SCAN_LIMIT_IPS}" != "0" ]]; then
+          echo "Note: SCAN_LIMIT_IPS is set but ignored in explicit TARGETS mode" >&2
+      fi
+  else
+      if [[ -n "${SCAN_NAMESPACE:-}" ]]; then
+          SCANNER_ARGS="--all-pods --namespace-filter ${SCAN_NAMESPACE}"
+      else
+          SCANNER_ARGS="--all-pods"
+      fi
+
+      if [[ -n "${COMPONENT_FILTER:-}" ]]; then
+          local component_name='[a-zA-Z0-9]([a-zA-Z0-9_.-]*[a-zA-Z0-9])?'
+          local component_list="^[[:blank:]]*${component_name}[[:blank:]]*(,[[:blank:]]*${component_name}[[:blank:]]*)*$"
+          if [[ ! "${COMPONENT_FILTER}" =~ ${component_list} ]]; then
+              echo "Invalid COMPONENT_FILTER: expected comma-separated component names" >&2
+              exit 1
+          fi
+          local component_filter_arg
+          printf -v component_filter_arg '%q' "--component-filter=${COMPONENT_FILTER}"
+          SCANNER_ARGS="${SCANNER_ARGS} ${component_filter_arg}"
+          echo "Component filter: ${COMPONENT_FILTER}"
+      fi
+
+      if [[ -n "${SCAN_LIMIT_IPS:-}" && "${SCAN_LIMIT_IPS}" != "0" ]]; then
+          SCANNER_ARGS="${SCANNER_ARGS} --limit-ips ${SCAN_LIMIT_IPS}"
+          echo "Limiting scan to ${SCAN_LIMIT_IPS} IPs (smoke testing)."
+      fi
   fi
 
-  # Enable post-quantum cryptography checks when requested by the step ref.
+  # Enable post-quantum cryptography checks when requested (applies to both modes)
   if [[ "${PQC_CHECK:-false}" == "true" ]]; then
       SCANNER_ARGS="${SCANNER_ARGS} --pqc-check"
       echo "PQC readiness mode enabled: checks TLS 1.3 support and mlkem or mlkem25519 support per target."
   fi
 
-  # Assert TLS named groups/curves independently of PQC readiness.
+  # Assert TLS named groups/curves independently of PQC readiness (applies to both modes)
   if [[ -n "${EXPECTED_GROUPS:-}" ]]; then
       local groups_mode="${EXPECTED_GROUPS_MODE:-contains}"
       case "${groups_mode}" in
@@ -112,8 +167,6 @@ run_tls_scan() {
           exit 1
           ;;
       esac
-      # SCANNER_ARGS is expanded unquoted into the scanner pod script, so strip
-      # whitespace from the group list (e.g. "X25519, x25519" -> "X25519,x25519").
       local expected_groups="${EXPECTED_GROUPS//[[:space:]]/}"
       if [[ -z "${expected_groups}" ]]; then
           echo "EXPECTED_GROUPS must list at least one group after removing whitespace"
@@ -121,11 +174,6 @@ run_tls_scan() {
       fi
       SCANNER_ARGS="${SCANNER_ARGS} --expected-groups=${expected_groups} --expected-groups-mode=${groups_mode}"
       echo "Expected groups check enabled: groups=${expected_groups} mode=${groups_mode}"
-  fi
-
-  if [[ -n "${SCAN_LIMIT_IPS:-}" && "${SCAN_LIMIT_IPS}" != "0" ]]; then
-      SCANNER_ARGS="${SCANNER_ARGS} --limit-ips ${SCAN_LIMIT_IPS}"
-      echo "Limiting scan to ${SCAN_LIMIT_IPS} IPs (smoke testing)."
   fi
 
   # tls-scanner only accepts Old, Intermediate and Modern for
@@ -243,6 +291,17 @@ ${run_as_user_yaml}
       runAsUser: 0"
   fi
 
+  # Explicit Service targets require cluster DNS for *svc resolution; hostNetwork pods default to host DNS.
+  local dns_policy_yaml=""
+  if [[ -n "${TARGETS:-}" ]]; then
+      if [[ "${HOST_NETWORK}" == "true" ]]; then
+          dns_policy_yaml="  dnsPolicy: ClusterFirstWithHostNet"
+      else
+          dns_policy_yaml="  dnsPolicy: ClusterFirst"
+      fi
+      echo "Explicit targets: using ${dns_policy_yaml#*: } DNS policy for Service name resolution"
+  fi
+
   # Grant cluster-admin to the default service account for full API access
   oc adm policy add-cluster-role-to-user cluster-admin -z default -n "${NAMESPACE}"
 
@@ -278,6 +337,7 @@ spec:
   restartPolicy: Never
   hostNetwork: ${HOST_NETWORK}
   hostPID: ${HOST_PID}
+${dns_policy_yaml}
   containers:
   - name: scanner
     image: ${SCANNER_IMAGE}
@@ -365,6 +425,83 @@ EOF
       fi
       cp "${SCANNER_ARTIFACT_DIR}/junit_tls_scan.xml" "${junit_artifact}"
       echo "JUnit results copied to ${junit_artifact} for Spyglass"
+  fi
+
+  # Explicit Service targets validation: must have OK Modern-compliant result for each expected target
+  # Preserve artifacts on failure (artifacts already copied above), then fail step if any check fails
+  if [[ -n "${TARGETS:-}" ]]; then
+      echo "Validating explicit targets against ${SCANNER_ARTIFACT_DIR}/results.json..."
+      if ! python3 - "${TARGETS}" "${SCANNER_ARTIFACT_DIR}/results.json" "${SCANNER_ARTIFACT_DIR}/results.csv" <<'PY'
+import sys, json, csv, os
+targets_str = sys.argv[1]
+json_path = sys.argv[2]
+csv_path = sys.argv[3]
+targets = [t.strip() for t in targets_str.split(',') if t.strip()]
+# Load JSON
+try:
+    with open(json_path) as f:
+        data = json.load(f)
+except Exception as e:
+    print(f"ERROR: cannot read {json_path}: {e}", file=sys.stderr)
+    sys.exit(1)
+# Build map host:port -> PortResult
+found = {}
+for ip_res in data.get('ip_results', []):
+    ip = ip_res.get('ip', '')
+    for pr in ip_res.get('port_results', []):
+        port = pr.get('port')
+        if ip and port:
+            key = f"{ip}:{port}"
+            found[key] = pr
+missing = []
+not_ok = []
+non_compliant = []
+for t in targets:
+    pr = found.get(t)
+    if pr is None:
+        missing.append(t)
+        print(f"MISSING: target {t} not found in results.json (no scan job or no result)", file=sys.stderr)
+        continue
+    status = pr.get('status')
+    if status != 'OK':
+        not_ok.append(t)
+        print(f"NOT_OK: target {t} status {status} reason={pr.get('reason','')} (expected OK)", file=sys.stderr)
+        continue
+    comp = pr.get('api_server_tls_config_compliance')
+    if comp is None:
+        comp = pr.get('ingress_tls_config_compliance') or pr.get('kubelet_tls_config_compliance')
+    if comp is None:
+        non_compliant.append(t)
+        print(f"NON_COMPLIANT: target {t} has no compliance result (TLS_PROFILE_TYPE may not be Modern?)", file=sys.stderr)
+        continue
+    if not (comp.get('version') and comp.get('ciphers')):
+        non_compliant.append(t)
+        print(f"NON_COMPLIANT: target {t} Modern compliance failed: version={comp.get('version')} ciphers={comp.get('ciphers')} profile={comp.get('configured_profile')}", file=sys.stderr)
+        continue
+    print(f"OK: target {t} status OK and Modern compliant (version={comp.get('version')} ciphers={comp.get('ciphers')})")
+# CSV cross-check (informational)
+if os.path.exists(csv_path):
+    try:
+        with open(csv_path) as f:
+            reader = csv.DictReader(f)
+            csv_found = set(f"{row.get('IP')}:{row.get('Port')}" for row in reader if row.get('IP') and row.get('Port'))
+            for t in targets:
+                if t not in csv_found:
+                    print(f"CSV_MISSING: {t} not in results.csv", file=sys.stderr)
+    except Exception as e:
+        print(f"WARN: cannot check CSV {csv_path}: {e}", file=sys.stderr)
+if missing or not_ok or non_compliant:
+    print(f"VALIDATION FAILED: {len(targets)} targets, {len(missing)} missing, {len(not_ok)} not OK, {len(non_compliant)} non-compliant", file=sys.stderr)
+    sys.exit(1)
+else:
+    print(f"VALIDATION PASSED: all {len(targets)} explicit targets are OK and Modern-compliant")
+PY
+      then
+          echo "Explicit target validation failed — preserving artifacts and failing step" >&2
+          echo "Artifacts at ${SCANNER_ARTIFACT_DIR}/results.json, results.csv, junit_tls_scan.xml" >&2
+          exit 1
+      fi
+      echo "Explicit target validation succeeded"
   fi
 
   wait $LOGS_PID 2>/dev/null || true
