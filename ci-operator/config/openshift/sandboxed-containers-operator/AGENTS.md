@@ -144,6 +144,7 @@ activation a single-line diff.
 | `*-coco` | disabled (placeholder) | disabled (4.22 placeholder) | disabled (placeholder) |
 | `*-kata-disconnected` | ✅ active | — | — |
 | `*-peerpods-disconnected` | disabled (placeholder) | — | — |
+| `*-coco-disconnected` | disabled (placeholder) | — | — |
 
 Update this table whenever a job type is activated or disabled.
 
