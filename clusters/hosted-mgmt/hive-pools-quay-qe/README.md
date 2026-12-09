@@ -11,8 +11,15 @@ aws-s3, gcp-gcs, azure-blob, aws-odf).
   `cloud`, `version: "4.22"`, `architecture: amd64`.
 - Usage is restricted to the quay/quay repository via the `quay-qe` entry in
   `core-services/cluster-pools/_config.yaml`.
+- Regions follow the quay-qe Boskos quota: AWS us-east-1, GCP us-central1
+  (only region with quota), Azure westus2 (alternates centralus,
+  northcentralus). Base domains `quayqe.devcluster.openshift.com` (AWS),
+  `quayqe.gcp.devcluster.openshift.com` (Cloud DNS) and
+  `quayqe.azure.devcluster.openshift.com` (Azure DNS), all verified delegated
+  via dig on 2026-12-09. Workers use current-generation families at the proven
+  job capacity: m6i.4xlarge / n2-standard-16 / Standard_D8as_v7.
 - Sizing rationale and migration plan:
   `.claude/research/quay-presubmit-cluster-claim-migration.md`.
-- Before merging the GCP/Azure pools, confirm the `QE-CONFIRM` items in the
-  install-config template secrets and pool specs (project ID, base-domain
-  hosted zones, regions, quota).
+- Before merging the GCP/Azure pools, confirm the remaining `QE-CONFIRM`
+  items in the install-config template secrets and pool specs (GCP project ID,
+  N2-series vCPU quota in us-central1, Dasv7 quota in westus2).
