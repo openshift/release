@@ -1,0 +1,62 @@
+workflow:
+  as: hypershift-agent-e2e-v2-deterministic-lb
+  documentation: |-
+    Validates the fixed API address, load balancer class and MetalLB annotations
+    on one Agent guest (CNTRLPLANE-5198). The VIP belongs to the job's isolated
+    dev-scripts network. Post steps remove the guest and MetalLB configuration
+    before the normal OFCIR lease release.
+  steps:
+    allow_best_effort_post_steps: false
+    pre:
+    - chain: baremetalds-ofcir-pre
+    - ref: enable-qe-catalogsource
+    - ref: deploy-konflux-operator
+    - chain: hypershift-mce-agent-lvm
+    - ref: hypershift-mce-install
+    - ref: hypershift-install
+    - ref: hypershift-mce-agent-create-agentserviceconfig
+    - ref: operatorhub-subscribe-metallb-operator
+    - ref: hypershift-agent-deterministic-lb-prepare
+    - ref: hypershift-agent-create-config-dns
+    - ref: hypershift-agent-deterministic-lb-create
+    - ref: hypershift-agent-create-proxy
+    - ref: hypershift-agent-create-add-worker-metal3
+    - ref: cucushift-hypershift-extended-enable-qe-catalogsource
+    - ref: hypershift-agent-create-metallb-catalogsource
+    - ref: hypershift-agent-create-metallb
+    test:
+    - ref: hypershift-agent-deterministic-lb-run
+    post:
+    - ref: baremetalds-devscripts-gather
+    - ref: hypershift-agent-deterministic-lb-destroy
+    - ref: ofcir-release
+    env:
+      AGENT_NAMESPACE: hypershift-agents
+      CLUSTERTYPE: host_384gb_el9
+      CLOUD_PROVIDER: BareMetal
+      HYPERSHIFT_AGENT_RESOURCE_JIRA: CNTRLPLANE-5198
+      IP_STACK: v4
+      KONFLUX_DEPLOY_CATALOG_SOURCE: "true"
+      KONFLUX_DEPLOY_OPERATORS: "true"
+      KONFLUX_DEPLOY_SUBSCRIPTION: "false"
+      KONFLUX_TARGET_FBC_TAGS: ocp__4.22__metallb-rhel9-operator
+      KONFLUX_TARGET_OPERATORS: ""
+      LVM_OPERATOR_SUB_CHANNEL: stable-5.2
+      LVM_OPERATOR_SUB_SOURCE: lvm-catalogsource
+      MCE_INSTALL_HYPERSHIFT: "false"
+      MCE_VERSION: "5.2"
+      METALLB_OPERATOR_SUB_SOURCE: ocp--4.22--metallb-rhel9-operator-konflux
+      TECH_PREVIEW_NO_UPGRADE: "true"
+      DEVSCRIPTS_CONFIG: |
+        IP_STACK=v4
+        NETWORK_TYPE=OVNKubernetes
+        NUM_WORKERS=4
+        NUM_EXTRA_WORKERS=3
+        MASTER_MEMORY=32768
+        WORKER_MEMORY=32768
+        WORKER_VCPU=16
+        VM_EXTRADISKS=true
+        VM_EXTRADISKS_LIST=vda
+        VM_EXTRADISKS_SIZE=500G
+        PROVISIONING_NETWORK_PROFILE=Disabled
+        REDFISH_EMULATOR_IGNORE_BOOT_DEVICE=True
