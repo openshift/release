@@ -27,6 +27,10 @@ base_images:
     name: tests-private
     namespace: ci
     tag: "5.0"
+  tls-scanner-tool:
+    name: tls-scanner
+    namespace: tls-scanner
+    tag: tls-scanner-tool
   upi-installer:
     name: "5.0"
     namespace: ocp
@@ -482,6 +486,48 @@ tests:
       NODE_TUNING: "true"
       USE_EXTERNAL_DNS: "true"
       USE_RAMFS: "true"
+    workflow: hypershift-mce-ibmz-conformance-s390xmgmt-kubevirt-oz
+  timeout: 5h30m0s
+- as: e2e-ibmz-s390x-mgmt-pqc-readiness-virt-z-z
+  capabilities:
+  - intranet
+  cluster: build12
+  cron: 0 12 * * 6
+  reporter_config:
+    channel: '#ibmz-prowci-notifier'
+    job_states_to_report:
+    - success
+    - failure
+    - error
+    report_template: '{{if eq .Status.State "success"}} :slack-green: Job *{{.Spec.Job}}*
+      ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs> {{else}} :failed:
+      Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs>
+      {{end}}'
+  steps:
+    cluster_profile: libvirt-s390x-vpn-hcp
+    dependencies:
+      OPENSHIFT_INSTALL_TARGET: release:initial
+    env:
+      ARCH: s390x
+      BRANCH: 5.0-hcpci
+      ETCD_DISK_SPEED: slow
+      GUEST_FEATURE_SET: TechPreviewNoUpgrade
+      MCE_VERSION: "5.0"
+      NODE_TUNING: "true"
+      PQC_CHECK: "true"
+      SCANNER_CPU_LIMIT: "4"
+      SCANNER_CPU_REQUEST: 500m
+      SCANNER_MEM_LIMIT: 4Gi
+      SCANNER_MEM_REQUEST: 1Gi
+      # Temporary s390x override until tls-scanner-tool is promoted with s390x in CI.
+      TLS_SCANNER_IMAGE: quay.io/rh-ee-dveerabh/cluster-api-provider-zkvm:v0.15.0
+      TLS_13_ENABLE_TLS_ADHERENCE: "true"
+      TLS_13_TLS_ADHERENCE_POLICY: StrictAllComponents
+      USE_EXTERNAL_DNS: "true"
+      USE_RAMFS: "true"
+    test:
+    - ref: hypershift-modern-tls
+    - ref: tls-scanner-hypershift-run
     workflow: hypershift-mce-ibmz-conformance-s390xmgmt-kubevirt-oz
   timeout: 5h30m0s
 zz_generated_metadata:
