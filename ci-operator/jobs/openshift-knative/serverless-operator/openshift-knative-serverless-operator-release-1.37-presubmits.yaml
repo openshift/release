@@ -6,6 +6,73 @@ presubmits:
     - ^release-1\.37$
     - ^release-1\.37-
     cluster: build06
+    context: ci/prow/4.21-techpreview-images
+    decorate: true
+    decoration_config:
+      sparse_checkout_files:
+      - knative-operator/Dockerfile
+      - must-gather/Dockerfile
+      - olm-catalog/serverless-operator-index/Dockerfile
+      - olm-catalog/serverless-operator/Dockerfile
+      - openshift-knative-operator/Dockerfile
+      - openshift/ci-operator/source-image/Dockerfile
+      - serving/ingress/Dockerfile
+      - serving/metadata-webhook/Dockerfile
+    labels:
+      ci-operator.openshift.io/variant: 4.21-techpreview
+      ci.openshift.io/generator: prowgen
+      job-release: "4.21"
+      pj-rehearse.openshift.io/can-be-rehearsed: "true"
+    name: pull-ci-openshift-knative-serverless-operator-release-1.37-4.21-techpreview-images
+    rerun_command: /test 4.21-techpreview-images
+    run_if_changed: ^non-existing$
+    spec:
+      containers:
+      - args:
+        - --gcs-upload-secret=/secrets/gcs/service-account.json
+        - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
+        - --report-credentials-file=/etc/report/credentials
+        - --target=[images]
+        - --variant=4.21-techpreview
+        command:
+        - ci-operator
+        image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
+        imagePullPolicy: Always
+        name: ""
+        resources:
+          requests:
+            cpu: 10m
+        volumeMounts:
+        - mountPath: /secrets/gcs
+          name: gcs-credentials
+          readOnly: true
+        - mountPath: /secrets/manifest-tool
+          name: manifest-tool-local-pusher
+          readOnly: true
+        - mountPath: /etc/pull-secret
+          name: pull-secret
+          readOnly: true
+        - mountPath: /etc/report
+          name: result-aggregator
+          readOnly: true
+      serviceAccountName: ci-operator
+      volumes:
+      - name: manifest-tool-local-pusher
+        secret:
+          secretName: manifest-tool-local-pusher
+      - name: pull-secret
+        secret:
+          secretName: registry-pull-credentials
+      - name: result-aggregator
+        secret:
+          secretName: result-aggregator
+    trigger: (?m)^/test( | .* )4.21-techpreview-images,?($|\s.*)
+  - agent: kubernetes
+    always_run: false
+    branches:
+    - ^release-1\.37$
+    - ^release-1\.37-
+    cluster: build06
     context: ci/prow/416-images
     decorate: true
     decoration_config:
@@ -1372,6 +1439,270 @@ presubmits:
     - ^release-1\.37$
     - ^release-1\.37-
     cluster: build06
+    context: ci/prow/421-aws-ovn-images
+    decorate: true
+    decoration_config:
+      sparse_checkout_files:
+      - knative-operator/Dockerfile
+      - must-gather/Dockerfile
+      - olm-catalog/serverless-operator-index/Dockerfile
+      - olm-catalog/serverless-operator/Dockerfile
+      - openshift-knative-operator/Dockerfile
+      - openshift/ci-operator/source-image/Dockerfile
+      - serving/ingress/Dockerfile
+      - serving/metadata-webhook/Dockerfile
+    labels:
+      ci-operator.openshift.io/variant: 421-aws-ovn
+      ci.openshift.io/generator: prowgen
+      pj-rehearse.openshift.io/can-be-rehearsed: "true"
+    name: pull-ci-openshift-knative-serverless-operator-release-1.37-421-aws-ovn-images
+    rerun_command: /test 421-aws-ovn-images
+    run_if_changed: ^non-existing$
+    spec:
+      containers:
+      - args:
+        - --gcs-upload-secret=/secrets/gcs/service-account.json
+        - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
+        - --report-credentials-file=/etc/report/credentials
+        - --target=[images]
+        - --variant=421-aws-ovn
+        command:
+        - ci-operator
+        image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
+        imagePullPolicy: Always
+        name: ""
+        resources:
+          requests:
+            cpu: 10m
+        volumeMounts:
+        - mountPath: /secrets/gcs
+          name: gcs-credentials
+          readOnly: true
+        - mountPath: /secrets/manifest-tool
+          name: manifest-tool-local-pusher
+          readOnly: true
+        - mountPath: /etc/pull-secret
+          name: pull-secret
+          readOnly: true
+        - mountPath: /etc/report
+          name: result-aggregator
+          readOnly: true
+      serviceAccountName: ci-operator
+      volumes:
+      - name: manifest-tool-local-pusher
+        secret:
+          secretName: manifest-tool-local-pusher
+      - name: pull-secret
+        secret:
+          secretName: registry-pull-credentials
+      - name: result-aggregator
+        secret:
+          secretName: result-aggregator
+    trigger: (?m)^/test( | .* )421-aws-ovn-images,?($|\s.*)
+  - agent: kubernetes
+    always_run: false
+    branches:
+    - ^release-1\.37$
+    - ^release-1\.37-
+    cluster: build06
+    context: ci/prow/421-azure-images
+    decorate: true
+    decoration_config:
+      sparse_checkout_files:
+      - knative-operator/Dockerfile
+      - must-gather/Dockerfile
+      - olm-catalog/serverless-operator-index/Dockerfile
+      - olm-catalog/serverless-operator/Dockerfile
+      - openshift-knative-operator/Dockerfile
+      - openshift/ci-operator/source-image/Dockerfile
+      - serving/ingress/Dockerfile
+      - serving/metadata-webhook/Dockerfile
+    labels:
+      ci-operator.openshift.io/variant: 421-azure
+      ci.openshift.io/generator: prowgen
+      pj-rehearse.openshift.io/can-be-rehearsed: "true"
+    name: pull-ci-openshift-knative-serverless-operator-release-1.37-421-azure-images
+    rerun_command: /test 421-azure-images
+    run_if_changed: ^non-existing$
+    spec:
+      containers:
+      - args:
+        - --gcs-upload-secret=/secrets/gcs/service-account.json
+        - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
+        - --report-credentials-file=/etc/report/credentials
+        - --target=[images]
+        - --variant=421-azure
+        command:
+        - ci-operator
+        image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
+        imagePullPolicy: Always
+        name: ""
+        resources:
+          requests:
+            cpu: 10m
+        volumeMounts:
+        - mountPath: /secrets/gcs
+          name: gcs-credentials
+          readOnly: true
+        - mountPath: /secrets/manifest-tool
+          name: manifest-tool-local-pusher
+          readOnly: true
+        - mountPath: /etc/pull-secret
+          name: pull-secret
+          readOnly: true
+        - mountPath: /etc/report
+          name: result-aggregator
+          readOnly: true
+      serviceAccountName: ci-operator
+      volumes:
+      - name: manifest-tool-local-pusher
+        secret:
+          secretName: manifest-tool-local-pusher
+      - name: pull-secret
+        secret:
+          secretName: registry-pull-credentials
+      - name: result-aggregator
+        secret:
+          secretName: result-aggregator
+    trigger: (?m)^/test( | .* )421-azure-images,?($|\s.*)
+  - agent: kubernetes
+    always_run: false
+    branches:
+    - ^release-1\.37$
+    - ^release-1\.37-
+    cluster: build06
+    context: ci/prow/421-gcp-images
+    decorate: true
+    decoration_config:
+      sparse_checkout_files:
+      - knative-operator/Dockerfile
+      - must-gather/Dockerfile
+      - olm-catalog/serverless-operator-index/Dockerfile
+      - olm-catalog/serverless-operator/Dockerfile
+      - openshift-knative-operator/Dockerfile
+      - openshift/ci-operator/source-image/Dockerfile
+      - serving/ingress/Dockerfile
+      - serving/metadata-webhook/Dockerfile
+    labels:
+      ci-operator.openshift.io/variant: 421-gcp
+      ci.openshift.io/generator: prowgen
+      pj-rehearse.openshift.io/can-be-rehearsed: "true"
+    name: pull-ci-openshift-knative-serverless-operator-release-1.37-421-gcp-images
+    rerun_command: /test 421-gcp-images
+    run_if_changed: ^non-existing$
+    spec:
+      containers:
+      - args:
+        - --gcs-upload-secret=/secrets/gcs/service-account.json
+        - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
+        - --report-credentials-file=/etc/report/credentials
+        - --target=[images]
+        - --variant=421-gcp
+        command:
+        - ci-operator
+        image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
+        imagePullPolicy: Always
+        name: ""
+        resources:
+          requests:
+            cpu: 10m
+        volumeMounts:
+        - mountPath: /secrets/gcs
+          name: gcs-credentials
+          readOnly: true
+        - mountPath: /secrets/manifest-tool
+          name: manifest-tool-local-pusher
+          readOnly: true
+        - mountPath: /etc/pull-secret
+          name: pull-secret
+          readOnly: true
+        - mountPath: /etc/report
+          name: result-aggregator
+          readOnly: true
+      serviceAccountName: ci-operator
+      volumes:
+      - name: manifest-tool-local-pusher
+        secret:
+          secretName: manifest-tool-local-pusher
+      - name: pull-secret
+        secret:
+          secretName: registry-pull-credentials
+      - name: result-aggregator
+        secret:
+          secretName: result-aggregator
+    trigger: (?m)^/test( | .* )421-gcp-images,?($|\s.*)
+  - agent: kubernetes
+    always_run: false
+    branches:
+    - ^release-1\.37$
+    - ^release-1\.37-
+    cluster: build06
+    context: ci/prow/421-hypershift-images
+    decorate: true
+    decoration_config:
+      sparse_checkout_files:
+      - knative-operator/Dockerfile
+      - must-gather/Dockerfile
+      - olm-catalog/serverless-operator-index/Dockerfile
+      - olm-catalog/serverless-operator/Dockerfile
+      - openshift-knative-operator/Dockerfile
+      - openshift/ci-operator/source-image/Dockerfile
+      - serving/ingress/Dockerfile
+      - serving/metadata-webhook/Dockerfile
+    labels:
+      ci-operator.openshift.io/variant: 421-hypershift
+      ci.openshift.io/generator: prowgen
+      pj-rehearse.openshift.io/can-be-rehearsed: "true"
+    name: pull-ci-openshift-knative-serverless-operator-release-1.37-421-hypershift-images
+    rerun_command: /test 421-hypershift-images
+    run_if_changed: ^non-existing$
+    spec:
+      containers:
+      - args:
+        - --gcs-upload-secret=/secrets/gcs/service-account.json
+        - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
+        - --report-credentials-file=/etc/report/credentials
+        - --target=[images]
+        - --variant=421-hypershift
+        command:
+        - ci-operator
+        image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
+        imagePullPolicy: Always
+        name: ""
+        resources:
+          requests:
+            cpu: 10m
+        volumeMounts:
+        - mountPath: /secrets/gcs
+          name: gcs-credentials
+          readOnly: true
+        - mountPath: /secrets/manifest-tool
+          name: manifest-tool-local-pusher
+          readOnly: true
+        - mountPath: /etc/pull-secret
+          name: pull-secret
+          readOnly: true
+        - mountPath: /etc/report
+          name: result-aggregator
+          readOnly: true
+      serviceAccountName: ci-operator
+      volumes:
+      - name: manifest-tool-local-pusher
+        secret:
+          secretName: manifest-tool-local-pusher
+      - name: pull-secret
+        secret:
+          secretName: registry-pull-credentials
+      - name: result-aggregator
+        secret:
+          secretName: result-aggregator
+    trigger: (?m)^/test( | .* )421-hypershift-images,?($|\s.*)
+  - agent: kubernetes
+    always_run: false
+    branches:
+    - ^release-1\.37$
+    - ^release-1\.37-
+    cluster: build06
     context: ci/prow/421-images
     decorate: true
     decoration_config:
@@ -1904,6 +2235,72 @@ presubmits:
         secret:
           secretName: result-aggregator
     trigger: (?m)^/test( | .* )421-operator-e2e,?($|\s.*)
+  - agent: kubernetes
+    always_run: false
+    branches:
+    - ^release-1\.37$
+    - ^release-1\.37-
+    cluster: build06
+    context: ci/prow/421-single-node-images
+    decorate: true
+    decoration_config:
+      sparse_checkout_files:
+      - knative-operator/Dockerfile
+      - must-gather/Dockerfile
+      - olm-catalog/serverless-operator-index/Dockerfile
+      - olm-catalog/serverless-operator/Dockerfile
+      - openshift-knative-operator/Dockerfile
+      - openshift/ci-operator/source-image/Dockerfile
+      - serving/ingress/Dockerfile
+      - serving/metadata-webhook/Dockerfile
+    labels:
+      ci-operator.openshift.io/variant: 421-single-node
+      ci.openshift.io/generator: prowgen
+      pj-rehearse.openshift.io/can-be-rehearsed: "true"
+    name: pull-ci-openshift-knative-serverless-operator-release-1.37-421-single-node-images
+    rerun_command: /test 421-single-node-images
+    run_if_changed: ^non-existing$
+    spec:
+      containers:
+      - args:
+        - --gcs-upload-secret=/secrets/gcs/service-account.json
+        - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
+        - --report-credentials-file=/etc/report/credentials
+        - --target=[images]
+        - --variant=421-single-node
+        command:
+        - ci-operator
+        image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
+        imagePullPolicy: Always
+        name: ""
+        resources:
+          requests:
+            cpu: 10m
+        volumeMounts:
+        - mountPath: /secrets/gcs
+          name: gcs-credentials
+          readOnly: true
+        - mountPath: /secrets/manifest-tool
+          name: manifest-tool-local-pusher
+          readOnly: true
+        - mountPath: /etc/pull-secret
+          name: pull-secret
+          readOnly: true
+        - mountPath: /etc/report
+          name: result-aggregator
+          readOnly: true
+      serviceAccountName: ci-operator
+      volumes:
+      - name: manifest-tool-local-pusher
+        secret:
+          secretName: manifest-tool-local-pusher
+      - name: pull-secret
+        secret:
+          secretName: registry-pull-credentials
+      - name: result-aggregator
+        secret:
+          secretName: result-aggregator
+    trigger: (?m)^/test( | .* )421-single-node-images,?($|\s.*)
   - agent: kubernetes
     always_run: false
     branches:
@@ -2493,6 +2890,72 @@ presubmits:
         secret:
           secretName: result-aggregator
     trigger: (?m)^/test( | .* )421-upstream-e2e-kafka,?($|\s.*)
+  - agent: kubernetes
+    always_run: false
+    branches:
+    - ^release-1\.37$
+    - ^release-1\.37-
+    cluster: vsphere02
+    context: ci/prow/421-vsphere-images
+    decorate: true
+    decoration_config:
+      sparse_checkout_files:
+      - knative-operator/Dockerfile
+      - must-gather/Dockerfile
+      - olm-catalog/serverless-operator-index/Dockerfile
+      - olm-catalog/serverless-operator/Dockerfile
+      - openshift-knative-operator/Dockerfile
+      - openshift/ci-operator/source-image/Dockerfile
+      - serving/ingress/Dockerfile
+      - serving/metadata-webhook/Dockerfile
+    labels:
+      ci-operator.openshift.io/variant: 421-vsphere
+      ci.openshift.io/generator: prowgen
+      pj-rehearse.openshift.io/can-be-rehearsed: "true"
+    name: pull-ci-openshift-knative-serverless-operator-release-1.37-421-vsphere-images
+    rerun_command: /test 421-vsphere-images
+    run_if_changed: ^non-existing$
+    spec:
+      containers:
+      - args:
+        - --gcs-upload-secret=/secrets/gcs/service-account.json
+        - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
+        - --report-credentials-file=/etc/report/credentials
+        - --target=[images]
+        - --variant=421-vsphere
+        command:
+        - ci-operator
+        image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
+        imagePullPolicy: Always
+        name: ""
+        resources:
+          requests:
+            cpu: 10m
+        volumeMounts:
+        - mountPath: /secrets/gcs
+          name: gcs-credentials
+          readOnly: true
+        - mountPath: /secrets/manifest-tool
+          name: manifest-tool-local-pusher
+          readOnly: true
+        - mountPath: /etc/pull-secret
+          name: pull-secret
+          readOnly: true
+        - mountPath: /etc/report
+          name: result-aggregator
+          readOnly: true
+      serviceAccountName: ci-operator
+      volumes:
+      - name: manifest-tool-local-pusher
+        secret:
+          secretName: manifest-tool-local-pusher
+      - name: pull-secret
+        secret:
+          secretName: registry-pull-credentials
+      - name: result-aggregator
+        secret:
+          secretName: result-aggregator
+    trigger: (?m)^/test( | .* )421-vsphere-images,?($|\s.*)
   - agent: kubernetes
     always_run: false
     branches:
@@ -3690,70 +4153,3 @@ presubmits:
         secret:
           secretName: result-aggregator
     trigger: (?m)^/test( | .* )422-upstream-e2e-kafka,?($|\s.*)
-  - agent: kubernetes
-    always_run: false
-    branches:
-    - ^release-1\.37$
-    - ^release-1\.37-
-    cluster: build06
-    context: ci/prow/ocp-4.22-lpGA-lp-ocp-compat-images
-    decorate: true
-    decoration_config:
-      sparse_checkout_files:
-      - knative-operator/Dockerfile
-      - must-gather/Dockerfile
-      - olm-catalog/serverless-operator-index/Dockerfile
-      - olm-catalog/serverless-operator/Dockerfile
-      - openshift-knative-operator/Dockerfile
-      - openshift/ci-operator/source-image/Dockerfile
-      - serving/ingress/Dockerfile
-      - serving/metadata-webhook/Dockerfile
-    labels:
-      ci-operator.openshift.io/variant: ocp-4.22-lpGA-lp-ocp-compat
-      ci.openshift.io/generator: prowgen
-      job-release: "4.22"
-      pj-rehearse.openshift.io/can-be-rehearsed: "true"
-    name: pull-ci-openshift-knative-serverless-operator-release-1.37-ocp-4.22-lpGA-lp-ocp-compat-images
-    rerun_command: /test ocp-4.22-lpGA-lp-ocp-compat-images
-    run_if_changed: ^non-existing$
-    spec:
-      containers:
-      - args:
-        - --gcs-upload-secret=/secrets/gcs/service-account.json
-        - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
-        - --report-credentials-file=/etc/report/credentials
-        - --target=[images]
-        - --variant=ocp-4.22-lpGA-lp-ocp-compat
-        command:
-        - ci-operator
-        image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
-        imagePullPolicy: Always
-        name: ""
-        resources:
-          requests:
-            cpu: 10m
-        volumeMounts:
-        - mountPath: /secrets/gcs
-          name: gcs-credentials
-          readOnly: true
-        - mountPath: /secrets/manifest-tool
-          name: manifest-tool-local-pusher
-          readOnly: true
-        - mountPath: /etc/pull-secret
-          name: pull-secret
-          readOnly: true
-        - mountPath: /etc/report
-          name: result-aggregator
-          readOnly: true
-      serviceAccountName: ci-operator
-      volumes:
-      - name: manifest-tool-local-pusher
-        secret:
-          secretName: manifest-tool-local-pusher
-      - name: pull-secret
-        secret:
-          secretName: registry-pull-credentials
-      - name: result-aggregator
-        secret:
-          secretName: result-aggregator
-    trigger: (?m)^/test( | .* )ocp-4.22-lpGA-lp-ocp-compat-images,?($|\s.*)
