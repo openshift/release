@@ -30,6 +30,13 @@ if [[ "${MAP_TESTS:-false}" == "true" ]]; then
         trap '
             LP_IO__ET_PPP__NEW_TS_NAME="${LP_QE__CR__TS_NAME__PFX__ACM:+${LP_QE__CR__TS_NAME__PFX__ACM}--}%s" \
                 ExitTrap--PostProcessPrep junit--acm__tests__clc-create.xml
+            # Remove degenerate zero-byte wrapper (rule-194b empty carrier; INTEROP-9665d)
+            if [[ -f "${ARTIFACT_DIR}/junit--acm__tests__clc-create.xml" && ! -s "${ARTIFACT_DIR}/junit--acm__tests__clc-create.xml" ]]; then
+                rm -f "${ARTIFACT_DIR}/junit--acm__tests__clc-create.xml"
+            fi
+            if [[ -f "${SHARED_DIR}/junit--acm__tests__clc-create.xml" && ! -s "${SHARED_DIR}/junit--acm__tests__clc-create.xml" ]]; then
+                rm -f "${SHARED_DIR}/junit--acm__tests__clc-create.xml"
+            fi
         ' EXIT
     else
         echo "WARNING: ExitTrap--PostProcessPrep not available, skipping junit remapping" >&2

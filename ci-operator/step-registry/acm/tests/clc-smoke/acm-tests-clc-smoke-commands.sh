@@ -247,17 +247,65 @@ _runnerStatus="${clcStatus}"
 
 unset CYPRESS_OPTIONS_HUB_PASSWORD
 
-# The report tree copy stays a plain tree copy: its dedup and naming are the
-# INTEROP-9665 slice, not this one. It doubles as triage evidence for the run.
+# Single-copy publication (INTEROP-9665): publish each unique report document once
+# JUnit documents (root testsuite/testsuites) -> ${ARTIFACT_DIR}/junit/ ; others -> ${ARTIFACT_DIR}/reports/
 typeset reportStatus=0
-cp -r reports "${ARTIFACT_DIR}/" || reportStatus=$?
+: "Publishing artifacts (one copy per unique report document)..."
+typeset _reportsDir="reports"
+typeset _junitDir="${ARTIFACT_DIR}/junit"
+typeset _triageDir="${ARTIFACT_DIR}/reports"
+typeset -i _published_cases=0
+typeset -i _published_junit=0
+typeset -A _seenContent=()
+mkdir -p "${_junitDir}" "${_triageDir}"
+_relname() {
+    typeset _r="${1#"${_reportsDir}"/}"
+    printf '%s' "${_r//\//__}"
+}
+if [[ -d "${_reportsDir}" ]]; then
+    while IFS= read -r -d '' _f; do
+        _sum="$(sha256sum -- "$_f")"
+        _sum="${_sum%% *}"
+        if [[ -n "${_seenContent[${_sum}]:-}" ]]; then
+            : "Skipping duplicate report document ${_f}"
+            continue
+        fi
+        _seenContent["${_sum}"]=1
+        _root="$(_xml_root "$_f")"
+        case "${_root}" in
+            (testsuite|testsuites)
+                _out="${_junitDir}/$(_relname "$_f")"
+                if ! cp -f -- "$_f" "${_out}"; then
+                    reportStatus=1
+                    continue
+                fi
+                _cnt="$(_junit_cases "${_out}")"
+                _cnt="${_cnt//[^0-9]/}"
+                [[ -n "${_cnt}" ]] || _cnt=0
+                _published_cases+=${_cnt}
+                _published_junit+=1
+                ;;
+            (*)
+                _out="${_triageDir}/$(_relname "$_f")"
+                mkdir -p -- "$(dirname -- "${_out}")"
+                if ! cp -f -- "$_f" "${_out}"; then
+                    reportStatus=1
+                fi
+                ;;
+        esac
+    done < <(find "${_reportsDir}" -type f -print0 | LC_ALL=C sort -z)
+else
+    echo "WARNING: no ${_reportsDir}/ directory present; publishing zero test cases" >&2
+    reportStatus=1
+fi
+: "Published ${_published_junit} unique JUnit document(s) carrying ${_published_cases} test case(s)."
 
 # Rewrite JUnit classname to step name (INTEROP-9729): preserve name and suite
 python3 <<'PYEOF' 2>/dev/null || true
 import os, pathlib, xml.etree.ElementTree as ET
 artifact_dir = os.environ.get("ARTIFACT_DIR", "/tmp/artifacts")
 candidates = []
-for base in ["reports", f"{artifact_dir}/reports"]:
+for base in ["reports", f"{artifact_dir}/reports", f"{artifact_dir}/junit"]:
     try:
         candidates.extend(pathlib.Path(base).rglob("*.xml"))
     except Exception:
@@ -278,6 +326,52 @@ for jf in candidates:
             tree.write(str(jf), encoding="utf-8", xml_declaration=True)
     except Exception:
         continue
+PYEOF
+
+# Component-first suite naming for spec carriers (INTEROP-9665c): prefix suites when MAP_TESTS true
+python3 <<'PYEOF' 2>/dev/null || true
+import os, pathlib, xml.etree.ElementTree as ET
+artifact_dir = os.environ.get("ARTIFACT_DIR", "/tmp/artifacts")
+prefix = os.environ.get("LP_QE__CR__TS_NAME__PFX__ACM", "")
+if os.environ.get("MAP_TESTS", "false") == "true" and prefix:
+    want = f"{prefix}--"
+    candidates = []
+    for base in ["reports", f"{artifact_dir}/reports", f"{artifact_dir}/junit"]:
+        try:
+            candidates.extend(pathlib.Path(base).rglob("*.xml"))
+        except Exception:
+            continue
+    seen = set()
+    for jf in candidates:
+        if str(jf) in seen:
+            continue
+        seen.add(str(jf))
+        try:
+            tree = ET.parse(str(jf))
+            root = tree.getroot()
+            # handle both testsuite and testsuites roots
+            suites = []
+            if root.tag.endswith("testsuite") or root.tag == "testsuite":
+                suites = [root]
+            else:
+                # testsuites containing multiple testsuite elements
+                for elem in root.iter():
+                    if elem.tag.endswith("testsuite") or elem.tag == "testsuite":
+                        suites.append(elem)
+            changed = 0
+            for suite in suites:
+                name = suite.get("name", "")
+                if not name:
+                    continue
+                # doubling hazard: skip already-prefixed suites
+                if name.startswith("lp-interop--"):
+                    continue
+                suite.set("name", f"{want}{name}")
+                changed += 1
+            if changed:
+                tree.write(str(jf), encoding="utf-8", xml_declaration=True)
+        except Exception:
+            continue
 PYEOF
 
 # Carrier decision (INTEROP-9722). The EXIT trap publishes the row; this only
