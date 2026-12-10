@@ -561,7 +561,7 @@ tests:
       MULTI_NIC_IPI: "true"
     workflow: openshift-e2e-vsphere
 - as: e2e-external-vsphere-ccm
-  cron: 27 1 * * 5
+  cron: 27 1 2,17 * 5
   reporter_config:
     channel: '#forum-ocp-platform-external-ci'
     job_states_to_report:
@@ -1766,7 +1766,7 @@ tests:
     - ref: fips-check-art-fips
     workflow: ipi-aws
 - as: e2e-external-aws
-  cron: 6 1 * * 0
+  cron: 6 1 2,17 * 0
   reporter_config:
     channel: '#forum-ocp-platform-external-ci'
     job_states_to_report:
@@ -1778,7 +1778,7 @@ tests:
     cluster_profile: openshift-org-aws
     workflow: openshift-e2e-external-aws
 - as: e2e-external-aws-ccm
-  cron: 54 5 * * 5
+  cron: 54 5 2,17 * 5
   reporter_config:
     channel: '#forum-ocp-platform-external-ci'
     job_states_to_report:
@@ -1791,6 +1791,18 @@ tests:
     env:
       PLATFORM_EXTERNAL_CCM_ENABLED: "yes"
     workflow: openshift-e2e-external-aws
+- as: e2e-external-aws-disconnected
+  cron: 42 9 2,17 * 5
+  reporter_config:
+    channel: '#forum-ocp-platform-external-ci'
+    job_states_to_report:
+    - failure
+    - error
+    report_template: |
+      :red_jenkins_circle: :external-link::aws: Periodical job *{{.Spec.Job}}* ended with *{{.Status.State}}*. (<{{.Status.URL}}|View logs>) (<https://prow.ci.openshift.org/job-history/gs/test-platform-results-public/logs/{{.Spec.Job}}|View history>)
+  steps:
+    cluster_profile: openshift-org-aws
+    workflow: openshift-e2e-external-aws-disconnected
 - as: e2e-aws-ovn-kube-apiserver-rollout
   cron: 56 23 * * 4
   steps:
