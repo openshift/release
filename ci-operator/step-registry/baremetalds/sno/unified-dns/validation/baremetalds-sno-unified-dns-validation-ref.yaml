@@ -2,7 +2,7 @@ ref:
   as: baremetalds-sno-unified-dns-validation
   from: tests
   grace_period: 10m
-  timeout: 30m0s
+  timeout: 50m0s
   commands: baremetalds-sno-unified-dns-validation-commands.sh
   env:
   - name: SNO_DNS_STEP
@@ -27,3 +27,12 @@ ref:
     (resolv.conf, Corefile, ss, journal, SELinux labels, per-check logs) under
     ${ARTIFACT_DIR}/sno-unified-dns-evidence/validation/. Hard checks fail the
     step; soft checks warn until the first runs confirm the values.
+
+    The step first waits (up to 20 min) for the cluster to settle, recorded as the
+    `cluster-settled` testcase: mcp/master Updated and not Updating, the
+    kube-apiserver, etcd, machine-config and openshift-apiserver operators Available
+    and neither Progressing nor Degraded, and kube-apiserver on its latest static-pod
+    revision. Degraded fails at once. After setup, calls retry only on API/transport
+    errors (a kube-apiserver rollout); a command that ran and failed is never retried.
+    Retries and waits are logged as `RETRY(api)` and `SETTLE` lines. An unreachable
+    API during the prepender restart sampling only warns.

@@ -2,7 +2,7 @@ ref:
   as: baremetalds-sno-unified-dns-nm-change
   from: tests
   grace_period: 10m
-  timeout: 30m0s
+  timeout: 50m0s
   commands: baremetalds-sno-unified-dns-nm-change-commands.sh
   resources:
     requests:
@@ -23,3 +23,7 @@ ref:
     ${ARTIFACT_DIR}/junit_sno-unified-dns-nm-change.xml, with evidence under
     ${ARTIFACT_DIR}/sno-unified-dns-evidence/nm-change/. The full steady-state
     checks are re-run afterwards by baremetalds-sno-unified-dns-validation-post.
+
+    The step starts with the `cluster-settled` gate (see baremetalds-sno-unified-dns-validation).
+    Every node call retries only on API/transport errors, including the cleanup that
+    removes the dummy connection, so a kube-apiserver rollout cannot leave it behind.

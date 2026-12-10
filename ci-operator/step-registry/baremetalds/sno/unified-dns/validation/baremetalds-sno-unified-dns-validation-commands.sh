@@ -61,7 +61,7 @@ function build_junit() {
                     body+="    <testcase classname=\"sno-unified-dns-${STEP}\" name=\"${name}\"><failure message=\"hard check failed\">${msg}</failure></testcase>"$'\n'
                     ;;
                 warn)
-                    body+="    <testcase classname=\"sno-unified-dns-${STEP}\" name=\"${name}\"><system-out>soft check (${level}) warned: ${msg}</system-out></testcase>"$'\n'
+                    body+="    <testcase classname=\"sno-unified-dns-${STEP}\" name=\"${name}\"><system-out>${level} check warned: ${msg}</system-out></testcase>"$'\n'
                     ;;
                 *)
                     body+="    <testcase classname=\"sno-unified-dns-${STEP}\" name=\"${name}\"/>"$'\n'
@@ -126,30 +126,42 @@ function setup_fail() {
 }
 
 # run_check <hard|soft> <name> <function>: the function logs to stdout/stderr and
-# returns non-zero when the check fails. Checks never rely on errexit.
+# returns non-zero when the check fails. Checks never rely on errexit. A soft check
+# that fails only warns; a check that returns CHECK_UNVERIFIED could not be performed
+# (not a verdict on the cluster) and warns whatever its level. LAST_STATE keeps the outcome.
 function run_check() {
-    local level="$1" name="$2" state
+    local level="$1" name="$2" state rc
     shift 2
     echo "=== [${level}] ${name} ==="
-    if "$@" > "${OUT}/checks/${name}.log" 2>&1; then
+    "$@" > "${OUT}/checks/${name}.log" 2>&1
+    rc=$?
+    if (( rc == 0 )); then
         state=pass
-    elif [[ "${level}" == hard ]]; then
-        state=fail
-    else
+    elif (( rc == CHECK_UNVERIFIED )) || [[ "${level}" != hard ]]; then
         state=warn
+    else
+        state=fail
     fi
+    LAST_STATE="${state}"
     cat "${OUT}/checks/${name}.log"
     echo "-> $(upper "${state}")"
     record "${level}" "${name}" "${state}" || { echo "ERROR: could not record ${name}" >&2; exit 1; }
 }
 
-# wait_until <seconds> <command...>: poll every 10s until the command succeeds.
+# Tunables: the defaults are the CI values, only a test harness overrides them.
+POLL="${SNO_DNS_POLL:-10}"                              # seconds between polls
+API_RETRY_SECONDS="${SNO_DNS_API_RETRY_SECONDS:-300}"   # per call: how long to ride out an API outage
+SETTLE_TIMEOUT="${SNO_DNS_SETTLE_SECONDS:-1200}"        # the cluster-settled gate's budget
+CHECK_UNVERIFIED=77   # run_check: the check could not be performed, so it warns instead of failing
+LAST_STATE=""
+
+# wait_until <seconds> <command...>: poll every ${POLL}s until the command succeeds.
 function wait_until() {
     local deadline=$((SECONDS + $1))
     shift
     until "$@"; do
         (( SECONDS < deadline )) || return 1
-        sleep 10
+        sleep "${POLL}"
     done
 }
 
@@ -157,6 +169,167 @@ function wait_until() {
 function node_shell() {
     timeout 180 oc debug node/"${NODE_NAME}" --to-namespace=default -- chroot /host bash -c "$1" _ "${2:-}"
 }
+
+# --- riding out kube-apiserver rollouts ---------------------------------------
+# On a single node every static-pod revision rollout (kube-apiserver, etcd) takes the
+# API down for a few minutes and `oc` fails with "The connection to the server ... was
+# refused", EOF, TLS handshake timeouts. That says nothing about DNS, so the calls made
+# after setup retry on such transport errors, and only on those: a command that ran and
+# failed is final. Every retry is logged as "RETRY(api): ...".
+SENTINEL='@@@SNO_REMOTE_DONE'
+API_ERROR_RE='was refused|connection refused|Unable to connect to the server|i/o timeout|EOF|etcdserver|TLS handshake|connection reset by peer|server is currently unable to handle the request'
+
+# oc_retry <oc args...>: oc, retried for up to API_RETRY_SECONDS while it fails with an API error.
+function oc_retry() {
+    local so se rc tries=0 started=${SECONDS} deadline=$((SECONDS + API_RETRY_SECONDS))
+    so=$(mktemp) && se=$(mktemp) || return 1
+    while :; do
+        oc "$@" > "${so}" 2> "${se}"
+        rc=$?
+        (( rc == 0 )) && break
+        grep -Eqi "${API_ERROR_RE}" "${se}" || break
+        (( SECONDS < deadline )) || { echo "RETRY(api): oc $1 ${2:-} still failing after ${API_RETRY_SECONDS}s, giving up" >&2; break; }
+        tries=$((tries + 1))
+        echo "RETRY(api): oc $1 ${2:-} hit an API error, retry ${tries} in ${POLL}s: $(head -n1 "${se}")" >&2
+        sleep "${POLL}"
+    done
+    (( tries == 0 || rc != 0 )) || echo "RETRY(api): oc $1 ${2:-} succeeded after ${tries} retries ($((SECONDS - started))s)" >&2
+    cat "${so}"
+    cat "${se}" >&2
+    rm -f "${so}" "${se}"
+    return "${rc}"
+}
+
+# node_shell_retry <script> [arg]: node_shell for the calls made after setup. The script runs
+# wrapped so that its last line is SENTINEL and its exit status. With the sentinel the command
+# ran to completion and its status is final; without it the session itself failed, and it is
+# retried (up to API_RETRY_SECONDS) only when it timed out or stderr shows an API error. The
+# script must be safe to run twice: a lost sentinel looks the same as a lost command.
+function node_shell_retry() {
+    local out err rc status tries=0 started=${SECONDS} deadline=$((SECONDS + API_RETRY_SECONDS))
+    out=$(mktemp) && err=$(mktemp) || return 1
+    while :; do
+        timeout 180 oc debug node/"${NODE_NAME}" --to-namespace=default -- chroot /host \
+            bash -c 'bash -c "$1" _ "$2"; printf "\n%s %s\n" "$3" "$?"' _ "$1" "${2:-}" "${SENTINEL}" > "${out}" 2> "${err}"
+        rc=$?
+        status=$(sed -n "s/^${SENTINEL} \([0-9][0-9]*\)\$/\1/p" "${out}" | tail -n1)
+        if [[ -n "${status}" ]]; then
+            rc=${status}
+            break
+        fi
+        if (( rc != 124 )) && ! grep -Eqi "${API_ERROR_RE}" "${err}"; then
+            (( rc != 0 )) || rc=1
+            break
+        fi
+        if (( SECONDS >= deadline )); then
+            echo "RETRY(api): oc debug node (${FUNCNAME[1]:-top}) still failing after ${API_RETRY_SECONDS}s, giving up" >&2
+            (( rc != 0 )) || rc=1
+            break
+        fi
+        tries=$((tries + 1))
+        echo "RETRY(api): oc debug node/${NODE_NAME} (${FUNCNAME[1]:-top}) hit an API error, retry ${tries} in ${POLL}s: $(head -n1 "${err}")" >&2
+        sleep "${POLL}"
+    done
+    sed "/^${SENTINEL} [0-9]*\$/d" "${out}"
+    cat "${err}" >&2
+    rm -f "${out}" "${err}"
+    (( tries == 0 || rc != 0 )) || echo "RETRY(api): oc debug node (${FUNCNAME[1]:-top}) succeeded after ${tries} retries ($((SECONDS - started))s)" >&2
+    return "${rc}"
+}
+
+# --- cluster-settled gate -----------------------------------------------------
+# A rollout that is still in flight (kube-apiserver static-pod revision, a rendered
+# MachineConfig) is what made the late reads fail, so no check starts before the cluster
+# is quiet: mcp/master Updated and not Updating, the core operators Available and neither
+# Progressing nor Degraded, and every kube-apiserver node on its latest revision with no
+# target pending (the operator conditions alone lag behind a revision rollout). Degraded
+# is not waited out: a feature that degrades the MCO should fail with that, not a timeout.
+SETTLE_COS=(kube-apiserver etcd machine-config openshift-apiserver)
+
+# settle_probe: one look at the cluster. Writes ${OUT}/settled-last.txt, one line per object
+# (ok|waiting|DEGRADED, object, conditions), and sets SETTLE_VERDICT to settled, waiting,
+# degraded, or unreadable (the API did not answer).
+function settle_probe() {
+    local mcp cos kas
+    SETTLE_VERDICT=unreadable
+    if ! { mcp=$(oc_retry get mcp master -o json) && cos=$(oc_retry get clusteroperator "${SETTLE_COS[@]}" -o json) && kas=$(oc_retry get kubeapiserver cluster -o json); }; then
+        echo "unreadable: the API did not answer, or an object is missing (see the messages above)" > "${OUT}/settled-last.txt"
+        return 0
+    fi
+    jq -rn --argjson mcp "${mcp}" --argjson cos "${cos}" --argjson kas "${kas}" '
+        def c(t): ((.status.conditions // []) | map(select(.type == t)) | .[0].status) // "Unknown";
+        def row($n; $ok; $bad; $s): [(if $bad then "DEGRADED" elif $ok then "ok" else "waiting" end), $n, $s] | @tsv;
+        ($mcp | row("mcp/master";
+            (c("Updated") == "True" and c("Updating") == "False" and c("Degraded") == "False");
+            (c("Degraded") == "True");
+            "Updated=\(c("Updated")) Updating=\(c("Updating")) Degraded=\(c("Degraded"))")),
+        ($cos.items[] | row("co/\(.metadata.name)";
+            (c("Available") == "True" and c("Progressing") == "False" and c("Degraded") == "False");
+            (c("Degraded") == "True");
+            "Available=\(c("Available")) Progressing=\(c("Progressing")) Degraded=\(c("Degraded"))")),
+        ($kas | (.status.latestAvailableRevision // 0) as $l
+            | [.status.nodeStatuses[]? | select(.currentRevision != $l or (.targetRevision // 0) != 0)] as $pending
+            | row("kubeapiserver/cluster";
+                ($l > 0 and ((.status.nodeStatuses // []) | length) > 0 and ($pending | length) == 0);
+                false;
+                "latestAvailableRevision=\($l) " + ([.status.nodeStatuses[]? | "\(.nodeName):current=\(.currentRevision // 0),target=\(.targetRevision // 0)"] | join(" "))))
+    ' > "${OUT}/settled-last.txt" || { echo "unreadable: could not evaluate the cluster state" > "${OUT}/settled-last.txt"; return 0; }
+    if grep -q '^DEGRADED' "${OUT}/settled-last.txt"; then
+        SETTLE_VERDICT=degraded
+    elif grep -q '^waiting' "${OUT}/settled-last.txt"; then
+        SETTLE_VERDICT=waiting
+    else
+        SETTLE_VERDICT=settled
+    fi
+}
+
+# check_cluster_settled: poll settle_probe until settled. Degraded must show on two probes in
+# a row (they read three objects, so one probe is not atomic) and then fails at once.
+function check_cluster_settled() {
+    local started=${SECONDS} deadline=$((SECONDS + SETTLE_TIMEOUT)) degraded_streak=0 next_log=0
+    while :; do
+        settle_probe
+        case "${SETTLE_VERDICT}" in
+            settled)
+                echo "SETTLE: cluster settled after $((SECONDS - started))s"
+                cat "${OUT}/settled-last.txt"
+                return 0
+                ;;
+            degraded)
+                degraded_streak=$((degraded_streak + 1))
+                if (( degraded_streak >= 2 )); then
+                    echo "SETTLE: a core component is Degraded, failing fast instead of waiting:"
+                    cat "${OUT}/settled-last.txt"
+                    return 1
+                fi
+                ;;
+            *) degraded_streak=0 ;;
+        esac
+        if (( SECONDS >= deadline )); then
+            echo "SETTLE: the cluster did not settle within ${SETTLE_TIMEOUT}s (${SETTLE_VERDICT}); last observed state:"
+            cat "${OUT}/settled-last.txt"
+            return 1
+        fi
+        if (( SECONDS >= next_log )); then
+            echo "SETTLE: waiting for the cluster to settle (${SETTLE_VERDICT}, $((SECONDS - started))s):"
+            grep -v '^ok' "${OUT}/settled-last.txt" | sed 's/^/    /'
+            next_log=$((SECONDS + 60))
+        fi
+        sleep "${POLL}"
+    done
+}
+
+# settle_gate <check name> <stop|continue>: record the gate as a check. On failure `stop`
+# ends the step here (nothing after it would mean anything); `continue` carries on.
+function settle_gate() {
+    run_check hard "$1" check_cluster_settled
+    if [[ "${LAST_STATE}" != pass && "$2" == stop ]]; then
+        echo "### results"
+        awk -F'\t' '{ printf "%-5s %-44s %s\n", $1, $2, toupper($3) }' "${OUT}/results.tsv"
+        exit 0
+    fi
+}
+
 # dq <name> <server> [tcp]: A answers, one per line.
 function dq() {
     local proto=()
@@ -194,7 +367,7 @@ EOF
 function collect_facts() {
     local dir="$1" raw
     mkdir -p "${dir}"
-    raw=$(node_shell "${FACTS_SCRIPT}" "${DOMAIN}") || return 1
+    raw=$(node_shell_retry "${FACTS_SCRIPT}" "${DOMAIN}") || return 1
     awk -v dir="${dir}" '/^@@@ /{f=dir"/"$2; printf "" > f; next} f{print > f}' <<< "${raw}"
 }
 
@@ -224,14 +397,14 @@ function load_facts() {
 # ==============================================================================
 
 function check_gate() {
-    oc get featuregate cluster -o json > "${OUT}/featuregate.json" || { echo "cannot read featuregate/cluster"; return 1; }
+    oc_retry get featuregate cluster -o json > "${OUT}/featuregate.json" || { echo "cannot read featuregate/cluster"; return 1; }
     jq -e '[.status.featureGates[].enabled[].name] | index("UnifiedClusterManagedDNSAndLB") != null' "${OUT}/featuregate.json" > /dev/null \
         || { echo "UnifiedClusterManagedDNSAndLB is not enabled: the lane is misconfigured"; return 1; }
 }
 
 function check_coredns_pod() {
     local sel='[.items[] | select(.metadata.name | startswith("sno-coredns"))]' pods count ready r1 r2 now min_age wait_s
-    pods=$(oc get pods -n openshift-kni-infra -o json) || { echo "cannot list pods in openshift-kni-infra"; return 1; }
+    pods=$(oc_retry get pods -n openshift-kni-infra -o json) || { echo "cannot list pods in openshift-kni-infra"; return 1; }
     count=$(jq "${sel} | length" <<< "${pods}")
     [[ "${count}" -ge 1 ]] || { echo "no sno-coredns pod in openshift-kni-infra"; return 1; }
     ready=$(jq -r "${sel} | ([.[].status.containerStatuses[]?] | length > 0) and ([.[].status.containerStatuses[]?.ready] | all)" <<< "${pods}")
@@ -249,7 +422,7 @@ function check_coredns_pod() {
     (( wait_s > 60 )) && wait_s=60
     (( wait_s < 1 )) && wait_s=1
     sleep "${wait_s}"
-    pods=$(oc get pods -n openshift-kni-infra -o json) || { echo "cannot list pods in openshift-kni-infra"; return 1; }
+    pods=$(oc_retry get pods -n openshift-kni-infra -o json) || { echo "cannot list pods in openshift-kni-infra"; return 1; }
     count=$(jq "${sel} | length" <<< "${pods}")
     ready=$(jq -r "${sel} | ([.[].status.containerStatuses[]?] | length > 0) and ([.[].status.containerStatuses[]?.ready] | all)" <<< "${pods}")
     [[ "${count}" -ge 1 && "${ready}" == true ]] || { echo "sno-coredns pod disappeared or became unready during the watch"; jq "${sel}" <<< "${pods}"; return 1; }
@@ -260,13 +433,13 @@ function check_coredns_pod() {
 
 function check_no_vip() {
     local bad=0 infra kni
-    infra=$(oc get infrastructure cluster -o json) || { echo "cannot read infrastructure/cluster"; return 1; }
+    infra=$(oc_retry get infrastructure cluster -o json) || { echo "cannot read infrastructure/cluster"; return 1; }
     if jq -e '(.status.platformStatus | tostring) | test("apiServerInternalIP|ingressIP|[Vv][Ii][Pp]")' <<< "${infra}" > /dev/null; then
         echo "PlatformStatus carries VIP fields:"
         jq '.status.platformStatus' <<< "${infra}"
         bad=1
     fi
-    kni=$(oc get pods -n openshift-kni-infra -o name) || { echo "cannot list pods in openshift-kni-infra"; return 1; }
+    kni=$(oc_retry get pods -n openshift-kni-infra -o name) || { echo "cannot list pods in openshift-kni-infra"; return 1; }
     if grep -Eqi 'keepalived|haproxy' <<< "${kni}"; then
         echo "keepalived/haproxy pods present:"
         grep -Ei 'keepalived|haproxy' <<< "${kni}"
@@ -277,7 +450,7 @@ function check_no_vip() {
 
 function check_no_dnsmasq() {
     local bad=0 mcs
-    mcs=$(oc get machineconfig -o name) || { echo "cannot list machineconfigs"; return 1; }
+    mcs=$(oc_retry get machineconfig -o name) || { echo "cannot list machineconfigs"; return 1; }
     if grep -qi dnsmasq <<< "${mcs}"; then
         echo "dnsmasq MachineConfig present:"
         grep -i dnsmasq <<< "${mcs}"
@@ -375,27 +548,51 @@ function check_resolv_conf() {
     return "${bad}"
 }
 
+# sample_prepender_restarts: both NRestarts samples come from ONE node session (sample,
+# sleep, sample), so the API is needed once and cannot drop between the two reads. The
+# whole session is retried for up to 180s when the API does not answer.
+function sample_prepender_restarts() {
+    local raw line
+    raw=$(API_RETRY_SECONDS="${SNO_DNS_SAMPLE_RETRY_SECONDS:-180}" node_shell_retry '
+n() { systemctl show sno-resolv-prepender.service -p NRestarts --value; }
+a=$(n)
+sleep "$1"
+b=$(n)
+echo "NRESTARTS ${a} ${b}"' "${SNO_DNS_SAMPLE_SECONDS:-15}") || return 1
+    line=$(grep -a '^NRESTARTS ' <<< "${raw}" | tail -n1)
+    read -r _ PREPENDER_NR1 PREPENDER_NR2 <<< "${line}"
+    [[ "${PREPENDER_NR1:-}" =~ ^[0-9]+$ && "${PREPENDER_NR2:-}" =~ ^[0-9]+$ ]]
+}
+
+# Hard failures: rc-manager, the .path unit, no completed run, a bad Result, or a restart
+# count that was read twice and went up. An unreachable API only means the restart count
+# could not be sampled: that warns (CHECK_UNVERIFIED) and does not fail a hard check.
 function check_prepender_units() {
-    local bad=0 result state exit_ts nr1 nr2
+    local bad=0 unverified=0 result state exit_ts
     grep -q 'rc-manager=unmanaged' "${F}/nm-config" || { echo "NetworkManager rc-manager is not unmanaged"; bad=1; }
     [[ "$(head -n1 "${F}/prepender-path-active")" == active ]] || { echo "sno-resolv-prepender.path is not active"; bad=1; }
     result=$(sed -n 's/^Result=//p' "${F}/prepender-service")
     state=$(sed -n 's/^ActiveState=//p' "${F}/prepender-service")
     exit_ts=$(sed -n 's/^ExecMainExitTimestampMonotonic=//p' "${F}/prepender-service")
-    nr1=$(sed -n 's/^NRestarts=//p' "${F}/prepender-service")
     # The unit retries every 5s until CoreDNS is ready, so Result is only
     # meaningful once the burst has ended and a run has actually completed.
     [[ "${state}" != activating ]] || { echo "sno-resolv-prepender.service is still activating (restart burst in progress)"; bad=1; }
     [[ "${exit_ts}" =~ ^[0-9]+$ && "${exit_ts}" -gt 0 ]] || { echo "the prepender has not completed a run since boot (ExecMainExitTimestampMonotonic=${exit_ts})"; bad=1; }
     [[ "${result}" == success ]] || { echo "sno-resolv-prepender.service last Result is '${result}', want success"; bad=1; }
-    sleep 15
-    nr2=$(node_shell 'systemctl show sno-resolv-prepender.service -p NRestarts --value' | tr -d '[:space:]') ||
-        { echo "could not re-read the prepender restart count"; bad=1; }
-    if [[ -n "${nr2}" && "${nr1}" != "${nr2}" ]]; then
-        echo "sno-resolv-prepender.service is still restarting (NRestarts ${nr1} -> ${nr2})"
-        bad=1
+    if sample_prepender_restarts; then
+        if (( PREPENDER_NR2 > PREPENDER_NR1 )); then
+            echo "sno-resolv-prepender.service is still restarting (NRestarts ${PREPENDER_NR1} -> ${PREPENDER_NR2})"
+            bad=1
+        else
+            echo "prepender NRestarts stable (${PREPENDER_NR1} -> ${PREPENDER_NR2})"
+        fi
+    else
+        echo "WARN: could not sample prepender restarts: the node session did not complete (API unreachable for 180s?); the restart count is not verified"
+        unverified=1
     fi
-    return "${bad}"
+    (( bad == 0 )) || return 1
+    (( unverified == 0 )) || return "${CHECK_UNVERIFIED}"
+    return 0
 }
 
 function check_selinux() {
@@ -450,7 +647,8 @@ function run_validation_checks() {
     run_check soft prepender-not-looping check_prepender_not_looping
 }
 
-wait_until 180 load_facts || setup_fail node-facts "could not collect node facts with oc debug node"
+settle_gate cluster-settled stop
+load_facts || setup_fail node-facts "could not collect node facts with oc debug node"
 run_validation_checks
 
 echo "### results"

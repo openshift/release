@@ -53,7 +53,7 @@ function build_junit() {
                     body+="    <testcase classname=\"sno-unified-dns-${STEP}\" name=\"${name}\"><failure message=\"hard check failed\">${msg}</failure></testcase>"$'\n'
                     ;;
                 warn)
-                    body+="    <testcase classname=\"sno-unified-dns-${STEP}\" name=\"${name}\"><system-out>soft check (${level}) warned: ${msg}</system-out></testcase>"$'\n'
+                    body+="    <testcase classname=\"sno-unified-dns-${STEP}\" name=\"${name}\"><system-out>${level} check warned: ${msg}</system-out></testcase>"$'\n'
                     ;;
                 *)
                     body+="    <testcase classname=\"sno-unified-dns-${STEP}\" name=\"${name}\"/>"$'\n'
@@ -118,36 +118,208 @@ function setup_fail() {
 }
 
 # run_check <hard|soft> <name> <function>: the function logs to stdout/stderr and
-# returns non-zero when the check fails. Checks never rely on errexit.
+# returns non-zero when the check fails. Checks never rely on errexit. A soft check
+# that fails only warns; a check that returns CHECK_UNVERIFIED could not be performed
+# (not a verdict on the cluster) and warns whatever its level. LAST_STATE keeps the outcome.
 function run_check() {
-    local level="$1" name="$2" state
+    local level="$1" name="$2" state rc
     shift 2
     echo "=== [${level}] ${name} ==="
-    if "$@" > "${OUT}/checks/${name}.log" 2>&1; then
+    "$@" > "${OUT}/checks/${name}.log" 2>&1
+    rc=$?
+    if (( rc == 0 )); then
         state=pass
-    elif [[ "${level}" == hard ]]; then
-        state=fail
-    else
+    elif (( rc == CHECK_UNVERIFIED )) || [[ "${level}" != hard ]]; then
         state=warn
+    else
+        state=fail
     fi
+    LAST_STATE="${state}"
     cat "${OUT}/checks/${name}.log"
     echo "-> $(upper "${state}")"
     record "${level}" "${name}" "${state}" || { echo "ERROR: could not record ${name}" >&2; exit 1; }
 }
 
-# wait_until <seconds> <command...>: poll every 10s until the command succeeds.
+# Tunables: the defaults are the CI values, only a test harness overrides them.
+POLL="${SNO_DNS_POLL:-10}"                              # seconds between polls
+API_RETRY_SECONDS="${SNO_DNS_API_RETRY_SECONDS:-300}"   # per call: how long to ride out an API outage
+SETTLE_TIMEOUT="${SNO_DNS_SETTLE_SECONDS:-1200}"        # the cluster-settled gate's budget
+CHECK_UNVERIFIED=77   # run_check: the check could not be performed, so it warns instead of failing
+LAST_STATE=""
+
+# wait_until <seconds> <command...>: poll every ${POLL}s until the command succeeds.
 function wait_until() {
     local deadline=$((SECONDS + $1))
     shift
     until "$@"; do
         (( SECONDS < deadline )) || return 1
-        sleep 10
+        sleep "${POLL}"
     done
 }
 
 # node_shell <script> [arg]: run a script on the node; the arg becomes $1.
 function node_shell() {
     timeout 180 oc debug node/"${NODE_NAME}" --to-namespace=default -- chroot /host bash -c "$1" _ "${2:-}"
+}
+
+# --- riding out kube-apiserver rollouts ---------------------------------------
+# On a single node every static-pod revision rollout (kube-apiserver, etcd) takes the
+# API down for a few minutes and `oc` fails with "The connection to the server ... was
+# refused", EOF, TLS handshake timeouts. That says nothing about DNS, so the calls made
+# after setup retry on such transport errors, and only on those: a command that ran and
+# failed is final. Every retry is logged as "RETRY(api): ...".
+SENTINEL='@@@SNO_REMOTE_DONE'
+API_ERROR_RE='was refused|connection refused|Unable to connect to the server|i/o timeout|EOF|etcdserver|TLS handshake|connection reset by peer|server is currently unable to handle the request'
+
+# oc_retry <oc args...>: oc, retried for up to API_RETRY_SECONDS while it fails with an API error.
+function oc_retry() {
+    local so se rc tries=0 started=${SECONDS} deadline=$((SECONDS + API_RETRY_SECONDS))
+    so=$(mktemp) && se=$(mktemp) || return 1
+    while :; do
+        oc "$@" > "${so}" 2> "${se}"
+        rc=$?
+        (( rc == 0 )) && break
+        grep -Eqi "${API_ERROR_RE}" "${se}" || break
+        (( SECONDS < deadline )) || { echo "RETRY(api): oc $1 ${2:-} still failing after ${API_RETRY_SECONDS}s, giving up" >&2; break; }
+        tries=$((tries + 1))
+        echo "RETRY(api): oc $1 ${2:-} hit an API error, retry ${tries} in ${POLL}s: $(head -n1 "${se}")" >&2
+        sleep "${POLL}"
+    done
+    (( tries == 0 || rc != 0 )) || echo "RETRY(api): oc $1 ${2:-} succeeded after ${tries} retries ($((SECONDS - started))s)" >&2
+    cat "${so}"
+    cat "${se}" >&2
+    rm -f "${so}" "${se}"
+    return "${rc}"
+}
+
+# node_shell_retry <script> [arg]: node_shell for the calls made after setup. The script runs
+# wrapped so that its last line is SENTINEL and its exit status. With the sentinel the command
+# ran to completion and its status is final; without it the session itself failed, and it is
+# retried (up to API_RETRY_SECONDS) only when it timed out or stderr shows an API error. The
+# script must be safe to run twice: a lost sentinel looks the same as a lost command.
+function node_shell_retry() {
+    local out err rc status tries=0 started=${SECONDS} deadline=$((SECONDS + API_RETRY_SECONDS))
+    out=$(mktemp) && err=$(mktemp) || return 1
+    while :; do
+        timeout 180 oc debug node/"${NODE_NAME}" --to-namespace=default -- chroot /host \
+            bash -c 'bash -c "$1" _ "$2"; printf "\n%s %s\n" "$3" "$?"' _ "$1" "${2:-}" "${SENTINEL}" > "${out}" 2> "${err}"
+        rc=$?
+        status=$(sed -n "s/^${SENTINEL} \([0-9][0-9]*\)\$/\1/p" "${out}" | tail -n1)
+        if [[ -n "${status}" ]]; then
+            rc=${status}
+            break
+        fi
+        if (( rc != 124 )) && ! grep -Eqi "${API_ERROR_RE}" "${err}"; then
+            (( rc != 0 )) || rc=1
+            break
+        fi
+        if (( SECONDS >= deadline )); then
+            echo "RETRY(api): oc debug node (${FUNCNAME[1]:-top}) still failing after ${API_RETRY_SECONDS}s, giving up" >&2
+            (( rc != 0 )) || rc=1
+            break
+        fi
+        tries=$((tries + 1))
+        echo "RETRY(api): oc debug node/${NODE_NAME} (${FUNCNAME[1]:-top}) hit an API error, retry ${tries} in ${POLL}s: $(head -n1 "${err}")" >&2
+        sleep "${POLL}"
+    done
+    sed "/^${SENTINEL} [0-9]*\$/d" "${out}"
+    cat "${err}" >&2
+    rm -f "${out}" "${err}"
+    (( tries == 0 || rc != 0 )) || echo "RETRY(api): oc debug node (${FUNCNAME[1]:-top}) succeeded after ${tries} retries ($((SECONDS - started))s)" >&2
+    return "${rc}"
+}
+
+# --- cluster-settled gate -----------------------------------------------------
+# A rollout that is still in flight (kube-apiserver static-pod revision, a rendered
+# MachineConfig) is what made the late reads fail, so no check starts before the cluster
+# is quiet: mcp/master Updated and not Updating, the core operators Available and neither
+# Progressing nor Degraded, and every kube-apiserver node on its latest revision with no
+# target pending (the operator conditions alone lag behind a revision rollout). Degraded
+# is not waited out: a feature that degrades the MCO should fail with that, not a timeout.
+SETTLE_COS=(kube-apiserver etcd machine-config openshift-apiserver)
+
+# settle_probe: one look at the cluster. Writes ${OUT}/settled-last.txt, one line per object
+# (ok|waiting|DEGRADED, object, conditions), and sets SETTLE_VERDICT to settled, waiting,
+# degraded, or unreadable (the API did not answer).
+function settle_probe() {
+    local mcp cos kas
+    SETTLE_VERDICT=unreadable
+    if ! { mcp=$(oc_retry get mcp master -o json) && cos=$(oc_retry get clusteroperator "${SETTLE_COS[@]}" -o json) && kas=$(oc_retry get kubeapiserver cluster -o json); }; then
+        echo "unreadable: the API did not answer, or an object is missing (see the messages above)" > "${OUT}/settled-last.txt"
+        return 0
+    fi
+    jq -rn --argjson mcp "${mcp}" --argjson cos "${cos}" --argjson kas "${kas}" '
+        def c(t): ((.status.conditions // []) | map(select(.type == t)) | .[0].status) // "Unknown";
+        def row($n; $ok; $bad; $s): [(if $bad then "DEGRADED" elif $ok then "ok" else "waiting" end), $n, $s] | @tsv;
+        ($mcp | row("mcp/master";
+            (c("Updated") == "True" and c("Updating") == "False" and c("Degraded") == "False");
+            (c("Degraded") == "True");
+            "Updated=\(c("Updated")) Updating=\(c("Updating")) Degraded=\(c("Degraded"))")),
+        ($cos.items[] | row("co/\(.metadata.name)";
+            (c("Available") == "True" and c("Progressing") == "False" and c("Degraded") == "False");
+            (c("Degraded") == "True");
+            "Available=\(c("Available")) Progressing=\(c("Progressing")) Degraded=\(c("Degraded"))")),
+        ($kas | (.status.latestAvailableRevision // 0) as $l
+            | [.status.nodeStatuses[]? | select(.currentRevision != $l or (.targetRevision // 0) != 0)] as $pending
+            | row("kubeapiserver/cluster";
+                ($l > 0 and ((.status.nodeStatuses // []) | length) > 0 and ($pending | length) == 0);
+                false;
+                "latestAvailableRevision=\($l) " + ([.status.nodeStatuses[]? | "\(.nodeName):current=\(.currentRevision // 0),target=\(.targetRevision // 0)"] | join(" "))))
+    ' > "${OUT}/settled-last.txt" || { echo "unreadable: could not evaluate the cluster state" > "${OUT}/settled-last.txt"; return 0; }
+    if grep -q '^DEGRADED' "${OUT}/settled-last.txt"; then
+        SETTLE_VERDICT=degraded
+    elif grep -q '^waiting' "${OUT}/settled-last.txt"; then
+        SETTLE_VERDICT=waiting
+    else
+        SETTLE_VERDICT=settled
+    fi
+}
+
+# check_cluster_settled: poll settle_probe until settled. Degraded must show on two probes in
+# a row (they read three objects, so one probe is not atomic) and then fails at once.
+function check_cluster_settled() {
+    local started=${SECONDS} deadline=$((SECONDS + SETTLE_TIMEOUT)) degraded_streak=0 next_log=0
+    while :; do
+        settle_probe
+        case "${SETTLE_VERDICT}" in
+            settled)
+                echo "SETTLE: cluster settled after $((SECONDS - started))s"
+                cat "${OUT}/settled-last.txt"
+                return 0
+                ;;
+            degraded)
+                degraded_streak=$((degraded_streak + 1))
+                if (( degraded_streak >= 2 )); then
+                    echo "SETTLE: a core component is Degraded, failing fast instead of waiting:"
+                    cat "${OUT}/settled-last.txt"
+                    return 1
+                fi
+                ;;
+            *) degraded_streak=0 ;;
+        esac
+        if (( SECONDS >= deadline )); then
+            echo "SETTLE: the cluster did not settle within ${SETTLE_TIMEOUT}s (${SETTLE_VERDICT}); last observed state:"
+            cat "${OUT}/settled-last.txt"
+            return 1
+        fi
+        if (( SECONDS >= next_log )); then
+            echo "SETTLE: waiting for the cluster to settle (${SETTLE_VERDICT}, $((SECONDS - started))s):"
+            grep -v '^ok' "${OUT}/settled-last.txt" | sed 's/^/    /'
+            next_log=$((SECONDS + 60))
+        fi
+        sleep "${POLL}"
+    done
+}
+
+# settle_gate <check name> <stop|continue>: record the gate as a check. On failure `stop`
+# ends the step here (nothing after it would mean anything); `continue` carries on.
+function settle_gate() {
+    run_check hard "$1" check_cluster_settled
+    if [[ "${LAST_STATE}" != pass && "$2" == stop ]]; then
+        echo "### results"
+        awk -F'\t' '{ printf "%-5s %-44s %s\n", $1, $2, toupper($3) }' "${OUT}/results.tsv"
+        exit 0
+    fi
 }
 
 # --- cluster-level setup ------------------------------------------------------
@@ -170,27 +342,34 @@ echo "node under test: ${NODE_NAME}, node IP: ${PRIMARY_IP}, cluster domain: ${D
 CON_NAME="sno-unified-dns-d2"
 D2_DOMAIN="d2-dns-change.test"
 
-function cleanup_d2() { node_shell "nmcli con delete ${CON_NAME}" > /dev/null 2>&1 || true; }
+# node_shell_retry may run a script twice (a lost sentinel looks like a lost command), so
+# adding and deleting the connection are idempotent.
+ADD_CMD="nmcli -g NAME con show | grep -qx ${CON_NAME} || nmcli con add type dummy ifname d2dns con-name ${CON_NAME} ipv4.method manual ipv4.addresses 192.0.2.77/32 ipv4.dns 192.0.2.99 ipv4.dns-search ${D2_DOMAIN}"
+DELETE_CMD="nmcli con delete ${CON_NAME} || ! { nmcli -g NAME con show | grep -qx ${CON_NAME}; }"
 
-function nm_search() { node_shell 'cat /run/NetworkManager/resolv.conf' | awk '/^search[ \t]/{$1=""; print}'; }
-function resolv_search() { node_shell 'cat /etc/resolv.conf' | awk '/^search[ \t]/{$1=""; print}'; }
+# The trap that removes the dummy connection retries too, so a rollout at the wrong
+# moment cannot leave it behind.
+function cleanup_d2() { node_shell_retry "${DELETE_CMD}" > /dev/null 2>&1 || true; }
+
+function nm_search() { node_shell_retry 'cat /run/NetworkManager/resolv.conf' | awk '/^search[ \t]/{$1=""; print}'; }
+function resolv_search() { node_shell_retry 'cat /etc/resolv.conf' | awk '/^search[ \t]/{$1=""; print}'; }
 function nm_has_domain() { local s; s=$(nm_search) || return 1; [[ " ${s} " == *" ${D2_DOMAIN} "* ]]; }
 function resolv_has_domain() { local s; s=$(resolv_search) || return 1; [[ " ${s} " == *" ${D2_DOMAIN} "* ]]; }
 function resolv_lacks_domain() { local s; s=$(resolv_search) || return 1; [[ " ${s} " != *" ${D2_DOMAIN} "* ]]; }
 
 function check_d2_nm_resolv() {
-    wait_until 60 nm_has_domain || { echo "NetworkManager's resolv.conf never showed ${D2_DOMAIN}: D2 would pass as a no-op"; node_shell 'cat /run/NetworkManager/resolv.conf'; return 1; }
+    wait_until 60 nm_has_domain || { echo "NetworkManager's resolv.conf never showed ${D2_DOMAIN}: D2 would pass as a no-op"; node_shell_retry 'cat /run/NetworkManager/resolv.conf'; return 1; }
     echo "NetworkManager resolv.conf carries ${D2_DOMAIN}"
 }
 
 function check_d2_merged() {
-    wait_until 90 resolv_has_domain || { echo "${D2_DOMAIN} never appeared in /etc/resolv.conf"; node_shell 'cat /etc/resolv.conf'; return 1; }
+    wait_until 90 resolv_has_domain || { echo "${D2_DOMAIN} never appeared in /etc/resolv.conf"; node_shell_retry 'cat /etc/resolv.conf'; return 1; }
     echo "${D2_DOMAIN} merged into /etc/resolv.conf"
 }
 
 function check_d2_after_base() {
     local search i base_idx=-1 d2_idx=-1 tokens=()
-    search=$(node_shell 'cat /etc/resolv.conf' | awk '/^search[ \t]/{$1=""; print}')
+    search=$(node_shell_retry 'cat /etc/resolv.conf' | awk '/^search[ \t]/{$1=""; print}')
     read -r -a tokens <<< "${search}"
     for i in "${!tokens[@]}"; do
         [[ "${tokens[i]}" == "${DOMAIN}" ]] && base_idx=$i
@@ -202,7 +381,7 @@ function check_d2_after_base() {
 
 function check_d2_node_ip_first() {
     local first
-    first=$(node_shell 'cat /etc/resolv.conf' | awk '/^nameserver[ \t]/{print $2; exit}')
+    first=$(node_shell_retry 'cat /etc/resolv.conf' | awk '/^nameserver[ \t]/{print $2; exit}')
     [[ "${first}" == "${PRIMARY_IP}" ]] || { echo "first nameserver is '${first}', want ${PRIMARY_IP}"; return 1; }
 }
 
@@ -210,24 +389,24 @@ function check_d2_rc_manager() {
     local cfg
     # Capture first: a pipe into grep -q gets SIGPIPE once grep exits, which
     # pipefail turns into a false failure when oc debug is still writing.
-    cfg=$(node_shell 'NetworkManager --print-config') || { echo "NetworkManager --print-config failed"; return 1; }
+    cfg=$(node_shell_retry 'NetworkManager --print-config') || { echo "NetworkManager --print-config failed"; return 1; }
     grep -q 'rc-manager=unmanaged' <<< "${cfg}" || { echo "rc-manager is not unmanaged"; grep -n 'rc-manager' <<< "${cfg}" || true; return 1; }
 }
 
 function check_d2_connection_removed() {
     local names
-    node_shell "nmcli con delete ${CON_NAME}" > "${OUT}/nmcli-delete.txt" 2>&1 || { echo "nmcli con delete failed:"; cat "${OUT}/nmcli-delete.txt"; return 1; }
-    names=$(node_shell 'nmcli -g NAME con show')
+    node_shell_retry "${DELETE_CMD}" > "${OUT}/nmcli-delete.txt" 2>&1 || { echo "nmcli con delete failed:"; cat "${OUT}/nmcli-delete.txt"; return 1; }
+    names=$(node_shell_retry 'nmcli -g NAME con show')
     ! grep -qx "${CON_NAME}" <<< "${names}" || { echo "${CON_NAME} is still listed"; return 1; }
 }
 
 function check_d2_domain_removed() {
-    wait_until 90 resolv_lacks_domain || { echo "${D2_DOMAIN} is still in /etc/resolv.conf"; node_shell 'cat /etc/resolv.conf'; return 1; }
+    wait_until 90 resolv_lacks_domain || { echo "${D2_DOMAIN} is still in /etc/resolv.conf"; node_shell_retry 'cat /etc/resolv.conf'; return 1; }
 }
 
 function check_d2_resolv_limits() {
     local resolv ns_count first
-    resolv=$(node_shell 'cat /etc/resolv.conf') || { echo "could not read /etc/resolv.conf"; return 1; }
+    resolv=$(node_shell_retry 'cat /etc/resolv.conf') || { echo "could not read /etc/resolv.conf"; return 1; }
     ns_count=$(awk '/^nameserver[ \t]/{n++} END{print n+0}' <<< "${resolv}")
     first=$(awk '/^nameserver[ \t]/{print $2; exit}' <<< "${resolv}")
     (( ns_count <= 3 )) || { echo "${ns_count} nameservers while the dummy connection is active, at most 3 allowed"; return 1; }
@@ -243,15 +422,15 @@ function check_d2_prepender_inactive() {
     wait_until 90 prepender_ran_since_delete || { echo "the prepender did not run after the connection was removed (start ts still ${before})"; return 1; }
     ts_after=$(prepender_start_ts) || { echo "could not read the prepender start timestamp"; return 1; }
     # (b) it settled: no new run over a 60s window, inactive at the end
-    sleep 60
+    sleep "${SNO_DNS_SETTLE_WINDOW:-60}"
     ts_later=$(prepender_start_ts) || { echo "could not re-read the prepender start timestamp"; return 1; }
     [[ "${ts_later}" == "${ts_after}" ]] || { echo "the prepender restarted during the settle window (${ts_after} -> ${ts_later})"; return 1; }
-    [[ "$(node_shell 'systemctl is-active sno-resolv-prepender.service' | head -n1)" == inactive ]] || { echo "sno-resolv-prepender.service is not inactive after settling"; return 1; }
+    [[ "$(node_shell_retry 'systemctl is-active sno-resolv-prepender.service' | head -n1)" == inactive ]] || { echo "sno-resolv-prepender.service is not inactive after settling"; return 1; }
     echo "the prepender ran after the delete and settled (start ts ${ts_later})"
 }
 
 function prepender_start_ts() {
-    node_shell 'systemctl show sno-resolv-prepender.service -p ExecMainStartTimestampMonotonic --value' | tr -d '[:space:]'
+    node_shell_retry 'systemctl show sno-resolv-prepender.service -p ExecMainStartTimestampMonotonic --value' | tr -d '[:space:]'
 }
 
 function prepender_ran_since_delete() {
@@ -261,10 +440,11 @@ function prepender_ran_since_delete() {
 }
 
 function run_nm_change() {
+    settle_gate cluster-settled stop
     trap cleanup_d2 EXIT
     echo "### D2: adding a dummy NetworkManager connection with a DNS server and search domain"
     # A dummy interface never takes the default route, so br-ex and the debug session are untouched.
-    node_shell "nmcli con add type dummy ifname d2dns con-name ${CON_NAME} ipv4.method manual ipv4.addresses 192.0.2.77/32 ipv4.dns 192.0.2.99 ipv4.dns-search ${D2_DOMAIN}" \
+    node_shell_retry "${ADD_CMD}" \
         > "${OUT}/nmcli-add.txt" 2>&1 || { cat "${OUT}/nmcli-add.txt"; setup_fail d2-add-connection "nmcli con add failed"; }
     run_check hard d2-nm-resolv-has-domain check_d2_nm_resolv
     run_check hard d2-domain-merged check_d2_merged
@@ -272,7 +452,7 @@ function run_nm_change() {
     run_check hard d2-node-ip-first check_d2_node_ip_first
     run_check hard d2-resolv-limits check_d2_resolv_limits
     run_check hard d2-rc-manager-unmanaged check_d2_rc_manager
-    node_shell 'cat /etc/resolv.conf' > "${OUT}/resolv.conf-after-add" 2>&1 || true
+    node_shell_retry 'cat /etc/resolv.conf' > "${OUT}/resolv.conf-after-add" 2>&1 || true
     PREPENDER_START_TS_BEFORE_DELETE=$(prepender_start_ts) || PREPENDER_START_TS_BEFORE_DELETE=""
     [[ -n "${PREPENDER_START_TS_BEFORE_DELETE}" ]] || echo "WARN: could not read the prepender start timestamp before the delete" >&2
     echo "### D2: deleting the dummy connection"
@@ -280,7 +460,7 @@ function run_nm_change() {
     run_check hard d2-domain-removed check_d2_domain_removed
     run_check hard d2-node-ip-first-after-delete check_d2_node_ip_first
     run_check hard d2-prepender-inactive check_d2_prepender_inactive
-    node_shell 'cat /etc/resolv.conf' > "${OUT}/resolv.conf-after-delete" 2>&1 || true
+    node_shell_retry 'cat /etc/resolv.conf' > "${OUT}/resolv.conf-after-delete" 2>&1 || true
 }
 
 run_nm_change
