@@ -19,13 +19,13 @@
 
 ### 1. As shipped (differs from the earlier sketch)
 
-File: `ci-operator/config/medik8s/workload-availability-operator/medik8s-workload-availability-operator-wao__5.0.yaml`
-(zz_generated_metadata: `org: medik8s, repo: workload-availability-operator, branch: wao,
+File: `ci-operator/config/medik8s/workload-availability-operator/medik8s-workload-availability-operator-main__5.0.yaml`
+(zz_generated_metadata: `org: medik8s, repo: workload-availability-operator, branch: main,
 variant: "5.0"`).
 
 Deltas vs. the original plan sketch:
 
-- Branch is **`wao`**, not `makefile` (the repo's default CI branch is `wao`; the plan's
+- Branch is **`main`**, not `makefile` (the repo's default CI branch is `main`; the plan's
   `makefile` branch idea was dropped).
 - The operator image **is built by the job** (`images: dockerfile_path: Dockerfile`) with an
   `operator.substitutions` entry rewriting
@@ -179,7 +179,7 @@ The same make target runs locally; `KUBECONFIG` is required on every invocation:
    `ci-operator/jobs/medik8s/workload-availability-operator/...-periodics.yaml` and metadata.
 2. `make checkconfig`.
 3. Commit config + generated jobs together on `wao_poc`.
-4. After merge, watch `periodic-ci-medik8s-workload-availability-operator-wao-5.0-install-wao-nmo-daily-aws`:
+4. After merge, watch `periodic-ci-medik8s-workload-availability-operator-main-5.0-install-wao-nmo-daily-aws`:
    - `e2e-nmo`: NMO operand reaches Available, all non-`component:olm` specs pass, JUnit XMLs
      in `$ARTIFACT_DIR/reports` (test-runner.sh also copies `*_testrun.xml` to `$SHARED_DIR`).
 5. Optional follow-ups:
