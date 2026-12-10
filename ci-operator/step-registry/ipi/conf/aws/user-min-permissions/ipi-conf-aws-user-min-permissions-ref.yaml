@@ -14,6 +14,20 @@ ref:
       documentation: |-
         "no", default option, if the install should be done with the standard user from the cluster profile.
         "yes" if the step should create a new user and attach a policy with only the install-needed permissions.
+    - name: AWS_INSTALL_MINIMAL_PERMISSIONS_EXTRA_ACTIONS
+      default: ""
+      documentation: |-
+        Extra IAM actions to add to the minimal-permission installer policy. Only used when AWS_INSTALL_USE_MINIMAL_PERMISSIONS is "yes".
+        A whitespace- and/or comma-separated list of explicit actions in service:Action form. Wildcards are not allowed, and an entry in any other form
+        fails the step. Only the format is checked: action names are not validated against AWS, so a misspelled action is accepted but grants nothing.
+        The actions are added on every policy generation path, before de-duplication. The step log lists the actions added and any already granted.
+        In Mint and Passthrough credentials modes the installer user's key becomes the cluster's root credential (kube-system/aws-creds), so this is how
+        a test that calls AWS with that credential can get the few actions it needs while the job keeps minimal-permission installer credentials.
+        Manual (STS) mode stores no root credential in the cluster.
+        Example for the cluster-api-actuator-pkg MAPI AWS placement-group e2e:
+          AWS_INSTALL_MINIMAL_PERMISSIONS_EXTRA_ACTIONS: "ec2:CreatePlacementGroup ec2:DescribePlacementGroups ec2:DeletePlacementGroup"
+        Keep the list short. The policy is created as a customer-managed IAM policy, which AWS limits to 6,144 characters, not counting whitespace.
+        This step already merges the generated statements into one to stay under that limit (OCPBUGS-45612), but it does not check the final size.
     - name: CREDENTIALS_MODE
       default: ""
       documentation: CCO mode.
@@ -40,6 +54,7 @@ ref:
     Generate a permissions policy for the given cluster configuration. This has to run as the last step in the conf
     chain, since the cluster configuration affects the permissions required.
     AWS_INSTALL_USE_MINIMAL_PERMISSIONS: if generate installer-required policy for installer
+    AWS_INSTALL_MINIMAL_PERMISSIONS_EXTRA_ACTIONS: extra IAM actions (service:Action) appended to the installer-required policy
     AWS_CCOCTL_USE_MINIMAL_PERMISSIONS: if generate ccoctl-required policy for ccoctl tool used for generating STS resources.
     STS_USE_PRIVATE_S3: additional permissions are requried if --create-private-s3-bucket option is added to ccoctl
     When STS credentials are mounted, session credentials are materialized for openshift-install (DPTP-5558).
