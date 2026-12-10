@@ -1075,14 +1075,40 @@ fi
 #     its own default backing store (type aws-s3 on AWS), and the adoption
 #     above never overwrites it. Without this check the step would report
 #     odf_bucketclass=adopted and bucket claims would silently use the default
-#     store instead of the pv-pool this step provisions. ---
-_bc_stores=$(oc get bucketclasses.noobaa.io noobaa-default-bucket-class -n "${INTEROP__OPP__ODF__NAMESPACE}" \
-  -o jsonpath='{range .spec.placementPolicy.tiers[*].backingStores[*]}{.}{"\n"}{end}') || _bc_stores=""
-# Whole-value comparison: the placement must hold the single provisioned
-# pv-pool store. A substring or per-line test would also accept a longer name
-# containing the target, or the target among the default aws-s3 store.
-if [[ "${_bc_stores}" != 'noobaa-pv-backing-store' ]]; then
-  _classify "odf-bucketclass-placement-error" "BucketClass noobaa-default-bucket-class must use only noobaa-pv-backing-store (backingStores found: $(printf '%s' "${_bc_stores:-absent}" | tr '\n' ' '))"
+#     store instead of the pv-pool this step provisions. On MCG 5.0.x the
+#     operator manages the default class's placement itself: it accepts the
+#     pv-pool store as a tier and merges in its own default store as an
+#     additional tier, settling the placement some time after the class
+#     object exists (a freshly adopted class can read with an empty
+#     placement for minutes while noobaa-default-backing-store Comes up).
+#     So: wait (bounded to 300s) for the operator to settle a non-empty
+#     placement, then require noobaa-pv-backing-store to be a member of the
+#     settled placement; forcing it to be the only tier by overwriting the
+#     class would fight the operator's own reconcile, so membership is the
+#     enforceable guarantee. ---
+_bc_deadline=$(( $(date +%s) + 300 ))
+_bc_stores=""
+_bc_full=""
+while :; do
+  _bc_full=$(oc get bucketclasses.noobaa.io noobaa-default-bucket-class -n "${INTEROP__OPP__ODF__NAMESPACE}" \
+    -o jsonpath='{range .spec.placementPolicy.tiers[*]}{.backingStores[*]}{"\n"}{end}') || _bc_full=""
+  _bc_stores=$(printf '%s\n' "${_bc_full}" | tr '\n' ' ')
+  if [[ -n "${_bc_full}" ]]; then
+    break
+  fi
+  if (( $(date +%s) >= _bc_deadline )); then
+    _classify "odf-bucketclass-placement-error" "BucketClass noobaa-default-bucket-class placement still empty after 300s (MCG default store not reconciled in)"
+    echo "ERROR: ${_class_detail}"
+    _dump_diagnostics
+    exit 1
+  fi
+  sleep "${_po_poll_interval}"
+done
+_prop "bucketclass_placement" "$(printf '%s' "${_bc_full}" | tr '\n' ' ')"
+# Membership, not sole placement: whole-word per line, so a longer store
+# name containing the target, or a substring of it, cannot pass.
+if ! grep -qx 'noobaa-pv-backing-store' <<<"${_bc_full}"; then
+  _classify "odf-bucketclass-placement-error" "BucketClass noobaa-default-bucket-class placement must include noobaa-pv-backing-store (placement found: $(printf '%s' "${_bc_stores% }"))"
   echo "ERROR: ${_class_detail}"
   _dump_diagnostics
   exit 1
