@@ -84,6 +84,64 @@ _count_cases() {
     printf '%s' "${_total}"
 }
 
+# _junit_has_failures FILE: true (0) when FILE's JUnit reports failures>0
+# or errors>0 or a testcase carries <failure> or <error>. Not a parser for
+# non-JUnit XML: root check is done by the caller.
+_junit_has_failures() {
+    python3 -c '
+import sys, xml.etree.ElementTree as ET
+try:
+    tree = ET.parse(sys.argv[1])
+    root = tree.getroot()
+    suites = []
+    if root.tag.endswith("testsuite") or root.tag == "testsuite":
+        suites = [root]
+    else:
+        for elem in root.iter():
+            if elem.tag.endswith("testsuite") or elem.tag == "testsuite":
+                suites.append(elem)
+    for s in suites:
+        try:
+            if int(s.get("failures", "0")) > 0 or int(s.get("errors", "0")) > 0:
+                sys.exit(0)
+        except ValueError:
+            pass
+        for tc in s.iter("testcase"):
+            for child in tc:
+                tag = child.tag.rsplit("}", 1)[-1] if "}" in child.tag else child.tag
+                if tag in ("failure", "error"):
+                    sys.exit(0)
+    sys.exit(1)
+except SystemExit:
+    raise
+except Exception:
+    sys.exit(1)
+' "$1" 2>/dev/null
+}
+
+# _published_has_failures: true (0) when any published JUnit carrier under
+# ${ARTIFACT_DIR}/junit, ${ARTIFACT_DIR}/reports or reports carries a failure.
+# Published carriers are the single-copy outputs (INTEROP-9665); reports/ is
+# also checked for the pre-publication case.
+_published_has_failures() {
+    typeset _base="" _f="" _root=""
+    for _base in "${ARTIFACT_DIR:-/tmp/artifacts}/junit" "${ARTIFACT_DIR:-/tmp/artifacts}/reports" "reports"; do
+        if [[ -d "${_base}" ]]; then
+            while IFS= read -r -d '' _f; do
+                _root="$(_xml_root "${_f}")"
+                case "${_root}" in
+                    (testsuite|testsuites)
+                        if _junit_has_failures "${_f}"; then
+                            return 0
+                        fi
+                        ;;
+                esac
+            done < <(find "${_base}" -type f -name '*.xml' -print0 2>/dev/null | LC_ALL=C sort -z)
+        fi
+    done
+    return 1
+}
+
 # _carrier_evaluate: set _carrierCondition (empty only when the run passed) and
 # _carrierCases from the recorded runner status and the reports directory.
 _carrier_evaluate() {
@@ -142,6 +200,12 @@ _publish_junit_carrier() {
     # report copy) must still mark the carrier failed, never green.
     if (( _exitRc != 0 )) && [[ -z "${_carrierCondition}" ]]; then
         _carrierCondition="the step failed after the cypress runner completed"
+    fi
+    # Failing testcase inside a spec carrier also marks the summary carrier failed.
+    # The trap runs after publication, so the published junit/ and reports/ trees
+    # are available here; check them and set a descriptive condition.
+    if [[ -z "${_carrierCondition}" ]] && _published_has_failures; then
+        _carrierCondition="one or more published JUnit carriers contain failing test cases"
     fi
 
     typeset _name="${_carrierSuite}"
@@ -376,14 +440,22 @@ PYEOF
 
 # Carrier decision (INTEROP-9722). The EXIT trap publishes the row; this only
 # decides the exit status, so a run that carries no parseable test case can no
-# longer stay green.
+# longer stay green, and a run whose published carriers contain failures can
+# no longer stay green (masked-failure fix: step must fail when spec JUnit
+# carries failures>0 or errors>0).
 _carrier_evaluate
+typeset _specFailed=0
+if _published_has_failures; then
+    _specFailed=1
+fi
 typeset stepStatus=0
 if (( clcStatus != 0 )); then
     stepStatus="${clcStatus}"
 elif (( reportStatus != 0 )); then
     stepStatus="${reportStatus}"
 elif [[ -n "${_carrierCondition}" ]]; then
+    stepStatus=1
+elif (( _specFailed != 0 )); then
     stepStatus=1
 fi
 exit "${stepStatus}"
