@@ -122,7 +122,10 @@ spec:
         protocol: TCP
 EOF
 
-# Workaround for ACM-48279: Allow infrastructure-operator to access kube-apiserver
+# Workaround for ACM-48279: Allow infrastructure-operator to access kube-apiserver.
+# The rendered assisted-service chart ships no baseline NetworkPolicy for this pod,
+# so keep the rule additive (enableDefaultDeny.egress=false): enabling egress
+# default-deny would also drop unrelated traffic such as DNS.
 # Keep this out of manifest_* so it is not applied before MCE creates its namespace.
 cat > "${SHARED_DIR}/cilium-network-policy-infrastructure-operator-allow-kube-apiserver.yaml" <<EOF
 apiVersion: cilium.io/v2
@@ -134,6 +137,8 @@ spec:
   endpointSelector:
     matchLabels:
       control-plane: infrastructure-operator
+  enableDefaultDeny:
+    egress: false
   egress:
   - toEntities:
     - kube-apiserver
@@ -146,6 +151,9 @@ spec:
 EOF
 
 # Workaround for ACM-49941: Allow cross-node ingress to the HCP CLI download pod.
+# No baseline NetworkPolicy gates this pod on the MCE versions under test, so keep
+# the rule additive (enableDefaultDeny.ingress=false): enabling ingress default-deny
+# would drop traffic the pod currently serves.
 # Keep this out of manifest_* so it is applied after MCE creates its namespace.
 cat > "${SHARED_DIR}/cilium-network-policy-hcp-cli-download-allow-remote-nodes.yaml" <<EOF
 apiVersion: cilium.io/v2
@@ -157,6 +165,8 @@ spec:
   endpointSelector:
     matchLabels:
       app: hcp-cli-download
+  enableDefaultDeny:
+    ingress: false
   ingress:
   - fromEntities:
     - remote-node
