@@ -267,18 +267,6 @@ cat << EOF > ~/ocp-install.yml
     stat: path=/home/kni/us_${CLUSTER_NAME}_ready.txt
     register: ready
 
-  - name: Grab the kcli log from installer
-    shell: >-
-      kcli scp root@${CLUSTER_NAME}-installer:/var/log/cloud-init-output.log /tmp/kcli_${CLUSTER_NAME}_cloud-init-output.log
-    ignore_errors: true
-
-  - name: Grab the log from HV to artifacts
-    fetch:
-      src: /tmp/kcli_${CLUSTER_NAME}_cloud-init-output.log
-      dest: ${ARTIFACT_DIR}/cloud-init-output.log
-      flat: yes
-    ignore_errors: true
-
   - name: Show last logs from cloud init if failed
     shell: >-
       kcli ssh root@${CLUSTER_NAME}-installer 'tail -100 /var/log/cloud-init-output.log'
@@ -474,43 +462,9 @@ step_marker() {
   printf '[STEP] %s - %s\n' "${timestamp}" "$*"
 }
 
-installer_ssh() {
-  kcli ssh "root@${CLUSTER_NAME}-installer" "$@"
-}
-
-# Stream the installer's cloud-init log from inside the container so the
-# install progress is part of the container output: the CI step log and
-# `podman logs -f telco5g-ptp-cluster-setup` both show it as it happens.
-stream_installer_log() {
-  local first=1
-  # The playbook deletes the previous plan first. Wait for a leftover
-  # installer VM to stop answering, otherwise the stream attaches to a VM
-  # that is about to be destroyed.
-  local _i
-  for _i in $(seq 1 60); do
-    installer_ssh true >/dev/null 2>&1 || break
-    sleep 5
-  done
-  while true; do
-    if installer_ssh true >/dev/null 2>&1; then
-      if [[ "${first}" == "1" ]]; then
-        installer_ssh "tail -n +1 -f /var/log/cloud-init-output.log"
-        first=0
-      else
-        installer_ssh "tail -f /var/log/cloud-init-output.log"
-      fi
-    fi
-    sleep 10
-  done
-}
-
 if [[ "${SKIP_OCP_INSTALL:-false}" != "true" ]]; then
   step_marker "Install OpenShift cluster ${CLUSTER_NAME}"
-  stream_installer_log &
-  stream_pid=$!
   ANSIBLE_STDOUT_CALLBACK=debug ansible-playbook -i /runner/cluster-setup/inventory /runner/cluster-setup/ocp-install.yml -e job_type="${JOB_TYPE:-}" -vv || status=$?
-  kill "${stream_pid}" 2>/dev/null || true
-  pkill -f "cloud-init-output.log" 2>/dev/null || true
 else
   step_marker "Skip the OpenShift install (SKIP_OCP_INSTALL=true)"
 fi
