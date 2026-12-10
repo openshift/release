@@ -67,7 +67,9 @@ for pool_file in "${POOL_FILES[@]}"; do
   filename=$(basename "$pool_file")
 
   version=$(yq '.metadata.labels.version' "$pool_file" 2>/dev/null || echo "unknown")
-  arch=$(yq '.metadata.labels.architecture // "unknown"' "$pool_file" 2>/dev/null || echo "unknown")
+  # Manifests without the label are reported as amd64, the generator and
+  # ci-operator cluster_claim default.
+  arch=$(yq '.metadata.labels.architecture // "amd64"' "$pool_file" 2>/dev/null || echo "amd64")
   pool_name=$(yq '.metadata.name' "$pool_file" 2>/dev/null || echo "unknown")
   size=$(yq '.spec.size // 0' "$pool_file" 2>/dev/null || echo "0")
   max_size=$(yq '.spec.maxSize // 0' "$pool_file" 2>/dev/null || echo "0")

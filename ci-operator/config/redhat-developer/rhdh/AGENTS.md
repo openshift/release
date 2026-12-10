@@ -14,7 +14,7 @@ Query the Red Hat Product Life Cycles API to determine which OCP versions are su
 
 List existing RHDH OCP cluster pools or generate a new pool for a target OCP version. Covers Hive ClusterPools for OCP only — K8s platform clusters (AKS, EKS, GKE) use MAPT and OSD-GCP uses a separate claim workflow. The generation script looks up `imageSetRef` from other pools across the entire repo to ensure alignment.
 
-**Scripts**: `list-cluster-pools.sh`, `generate-cluster-pool.sh --version X.Y`
+**Scripts**: `list-cluster-pools.sh`, `generate-cluster-pool.sh --version X.Y [--architecture amd64|arm64] [--size 0|1|2]` (defaults: `amd64`, `0`)
 
 ### `rhdh-ocp-tests` — Manage OCP test entries
 

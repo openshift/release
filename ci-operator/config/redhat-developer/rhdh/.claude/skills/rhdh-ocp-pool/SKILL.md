@@ -40,8 +40,8 @@ The script outputs a table with columns:
 
 | Column | Description |
 |--------|-------------|
-| VERSION | OCP minor version (e.g., `4.18`) |
-| ARCH | `metadata.labels.architecture` (`unknown` if the label is missing) |
+| VERSION | OCP minor version (e.g., `4.23`) |
+| ARCH | `metadata.labels.architecture`; manifests without the label are reported as `amd64`, the `cluster_claim` default |
 | POOL_NAME | Hive ClusterPool resource name |
 | SIZE | Desired pool size |
 | MAX | Maximum pool size |
@@ -57,7 +57,7 @@ Use the bundled generation script:
 bash "${CLAUDE_SKILL_DIR}/scripts/generate-cluster-pool.sh" --version 4.23
 ```
 
-This generates a standard `amd64` pool in `us-east-2`.
+This generates a standard `amd64` pool in `us-east-2` with `size: 0` (cold: the first claim installs a cluster). `amd64` and `0` are the defaults.
 
 ### With a specific reference pool
 
@@ -68,12 +68,18 @@ bash "${CLAUDE_SKILL_DIR}/scripts/generate-cluster-pool.sh" --version 4.23 --ref
 ### For an ARM64 pool
 
 ```bash
-bash "${CLAUDE_SKILL_DIR}/scripts/generate-cluster-pool.sh" --version 4.23 --architecture arm64 --size 0
+bash "${CLAUDE_SKILL_DIR}/scripts/generate-cluster-pool.sh" --version 4.23 --architecture arm64
 ```
 
 `--architecture` accepts `amd64` (default) or `arm64`. ARM64 uses a `-multi-for-` image set and the existing `rhdh-aws-arm64-us-east-2` install-config secret.
 
-`--size` accepts `0`, `1`, or `2` (default `1`); the generator sets `maxSize: 2` and removes `runningCount`. Use `--size 0` for on-demand installation on the first claim, as in the checked-in ARM64 4.22 pool.
+### Choosing the pool size
+
+`--size` accepts `0`, `1`, or `2` (default `0`), and `maxSize` is always `2` with `runningCount` removed:
+
+- `0` — cold: no cluster is kept warm, and the first claim installs one on demand.
+- `1` — one warm cluster: `--version 4.23 --size 1`.
+- `2` — two warm clusters, the ceiling imposed by `maxSize: 2`.
 
 ### Preview without writing (dry-run)
 
@@ -88,7 +94,7 @@ With `--dry-run`, the script outputs the generated YAML to stdout but does not w
 1. **Selects `imageSetRef`** from pools across `clusters/hosted-mgmt/`, using the highest compatible reference for the target version. For ARM64, it considers only references containing `-multi-for-`.
 2. **Sets `version_stream`** from the selected ClusterImageSet's `metadata.annotations.version_stream`, or from a pool using the same `imageSetRef` if the annotation is unavailable. For example, a 4.23 preview image set uses `4-dev-preview`.
 3. **Uses an existing RHDH pool as a template.** It selects the latest standard `us-east-2` pool of the requested architecture unless `--reference` specifies a version. If no such ARM64 template exists, it uses the corresponding AMD64 template.
-4. **Updates the pool's version, architecture, `imageSetRef`, install-config secret reference, and size**, then writes it to `clusters/hosted-mgmt/hive-pools-rhdh/` and prints it to stdout.
+4. **Updates the pool's version, architecture, `imageSetRef`, install-config secret reference, and size (default `0`)**, then writes it to `clusters/hosted-mgmt/hive-pools-rhdh/` and prints it to stdout.
 
 ### Error cases
 
@@ -110,11 +116,13 @@ clusters/hosted-mgmt/hive-pools-rhdh/
 ├── OWNERS
 ├── admins_rhdh-cluster-pool_rbac.yaml
 ├── rhdh-aws-us-east-2.yaml
+├── rhdh-aws-us-east-1.yaml
 ├── rhdh-aws-arm64-us-east-2.yaml
+├── rhdh-fips-aws-us-east-2.yaml
 └── rhdh-ocp-<major>-<minor>-0-<architecture>-aws-us-east-2_clusterpool.yaml
 ```
 
-Regional and FIPS pools have separate files in the same directory.
+Regional and FIPS pools have their own install-config and pool files in the same directory.
 
 ## Key Details
 

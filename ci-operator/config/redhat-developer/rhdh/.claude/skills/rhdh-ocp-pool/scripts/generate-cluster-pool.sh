@@ -11,11 +11,15 @@
 # always follows the stream of its payload (e.g. 4-stable, 4-dev-preview).
 #
 # Usage:
-#   generate-cluster-pool.sh --version 4.22
-#   generate-cluster-pool.sh --version 4.22 --reference 4.21
-#   generate-cluster-pool.sh --version 4.22 --architecture arm64
-#   generate-cluster-pool.sh --version 4.23 --size 0
-#   generate-cluster-pool.sh --version 4.22 --pool-dir <path> --all-pools-dir <path>
+#   generate-cluster-pool.sh --version 4.23
+#   generate-cluster-pool.sh --version 4.23 --reference 4.22
+#   generate-cluster-pool.sh --version 4.23 --architecture arm64
+#   generate-cluster-pool.sh --version 4.23 --size 1
+#   generate-cluster-pool.sh --version 4.23 --pool-dir <path> --all-pools-dir <path>
+#
+# Defaults: --architecture amd64 and --size 0. A size 0 pool is cold, so the
+# first claim installs a cluster on demand; use --size 1 or 2 to keep warm
+# clusters.
 #
 # Must be run from the root of the openshift/release repository.
 # Requires: yq (v4+)
@@ -27,7 +31,7 @@ ALL_POOLS_DIR="clusters/hosted-mgmt"
 OCP_VERSION=""
 REFERENCE_VERSION=""
 ARCHITECTURE="amd64"
-POOL_SIZE=1
+POOL_SIZE=0
 DRY_RUN=false
 
 USAGE="Usage: $0 --version X.Y [--reference X.Y] [--architecture amd64|arm64] [--size 0|1|2] [--dry-run] [--pool-dir <path>] [--all-pools-dir <path>]"
@@ -91,12 +95,12 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ -z "$OCP_VERSION" ]]; then
-  echo "ERROR: --version is required (e.g., --version 4.22)" >&2
+  echo "ERROR: --version is required (e.g., --version 4.23)" >&2
   exit 1
 fi
 
 if [[ ! "$OCP_VERSION" =~ ^[0-9]+\.[0-9]+$ ]]; then
-  echo "ERROR: Version must be in X.Y format (e.g., 4.22), got: ${OCP_VERSION}" >&2
+  echo "ERROR: Version must be in X.Y format (e.g., 4.23), got: ${OCP_VERSION}" >&2
   exit 1
 fi
 
