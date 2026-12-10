@@ -22,14 +22,14 @@ fi
 
 guest_nodes_match_replicas() {
     local desired_nodes actual_nodes
-    desired_nodes="$(oc get nodepool "${CLUSTER_NAME}" -n "${CLUSTER_NAMESPACE_PREFIX}" -o jsonpath='{.spec.replicas}' 2>/dev/null)" || return 1
+    desired_nodes="$(oc get nodepool "${CLUSTER_NAME}" -n "${CLUSTER_NAMESPACE_PREFIX}" -o jsonpath='{.spec.replicas}')" || return 1
     if [[ "${wait_for_ready_nodes}" == "true" ]]; then
         [[ "${desired_nodes}" =~ ^[1-9][0-9]*$ ]] || return 1
         actual_nodes="$(oc --kubeconfig="${SHARED_DIR}/nested_kubeconfig" get nodes --no-headers \
-            -o 'custom-columns=NAME:.metadata.name,READY:.status.conditions[?(@.type=="Ready")].status' 2>/dev/null |
+            -o 'custom-columns=NAME:.metadata.name,READY:.status.conditions[?(@.type=="Ready")].status' |
             awk '$2 == "True" { ready++ } END { if (ready == NR) print NR }')" || return 1
     else
-        actual_nodes="$(oc --kubeconfig="${SHARED_DIR}/nested_kubeconfig" get nodes --no-headers 2>/dev/null | wc -l)" || return 1
+        actual_nodes="$(oc --kubeconfig="${SHARED_DIR}/nested_kubeconfig" get nodes --no-headers | wc -l)" || return 1
     fi
     [[ -n "${desired_nodes}" && "${desired_nodes}" == "${actual_nodes}" ]]
 }
