@@ -3,7 +3,9 @@
 import contextlib
 import dataclasses
 import json
+import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -689,7 +691,8 @@ class PlanningFollowupWiringTests(unittest.TestCase):
     """Exercise the production shell entry points with synthetic CI inputs."""
 
     def setUp(self):
-        jq = shutil.which("jq")
+        caller_path = os.environ.get("PATH", os.defpath)
+        jq = shutil.which("jq", path=caller_path)
         if jq is None:
             self.fail("Planning follow-up wiring tests require jq on PATH.")
 
@@ -700,7 +703,8 @@ class PlanningFollowupWiringTests(unittest.TestCase):
         self.shared.mkdir()
         self.bin = self.root / "bin"
         self.bin.mkdir()
-        (self.bin / "jq").symlink_to(Path(jq).resolve())
+        # Let jq wrappers find their dependencies while the steps keep the fixture PATH.
+        self.stub("jq", f'PATH={shlex.quote(caller_path)} exec {shlex.quote(str(Path(jq).absolute()))} "$@"\n')
         for filename in ("gh-fork-token", "gh-upstream-token", "github-app-token-outputs"):
             (self.shared / filename).touch()
         (self.shared / "github-app-auth.sh").write_text(
