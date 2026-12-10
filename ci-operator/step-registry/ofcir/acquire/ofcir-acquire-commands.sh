@@ -96,30 +96,35 @@ function getCIR(){
         exit_with_failure "Could not acquire CI resource: $BODY"
     fi
 
-    NAME=$(jq -r .name < "$CIRFILE")
+    NAME=$(jq -er '.name | strings | select(length > 0)' < "$CIRFILE") ||
+        exit_with_failure "OFCIR did not return a lease name"
+    # Keep the acquired lease identity even if a later status response fails.
+    printf '%s\n' "$NAME" > "$SHARED_DIR/ofcir-lease-name" ||
+        exit_with_failure "Could not record OFCIR lease $NAME"
     echo "Got CIR $NAME"
 
     # If the node is being provisioned on demand it may take some time to be provisioned
     # wait upto 30 minutes to allow this to happen
     echo "Waiting for CIR to switch state to 'in use' and have an IP"
+    local ip=""
     for _ in $(seq 60) ; do
-        curl --retry-all-errors --retry-delay 60 --retry 1 -kfs -H "X-OFCIRTOKEN: $OFCIRTOKEN" "$OFCIRURL/$NAME" -o "$CIRFILE"
-        if [ "$(jq -r 'select(.status == "in use" and .ip != "")' < "$CIRFILE")" ] ; then
+        curl --retry-all-errors --retry-delay 60 --retry 1 -kfs -H "X-OFCIRTOKEN: $OFCIRTOKEN" "$OFCIRURL/$NAME" -o "${CIRFILE}.next" ||
+            exit_with_failure "Could not read OFCIR status for $NAME"
+        jq -e --arg name "$NAME" '.name == $name and (.status | type == "string")' "${CIRFILE}.next" >/dev/null ||
+            exit_with_failure "Unexpected OFCIR status response for $NAME"
+        mv "${CIRFILE}.next" "$CIRFILE" || exit_with_failure "Could not save OFCIR status for $NAME"
+        if ip=$(jq -er 'select(.status == "in use") | .ip | strings | select(length > 0)' "$CIRFILE"); then
             break
         fi
         sleep 30
     done
 
-    jq -r .ip < "$CIRFILE" > "$IPFILE"
-    jq -r ".extra | select( . != \"\") // {}" < "$CIRFILE" | jq ".ofcir_port_ssh // 22" -r > "$PORTFILE"
-    if [ "$(cat "$IPFILE")" == "" ] ; then
-        set +x
-        echo "<==== OFCIR ACQUIRE ERROR ====="
-        echo "Timeout waiting for CI resource provisioning"
-        echo ">=============================="
-        set -x
+    if [[ -z "$ip" ]]; then
         exit_with_failure "Timeout waiting for CI resource provisioning"
     fi
+    jq -r ".extra | select( . != \"\") // {}" < "$CIRFILE" | jq ".ofcir_port_ssh // 22" -r > "$PORTFILE" ||
+        exit_with_failure "Could not write the SSH port for OFCIR lease $NAME"
+    printf '%s\n' "$ip" > "$IPFILE" || exit_with_failure "Could not write the IP for OFCIR lease $NAME"
 }
 
 CIRTYPE=host_el9

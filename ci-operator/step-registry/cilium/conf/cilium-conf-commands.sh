@@ -12,6 +12,17 @@ ENDPOINT_ROUTES="${ENDPOINT_ROUTES:-true}"
 HUBBLE="${HUBBLE:-true}"
 TUNNEL_PORT="${TUNNEL_PORT:-4789}"
 SHARED_DIR="${SHARED_DIR:-/tmp/shared_dir}"
+l2_args=()
+if [[ -n "${CILIUM_L2_ANNOUNCEMENTS_API_HOST:-}" ]]; then
+  l2_args=(
+    --set l2announcements.enabled=true
+    --set kubeProxyReplacement=true
+    --set "k8sServiceHost=${CILIUM_L2_ANNOUNCEMENTS_API_HOST}"
+    --set k8sServicePort=6443
+    --set k8sClientRateLimit.qps=50
+    --set k8sClientRateLimit.burst=100
+  )
+fi
 
 if [[ -f "${SHARED_DIR}/install-config.yaml" ]]; then
   sed -i "s/networkType: .*/networkType: Cilium/" "${SHARED_DIR}/install-config.yaml"
@@ -30,6 +41,9 @@ spec:
   serviceNetwork:
   - 172.30.0.0/16
 EOF
+if [[ -n "${CILIUM_L2_ANNOUNCEMENTS_API_HOST:-}" ]]; then
+  printf '  deployKubeProxy: false\n' >> "${SHARED_DIR}/manifest_cluster-network-03-config.yml"
+fi
 
 mkdir -p /tmp/bin
 curl --fail --retry 3 -sS -L \
@@ -147,6 +161,7 @@ cilium install \
     --set extraVolumes[0].configMap.name=cilium-cni-override \
     --set extraVolumeMounts[0].name=cni-override \
     --set extraVolumeMounts[0].mountPath=/etc/cilium-cni \
+    ${l2_args[@]+"${l2_args[@]}"} \
     > "${WORKDIR}/cilium-install-all.yaml"
 
 # Split the multi-document YAML into individual manifest files
