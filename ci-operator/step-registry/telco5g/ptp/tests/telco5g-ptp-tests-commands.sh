@@ -533,7 +533,7 @@ fi
 #   4.13-4.15| Y  | Y  | Y         |             |              |     |     |       |
 #   4.16-4.18| Y  | Y  | Y         | Y           |              |     |     |       |
 #   4.19     | Y  | Y  | Y         | Y           | Y            |     | Y   |       |
-#   4.20+    | Y  | Y  | Y         | Y           | Y            | Y   | Y   | Y     | Y
+#   4.20+    |    |    | Y         | Y           | Y            | Y   | Y   | Y     | Y
 if [[ "$T5CI_VERSION" == 4.12 ]]; then
   export CONSUMER_IMG="${CONSUMER_IMG:-quay.io/redhat-cne/cloud-event-consumer:release-4.18}"
   TEST_MODES=("bc" "oc")
@@ -547,11 +547,9 @@ elif [[ "$T5CI_VERSION" == 4.19 ]]; then
   export CONSUMER_IMG="${CONSUMER_IMG:-quay.io/redhat-cne/cloud-event-consumer:latest}"
   TEST_MODES=("tgm" "dualfollower" "dualnicbc" "dualnicbcha" "bc" "oc")
 else
-  # 4.20+
+  # 4.20+: tbc and tgmbc cover the bc and oc scenarios.
   export CONSUMER_IMG="${CONSUMER_IMG:-quay.io/redhat-cne/cloud-event-consumer:latest}"
-  # tbc is supported on 4.20+ but is not part of the default CI run; select it
-  # explicitly with PTP_TEST_MODES when needed.
-  TEST_MODES=("tgm" "tgmoc" "tgmbc" "dualfollower" "dualnicbc" "dualnicbcha" "bc" "oc")
+  TEST_MODES=("tgm" "tgmoc" "tgmbc" "tbc" "dualfollower" "dualnicbc" "dualnicbcha")
 fi
 
 # Allow a caller (local run or a targeted debug job) to restrict the modes.
