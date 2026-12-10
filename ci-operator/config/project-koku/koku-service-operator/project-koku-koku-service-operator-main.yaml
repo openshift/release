@@ -1,12 +1,12 @@
 base_images:
-  operator-registry:
-    name: "4.22"
-    namespace: ocp
-    tag: operator-registry
   operator-sdk:
     name: "4.19"
     namespace: origin
     tag: operator-sdk
+  opm:
+    name: opm
+    namespace: ci
+    tag: latest
 build_root:
   image_stream_tag:
     name: release
@@ -14,7 +14,9 @@ build_root:
     tag: rhel-9-release-golang-1.26-openshift-4.23
 images:
   items:
-  - dockerfile_path: Dockerfile
+  - additional_architectures:
+    - arm64
+    dockerfile_path: Dockerfile
     to: koku-service-operator
   - dockerfile_literal: |-
       FROM src
@@ -33,9 +35,12 @@ images:
       USER 65532
     from: src
     to: koku-service-operator-e2e
-  - dockerfile_literal: |-
+  - additional_architectures:
+    - arm64
+    dockerfile_literal: |-
       FROM bundle AS bundle
       FROM builder AS builder
+      SHELL ["/busybox/sh", "-c"]
       USER 0
       RUN mkdir -p /configs
       COPY --from=bundle / /bundle
@@ -45,6 +50,7 @@ images:
           printf '%s\n' '---' 'schema: olm.channel' 'package: koku-service-operator' 'name: beta' 'entries:' '- name: koku-service-operator.v0.0.1' >> /configs/index.yaml && \
           opm validate /configs
       FROM registry
+      SHELL ["/busybox/sh", "-c"]
       USER 0
       COPY --from=builder /configs /configs
       RUN mkdir -p /tmp/cache && \
@@ -55,18 +61,20 @@ images:
       EXPOSE 50051
       ENTRYPOINT ["/bin/opm"]
       CMD ["serve", "/configs", "--cache-dir=/tmp/cache", "--cache-enforce-integrity=false"]
-    from: operator-registry
+    from: opm
     inputs:
       koku-service-operator-bundle:
         as:
         - bundle
-      operator-registry:
+      opm:
         as:
         - builder
     to: koku-service-operator-catalog
 operator:
   bundles:
   - as: koku-service-operator-bundle
+    capabilities:
+    - arm64
     dockerfile_path: bundle.Dockerfile
     skip_building_index: true
     skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$
@@ -74,6 +82,12 @@ operator:
   - pullspec: quay.io/project-koku/koku-service-operator:v0.0.1
     with: pipeline:koku-service-operator
 releases:
+  arm64-latest:
+    candidate:
+      architecture: arm64
+      product: ocp
+      stream: nightly
+      version: "4.22"
   latest:
     release:
       architecture: amd64
@@ -93,6 +107,8 @@ tests:
     from: src
 - always_run: false
   as: e2e-olm
+  capabilities:
+  - arm64
   cluster_claim:
     architecture: amd64
     cloud: aws
@@ -132,6 +148,441 @@ tests:
           cpu: 100m
           memory: 200Mi
     workflow: generic-claim
+- always_run: false
+  as: e2e-olm-arm64
+  capabilities:
+  - arm64
+  cluster_claim:
+    architecture: arm64
+    cloud: aws
+    owner: openshift-ci
+    product: ocp
+    timeout: 1h0m0s
+    version: "4.19"
+  optional: true
+  steps:
+    test:
+    - as: install
+      cli: latest
+      commands: |
+        set -euo pipefail
+        NS=koku-service-operator-system
+        oc create namespace "${NS}" --dry-run=client -o yaml | oc apply -f -
+        operator-sdk run bundle "${OO_BUNDLE}" \
+          --namespace "${NS}" \
+          --install-mode AllNamespaces \
+          --timeout 10m \
+          --security-context-config restricted
+        oc wait csv/koku-service-operator.v0.0.1 -n "${NS}" \
+          --for=jsonpath='{.status.phase}'=Succeeded --timeout=10m
+        oc wait deployment/koku-service-operator-controller-manager -n "${NS}" \
+          --for=condition=Available --timeout=5m
+        cat > "${ARTIFACT_DIR}/junit_olm-install.xml" <<'EOF'
+        <testsuite name="olm-install" tests="1" failures="0">
+          <testcase classname="olm" name="csv-succeeded-controller-available"/>
+        </testsuite>
+        EOF
+      dependencies:
+      - env: OO_BUNDLE
+        name: koku-service-operator-bundle
+      from: operator-sdk
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
+    workflow: generic-claim
+- always_run: false
+  as: e2e-olm-catalog-hypershift-amd64
+  optional: true
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      COMPUTE_NODE_TYPE: m5.xlarge
+      HYPERSHIFT_HC_RELEASE_IMAGE: quay.io/openshift-release-dev/ocp-release:4.22.25-multi
+      HYPERSHIFT_NODE_ARCH: amd64
+      HYPERSHIFT_NODE_COUNT: "2"
+    test:
+    - ref: project-koku-koso-sanitize
+    - as: install
+      cli: latest
+      commands: |
+        set -euo pipefail
+        # shellcheck disable=SC1091
+        source "${SHARED_DIR}/koso-sanitize.sh"
+        NS=cost-onprem
+        dump() {
+          mkdir -p "${ARTIFACT_DIR}"
+          _run_sanitized oc -n "${NS}" get csv -o custom-columns=NAME:.metadata.name,PHASE:.status.phase,REASON:.status.reason --no-headers > "${ARTIFACT_DIR}/csv-status.txt" || true
+          _run_sanitized oc -n "${NS}" logs deploy/koku-service-operator-controller-manager > "${ARTIFACT_DIR}/operator.log" || true
+          _run_sanitized oc -n "${NS}" logs -l olm.catalogSource=koku-service-operator --tail=200 > "${ARTIFACT_DIR}/catalog.log" || true
+          _run_sanitized oc -n "${NS}" get csv,og,catsrc,sub,ip,deploy,po,event -o yaml > "${ARTIFACT_DIR}/olm-resources.yaml" || true
+          _run_sanitized oc get csv -A -o yaml > "${ARTIFACT_DIR}/csv.yaml" || true
+          _run_sanitized oc -n "${NS}" get cmsc -o jsonpath='{range .items[*]}---{"\n"}name: {.metadata.name}{"\n"}namespace: {.metadata.namespace}{"\n"}created: {.metadata.creationTimestamp}{"\n"}conditions:{"\n"}{range .status.conditions[*]}  - type: {.type}{"\n"}    status: {.status}{"\n"}    reason: {.reason}{"\n"}    message: {.message}{"\n"}    lastTransitionTime: {.lastTransitionTime}{"\n"}{end}{"\n"}{end}' > "${ARTIFACT_DIR}/cmsc-status.txt" || true
+          _run_sanitized oc -n "${NS}" get events --sort-by=.lastTimestamp > "${ARTIFACT_DIR}/events.txt" || true
+          _sanitize_shared_reports
+          _sanitize_tree
+        }
+        trap dump EXIT
+        echo "install: applying operator manifests"
+        _run_sanitized oc apply -f - <<EOF
+        apiVersion: v1
+        kind: Namespace
+        metadata:
+          name: ${NS}
+        ---
+        apiVersion: operators.coreos.com/v1
+        kind: OperatorGroup
+        metadata:
+          name: cost-onprem
+          namespace: ${NS}
+        spec: {}
+        ---
+        apiVersion: operators.coreos.com/v1alpha1
+        kind: CatalogSource
+        metadata:
+          name: koku-service-operator
+          namespace: ${NS}
+        spec:
+          displayName: koku-service-operator (CI)
+          publisher: prow
+          sourceType: grpc
+          image: ${CATALOG_IMG}
+          grpcPodConfig:
+            securityContextConfig: restricted
+        ---
+        apiVersion: operators.coreos.com/v1alpha1
+        kind: Subscription
+        metadata:
+          name: koku-service-operator
+          namespace: ${NS}
+        spec:
+          channel: beta
+          name: koku-service-operator
+          source: koku-service-operator
+          sourceNamespace: ${NS}
+          installPlanApproval: Automatic
+        EOF
+        echo "install: waiting for catalogsource"
+        _run_sanitized oc wait catalogsource/koku-service-operator -n "${NS}" \
+          --for=jsonpath='{.status.connectionState.lastObservedState}'=READY --timeout=10m
+        CSV=""
+        for _ in $(seq 1 60); do
+          _capture_sanitized CSV oc get subscription koku-service-operator -n "${NS}" -o jsonpath='{.status.installedCSV}' || true
+          echo "csv-wait status=pending"
+          [[ -n "${CSV}" ]] && break
+          sleep 10
+        done
+        if [[ -z "${CSV}" ]]; then
+          echo "csv-wait status=missing"
+          exit 1
+        fi
+        succeeded=0
+        phase=""
+        for _ in $(seq 1 60); do
+          _capture_sanitized phase oc get csv/"${CSV}" -n "${NS}" -o jsonpath='{.status.phase}' || true
+          if [[ "${phase}" == "Succeeded" ]]; then
+            echo "csv-wait status=succeeded"
+            succeeded=1
+            break
+          fi
+          if [[ "${phase}" == "Failed" ]]; then
+            echo "csv-wait status=failed"
+            _run_sanitized oc get csv/"${CSV}" -n "${NS}" -o jsonpath='{.status.message}{"\n"}' || true
+            exit 1
+          fi
+          echo "csv-wait status=pending"
+          sleep 10
+        done
+        if [[ "${succeeded}" != 1 ]]; then
+          echo "csv-wait status=timeout"
+          exit 1
+        fi
+        echo "install: waiting for controller deployment"
+        _run_sanitized oc wait deployment/koku-service-operator-controller-manager -n "${NS}" \
+          --for=condition=Available --timeout=5m
+      dependencies:
+      - env: CATALOG_IMG
+        name: koku-service-operator-catalog
+      from: koku-service-operator-e2e
+      grace_period: 15m0s
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
+    - as: verify-arch
+      cli: latest
+      commands: |
+        set -euo pipefail
+        # shellcheck disable=SC1091
+        source "${SHARED_DIR}/koso-sanitize.sh"
+        NS=cost-onprem
+        mkdir -p "${ARTIFACT_DIR}"
+        failures=0
+        total=0
+        cases=""
+        record() {
+          local name="$1" msg="${2:-}"
+          total=$((total + 1))
+          if [[ -z "${msg}" ]]; then
+            cases+="<testcase classname=\"arch\" name=\"${name}-on-${HYPERSHIFT_NODE_ARCH}\"/>"
+          else
+            failures=$((failures + 1))
+            cases+="<testcase classname=\"arch\" name=\"${name}-on-${HYPERSHIFT_NODE_ARCH}\"><failure message=\"${msg}\"/></testcase>"
+          fi
+        }
+        check() {
+          # $2 is a label selector, or prefix=NAME to match pods by name prefix.
+          local name="$1" selector="$2" all="" pods="" pod node arch
+          if [[ "${selector}" == prefix=* ]]; then
+            _capture_sanitized all oc -n "${NS}" get pods \
+              --field-selector=status.phase=Running -o jsonpath='{.items[*].metadata.name}' || true
+            for pod in ${all}; do
+              if [[ "${pod}" == "${selector#prefix=}"-* ]]; then
+                pods+=" ${pod}"
+              fi
+            done
+          else
+            _capture_sanitized pods oc -n "${NS}" get pods -l "${selector}" \
+              --field-selector=status.phase=Running -o jsonpath='{.items[*].metadata.name}' || true
+          fi
+          if [[ -z "${pods// /}" ]]; then
+            echo "verify-arch ${name}: no Running pods for selector ${selector}"
+            record "${name}" "no running pods"
+            return 0
+          fi
+          for pod in ${pods}; do
+            node=""
+            arch=""
+            _capture_sanitized node oc -n "${NS}" get pod "${pod}" -o jsonpath='{.spec.nodeName}' || true
+            if [[ -n "${node}" ]]; then
+              _capture_sanitized arch oc get node "${node}" -o jsonpath='{.metadata.labels.kubernetes\.io/arch}' || true
+            fi
+            if [[ "${arch}" == "${HYPERSHIFT_NODE_ARCH}" ]]; then
+              echo "verify-arch ${name}: pod=${pod} arch=${arch} ok"
+              record "${name}"
+            else
+              echo "verify-arch ${name}: pod=${pod} arch=${arch:-unknown} expected=${HYPERSHIFT_NODE_ARCH}"
+              record "${name}" "scheduled on ${arch:-unknown}"
+            fi
+          done
+        }
+        _run_sanitized oc get nodes -L kubernetes.io/arch || true
+        check catalog olm.catalogSource=koku-service-operator
+        check controller prefix=koku-service-operator-controller-manager
+        printf '<testsuite name="olm-arch" tests="%s" failures="%s">%s</testsuite>\n' \
+          "${total}" "${failures}" "${cases}" > "${ARTIFACT_DIR}/junit_olm-arch.xml"
+        _sanitize_tree
+        if [[ "${failures}" -ne 0 ]]; then
+          echo "verify-arch: ${failures} pod(s) not on ${HYPERSHIFT_NODE_ARCH}"
+          exit 1
+        fi
+      env:
+      - default: amd64
+        documentation: Worker architecture the catalog and controller pods must run
+          on.
+        name: HYPERSHIFT_NODE_ARCH
+      from: koku-service-operator-e2e
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
+    workflow: hypershift-hostedcluster-workflow
+- always_run: false
+  as: e2e-olm-catalog-hypershift-arm64
+  optional: true
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      COMPUTE_NODE_TYPE: m6g.xlarge
+      HYPERSHIFT_HC_RELEASE_IMAGE: quay.io/openshift-release-dev/ocp-release:4.22.25-multi
+      HYPERSHIFT_NODE_ARCH: arm64
+      HYPERSHIFT_NODE_COUNT: "2"
+    test:
+    - ref: project-koku-koso-sanitize
+    - as: install
+      cli: latest
+      commands: |
+        set -euo pipefail
+        # shellcheck disable=SC1091
+        source "${SHARED_DIR}/koso-sanitize.sh"
+        NS=cost-onprem
+        dump() {
+          mkdir -p "${ARTIFACT_DIR}"
+          _run_sanitized oc -n "${NS}" get csv -o custom-columns=NAME:.metadata.name,PHASE:.status.phase,REASON:.status.reason --no-headers > "${ARTIFACT_DIR}/csv-status.txt" || true
+          _run_sanitized oc -n "${NS}" logs deploy/koku-service-operator-controller-manager > "${ARTIFACT_DIR}/operator.log" || true
+          _run_sanitized oc -n "${NS}" logs -l olm.catalogSource=koku-service-operator --tail=200 > "${ARTIFACT_DIR}/catalog.log" || true
+          _run_sanitized oc -n "${NS}" get csv,og,catsrc,sub,ip,deploy,po,event -o yaml > "${ARTIFACT_DIR}/olm-resources.yaml" || true
+          _run_sanitized oc get csv -A -o yaml > "${ARTIFACT_DIR}/csv.yaml" || true
+          _run_sanitized oc -n "${NS}" get cmsc -o jsonpath='{range .items[*]}---{"\n"}name: {.metadata.name}{"\n"}namespace: {.metadata.namespace}{"\n"}created: {.metadata.creationTimestamp}{"\n"}conditions:{"\n"}{range .status.conditions[*]}  - type: {.type}{"\n"}    status: {.status}{"\n"}    reason: {.reason}{"\n"}    message: {.message}{"\n"}    lastTransitionTime: {.lastTransitionTime}{"\n"}{end}{"\n"}{end}' > "${ARTIFACT_DIR}/cmsc-status.txt" || true
+          _run_sanitized oc -n "${NS}" get events --sort-by=.lastTimestamp > "${ARTIFACT_DIR}/events.txt" || true
+          _sanitize_shared_reports
+          _sanitize_tree
+        }
+        trap dump EXIT
+        echo "install: applying operator manifests"
+        _run_sanitized oc apply -f - <<EOF
+        apiVersion: v1
+        kind: Namespace
+        metadata:
+          name: ${NS}
+        ---
+        apiVersion: operators.coreos.com/v1
+        kind: OperatorGroup
+        metadata:
+          name: cost-onprem
+          namespace: ${NS}
+        spec: {}
+        ---
+        apiVersion: operators.coreos.com/v1alpha1
+        kind: CatalogSource
+        metadata:
+          name: koku-service-operator
+          namespace: ${NS}
+        spec:
+          displayName: koku-service-operator (CI)
+          publisher: prow
+          sourceType: grpc
+          image: ${CATALOG_IMG}
+          grpcPodConfig:
+            securityContextConfig: restricted
+        ---
+        apiVersion: operators.coreos.com/v1alpha1
+        kind: Subscription
+        metadata:
+          name: koku-service-operator
+          namespace: ${NS}
+        spec:
+          channel: beta
+          name: koku-service-operator
+          source: koku-service-operator
+          sourceNamespace: ${NS}
+          installPlanApproval: Automatic
+        EOF
+        echo "install: waiting for catalogsource"
+        _run_sanitized oc wait catalogsource/koku-service-operator -n "${NS}" \
+          --for=jsonpath='{.status.connectionState.lastObservedState}'=READY --timeout=10m
+        CSV=""
+        for _ in $(seq 1 60); do
+          _capture_sanitized CSV oc get subscription koku-service-operator -n "${NS}" -o jsonpath='{.status.installedCSV}' || true
+          echo "csv-wait status=pending"
+          [[ -n "${CSV}" ]] && break
+          sleep 10
+        done
+        if [[ -z "${CSV}" ]]; then
+          echo "csv-wait status=missing"
+          exit 1
+        fi
+        succeeded=0
+        phase=""
+        for _ in $(seq 1 60); do
+          _capture_sanitized phase oc get csv/"${CSV}" -n "${NS}" -o jsonpath='{.status.phase}' || true
+          if [[ "${phase}" == "Succeeded" ]]; then
+            echo "csv-wait status=succeeded"
+            succeeded=1
+            break
+          fi
+          if [[ "${phase}" == "Failed" ]]; then
+            echo "csv-wait status=failed"
+            _run_sanitized oc get csv/"${CSV}" -n "${NS}" -o jsonpath='{.status.message}{"\n"}' || true
+            exit 1
+          fi
+          echo "csv-wait status=pending"
+          sleep 10
+        done
+        if [[ "${succeeded}" != 1 ]]; then
+          echo "csv-wait status=timeout"
+          exit 1
+        fi
+        echo "install: waiting for controller deployment"
+        _run_sanitized oc wait deployment/koku-service-operator-controller-manager -n "${NS}" \
+          --for=condition=Available --timeout=5m
+      dependencies:
+      - env: CATALOG_IMG
+        name: koku-service-operator-catalog
+      from: koku-service-operator-e2e
+      grace_period: 15m0s
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
+    - as: verify-arch
+      cli: latest
+      commands: |
+        set -euo pipefail
+        # shellcheck disable=SC1091
+        source "${SHARED_DIR}/koso-sanitize.sh"
+        NS=cost-onprem
+        mkdir -p "${ARTIFACT_DIR}"
+        failures=0
+        total=0
+        cases=""
+        record() {
+          local name="$1" msg="${2:-}"
+          total=$((total + 1))
+          if [[ -z "${msg}" ]]; then
+            cases+="<testcase classname=\"arch\" name=\"${name}-on-${HYPERSHIFT_NODE_ARCH}\"/>"
+          else
+            failures=$((failures + 1))
+            cases+="<testcase classname=\"arch\" name=\"${name}-on-${HYPERSHIFT_NODE_ARCH}\"><failure message=\"${msg}\"/></testcase>"
+          fi
+        }
+        check() {
+          # $2 is a label selector, or prefix=NAME to match pods by name prefix.
+          local name="$1" selector="$2" all="" pods="" pod node arch
+          if [[ "${selector}" == prefix=* ]]; then
+            _capture_sanitized all oc -n "${NS}" get pods \
+              --field-selector=status.phase=Running -o jsonpath='{.items[*].metadata.name}' || true
+            for pod in ${all}; do
+              if [[ "${pod}" == "${selector#prefix=}"-* ]]; then
+                pods+=" ${pod}"
+              fi
+            done
+          else
+            _capture_sanitized pods oc -n "${NS}" get pods -l "${selector}" \
+              --field-selector=status.phase=Running -o jsonpath='{.items[*].metadata.name}' || true
+          fi
+          if [[ -z "${pods// /}" ]]; then
+            echo "verify-arch ${name}: no Running pods for selector ${selector}"
+            record "${name}" "no running pods"
+            return 0
+          fi
+          for pod in ${pods}; do
+            node=""
+            arch=""
+            _capture_sanitized node oc -n "${NS}" get pod "${pod}" -o jsonpath='{.spec.nodeName}' || true
+            if [[ -n "${node}" ]]; then
+              _capture_sanitized arch oc get node "${node}" -o jsonpath='{.metadata.labels.kubernetes\.io/arch}' || true
+            fi
+            if [[ "${arch}" == "${HYPERSHIFT_NODE_ARCH}" ]]; then
+              echo "verify-arch ${name}: pod=${pod} arch=${arch} ok"
+              record "${name}"
+            else
+              echo "verify-arch ${name}: pod=${pod} arch=${arch:-unknown} expected=${HYPERSHIFT_NODE_ARCH}"
+              record "${name}" "scheduled on ${arch:-unknown}"
+            fi
+          done
+        }
+        _run_sanitized oc get nodes -L kubernetes.io/arch || true
+        check catalog olm.catalogSource=koku-service-operator
+        check controller prefix=koku-service-operator-controller-manager
+        printf '<testsuite name="olm-arch" tests="%s" failures="%s">%s</testsuite>\n' \
+          "${total}" "${failures}" "${cases}" > "${ARTIFACT_DIR}/junit_olm-arch.xml"
+        _sanitize_tree
+        if [[ "${failures}" -ne 0 ]]; then
+          echo "verify-arch: ${failures} pod(s) not on ${HYPERSHIFT_NODE_ARCH}"
+          exit 1
+        fi
+      env:
+      - default: amd64
+        documentation: Worker architecture the catalog and controller pods must run
+          on.
+        name: HYPERSHIFT_NODE_ARCH
+      from: koku-service-operator-e2e
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
+    workflow: hypershift-hostedcluster-workflow
 - always_run: false
   as: e2e-pytest
   cluster_claim:
