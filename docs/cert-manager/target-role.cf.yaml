@@ -1,0 +1,77 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  cert-manager target role (hop 2), created in the target AWS account that owns the
+  Route53 hosted zone. Each cluster's home role (hop 1) assumes this role via
+  cross-account AssumeRole; this role has the Route53 permissions attached, limited
+  to one hosted zone. Trust resolves to the identically named home role in each listed
+  home account, so the input is just the home account IDs (a bare 12-digit number per
+  cluster). Deploy in the target account; put the RoleArn output into each cluster's GSM aws-creds
+  [default] profile (never the repo).
+
+Parameters:
+  TargetRoleName:
+    Type: String
+    Default: cert-manager-route53
+  HostedZoneId:
+    Type: String
+    Default: Z1T10JYHIP2LL9
+  HomeAccountIds:
+    Type: CommaDelimitedList
+    Description: >-
+      Account IDs of the clusters' home accounts (hop 1), one bare 12-digit number per
+      cluster. Combined with HomeRoleName, trust resolves to exactly
+      arn:aws:iam::<id>:role/<HomeRoleName> for each listed account (role-specific, not
+      account-root). Must match the account in each cluster's aws-creds [home] profile
+      role_arn.
+  HomeRoleName:
+    Type: String
+    Default: cert-manager-route53
+    Description: >-
+      Name of the home role (hop 1) trusted in each home account. Every cluster uses the
+      same name, so only the account IDs vary.
+
+Resources:
+  CertManagerTargetRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Ref TargetRoleName
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          # Trust = the home role (HomeRoleName) in each listed home account, i.e.
+          # arn:aws:iam::<HomeAccountIds[n]>:role/<HomeRoleName>. Principal.AWS cannot
+          # hold a partial-wildcard ARN, and CloudFormation cannot build an ARN list
+          # from the account IDs, so this is "*" narrowed by conditions to the exact
+          # account + role-name pair -- equivalent to enumerating those role ARNs, and
+          # it does not require the home roles to exist when this stack is deployed.
+          - Effect: Allow
+            Principal:
+              AWS: '*'
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:PrincipalAccount: !Ref HomeAccountIds
+              ArnLike:
+                aws:PrincipalArn: !Sub 'arn:${AWS::Partition}:iam::*:role/${HomeRoleName}'
+      Policies:
+        - PolicyName: cert-manager-route53
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: route53:GetChange
+                Resource: !Sub arn:${AWS::Partition}:route53:::change/*
+              - Effect: Allow
+                Action:
+                  - route53:ChangeResourceRecordSets
+                  - route53:ListResourceRecordSets
+                Resource: !Sub arn:${AWS::Partition}:route53:::hostedzone/${HostedZoneId}
+              - Effect: Allow
+                Action: route53:ListHostedZonesByName
+                Resource: '*'
+
+Outputs:
+  RoleArn:
+    Description: Put into each cluster's GSM aws-creds [default] role_arn; do not commit.
+    Value: !GetAtt CertManagerTargetRole.Arn
