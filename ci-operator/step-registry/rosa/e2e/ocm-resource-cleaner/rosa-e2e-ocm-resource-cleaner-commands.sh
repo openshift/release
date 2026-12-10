@@ -240,12 +240,23 @@ for arn in ${oidc_arns}; do
   # (including deferred ones) owns IAM roles whose trust conditions contain the
   # OIDC URL. Those roles are deleted with the cluster, so their absence is a
   # reliable signal that no cluster depends on this provider.
+  #
+  # Use --output json so the AWS CLI aggregates all paginated pages before
+  # applying the JMESPath query. With --output text the query runs per-page and
+  # multi-page results produce "None\nNone\n", which is neither empty nor "None",
+  # causing unreferenced providers to be skipped indefinitely.
   oidc_host="${arn#*:oidc-provider/}"
-  in_use_role=$(aws iam list-roles \
-    --query "Roles[?contains(to_string(AssumeRolePolicyDocument),'${oidc_host}')].RoleName | [0]" \
-    --output text 2>/dev/null)
-  if [[ -n "${in_use_role}" && "${in_use_role}" != "None" ]]; then
-    echo "  Skipping ${arn} — still referenced by IAM role ${in_use_role} (cluster may be active)" >&2
+  in_use_check=""
+  if ! in_use_check=$(aws iam list-roles \
+    --query "Roles[?contains(to_string(AssumeRolePolicyDocument),'${oidc_host}')].RoleName" \
+    --output json 2>&1); then
+    echo "  WARNING: could not query IAM roles for ${arn}, skipping to be safe" >&2
+    overall_exit=1
+    oidc_skipped=$((oidc_skipped + 1))
+    continue
+  fi
+  if [[ "${in_use_check}" != "[]" ]]; then
+    echo "  Skipping ${arn} — still referenced by an IAM role (cluster may be active)" >&2
     oidc_skipped=$((oidc_skipped + 1))
     continue
   fi
