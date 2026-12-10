@@ -424,8 +424,11 @@ RELAY
   # v18 scans the GNSS stream for GNRMC instead of only the first line, so
   # IfPTPCaps.GnssDevice is populated even when UBX binary records come first.
   export L2_DISCOVERY_IMAGE="${L2_DISCOVERY_IMAGE:-quay.io/redhat-cne/l2discovery:v18}"
+  # Keep the Ginkgo suite timeout below the step timeout so a hung suite fails
+  # with a stack trace instead of being killed by ci-operator.
+  export GINKGO_TIMEOUT="${GINKGO_TIMEOUT:-2h30m}"
   {
-    for var in T5CI_VERSION T5CI_JOB_TYPE T5CI_DEPLOY_UPSTREAM E2E_TESTS_CONFIG L2_DISCOVERY_IMAGE PTP_OPERATOR_IMAGE LINUXPTP_DAEMON_IMAGE KUBE_RBAC_PROXY_IMAGE SIDECAR_EVENT_IMAGE TEST_REPO TEST_BRANCH PTP_REPO PTP_UNDER_TEST_BRANCH DAEMON_REPO DAEMON_BRANCH CEP_REPO CEP_BRANCH SKIP_INTERFACES COLLECT_POD_LOGS PTP_LOG_LEVEL PTP_TEST_MODES NAMESPACE JOB_NAME JOB_SPEC BUILD_ID PROW_JOB_ID; do
+    for var in T5CI_VERSION T5CI_JOB_TYPE T5CI_DEPLOY_UPSTREAM E2E_TESTS_CONFIG L2_DISCOVERY_IMAGE PTP_OPERATOR_IMAGE LINUXPTP_DAEMON_IMAGE KUBE_RBAC_PROXY_IMAGE SIDECAR_EVENT_IMAGE TEST_REPO TEST_BRANCH PTP_REPO PTP_UNDER_TEST_BRANCH DAEMON_REPO DAEMON_BRANCH CEP_REPO CEP_BRANCH SKIP_INTERFACES COLLECT_POD_LOGS PTP_LOG_LEVEL PTP_TEST_MODES GINKGO_TIMEOUT NAMESPACE JOB_NAME JOB_SPEC BUILD_ID PROW_JOB_ID; do
       if [[ -n "${!var:-}" ]]; then
         printf 'export %s=%q\n' "$var" "${!var}"
       fi
@@ -1279,7 +1282,15 @@ TEST_SCRIPT
   hv_ssh "cd ~/runner && nohup bash -c 'podman run --rm --replace --name telco5g-ptp-tests --net=host --userns=keep-id --entrypoint /bin/bash -v ~/runner/output:/output:Z -v ~/runner:/runner:Z -e RUN_ON_HYPERVISOR=true -e SHARED_DIR=/runner/shared -e ARTIFACT_DIR=/runner/artifacts -w /runner registry.ci.openshift.org/ci/telco-runner:latest /runner/shared/telco5g-ptp-tests-commands.sh; rc=\$?; echo \$rc > ~/runner/test.exitcode; rm -f ~/runner/test.pid' > ~/runner/tests-output.log 2>&1 & echo \$! > ~/runner/test.pid"
 
   step_marker "Wait for the PTP test run to finish"
+  # Mirror the container output into the step log while the run is in progress;
+  # otherwise the step stays silent for hours and a hang is hard to place.
+  log_lines=0
   while hv_ssh "test -e ~/runner/test.pid"; do
+    new_lines="$(hv_ssh "tail -n +$((log_lines + 1)) ~/runner/tests-output.log 2>/dev/null" || true)"
+    if [[ -n "${new_lines}" ]]; then
+      printf '%s\n' "${new_lines}"
+      log_lines="$(hv_ssh "wc -l < ~/runner/tests-output.log 2>/dev/null || echo 0" | tr -d '[:space:]')"
+    fi
     echo "Waiting for the hypervisor test run..."
     sleep 30
   done
