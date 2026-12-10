@@ -1,0 +1,24 @@
+ref:
+  as: interop-opp-acs-coverage-audit
+  from: cli
+  grace_period: 1m0s
+  timeout: 10m0s
+  commands: interop-opp-acs-coverage-audit-commands.sh
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  env:
+  - name: INTEROP__OPP__ACS__EXPECTATION
+    default: ""
+    documentation: |-
+      Lane expectation: required or absent-by-design. Fail-closed: unset or other value fails audit.
+  documentation: |-
+    Audit test for INTEROP-9653: fails when lane declaration and gate-step posture disagree.
+    Consumes stackrox carrier JUnit files junit_lp-interop--ACS--OPP--stackrox-opp-readiness.xml
+    and junit_lp-interop--ACS--OPP--stackrox-opp-smoke.xml, extracts classification case
+    (acs-absent-by-design or acs-required-but-absent or acs-state-indeterminate), and compares
+    against the lane declaration in ci-operator/config/RedHatQE/interop-testing/opp-acs-coverage-claims.yaml
+    derived from INTEROP__OPP__ACS__EXPECTATION plus gate-step posture. Fails closed on unset
+    expectation or indeterminate carrier. Gate-step posture is asserted via presence of
+    stackrox-opp-readiness and stackrox-opp-smoke in the lane test stage.
