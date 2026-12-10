@@ -49,6 +49,11 @@ EOF
     echo "StorageClass manifest created at ${SHARED_DIR}/manila-sharenetwork-storageclass.yaml:"
     cat ${SHARED_DIR}/manila-sharenetwork-storageclass.yaml
 
+    # HyperShift tests run against the guest, not the management cluster.
+    if [[ -f "${SHARED_DIR}/nested_kubeconfig" ]]; then
+        export KUBECONFIG="${SHARED_DIR}/nested_kubeconfig"
+    fi
+
     # Apply the StorageClass to the cluster
     echo "Applying StorageClass to the cluster..."
     oc apply -f ${SHARED_DIR}/manila-sharenetwork-storageclass.yaml
