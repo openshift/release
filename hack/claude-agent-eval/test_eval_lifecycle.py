@@ -4,6 +4,7 @@ import contextlib
 import dataclasses
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -688,6 +689,10 @@ class PlanningFollowupWiringTests(unittest.TestCase):
     """Exercise the production shell entry points with synthetic CI inputs."""
 
     def setUp(self):
+        jq = shutil.which("jq")
+        if jq is None:
+            self.fail("Planning follow-up wiring tests require jq on PATH.")
+
         self.temp = tempfile.TemporaryDirectory()  # pylint: disable=consider-using-with
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
@@ -695,6 +700,7 @@ class PlanningFollowupWiringTests(unittest.TestCase):
         self.shared.mkdir()
         self.bin = self.root / "bin"
         self.bin.mkdir()
+        (self.bin / "jq").symlink_to(Path(jq).resolve())
         for filename in ("gh-fork-token", "gh-upstream-token", "github-app-token-outputs"):
             (self.shared / filename).touch()
         (self.shared / "github-app-auth.sh").write_text(
