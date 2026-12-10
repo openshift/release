@@ -35,10 +35,11 @@ cd "${WORK_DIR}"
 MONITOR_EXIT=0
 START_SECONDS=${SECONDS}
 MONITOR_LOG="${ARTIFACT_DIR}/edge-ci-monitor.log"
-# Send stderr to tee for live diagnostics and keep the machine-readable stdout separate.
+# Keep machine-readable stdout and forward only the bare HTTPS origin to the live log.
 CHAI_MCP_TOKEN="${CHAI_MCP_TOKEN}" CHAI_MCP_URL="${CHAI_MCP_URL}" PYTHONPATH="${MONITOR_DIR}" \
     python -u -m edge_ocp_ci_monitor "${args[@]}" \
-    2>&1 > "${WORK_DIR}/monitor.stdout" | tee "${MONITOR_LOG}" || MONITOR_EXIT=$?
+    2>&1 > >(tee "${WORK_DIR}/monitor.stdout" | grep --line-buffered -Ex 'https://([[:alnum:].-]+|\[[[:xdigit:]:.]+\])') \
+    | tee "${MONITOR_LOG}" || MONITOR_EXIT=$?
 unset CHAI_MCP_TOKEN CHAI_MCP_URL
 
 # Publish any reports generated before the process exited.

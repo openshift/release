@@ -23,8 +23,13 @@ images:
       RUN dnf install -y python3.11 python3.11-pip jq /usr/bin/curl tar gzip && dnf clean all
       COPY images/install_tools.sh /tmp/install_tools.sh
       RUN bash -c 'source /tmp/install_tools.sh && install_google_cloud_cli' && rm -f /tmp/install_tools.sh
-      COPY edge-ocp-ci-monitor/ edge-ocp-ci-monitor/
-      COPY payload-monitor/ payload-monitor/
+      # Temporary rehearsal source from vimauro/edge-tooling-vmauro:chaibot-gsm-guidelines.
+      RUN curl -fsSL --retry 3 --max-time 120 \
+          https://codeload.github.com/vimauro/edge-tooling-vmauro/tar.gz/d02664ca8e4c065d44e0767b4888c845e28f22ec \
+          -o /tmp/edge-tooling.tar.gz && \
+          tar -xzf /tmp/edge-tooling.tar.gz --wildcards --strip-components=1 \
+              '*/edge-ocp-ci-monitor' '*/payload-monitor' && \
+          rm -f /tmp/edge-tooling.tar.gz
       RUN python3.11 -m venv /opt/edge-ci-venv && \
           /opt/edge-ci-venv/bin/python -m pip install --no-cache-dir -r edge-ocp-ci-monitor/requirements.txt
       ENV PATH="/opt/edge-ci-venv/bin:${PATH}"
