@@ -40,6 +40,9 @@ fi
 # Keep eco-gotests on-failure CR dumps (Hub MCM/MIC/MBSC) inside the artifact directory so they get uploaded.
 export ECO_REPORTS_DUMP_DIR="${ECO_REPORTS_DUMP_DIR:-${ARTIFACT_DIR}/failed-tests}"
 
+# Enable eco-gotests on-failure dumps (hub CRs and, with a spoke kubeconfig, spoke CRs + nodes/pods/events/logs).
+export ECO_DUMP_FAILED_TESTS=true
+
 mkdir -p "${ARTIFACT_DIR}"
 oc version || true
 {
@@ -93,6 +96,10 @@ if [[ -r "${SHARED_DIR}/managed-cluster-kubeconfig" ]]; then
     echo "===== oc version ====="
     oc version || true
     echo
+    echo "===== nodes ====="
+    oc get nodes --show-labels -o wide || true
+    oc get nodes -o yaml || true
+    echo
     echo "===== csv (openshift-kmm) ====="
     oc get csv -n openshift-kmm -o yaml || true
     echo
@@ -120,6 +127,15 @@ if [[ -r "${SHARED_DIR}/managed-cluster-kubeconfig" ]]; then
     echo
     echo "===== klusterlet work agent logs ====="
     oc logs -n open-cluster-management-agent -l app=klusterlet-work --since=1h --tail=500 --all-containers || true
+    echo
+    echo "===== pods (open-cluster-management-agent-addon) ====="
+    oc get pods -n open-cluster-management-agent-addon -o wide || true
+    echo
+    echo "===== events (open-cluster-management-agent-addon) ====="
+    oc get events -n open-cluster-management-agent-addon --sort-by=.lastTimestamp || true
+    echo
+    echo "===== klusterlet-addon-workmgr logs ====="
+    oc logs -n open-cluster-management-agent-addon deploy/klusterlet-addon-workmgr --since=2h --tail=2000 --all-containers || true
     echo
     echo "===== kmm-operator-controller logs ====="
     oc logs -n openshift-kmm deploy/kmm-operator-controller --since=2h --tail=2000 --all-containers || true
