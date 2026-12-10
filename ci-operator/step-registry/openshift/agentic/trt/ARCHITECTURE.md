@@ -128,8 +128,8 @@ accept Gangway environment overrides.
 2. In Prow, `github-app-auth`, `init-model`, and `init` prepare authentication,
    select the agent harness, and fetch issue context.
 3. `jira-solver` runs the target repository's setup, combines the common solve
-   process with repository guidance, and invokes the agent. No separate
-   planning workflow is defined in this registry.
+   process with repository guidance, and invokes the agent. Planning starts
+   through the separate `jira-planner` workflow.
 4. The agent leaves a local commit. Pipeline code validates the branch and
    worktree, pushes the configured fork branch, and creates the upstream PR.
 5. While that CI job is still running, Chai can discover the PR, notify the
@@ -159,6 +159,64 @@ revalidates those boundaries before updating the configured fork ref. A
 history-rewriting rebase is published only with a force-with-lease tied to the
 previously observed head. When the bounded job ends, Chai resumes PR tracking;
 once a PR exists, Chai completes tracking when that PR is merged or closed.
+
+### Planning PR follow-up
+
+Use the repository's standalone PR follow-up periodic and set these Gangway
+`pod_spec_options.envs` values:
+
+- `MULTISTAGE_PARAM_OVERRIDE_JIRA_ISSUE_KEY` is the parent implementation issue.
+- `MULTISTAGE_PARAM_OVERRIDE_PLANNING_ISSUE_KEY` is its planning subtask and
+  enables planning review.
+- `MULTISTAGE_PARAM_OVERRIDE_PR_NUMBER` is the open planning PR number. Supply
+  it when known. With it omitted, the selector enumerates open PRs on the
+  configured upstream and requires a unique match for the planning subtask.
+
+The same inputs can be supplied as `JIRA_ISSUE_KEY`, `PLANNING_ISSUE_KEY`,
+and `PR_NUMBER` in ci-operator. With the planning key unset, the standalone
+workflow follows the ordinary review path. The standalone planning run is a
+single pass over pending, authorized review feedback.
+
+Both Jira issues must be anonymously readable and Jira must identify the
+planning issue as a subtask of the supplied parent. The PR must use the
+planner's title prefix for the subtask, link both issues, and be open on the
+configured public fork under the planner's GitHub App identity. The selector
+records the PR, refs, SHAs, merge base, issues, and path in
+`SHARED_DIR/plan-review-selection.json`. The responder verifies this record
+against the current PR. The full merge-base diff must add only one regular
+`docs/plans/<parent-key-lowercase>-<slug>-plan.md` file. The slug comes from
+the existing path, so a Jira summary change leaves it intact. A retry
+rejects a different plan path if the branch history retains an earlier one.
+
+Planning review supports the existing Claude Vertex model configuration. It
+runs with an empty tool list and no GitHub credentials in the worker
+environment. The job supplies public Jira summaries and descriptions with
+URL-bearing lines removed, the public plan, and authorized review feedback.
+The model returns Markdown and structured reply drafts. The job captures
+them privately, checks the Markdown and `git diff --check`, and constructs
+a single-file commit on the captured head. A lease binds the push to the
+existing fork ref. After GitHub confirms publication, the job posts a fixed
+template for feedback addressed by the change. It reports other dispositions
+and required CI work as counts or status without publishing drafts, running
+repository setup scripts, or uploading the model transcript.
+
+Each consuming `agentic-dev` image copies `/opt/ai-helpers` from
+`ci/claude-ai-helpers:latest`. Land the companion ai-helpers change, wait for
+its image promotion, and verify that a newly built consuming image reports
+`trt-plan-review-v1` from
+`/opt/ai-helpers/plugins/openshift-developer/skills/address-review-pr/scripts/plan_review.py --contract`
+before invoking planning follow-up. Both steps check that contract and stop
+on an older image. The workflow uses the embedded skill with no runtime fetch.
+
+For recovery, correct Jira visibility or the subtask relationship, or supply
+the exact PR number when lookup is ambiguous. Fix an unsupported PR shape
+or failed documentation check on the planning document before retrying. If the
+PR, base, or feedback moved, start a fresh job with the same keys and explicit
+PR number. If a push was rejected or its result could not be confirmed, inspect
+the PR head first. If publication succeeded and a reply failed, verify the
+revision and reply in the remaining thread directly. Changes that need a
+design decision, a different file, or general CI remediation require separate
+follow-up.
 
 ## Execution and authentication boundaries
 

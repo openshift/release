@@ -15,6 +15,16 @@ source "${SHARED_DIR}/github-app-auth.sh"
 load_github_tokens
 configure_github_git_credentials
 
+if [[ -f "${SHARED_DIR}/planning-issue-key" ]]; then
+    plan_review=/opt/ai-helpers/plugins/openshift-developer/skills/address-review-pr/scripts/plan_review.py
+    if [[ $(python3 -I "${plan_review}" --contract 2>/dev/null) != trt-plan-review-v1 ]]; then
+        echo "ERROR: The agentic-dev image does not have the required planning review contract."
+        exit 1
+    fi
+    exec python3 -I "${plan_review}" select \
+        --pr="${MULTISTAGE_PARAM_OVERRIDE_PR_NUMBER:-${PR_NUMBER:-}}"
+fi
+
 JIRA_ISSUE_KEY=$(cat "${SHARED_DIR}/jira-issue-key")
 
 # --- Select PR ---
