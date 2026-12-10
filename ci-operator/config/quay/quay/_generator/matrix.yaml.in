@@ -338,10 +338,19 @@ quay:
       # config-tool), or the Playwright e2e suite these jobs run
       # (web/playwright/, web/playwright.config.ts). Paths from quay/quay
       # master 94008a8a; Playwright paths from a04d886b.
+      #
+      # claim: "5.0" claims a pre-provisioned cluster from the quay-qe Hive
+      # pool (PR adding clusters/hosted-mgmt/hive-pools-quay-qe/) instead of
+      # installing one via the cloud's cluster profile — it removes the ~50min
+      # IPI install from these merge-gating jobs (the required "CI / Prow /
+      # E2E" status aggregates ci/prow/{aws-s3,gcp-gcs,azure-blob}). The claim
+      # version is the pool's ClusterImageSet payload, independent of `ocp`,
+      # which keeps pinning the build tooling (build root, cli) on 4.22.
       - kind: presubmit
         clouds: [aws, gcp, azure]
         ocp: ["4.22"]
         test: e2e-install
+        claim: "5.0"
         always_run: false
         optional: true
         pipeline_run_if_changed: '^(?:requirements(?:-build)?\.txt|constraints\.txt|pyproject\.toml|(?:_init|active_migration|app|config|path_converters|registry|web)\.py|alembic\.ini|quay-entrypoint\.sh|conf/init/(?:d_validate_config_bundle\.sh|data_migration\.py|runmigration\.sh)|config-tool/(?:go\.mod|go\.sum|(?:cmd/config-tool|commands|pkg/lib)/.*)|(?:data|endpoints|util/config)/.*|web/playwright(?:\.config\.ts|/.*))$'
@@ -350,15 +359,6 @@ quay:
         ocp: ["4.22"]
         test: e2e-install
         storage: odf
-        always_run: false
-        optional: true
-      # Dell ECS storage on PRs. No always_run and no pipeline trigger: the job
-      # is available to every PR but starts only when requested with
-      # /test pull-ci-quay-quay-master-aws-dellecs.
-      - kind: presubmit
-        clouds: [aws]
-        ocp: ["4.22"]
-        test: e2e-install
-        storage: dellecs
+        claim: "5.0"
         always_run: false
         optional: true

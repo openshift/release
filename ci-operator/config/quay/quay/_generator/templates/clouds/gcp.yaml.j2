@@ -1,10 +1,35 @@
 tests:
-- steps:
+-
+{%- if claim %}
+  # A pre-provisioned cluster from the quay-qe Hive pool
+  # (clusters/hosted-mgmt/hive-pools-quay-qe). Claims hand the test a fresh
+  # single-use cluster and drop the IPI install from the merge-gating path;
+  # Hive destroys the cluster at most 4h after the claim, so the test timeout
+  # stays under that (templates/presubmit/base.yaml.j2).
+  cluster_claim:
+    as: claimed
+    architecture: amd64
+    cloud: gcp
+    owner: quay-qe
+    product: ocp
+    timeout: 1h0m0s
+    version: "{{ claim }}"
+{%- endif %}
+  steps:
+{%- if not claim %}
     cluster_profile: gcp-quay-qe
     env:
       CONTROL_PLANE_NODE_TYPE: e2-standard-8
       COMPUTE_NODE_TYPE: n1-standard-16
       QUAY_STORAGE_PROVIDER: gcp
+{%- else %}
+    env:
+      QUAY_STORAGE_PROVIDER: gcp
+      # Region of the quay-qe GCP Hive pool the test claims from. Claims carry
+      # no Boskos lease, so quay-deploy-gcp-gcs takes the storage-bucket region
+      # from here instead of ${LEASED_RESOURCE}.
+      QUAY_GCP_REGION: us-central1
+{%- endif %}
     post:
     - ref: quay-gather-jaeger-traces
     - ref: quay-gather
@@ -12,5 +37,9 @@ tests:
 {%- if database_deprovision_ref %}
     - ref: "{{ database_deprovision_ref }}"
 {%- endif %}
+{% if claim %}
+    workflow: generic-claim
+{% else %}
     - chain: ipi-gcp-post
     workflow: ipi-gcp
+{% endif %}

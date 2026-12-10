@@ -21,7 +21,11 @@ ref:
     configured to use it as GoogleCloudStorage distributed storage. The GCS bucket
     name is written to ${SHARED_DIR}/QUAY_GCP_STORAGE_ID and the terraform state to
     ${SHARED_DIR}/terraform.tgz so the quay-deprovision step (QUAY_STORAGE_PROVIDER=gcp)
-    can tear the bucket down. Also merges ${SHARED_DIR}/quay-mail-config.yaml and
+    can tear the bucket down. The storage bucket is created with the gcp-quay-qe
+    profile's service-account key when a cluster profile is in use, or with the
+    mounted quay-tests/gcp auth.json key on cluster-claim tests; the job's test
+    env must set QUAY_GCP_REGION (the pool region) when claiming, since no
+    Boskos lease provides it there. Also merges ${SHARED_DIR}/quay-mail-config.yaml and
     ${SHARED_DIR}/quay-otel-config.yaml into the config bundle when present
     (written by the mailpit and jaeger deploy steps); absent when those steps
     did not run or produced no fragment. When ${SHARED_DIR}/quay-ci-image is present (written by quay-prepare-ci-image),
@@ -37,6 +41,13 @@ ref:
   - name: MAP_TESTS
     default: "false"
     documentation: Specify whether to update the test suite name for reporting tools
+  - name: QUAY_GCP_REGION
+    documentation: |-
+      Region for the GCS storage bucket on cluster-claim tests, where no
+      Boskos lease exists; the claim test sets it to the pool region. Empty
+      on profile-based tests, which fall back to the Boskos lease
+      (${LEASED_RESOURCE}) exactly as before.
+    default: ""
   - name: QUAY_OPERATOR_CHANNEL
     documentation: The quay operator channel
     default: "stable-3.16"

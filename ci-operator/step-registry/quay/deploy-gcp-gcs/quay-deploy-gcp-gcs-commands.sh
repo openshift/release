@@ -235,16 +235,40 @@ function new_gcs_bucket_name() {
   printf 'quayprowci-gcp-%s\n' "${suffix}"
 }
 
-#Use the GCP service-account credential and project from the gcp-quay-qe cluster
-#profile (${CLUSTER_PROFILE_DIR}/gce.json + openshift_gcp_project) so the storage
-#bucket is created with the same credentials/project as the cluster. This replaces
-#the previously mounted quay-tests/gcp auth.json.
+#Resolve the GCP service-account credential and project for the storage bucket.
+#Prefer the gcp-quay-qe cluster profile (${CLUSTER_PROFILE_DIR}/gce.json +
+# openshift_gcp_project, the credentials that installed the cluster); fall back
+#to the mounted quay-tests/gcp auth.json for cluster-claim tests, where no
+#cluster profile exists (the claimed cluster is installed by the quay-qe Hive
+#pool with the same QE service account). In the fallback the project is read
+#from the service-account key itself. Never print the key material.
 mkdir -p /tmp/QUAY_GCP && cd /tmp/QUAY_GCP
-cp "${CLUSTER_PROFILE_DIR}/gce.json" auth.json
-GCP_PROJECT="$(< "${CLUSTER_PROFILE_DIR}/openshift_gcp_project")"
-# Region comes from the Boskos lease (same value ipi-conf-gcp uses for the cluster),
-# so the storage bucket is created in the same region as the deployed cluster.
-GCP_REGION="${LEASED_RESOURCE}"
+if [[ -r "${CLUSTER_PROFILE_DIR:-}/gce.json" ]]; then
+  cp "${CLUSTER_PROFILE_DIR}/gce.json" auth.json
+  GCP_PROJECT="$(< "${CLUSTER_PROFILE_DIR}/openshift_gcp_project")"
+else
+  if [[ ! -r /var/run/quay-qe-gcp-secret/auth.json ]]; then
+    echo "ERROR: no GCP service-account key found for storage provisioning." >&2
+    echo "       Neither \${CLUSTER_PROFILE_DIR}/gce.json (cluster profile tests)" >&2
+    echo "       nor /var/run/quay-qe-gcp-secret/auth.json (cluster-claim tests)" >&2
+    echo "       is available." >&2
+    exit 1
+  fi
+  cp /var/run/quay-qe-gcp-secret/auth.json auth.json
+  GCP_PROJECT="$(jq -r '.project_id' auth.json)"
+fi
+# Region: QUAY_GCP_REGION on cluster-claim tests (set in the job config to the
+# claimed cluster's pool region, since no Boskos lease exists there); fall back
+# to the Boskos lease resource on profile-based tests (the same value
+# ipi-conf-gcp uses for the cluster), so the storage bucket is created in the
+# same region as the deployed cluster.
+GCP_REGION="${QUAY_GCP_REGION:-${LEASED_RESOURCE:-}}"
+if [[ -z "${GCP_REGION}" ]]; then
+  echo "ERROR: could not determine the GCP region for the storage bucket." >&2
+  echo "       Cluster-claim tests must set QUAY_GCP_REGION; profile-based tests" >&2
+  echo "       get it from the Boskos lease." >&2
+  exit 1
+fi
 
 cat >>variables.tf <<EOF
 variable "gcp_storage_bucket" {

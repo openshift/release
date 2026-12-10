@@ -164,27 +164,34 @@ function verify_ci_image_deploy() {
 QUAY_OPERATOR_CHANNEL="$QUAY_OPERATOR_CHANNEL"
 QUAY_OPERATOR_SOURCE="$QUAY_OPERATOR_SOURCE"
 
-# Azure service-principal credentials used by Terraform. Reuse the installer
-# service principal from the azure-quay-qe cluster profile (the same SP that
-# installed this cluster, mounted at ${CLUSTER_PROFILE_DIR}/osServicePrincipal.json)
-# instead of a separate secret. That SP is Contributor on the subscription, so it
-# can create the storage account/container. Its JSON keys are
-# clientId/clientSecret/tenantId/subscriptionId (the standard installer format
-# consumed by ipi-conf-azure and the aks/aro/azure steps). Keep the values in
-# environment variables so they are not embedded in the Terraform source archived
-# in SHARED_DIR. This script deliberately runs without set -x and never prints
-# these values.
-AZURE_AUTH_LOCATION="${CLUSTER_PROFILE_DIR}/osServicePrincipal.json"
-if [[ ! -r "${AZURE_AUTH_LOCATION}" ]]; then
-  echo "ERROR: ${AZURE_AUTH_LOCATION} not found or unreadable." >&2
-  echo "       This step requires the azure-quay-qe cluster profile, whose" >&2
-  echo "       osServicePrincipal.json provides the credentials to create Azure blob storage." >&2
+# Azure service-principal credentials used by Terraform. Resolve them from
+# the azure-quay-qe cluster profile when present (the same installer SP that
+# installed this cluster, ${CLUSTER_PROFILE_DIR}/osServicePrincipal.json,
+# keys clientId/clientSecret/tenantId/subscriptionId - the standard installer
+# format consumed by ipi-conf-azure and the aks/aro/azure steps); fall back
+# to the mounted quay-tests/azure secret for cluster-claim tests, where no
+# cluster profile exists (the same QE subscription). Keep the values in
+# environment variables so they are not embedded in the Terraform source
+# archived in SHARED_DIR. This script deliberately runs without set -x and
+# never prints these values.
+if [[ -r "${CLUSTER_PROFILE_DIR:-}/osServicePrincipal.json" ]]; then
+  AZURE_AUTH_LOCATION="${CLUSTER_PROFILE_DIR}/osServicePrincipal.json"
+  ARM_SUBSCRIPTION_ID=$(jq -r .subscriptionId "${AZURE_AUTH_LOCATION}")
+  ARM_TENANT_ID=$(jq -r .tenantId "${AZURE_AUTH_LOCATION}")
+  ARM_CLIENT_SECRET=$(jq -r .clientSecret "${AZURE_AUTH_LOCATION}")
+  ARM_CLIENT_ID=$(jq -r .clientId "${AZURE_AUTH_LOCATION}")
+elif [[ -r /var/run/quay-qe-azure-secret/client_id ]]; then
+  ARM_SUBSCRIPTION_ID=$(cat /var/run/quay-qe-azure-secret/subscription_id)
+  ARM_TENANT_ID=$(cat /var/run/quay-qe-azure-secret/tenant_id)
+  ARM_CLIENT_SECRET=$(cat /var/run/quay-qe-azure-secret/client_secret)
+  ARM_CLIENT_ID=$(cat /var/run/quay-qe-azure-secret/client_id)
+else
+  echo "ERROR: no Azure service principal found for storage provisioning." >&2
+  echo "       Neither \${CLUSTER_PROFILE_DIR}/osServicePrincipal.json (cluster" >&2
+  echo "       profile tests) nor /var/run/quay-qe-azure-secret (cluster-claim" >&2
+  echo "       tests) is available." >&2
   exit 1
 fi
-ARM_SUBSCRIPTION_ID=$(jq -r .subscriptionId "${AZURE_AUTH_LOCATION}")
-ARM_TENANT_ID=$(jq -r .tenantId "${AZURE_AUTH_LOCATION}")
-ARM_CLIENT_SECRET=$(jq -r .clientSecret "${AZURE_AUTH_LOCATION}")
-ARM_CLIENT_ID=$(jq -r .clientId "${AZURE_AUTH_LOCATION}")
 export ARM_SUBSCRIPTION_ID ARM_TENANT_ID ARM_CLIENT_SECRET ARM_CLIENT_ID
 
 # Create the blob storage inside the OpenShift cluster's own resource group rather

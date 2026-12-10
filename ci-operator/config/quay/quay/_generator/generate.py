@@ -95,6 +95,7 @@ JOB_KEYS = {
     "sts",
     "database",
     "variant",
+    "claim",
 }
 ALLOWED_ARCHES = {"amd64", "arm64", "s390x", "ppc64le"}
 TRIGGER_FIELDS = (
@@ -435,6 +436,18 @@ def expand_cells(matrix: YamlMap) -> list[Cell]:
             sts = _job_bool_field(job, "sts", where)
             if sts is not None and not ({"aws", "aws-metal"} & set(clouds)):
                 raise ValueError(f"{where}.sts is only valid when clouds include aws or aws-metal")
+            claim = _job_str_field(job, "claim", where)
+            if claim is not None:
+                if not re.match(r"^\d+\.\d+$", claim):
+                    raise ValueError(
+                        f"{where}.claim must look like 'X.Y' (the ClusterPool OCP version), got {claim!r}"
+                    )
+                if sts:
+                    raise ValueError(
+                        f"{where}.claim cannot be combined with sts: a claimed cluster is pre-installed"
+                    )
+                if database:
+                    raise ValueError(f"{where}.claim cannot be combined with database")
             database = _job_bool_field(job, "database", where) or False
             dualstack = _job_bool_field(job, "dualstack", where) or False
             if dualstack and clouds != ["aws"]:
@@ -464,6 +477,8 @@ def expand_cells(matrix: YamlMap) -> list[Cell]:
                     raise ValueError(
                         f"{where} trigger fields ({fields}) are only valid for kind: presubmit"
                     )
+                if claim is not None:
+                    raise ValueError(f"{where}.claim is only valid for kind: presubmit")
                 source = str(source_raw) if source_raw else ""
                 if test in SCENARIO_AS_BY_TEST:
                     # The scenario template picks its own images, so a source would be ignored.
@@ -560,7 +575,10 @@ def expand_cells(matrix: YamlMap) -> list[Cell]:
                         skip_if_only_changed=skip_if_only_changed,
                         pipeline_run_if_changed=pipeline_run_if_changed,
                         fips=fips,
-                        sts=cloud in ("aws", "aws-metal") and sts is not False,
+                        # A claimed cluster is pre-installed by the Hive pool;
+                        # the STS/manual-oidc install chains do not apply to it.
+                        sts=(cloud in ("aws", "aws-metal") and sts is not False) and claim is None,
+                        claim=claim,
                         dualstack=dualstack,
                         storage_override=storage,
                         upgrade_from=upgrade_from,
