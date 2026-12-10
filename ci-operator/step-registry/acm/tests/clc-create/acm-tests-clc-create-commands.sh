@@ -27,9 +27,14 @@ if [[ "${MAP_TESTS:-false}" == "true" ]]; then
             https://raw.githubusercontent.com/RedHatQE/OpenShift-LP-QE--Tools/be37e2f29a26c03f10dbcf27447f59db1df717bb/libs/bash/ci-operator/interop/common/ExitTrap--PostProcessPrep.sh
     )"
     if type -t ExitTrap--PostProcessPrep 1>/dev/null; then
+        # shellcheck disable=SC2154
         trap '
+            _clc_create_trap_rc=$?
+            _clc_create_helper_rc=0
+            set +e
             LP_IO__ET_PPP__NEW_TS_NAME="${LP_QE__CR__TS_NAME__PFX__ACM:+${LP_QE__CR__TS_NAME__PFX__ACM}--}%s" \
                 ExitTrap--PostProcessPrep junit--acm__tests__clc-create.xml
+            _clc_create_helper_rc=$?
             # Remove degenerate zero-byte wrapper (rule-194b empty carrier; INTEROP-9665d)
             if [[ -f "${ARTIFACT_DIR}/junit--acm__tests__clc-create.xml" && ! -s "${ARTIFACT_DIR}/junit--acm__tests__clc-create.xml" ]]; then
                 rm -f "${ARTIFACT_DIR}/junit--acm__tests__clc-create.xml"
@@ -37,6 +42,10 @@ if [[ "${MAP_TESTS:-false}" == "true" ]]; then
             if [[ -f "${SHARED_DIR}/junit--acm__tests__clc-create.xml" && ! -s "${SHARED_DIR}/junit--acm__tests__clc-create.xml" ]]; then
                 rm -f "${SHARED_DIR}/junit--acm__tests__clc-create.xml"
             fi
+            if (( _clc_create_helper_rc != 0 )); then
+                exit ${_clc_create_helper_rc}
+            fi
+            exit ${_clc_create_trap_rc}
         ' EXIT
     else
         echo "WARNING: ExitTrap--PostProcessPrep not available, skipping junit remapping" >&2

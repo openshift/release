@@ -6,7 +6,7 @@ set -o pipefail
 # --- JUnit carrier: one summary row on every exit path (INTEROP-9665b) -------
 # Consistent with acm-tests-clc-smoke and acm-tests-clc-create: publish exactly
 # one JUnit document from an EXIT trap so the step's outcome is always visible.
-# ${ARTIFACT_DIR}/junit_acm-tests-clc-destroy.xml  one summary test case
+# ${ARTIFACT_DIR}/junit/junit_acm-tests-clc-destroy.xml  one summary test case
 # ${SHARED_DIR}/junit/junit_acm-tests-clc-destroy.xml one copy, as before
 # The row passes only when the runner wrote at least one test case; otherwise
 # a failing row names the condition. Suite name is acm-tests-clc-destroy unless
@@ -17,6 +17,8 @@ typeset _carrierSuite="acm-tests-clc-destroy"
 typeset _runnerStatus=''
 typeset _carrierCondition=''
 typeset _carrierCases=0
+typeset _carrierSkipped=0
+typeset -i _publishFailed=0
 
 _xml_escape() {
     printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' \
@@ -67,8 +69,28 @@ _count_cases() {
 }
 
 _carrier_evaluate() {
+    # $1: the step exit status as captured by the EXIT trap
+    typeset _rc="${1:-0}"
     _carrierCases=0
     _carrierCondition=''
+    _carrierSkipped=0
+    if (( _publishFailed != 0 )); then
+        _carrierCondition="the JUnit publication failed"
+        return 0
+    fi
+    if [[ -z "${_runnerStatus}" ]]; then
+        if (( _rc == 0 )); then
+            _carrierCondition="the destroy step skipped cleanup (no kubeconfig or unreachable API)"
+            _carrierSkipped=1
+            return 0
+        fi
+        _carrierCondition="the step exited ${_rc} before the destroy runner reported a status"
+        return 0
+    fi
+    if (( _runnerStatus != 0 )); then
+        _carrierCondition="the destroy runner failed"
+        return 0
+    fi
     if [[ ! -d reports ]]; then
         _carrierCondition="the destroy runner wrote no reports directory"
         return 0
@@ -82,8 +104,17 @@ _carrier_evaluate() {
 }
 
 _carrier_document() {
-    typeset _name="$1" _failed="$2" _message="$3"
-    if (( _failed )); then
+    typeset _name="$1" _failed="$2" _skipped="$3" _message="$4"
+    if (( _skipped )); then
+        cat <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="${_name}" tests="1" failures="0" errors="0" skipped="1" time="0">
+  <testcase name="${_name}: clc destroy outcome" classname="${_name}" time="0">
+    <skipped message="${_message}">${_message}</skipped>
+  </testcase>
+</testsuite>
+EOF
+    elif (( _failed )); then
         cat <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <testsuite name="${_name}" tests="1" failures="1" errors="0" skipped="0" time="0">
@@ -105,7 +136,7 @@ EOF
 _publish_junit_carrier() {
     typeset -i _exitRc=$?
     set +e
-    _carrier_evaluate
+    _carrier_evaluate "${_exitRc}"
     if (( _exitRc != 0 )) && [[ -z "${_carrierCondition}" ]]; then
         _carrierCondition="the step failed after the destroy runner completed"
     fi
@@ -116,15 +147,21 @@ _publish_junit_carrier() {
     typeset _escapedName=''
     _escapedName="$(_xml_escape "${_name}")"
     typeset -i _failed=0
-    typeset _message='' _escapedMessage='' _out="${ARTIFACT_DIR}/${_carrierFile}"
+    typeset -i _skipped=0
+    typeset _message='' _escapedMessage='' _out="${ARTIFACT_DIR}/junit/${_carrierFile}"
+    mkdir -p "${ARTIFACT_DIR}/junit" 2>/dev/null || true
     if [[ -n "${_carrierCondition}" ]]; then
-        _failed=1
+        if (( _carrierSkipped != 0 )); then
+            _skipped=1
+        else
+            _failed=1
+        fi
         _message="${_name}: ${_carrierCondition}"
         [[ -n "${_runnerStatus:-}" ]] && _message="${_message}; runner status ${_runnerStatus}"
         _message="${_message}; step exit code ${_exitRc}"
         _escapedMessage="$(_xml_escape "${_message}")"
     fi
-    if ! _carrier_document "${_escapedName}" "${_failed}" "${_escapedMessage}" > "${_out}"
+    if ! _carrier_document "${_escapedName}" "${_failed}" "${_skipped}" "${_escapedMessage}" > "${_out}"
     then
         echo "WARNING: could not write the JUnit carrier ${_out}" >&2
         return 0
@@ -200,8 +237,8 @@ CLOUD_PROVIDERS=$(cat $SECRETS_DIR/clc/ocp_cloud_providers)
 export CLOUD_PROVIDERS
 
 # run the test execution script
-./execute_clc_interop_commands.sh || :
-_runnerStatus="$?"
+_runnerStatus=0
+./execute_clc_interop_commands.sh || _runnerStatus=$?
 
 # Single-copy publication (INTEROP-9665): publish each unique report document once
 # JUnit documents (root testsuite/testsuites) -> ${ARTIFACT_DIR}/junit/ ; others -> ${ARTIFACT_DIR}/reports/
@@ -209,10 +246,15 @@ _runnerStatus="$?"
 typeset _reportsDir="reports"
 typeset _junitDir="${ARTIFACT_DIR}/junit"
 typeset _triageDir="${ARTIFACT_DIR}/reports"
+typeset -i _seq=0
 typeset -i _published_cases=0
 typeset -i _published_junit=0
 typeset -A _seenContent=()
+typeset -A _seenDest=()
 mkdir -p "${_junitDir}" "${_triageDir}"
+# Reserve the carrier destination: a runner report with the carrier's name must
+# be suffixed, not copied to the path the EXIT trap later overwrites.
+_seenDest["${_junitDir}/${_carrierFile}"]=1
 _relname() {
     typeset _r="${1#"${_reportsDir}"/}"
     printf '%s' "${_r//\//__}"
@@ -229,8 +271,30 @@ if [[ -d "${_reportsDir}" ]]; then
         _root="$(_xml_root "$_f")"
         case "${_root}" in
             (testsuite|testsuites)
-                _out="${_junitDir}/$(_relname "$_f")"
-                cp -f -- "$_f" "${_out}" || true
+                _base="$(_relname "$_f")"
+                _out="${_junitDir}/${_base}"
+                if [[ -n "${_seenDest[${_out}]:-}" ]]; then
+                    _suffix="${_sum:0:7}"
+                    _seq=1
+                    if [[ "${_base}" == *.* ]]; then
+                        _out="${_junitDir}/${_base%.*}-${_suffix}.${_base##*.}"
+                    else
+                        _out="${_junitDir}/${_base}-${_suffix}"
+                    fi
+                    while [[ -n "${_seenDest[${_out}]:-}" ]]; do
+                        if [[ "${_base}" == *.* ]]; then
+                            _out="${_junitDir}/${_base%.*}-${_suffix}-${_seq}.${_base##*.}"
+                        else
+                            _out="${_junitDir}/${_base}-${_suffix}-${_seq}"
+                        fi
+                        _seq+=1
+                    done
+                fi
+                _seenDest["${_out}"]=1
+                if ! cp -f -- "$_f" "${_out}"; then
+                    _publishFailed=1
+                    continue
+                fi
                 _cnt="$(_junit_cases "${_out}")"
                 _cnt="${_cnt//[^0-9]/}"
                 [[ -n "${_cnt}" ]] || _cnt=0
@@ -238,9 +302,30 @@ if [[ -d "${_reportsDir}" ]]; then
                 _published_junit+=1
                 ;;
             (*)
-                _out="${_triageDir}/$(_relname "$_f")"
+                _base="$(_relname "$_f")"
+                _out="${_triageDir}/${_base}"
+                if [[ -n "${_seenDest[${_out}]:-}" ]]; then
+                    _suffix="${_sum:0:7}"
+                    _seq=1
+                    if [[ "${_base}" == *.* ]]; then
+                        _out="${_triageDir}/${_base%.*}-${_suffix}.${_base##*.}"
+                    else
+                        _out="${_triageDir}/${_base}-${_suffix}"
+                    fi
+                    while [[ -n "${_seenDest[${_out}]:-}" ]]; do
+                        if [[ "${_base}" == *.* ]]; then
+                            _out="${_triageDir}/${_base%.*}-${_suffix}-${_seq}.${_base##*.}"
+                        else
+                            _out="${_triageDir}/${_base}-${_suffix}-${_seq}"
+                        fi
+                        _seq+=1
+                    done
+                fi
+                _seenDest["${_out}"]=1
                 mkdir -p -- "$(dirname -- "${_out}")"
-                cp -f -- "$_f" "${_out}" || true
+                if ! cp -f -- "$_f" "${_out}"; then
+                    _publishFailed=1
+                fi
                 ;;
         esac
     done < <(find "${_reportsDir}" -type f -print0 | LC_ALL=C sort -z)
