@@ -1,3 +1,8 @@
+base_images:
+  lightspeed-agentic-operator:
+    name: lightspeed-agentic-operator
+    namespace: ci
+    tag: latest
 build_root:
   from_repository: true
 images:
@@ -16,13 +21,44 @@ releases:
       namespace: ocp
 resources:
   '*':
-    limits:
-      memory: 4Gi
     requests:
       cpu: 100m
       memory: 200Mi
+  cluster-update-console-plugin:
+    requests:
+      cpu: "2"
+      memory: 6Gi
+  test-bin:
+    requests:
+      cpu: "1"
+      memory: 4Gi
 test_binary_build_commands: yarn install --immutable && yarn build
 tests:
+- always_run: false
+  as: e2e-playwright
+  optional: true
+  steps:
+    cluster_profile: openshift-org-aws
+    test:
+    - as: test
+      cli: latest
+      commands: |
+        export CI=true
+        export KUBECONFIG="${SHARED_DIR}/kubeconfig"
+        export KUBEADMIN_PASSWORD_FILE="${SHARED_DIR}/kubeadmin-password"
+        ./test-prow-playwright-e2e.sh
+      dependencies:
+      - env: PLUGIN_IMAGE
+        name: cluster-update-console-plugin
+      - env: OPERATOR_IMAGE
+        name: lightspeed-agentic-operator
+      from: test-bin
+      resources:
+        requests:
+          cpu: 2000m
+          memory: 4Gi
+      timeout: 1h0m0s
+    workflow: ipi-aws
 - as: frontend
   commands: ./test-frontend.sh
   container:
