@@ -18,6 +18,14 @@ resources:
       cpu: 100m
       memory: 200Mi
 tests:
+- as: shiftstack-itup-connectivity
+  capabilities:
+  - intranet
+  commands: curl --fail --silent --show-error --connect-timeout 10 --max-time 30 https://shiftstack-ci-connectivity-shiftstack--sandbox.apps.prod-scale-spoke1-dc-rdu3.itup.redhat.com/
+  container:
+    from: src
+  restrict_network_access: false
+  run_if_changed: ^ci-operator/config/openshift/release/openshift-release-main\.yaml$
 - as: agent-model-policy
   commands: ci-operator/model-policy/validate.sh
   container:
