@@ -5,42 +5,19 @@ metadata:
     ci.openshift.io/gitops-managed: 'true'
   annotations:
     cert-manager.io/cluster-issuer: cert-issuer
-    # Although we need longer timeout only for prow.ci.openshift.org
-    # it will apply to all hosts below.
-    # Or we have to separate it to another ingress.
     haproxy.router.openshift.io/timeout: "90s"
   name: prow
   namespace: ci
 spec:
   ingressClassName: openshift-default
   tls:
-    - secretName: prow-tls
+    - secretName: prow-stay-tls
       hosts:
-        - prow.ci.openshift.org
-        - hook.ci.openshift.org
         - bugs.ci.openshift.org
         - slack.ci.openshift.org
         - selfservice.vault.ci.openshift.org
         - helpdesk-faq.ci.openshift.org
   rules:
-  - host: prow.ci.openshift.org
-    http:
-      paths:
-      - backend:
-          service:
-            name: deck
-            port:
-              number: 80
-        pathType: ImplementationSpecific
-  - host: hook.ci.openshift.org
-    http:
-      paths:
-      - backend:
-          service:
-            name: hook
-            port:
-              number: 8888
-        pathType: ImplementationSpecific
   - host: bugs.ci.openshift.org
     http:
       paths:
