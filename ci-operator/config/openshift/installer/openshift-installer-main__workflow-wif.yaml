@@ -3,10 +3,6 @@ base_images:
     name: gcloud-base
     namespace: cri-o
     tag: latest
-  stock-cco:
-    name: "5.2"
-    namespace: ocp
-    tag: cloud-credential-operator
   stock-installer:
     name: "5.2"
     namespace: ocp
@@ -29,20 +25,6 @@ images:
           source_path: /bin/openshift-install
     optional: true
     to: wif-clients
-  - dockerfile_literal: |
-      FROM public.ecr.aws/aws-cli/aws-cli:2.32.0 AS awscli
-      FROM stock-installer
-      COPY --from=awscli /usr/local/aws-cli/ /usr/local/aws-cli/
-    from: stock-installer
-    optional: true
-    to: installer
-  - dockerfile_literal: |
-      FROM public.ecr.aws/aws-cli/aws-cli:2.32.0 AS awscli
-      FROM stock-cco
-      COPY --from=awscli /usr/local/aws-cli/ /usr/local/aws-cli/
-    from: stock-cco
-    optional: true
-    to: cloud-credential-operator
 releases:
   latest:
     integration:
@@ -124,60 +106,6 @@ tests:
         requests:
           cpu: 100m
           memory: 512Mi
-- always_run: false
-  as: gcp-wif-create-destroy
-  optional: true
-  steps:
-    cluster_profile: openshift-org-gcp
-    env:
-      GCP_LIFECYCLE_WIF: "true"
-    pre:
-    - ref: gcp-auth-aws-sts
-    - as: prepare-lifecycle-wif
-      from: wif-clients
-      commands: |
-        set -euo pipefail
-        cp /var/run/gcp-wif/provider "${SHARED_DIR}/gcp-wif-provider"
-        export GCP_REQUIRE_WIF=true
-        source "${SHARED_DIR}/gcp-aws-sts-login.sh"
-        cp "$CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE" "${SHARED_DIR}/lifecycle-wif.json"
-        {
-          declare -f load_gcp_hub_session prepare_gcp_installer_credentials
-          cat <<'LOGIN'
-        export PATH="/usr/local/aws-cli/v2/current/bin:$PATH"
-        export AWS_CONFIG_FILE=/var/run/secrets/aws/config/config AWS_REGION=us-east-1
-        export AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true
-        export CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE="${SHARED_DIR}/lifecycle-wif.json"
-        prepare_gcp_installer_credentials || return 1
-        export GOOGLE_CLOUD_KEYFILE_JSON="$GOOGLE_APPLICATION_CREDENTIALS"
-        LOGIN
-        } > "${SHARED_DIR}/lifecycle-wif.sh"
-      credentials:
-      - as: provider
-        collection: test-platform-infra
-        field: wif_provider
-        group: shared-gcp-aws-sts
-        mount_path: /var/run/gcp-wif
-      resources:
-        requests:
-          cpu: 100m
-          memory: 200Mi
-    - ref: ipi-conf
-    - ref: ipi-conf-gcp
-    - ref: ipi-conf-manual-creds
-    - ref: ipi-conf-gcp-oidc-creds-provision
-    - chain: ipi-install
-    test:
-    - as: verify-cluster
-      from: cli
-      commands: oc get clusterversion version -o name
-      resources:
-        requests:
-          cpu: 10m
-          memory: 100Mi
-    post:
-    - ref: ipi-deprovision-deprovision
-    - ref: ipi-conf-gcp-oidc-creds-deprovision
 zz_generated_metadata:
   branch: main
   org: openshift

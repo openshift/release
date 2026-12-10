@@ -1343,9 +1343,7 @@ azurestack)
     ;;
 gcp)
     export GOOGLE_CLOUD_KEYFILE_JSON=${CLUSTER_PROFILE_DIR}/gce.json
-    if [[ "${GCP_LIFECYCLE_WIF:-false}" == true ]]; then
-      source "${SHARED_DIR}/lifecycle-wif.sh" || exit 1
-    elif [ -f "${SHARED_DIR}/gcp_min_permissions.json" ]; then
+    if [ -f "${SHARED_DIR}/gcp_min_permissions.json" ]; then
       echo "$(date -u --rfc-3339=seconds) - Using the IAM service account for the minimum permissions testing on GCP..."
       export GOOGLE_CLOUD_KEYFILE_JSON="${SHARED_DIR}/gcp_min_permissions.json"
     elif [ -f "${SHARED_DIR}/user_tags_sa.json" ]; then
