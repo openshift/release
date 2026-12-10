@@ -8,9 +8,6 @@ build_root:
     name: maistra-builder
     namespace: ci
     tag: upstream-master
-  use_build_cache: true
-prowgen:
-  enable_secrets_store_csi_driver: true
 releases:
   latest:
     release:
@@ -25,6 +22,11 @@ resources:
       cpu: "4"
       memory: 4Gi
 tests:
+- as: create-z-stream-release-branches
+  cron: 0 6 * * 1-5
+  steps:
+    test:
+    - ref: servicemesh-release-branches
 - as: sync-upstream-istio-master
   commands: |
     git clone --single-branch --depth=1 --branch main https://github.com/maistra/test-infra.git
@@ -82,15 +84,11 @@ tests:
     cluster_profile: ossm-aws
     env:
       BASE_DOMAIN: servicemesh.devcluster.openshift.com
-      INSTALLATION_METHOD: helm
       MAISTRA_BUILDER_IMAGE: quay-proxy.ci.openshift.org/openshift/ci:ci_maistra-builder_upstream-master
       MAISTRA_NAMESPACE: maistra-e2e-test
       MAISTRA_SC_POD: maistra-e2e-test-sc-pod
-      REPORT_TO_REPORT_PORTAL: "true"
-      TEST_FILE_NAME: junit.xml
       TEST_HUB: quay.io/sail-dev
       TEST_SUITE: pilot
-      TEST_SUITE_DESC: Istio Integration pilot
     test:
     - ref: servicemesh-sail-operator-copy-src
     - ref: servicemesh-istio-images-build
@@ -103,15 +101,11 @@ tests:
     cluster_profile: ossm-aws
     env:
       BASE_DOMAIN: servicemesh.devcluster.openshift.com
-      INSTALLATION_METHOD: helm
       MAISTRA_BUILDER_IMAGE: quay-proxy.ci.openshift.org/openshift/ci:ci_maistra-builder_upstream-master
       MAISTRA_NAMESPACE: maistra-e2e-test
       MAISTRA_SC_POD: maistra-e2e-test-sc-pod
-      REPORT_TO_REPORT_PORTAL: "true"
-      TEST_FILE_NAME: junit.xml
       TEST_HUB: quay.io/sail-dev
       TEST_SUITE: pilot
-      TEST_SUITE_DESC: Istio Integration pilot
     test:
     - ref: servicemesh-sail-operator-copy-src
     - ref: servicemesh-istio-images-build
@@ -130,15 +124,11 @@ tests:
     cluster_profile: ossm-aws
     env:
       BASE_DOMAIN: servicemesh.devcluster.openshift.com
-      INSTALLATION_METHOD: helm
       MAISTRA_BUILDER_IMAGE: quay-proxy.ci.openshift.org/openshift/ci:ci_maistra-builder_upstream-master
       MAISTRA_NAMESPACE: maistra-e2e-test
       MAISTRA_SC_POD: maistra-e2e-test-sc-pod
-      REPORT_TO_REPORT_PORTAL: "true"
-      TEST_FILE_NAME: junit.xml
       TEST_HUB: quay.io/sail-dev
       TEST_SUITE: telemetry
-      TEST_SUITE_DESC: Istio Integration telemetry
     test:
     - ref: servicemesh-sail-operator-copy-src
     - ref: servicemesh-istio-images-build
@@ -151,15 +141,11 @@ tests:
     cluster_profile: ossm-aws
     env:
       BASE_DOMAIN: servicemesh.devcluster.openshift.com
-      INSTALLATION_METHOD: helm
       MAISTRA_BUILDER_IMAGE: quay-proxy.ci.openshift.org/openshift/ci:ci_maistra-builder_upstream-master
       MAISTRA_NAMESPACE: maistra-e2e-test
       MAISTRA_SC_POD: maistra-e2e-test-sc-pod
-      REPORT_TO_REPORT_PORTAL: "true"
-      TEST_FILE_NAME: junit.xml
       TEST_HUB: quay.io/sail-dev
       TEST_SUITE: telemetry
-      TEST_SUITE_DESC: Istio Integration telemetry
     test:
     - ref: servicemesh-sail-operator-copy-src
     - ref: servicemesh-istio-images-build
@@ -178,15 +164,11 @@ tests:
     cluster_profile: ossm-aws
     env:
       BASE_DOMAIN: servicemesh.devcluster.openshift.com
-      INSTALLATION_METHOD: helm
       MAISTRA_BUILDER_IMAGE: quay-proxy.ci.openshift.org/openshift/ci:ci_maistra-builder_upstream-master
       MAISTRA_NAMESPACE: maistra-e2e-test
       MAISTRA_SC_POD: maistra-e2e-test-sc-pod
-      REPORT_TO_REPORT_PORTAL: "true"
-      TEST_FILE_NAME: junit.xml
       TEST_HUB: quay.io/sail-dev
       TEST_SUITE: security
-      TEST_SUITE_DESC: Istio Integration security
     test:
     - ref: servicemesh-sail-operator-copy-src
     - ref: servicemesh-istio-images-build
@@ -199,15 +181,11 @@ tests:
     cluster_profile: ossm-aws
     env:
       BASE_DOMAIN: servicemesh.devcluster.openshift.com
-      INSTALLATION_METHOD: helm
       MAISTRA_BUILDER_IMAGE: quay-proxy.ci.openshift.org/openshift/ci:ci_maistra-builder_upstream-master
       MAISTRA_NAMESPACE: maistra-e2e-test
       MAISTRA_SC_POD: maistra-e2e-test-sc-pod
-      REPORT_TO_REPORT_PORTAL: "true"
-      TEST_FILE_NAME: junit.xml
       TEST_HUB: quay.io/sail-dev
       TEST_SUITE: security
-      TEST_SUITE_DESC: Istio Integration security
     test:
     - ref: servicemesh-sail-operator-copy-src
     - ref: servicemesh-istio-images-build
@@ -227,15 +205,11 @@ tests:
     env:
       AMBIENT: "true"
       BASE_DOMAIN: servicemesh.devcluster.openshift.com
-      INSTALLATION_METHOD: helm
       MAISTRA_BUILDER_IMAGE: quay-proxy.ci.openshift.org/openshift/ci:ci_maistra-builder_upstream-master
       MAISTRA_NAMESPACE: maistra-e2e-test
       MAISTRA_SC_POD: maistra-e2e-test-sc-pod
-      REPORT_TO_REPORT_PORTAL: "true"
-      TEST_FILE_NAME: junit.xml
       TEST_HUB: quay.io/sail-dev
       TEST_SUITE: ambient
-      TEST_SUITE_DESC: Istio Integration ambient
     test:
     - ref: servicemesh-sail-operator-copy-src
     - ref: servicemesh-istio-images-build
@@ -249,63 +223,28 @@ tests:
     env:
       AMBIENT: "true"
       BASE_DOMAIN: servicemesh.devcluster.openshift.com
-      INSTALLATION_METHOD: helm
       MAISTRA_BUILDER_IMAGE: quay-proxy.ci.openshift.org/openshift/ci:ci_maistra-builder_upstream-master
       MAISTRA_NAMESPACE: maistra-e2e-test
       MAISTRA_SC_POD: maistra-e2e-test-sc-pod
-      REPORT_TO_REPORT_PORTAL: "true"
-      TEST_FILE_NAME: junit.xml
       TEST_HUB: quay.io/sail-dev
       TEST_SUITE: ambient
-      TEST_SUITE_DESC: Istio Integration ambient
-    test:
-    - ref: servicemesh-sail-operator-copy-src
-    - ref: servicemesh-istio-images-build
-    - ref: servicemesh-istio-int-tests
-    workflow: servicemesh-istio-e2e-hypershift
-- as: istio-integration-helm
-  postsubmit: true
-  reporter_config:
-    channel: '#team-ossm-quality'
-    job_states_to_report:
-    - failure
-    - error
-    report_template: ':failed: Job *{{.Spec.Job}}* ended with *{{.Status.State}}*.
-      <{{.Status.URL}}|View logs>'
-  steps:
-    cluster_profile: ossm-aws
-    env:
-      BASE_DOMAIN: servicemesh.devcluster.openshift.com
-      INSTALLATION_METHOD: helm
-      MAISTRA_BUILDER_IMAGE: quay-proxy.ci.openshift.org/openshift/ci:ci_maistra-builder_upstream-master
-      MAISTRA_NAMESPACE: maistra-e2e-test
-      MAISTRA_SC_POD: maistra-e2e-test-sc-pod
-      REPORT_TO_REPORT_PORTAL: "true"
-      TEST_FILE_NAME: junit.xml
-      TEST_HUB: quay.io/sail-dev
-      TEST_SUITE: helm
-      TEST_SUITE_DESC: Istio Integration helm
     test:
     - ref: servicemesh-sail-operator-copy-src
     - ref: servicemesh-istio-images-build
     - ref: servicemesh-istio-int-tests
     workflow: servicemesh-istio-e2e-hypershift
 - always_run: false
-  as: istio-integration-helm-retest
-  optional: true
+  as: istio-integration-helm
+  pipeline_skip_if_only_changed: (^(docs|\.github|\.claude|\.cursor)/)|(\.md$)|((^|/)OWNERS$)|(^\.gitignore$)|(^LICENSE$)
   steps:
     cluster_profile: ossm-aws
     env:
       BASE_DOMAIN: servicemesh.devcluster.openshift.com
-      INSTALLATION_METHOD: helm
       MAISTRA_BUILDER_IMAGE: quay-proxy.ci.openshift.org/openshift/ci:ci_maistra-builder_upstream-master
       MAISTRA_NAMESPACE: maistra-e2e-test
       MAISTRA_SC_POD: maistra-e2e-test-sc-pod
-      REPORT_TO_REPORT_PORTAL: "true"
-      TEST_FILE_NAME: junit.xml
       TEST_HUB: quay.io/sail-dev
       TEST_SUITE: helm
-      TEST_SUITE_DESC: Istio Integration helm
     test:
     - ref: servicemesh-sail-operator-copy-src
     - ref: servicemesh-istio-images-build
@@ -320,15 +259,11 @@ tests:
       BASE_DOMAIN: servicemesh.devcluster.openshift.com
       CONTROL_PLANE_SOURCE: sail
       INSTALL_SAIL_OPERATOR: "true"
-      INSTALLATION_METHOD: sail
       MAISTRA_BUILDER_IMAGE: quay-proxy.ci.openshift.org/openshift/ci:ci_maistra-builder_upstream-master
       MAISTRA_NAMESPACE: maistra-e2e-test
       MAISTRA_SC_POD: maistra-e2e-test-sc-pod
-      REPORT_TO_REPORT_PORTAL: "true"
-      TEST_FILE_NAME: junit.xml
       TEST_HUB: quay.io/sail-dev
       TEST_SUITE: pilot
-      TEST_SUITE_DESC: Istio Integration pilot
     test:
     - ref: servicemesh-sail-operator-copy-src
     - ref: servicemesh-istio-images-build
@@ -343,15 +278,11 @@ tests:
       BASE_DOMAIN: servicemesh.devcluster.openshift.com
       CONTROL_PLANE_SOURCE: sail
       INSTALL_SAIL_OPERATOR: "true"
-      INSTALLATION_METHOD: sail
       MAISTRA_BUILDER_IMAGE: quay-proxy.ci.openshift.org/openshift/ci:ci_maistra-builder_upstream-master
       MAISTRA_NAMESPACE: maistra-e2e-test
       MAISTRA_SC_POD: maistra-e2e-test-sc-pod
-      REPORT_TO_REPORT_PORTAL: "true"
-      TEST_FILE_NAME: junit.xml
       TEST_HUB: quay.io/sail-dev
       TEST_SUITE: telemetry
-      TEST_SUITE_DESC: Istio Integration telemetry
     test:
     - ref: servicemesh-sail-operator-copy-src
     - ref: servicemesh-istio-images-build
@@ -366,15 +297,11 @@ tests:
       BASE_DOMAIN: servicemesh.devcluster.openshift.com
       CONTROL_PLANE_SOURCE: sail
       INSTALL_SAIL_OPERATOR: "true"
-      INSTALLATION_METHOD: sail
       MAISTRA_BUILDER_IMAGE: quay-proxy.ci.openshift.org/openshift/ci:ci_maistra-builder_upstream-master
       MAISTRA_NAMESPACE: maistra-e2e-test
       MAISTRA_SC_POD: maistra-e2e-test-sc-pod
-      REPORT_TO_REPORT_PORTAL: "true"
-      TEST_FILE_NAME: junit.xml
       TEST_HUB: quay.io/sail-dev
       TEST_SUITE: security
-      TEST_SUITE_DESC: Istio Integration security
     test:
     - ref: servicemesh-sail-operator-copy-src
     - ref: servicemesh-istio-images-build
@@ -390,15 +317,11 @@ tests:
       BASE_DOMAIN: servicemesh.devcluster.openshift.com
       CONTROL_PLANE_SOURCE: sail
       INSTALL_SAIL_OPERATOR: "true"
-      INSTALLATION_METHOD: sail
       MAISTRA_BUILDER_IMAGE: quay-proxy.ci.openshift.org/openshift/ci:ci_maistra-builder_upstream-master
       MAISTRA_NAMESPACE: maistra-e2e-test
       MAISTRA_SC_POD: maistra-e2e-test-sc-pod
-      REPORT_TO_REPORT_PORTAL: "true"
-      TEST_FILE_NAME: junit.xml
       TEST_HUB: quay.io/sail-dev
       TEST_SUITE: ambient
-      TEST_SUITE_DESC: Istio Integration ambient
     test:
     - ref: servicemesh-sail-operator-copy-src
     - ref: servicemesh-istio-images-build

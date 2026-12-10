@@ -13,11 +13,10 @@ images:
     to: azure-service-operator
 promotion:
   to:
-  - disabled: true
-    name: "5.1"
+  - name: "5.1"
     namespace: ocp-priv
 prowgen:
-  enable_secrets_store_csi_driver: true
+  disable_sparse_checkout: true
   private: true
 releases:
   initial:
@@ -33,6 +32,12 @@ resources:
   '*':
     limits:
       memory: 8Gi
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  unit:
+    limits:
+      memory: 16Gi
     requests:
       cpu: 100m
       memory: 200Mi
@@ -55,6 +60,7 @@ tests:
       FEATURE_SET: TechPreviewNoUpgrade
     test:
     - as: test
+      cli: latest
       commands: openshift/e2e-tests.sh
       from: src
       resources:

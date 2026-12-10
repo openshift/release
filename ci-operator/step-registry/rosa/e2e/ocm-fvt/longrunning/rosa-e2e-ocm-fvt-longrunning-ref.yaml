@@ -29,6 +29,11 @@ ref:
   - name: OCM_FVT_JOB_NAME
     documentation: |-
       Required ocmtest --job name (e.g. cs-rosa-hcp-ad-staging-main).
+  - name: OCM_FVT_ARTIFACT_STEP_NAME
+    default: "rosa-e2e-ocm-fvt-longrunning"
+    documentation: |-
+      Internal Prow artifact path component used to link to this run's test
+      result directory from the matrix report.
   - name: OCM_FVT_SERVICE
     default: "cms"
     documentation: |-
@@ -45,10 +50,21 @@ ref:
     default: ""
     documentation: |-
       Newline-separated KEY=VALUE pairs injected into the podman container.
+  - name: MULTISTAGE_PARAM_OVERRIDE_OCM_FVT_EXTRA_ENVS
+    default: ""
+    documentation: |-
+      Gangway API override for OCM_FVT_EXTRA_ENVS. When set via
+      pod_spec_options.envs, replaces the job config value.
   - name: OCM_FVT_GCP_CREDS
     default: "false"
     documentation: |-
       Mount osd-ccs-admin.json for OSD GCP tests.
+  - name: OCM_FVT_DEFER_CLEAN
+    default: "false"
+    documentation: |-
+      When "true", skip in-workflow CleanClusterByProfile (GINKGO_SKIP + env)
+      and persist .datainfo/cluster.ini to SHARED_DIR for rosa-e2e-ocm-fvt-clean.
+      Required for jobs that post rosa-gather-hcp-guest-artifacts (ROSAENG-67965).
   - name: OCM_FVT_USE_BACKPLANE
     default: "false"
     documentation: |-

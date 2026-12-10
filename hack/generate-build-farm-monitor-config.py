@@ -28,6 +28,10 @@ BUILD_ORDER = [f"build{i:02d}" for i in range(1, 14)]
 MGMT_CLUSTERS = ["hosted-mgmt"]
 CLUSTER_ORDER = BUILD_ORDER + MGMT_CLUSTERS
 
+# Clusters that no longer run ci-scheduling-admission-webhook;
+# exclude them from the scheduling-webhook availability monitor.
+NO_SCHEDULING_WEBHOOK_MONITOR = {"build05"}
+
 
 def splice(path, begin, end, body):
     with open(path, encoding="utf-8") as fh:
@@ -54,6 +58,15 @@ def yaml_comment_block(body: str) -> str:
 
 
 def monitor_entry(cluster_name: str, console_url: str) -> str:
+    scheduling_webhook_query = ""
+    if cluster_name not in NO_SCHEDULING_WEBHOOK_MONITOR:
+        scheduling_webhook_query = """\
+        - query: "kube_deployment_status_replicas_available{namespace=\\"ci-scheduling-webhook\\",deployment=\\"ci-scheduling-admission-webhook\\"} > 0 or absent(kube_deployment_status_replicas_available{namespace=\\"ci-scheduling-webhook\\",deployment=\\"ci-scheduling-admission-webhook\\"})"
+          failure_query: "kube_deployment_status_replicas_available{namespace=\\"ci-scheduling-webhook\\",deployment=\\"ci-scheduling-admission-webhook\\"}"
+          duration: "5m"
+          step: "30s"
+          severity: "Degraded"
+"""
     return f"""\
   - component_slug: "build-farm"
     sub_component_slug: "{cluster_name}"
@@ -72,7 +85,11 @@ def monitor_entry(cluster_name: str, console_url: str) -> str:
           step: "5m"
           severity: "Degraded"
     junit_monitor:
-      job_name: "periodic-build-farm-canary-{cluster_name}"
+      job_names:
+        - "periodic-build-farm-canary-{cluster_name}"
+      artifact_path: "artifacts/junit_canary.xml"
+      alert_on_no_recent_run: true
+      missing_artifact_unhealthy: true
       max_age: "2h"
       severity: "Degraded"
       artifact_url_style: "gcs"
@@ -101,12 +118,7 @@ def monitor_entry(cluster_name: str, console_url: str) -> str:
           duration: "15m"
           step: "1m"
           severity: "Degraded"
-        - query: "kube_deployment_status_replicas_available{{namespace=\\"ci-scheduling-webhook\\",deployment=\\"ci-scheduling-admission-webhook\\"}} > 0 or absent(kube_deployment_status_replicas_available{{namespace=\\"ci-scheduling-webhook\\",deployment=\\"ci-scheduling-admission-webhook\\"}})"
-          failure_query: "kube_deployment_status_replicas_available{{namespace=\\"ci-scheduling-webhook\\",deployment=\\"ci-scheduling-admission-webhook\\"}}"
-          duration: "5m"
-          step: "30s"
-          severity: "Degraded"
-"""
+{scheduling_webhook_query}"""
 
 
 def mgmt_monitor_entry(cluster_name: str, console_url: str) -> str:
@@ -156,7 +168,7 @@ def dash_entry(cluster_name: str) -> str:
         description: "Build cluster {cluster_name}"
         monitoring:
           frequency: 5m
-          component_monitor: "app-ci-component-monitor"
+          component_monitor: "core-ci-component-monitor"
           auto_resolve: true
         requires_confirmation: false
 """
@@ -169,7 +181,7 @@ def mgmt_dash_entry(cluster_name: str) -> str:
         description: "Management cluster {cluster_name}"
         monitoring:
           frequency: 5m
-          component_monitor: "app-ci-component-monitor"
+          component_monitor: "core-ci-component-monitor"
           auto_resolve: true
         requires_confirmation: false
 """

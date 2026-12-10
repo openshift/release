@@ -45,25 +45,24 @@ promotion:
   to:
   - excluded_images:
     - src-podman
-    name: "5.1"
+    name: "5.2"
     namespace: ocp-priv
 prowgen:
-  enable_secrets_store_csi_driver: true
   private: true
 releases:
   initial:
     integration:
-      name: "5.1"
+      name: "5.2"
       namespace: ocp-priv
   latest:
     integration:
       include_built_images: true
-      name: "5.1"
+      name: "5.2"
       namespace: ocp-priv
 resources:
   '*':
     limits:
-      memory: 4Gi
+      memory: 8Gi
     requests:
       cpu: 100m
       memory: 200Mi
@@ -73,6 +72,15 @@ tests:
   commands: export HOME=/tmp/kubebuilder-testing make test
   container:
     from: src
+- always_run: false
+  as: e2e-aws-customnoupgrade-clusterapioperator-feature
+  pipeline_skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      FEATURE_GATES: '["ClusterAPIOperator=true","CRDCompatibilityRequirementOperator=true"]'
+      FEATURE_SET: CustomNoUpgrade
+    workflow: openshift-e2e-aws
 - always_run: false
   as: e2e-aws-capi-techpreview
   pipeline_skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$
@@ -85,6 +93,7 @@ tests:
       - observers-resource-watch
     test:
     - as: test
+      cli: latest
       commands: openshift/e2e-tests.sh
       from: src
       resources:
@@ -101,6 +110,7 @@ tests:
       FEATURE_SET: TechPreviewNoUpgrade
     test:
     - as: test
+      cli: latest
       commands: openshift/e2e-tests.sh
       from: src
       resources:
@@ -116,6 +126,7 @@ tests:
       FEATURE_SET: TechPreviewNoUpgrade
     test:
     - as: test
+      cli: latest
       commands: openshift/e2e-tests.sh
       from: src
       resources:
@@ -131,6 +142,7 @@ tests:
       FEATURE_SET: TechPreviewNoUpgrade
     test:
     - as: test
+      cli: latest
       commands: openshift/e2e-tests.sh
       from: src
       resources:
@@ -146,6 +158,7 @@ tests:
       FEATURE_SET: TechPreviewNoUpgrade
     test:
     - as: test
+      cli: latest
       commands: openshift/e2e-tests.sh
       from: src
       resources:
@@ -178,12 +191,33 @@ tests:
   pipeline_skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$
   steps:
     cluster_profile: hypershift-aws
+    env:
+      CI_TESTS_RUN: ^(TestCreateCluster|TestUpgradeControlPlane|TestNodePool)$
     workflow: hypershift-aws-e2e-external
 - always_run: false
   as: e2e-vsphere-staticip-ipam-ovn
   pipeline_skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$
   steps:
     cluster_profile: vsphere-elastic
+    workflow: openshift-e2e-vsphere-staticip
+- always_run: false
+  as: e2e-vsphere-ipam-ovn-techpreview
+  optional: true
+  pipeline_skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$
+  steps:
+    cluster_profile: vsphere-elastic
+    env:
+      FEATURE_SET: TechPreviewNoUpgrade
+    workflow: openshift-e2e-vsphere-staticip
+- always_run: false
+  as: e2e-vsphere-ipam-ovn-customnoupgrade-capi-feature
+  optional: true
+  pipeline_skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$
+  steps:
+    cluster_profile: vsphere-elastic
+    env:
+      FEATURE_GATES: '["ClusterAPIOperator=true","CRDCompatibilityRequirementOperator=true"]'
+      FEATURE_SET: CustomNoUpgrade
     workflow: openshift-e2e-vsphere-staticip
 - as: regression-clusterinfra-aws-ipi-techpreview-capi
   optional: true

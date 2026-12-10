@@ -18,6 +18,9 @@ ref:
     - collection: hcm-aro
       group: aro-hcp-prod-rh
       mount_path: /var/run/aro-hcp-prod-rh
+    - collection: hcm-aro
+      group: aro-hcp-digicert
+      mount_path: /var/run/digicert
   timeout: 4h0m0s
   resources:
     requests:
@@ -46,19 +49,22 @@ ref:
     - name: ARO_HCP_SUITE_NAME
       default: ""
       documentation: Suite to run.  For example, integration/parallel.
-    - name: ARO_HCP_SUITE_PARALLELISM
+    - name: ARO_HCP_CLOUD
+      default: "public"
+      documentation: |-
+        Config cloud name (defaults to public). Public environments use the repository's
+        config.msft.clouds-overlay.yaml unless a config override is already supplied.
+    - name: ARO_HCP_DEPLOY_ENV
       default: ""
       documentation: |-
-        Optional suite parallelism override for this test invocation. When unset,
-        the test binary uses the suite default.
-    - name: ARO_HCP_SUITE_PARALLELISM_BY_LOCATION
-      default: ""
+        Required config environment name (e.g. pers, int, stg, prod), independent
+        of VAULT_SECRET_PROFILE. Also used to look up the mocked
+        managed-identity service principal for environments whose Managed
+        Identities Data Plane is mocked (currently int).
+    - name: ARO_HCP_MAX_CONCURRENCY
+      default: "100"
       documentation: |-
-        Optional comma-separated location=parallelism pairs (for example,
-        eastus2=15,uksouth=17). The effective location selects one suite cap;
-        omitted locations use the binary default. An explicit
-        ARO_HCP_SUITE_PARALLELISM override takes precedence.
-        Invalid entries or duplicate locations fail the test step.
+        Maximum test workers. Set to 60 for INT and 75 for the Stage West US 3 combined parallel suite.
     - name: ARO_E2E_SKIP_CLEANUP
       default: ""
       documentation: Set to true to skip cleanup.  This can leave lot of cruft, so be responsible.

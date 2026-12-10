@@ -95,15 +95,35 @@ prune_aws_security_groups() {
 # Cleanup persistent AWS resources
 # * AMI/snapshot (on failure just delete kata-config)
 # * prune aws security groups (they contain cross-references and can not be removed otherwised)
+# * IRSA role + policy created in peerpods-param-cm (STS mode only)
 cleanup_aws() {
-	local ami_id aws_region aws_creds cm_data snapshot_id
+	local ami_id="" aws_region="" aws_creds="" cm_data="" snapshot_id=""
 
-	# Get aws credentials from secrets
-	aws_creds=$(oc -n kube-system get secret aws-creds -o json)
-	AWS_ACCESS_KEY_ID="$(echo "${aws_creds}" | jq -r .data.aws_access_key_id | base64 -d)"
-	export AWS_ACCESS_KEY_ID
-	AWS_SECRET_ACCESS_KEY="$(echo "${aws_creds}" | jq -r .data.aws_secret_access_key | base64 -d)"
-	export AWS_SECRET_ACCESS_KEY
+	if [[ "${CREDENTIALS_MODE:-cco}" == "sts" ]]; then
+		# STS clusters do not have kube-system/aws-creds; use the CI profile credentials
+		export AWS_SHARED_CREDENTIALS_FILE="${CLUSTER_PROFILE_DIR}/.awscred"
+
+		# Clean up the IRSA role and policy created during peerpods setup
+		if [[ -s "${SHARED_DIR}/osc-irsa-role-arn" ]]; then
+			local role_arn role_name policy_arn
+			role_arn=$(cat "${SHARED_DIR}/osc-irsa-role-arn")
+			role_name=$(basename "${role_arn}")
+			if [[ -s "${SHARED_DIR}/osc-irsa-policy-arn" ]]; then
+				policy_arn=$(cat "${SHARED_DIR}/osc-irsa-policy-arn")
+				aws iam detach-role-policy --role-name "${role_name}" --policy-arn "${policy_arn}" || true
+				aws iam delete-policy --policy-arn "${policy_arn}" || true
+			fi
+			aws iam delete-role --role-name "${role_name}" || true
+			echo "Deleted IRSA role: ${role_arn}"
+		fi
+	else
+		# Get aws credentials from secrets
+		aws_creds=$(oc -n kube-system get secret aws-creds -o json)
+		AWS_ACCESS_KEY_ID="$(echo "${aws_creds}" | jq -r .data.aws_access_key_id | base64 -d)"
+		export AWS_ACCESS_KEY_ID
+		AWS_SECRET_ACCESS_KEY="$(echo "${aws_creds}" | jq -r .data.aws_secret_access_key | base64 -d)"
+		export AWS_SECRET_ACCESS_KEY
+	fi
 
 	# Check if cm exists
 	if ! oc get -n openshift-sandboxed-containers-operator cm/peer-pods-cm -o yaml; then
@@ -111,13 +131,18 @@ cleanup_aws() {
 		echo '"oc get -n openshift-sandboxed-containers-operator cm/peer-pods-cm" failed, fallback to kata deletion'
 	else
 		cm_data=$(oc get -n openshift-sandboxed-containers-operator cm/peer-pods-cm -o jsonpath='{.data}')
-		ami_id=$(echo "${cm_data}" | jq -r '.PODVM_AMI_ID')
-		aws_region=$(echo "${cm_data}" | jq -r '.AWS_REGION')
+		ami_id=$(echo "${cm_data}" | jq -r '.PODVM_AMI_ID // ""')
+		aws_region=$(echo "${cm_data}" | jq -r '.AWS_REGION // ""')
 	fi
 
+	# Without the ConfigMap there is nothing pod-vm specific to clean up; the
+	# install failed before it was created. Fall back to kata deletion instead
+	# of running AWS calls with an empty region.
 	if [[ -z "${aws_region}" ]]; then
 		echo
-		echo "No AWS_REGION in cm/peer-pods-cm, fallback to kata-cleanup"
+		echo "No AWS_REGION in cm/peer-pods-cm, running kata cleanup only"
+		cleanup_kata
+		exit $?
 	fi
 
 	# Delete kataconfig first to prevent the operator from creating new resources
@@ -129,46 +154,65 @@ cleanup_aws() {
 	# Delete AMI/snapshot if possible
 	if [[ -z "${ami_id}" ]]; then
 		echo
-		echo "No ami_id in cm/peer-pods-cm:"
-		oc get -n openshift-sandboxed-containers-operator cm/peer-pods-cm -o yaml
-		echo
-		echo "Running kata-cleanup as fallback..."
-	fi
-
-	# Describe image to get snapshot ID
-	snapshot_id=$(aws ec2 describe-images --image-ids "${ami_id}" --query 'Images[0].BlockDeviceMappings[0].Ebs.SnapshotId' --region "${aws_region}" --output text)
-
-	if [[ -z "${snapshot_id}" ]]; then
-		echo
-		echo "No snapshot found for AMI ${ami_id}, running kata-cleanup as fallback..."
-	fi
-
-	# Deregister AMI
-	if ! aws ec2 deregister-image --image-id "${ami_id}" --region "${aws_region}"; then
-		echo
-		echo "Failed to deregister image ${ami_id}, running kata-cleanup as fallback..."
+		echo "No PODVM_AMI_ID in cm/peer-pods-cm, skipping AMI/snapshot cleanup"
 	else
-		echo "Deleted AMI: ${ami_id}"
-	fi
+		# Describe image to get snapshot ID
+		snapshot_id=$(aws ec2 describe-images --image-ids "${ami_id}" --query 'Images[0].BlockDeviceMappings[0].Ebs.SnapshotId' --region "${aws_region}" --output text)
 
-	# Delete snapshot
-	if ! aws ec2 delete-snapshot --snapshot-id "${snapshot_id}" --region "${aws_region}"; then
-		echo
-		echo "Failed to delete snapshot ${snapshot_id}, running kata-cleanup as fallback..."
-	else 
-		echo "Deleted snapshot: ${snapshot_id}"
+		if [[ -z "${snapshot_id}" || "${snapshot_id}" == "None" ]]; then
+			echo
+			echo "No snapshot found for AMI ${ami_id}, skipping snapshot deletion"
+			snapshot_id=""
+		fi
+
+		# Deregister AMI
+		if ! aws ec2 deregister-image --image-id "${ami_id}" --region "${aws_region}"; then
+			echo
+			echo "Failed to deregister image ${ami_id}"
+		else
+			echo "Deleted AMI: ${ami_id}"
+		fi
+
+		# Delete snapshot
+		if [[ -n "${snapshot_id}" ]]; then
+			if ! aws ec2 delete-snapshot --snapshot-id "${snapshot_id}" --region "${aws_region}"; then
+				echo
+				echo "Failed to delete snapshot ${snapshot_id}"
+			else
+				echo "Deleted snapshot: ${snapshot_id}"
+			fi
+		fi
 	fi
 
 	cleanup_kata
 	exit $?
 }
 
-# Remove our NSG on ARO+peer-pods (do nothing on plain azure)
+# Remove our NSG on ARO+peer-pods; also cleans up STS role assignments on plain azure
 cleanup_azure() {
 	local IS_ARO
 	IS_ARO=$(oc get crd clusters.aro.openshift.io &>/dev/null && echo true || echo false)
+
 	if [[ "${IS_ARO}" != "true" ]]; then
-		echo "We are not on ARO"
+		# STS mode: delete subscription-level role assignments saved during peerpods setup.
+		# These live outside the cluster resource group and survive cluster destroy.
+		if [[ "${CREDENTIALS_MODE:-cco}" == "sts" ]] && [[ -s "${SHARED_DIR}/osc-azure-role-assignment-ids" ]]; then
+			local AZURE_AUTH_LOCATION="${CLUSTER_PROFILE_DIR}/osServicePrincipal.json"
+			az login \
+				--service-principal \
+				--username "$(jq -r .clientId "${AZURE_AUTH_LOCATION}")" \
+				--password "$(jq -r .clientSecret "${AZURE_AUTH_LOCATION}")" \
+				--tenant "$(jq -r .tenantId "${AZURE_AUTH_LOCATION}")" \
+				--output none
+			echo "Deleting subscription-level role assignments for OSC managed identity..."
+			while IFS= read -r assignment_id; do
+				[[ -z "${assignment_id}" ]] && continue
+				az role assignment delete --ids "${assignment_id}" || \
+					echo "Warning: failed to delete role assignment ${assignment_id}"
+			done < "${SHARED_DIR}/osc-azure-role-assignment-ids"
+		else
+			echo "We are not on ARO"
+		fi
 		return
 	fi
 	if [[ "${ENABLEPEERPODS:-false}" != "true" ]]; then

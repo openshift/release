@@ -1,6 +1,6 @@
 base_images:
   cli:
-    name: "5.1"
+    name: "5.2"
     namespace: ocp
     tag: cli
   dev-scripts:
@@ -30,25 +30,23 @@ promotion:
   to:
   - excluded_images:
     - src-with-oc-and-kubectl
-    name: "5.1"
+    name: "5.2"
     namespace: ocp
-prowgen:
-  enable_secrets_store_csi_driver: true
 releases:
   initial:
     integration:
-      name: "5.1"
+      name: "5.2"
       namespace: ocp
   latest:
     integration:
       include_built_images: true
-      name: "5.1"
+      name: "5.2"
       namespace: ocp
   nightly:
     candidate:
       product: ocp
       stream: nightly
-      version: "5.1"
+      version: "5.2"
   stable:
     release:
       channel: fast
@@ -115,9 +113,25 @@ tests:
         MIRROR_IMAGES=false
         ENABLE_LLDP_TOR=true
     workflow: kubernetes-nmstate-e2e-handler
+- always_run: false
+  as: e2e-handler-ovn-ipv4-rhcos9
+  capabilities:
+  - intranet
+  optional: true
+  steps:
+    cluster_profile: equinix-ocp-metal
+    env:
+      DEVSCRIPTS_CONFIG: |
+        IP_STACK=v4
+        NETWORK_TYPE="OVNKubernetes"
+        MIRROR_IMAGES=false
+        ENABLE_LLDP_TOR=true
+        OS_IMAGE_STREAM=rhel-9
+    workflow: kubernetes-nmstate-e2e-handler
 - as: verify-deps
   steps:
     env:
+      CHECK_GOPROXY_AVAILABILITY: "true"
       CHECK_MOD_LIST: "false"
     test:
     - ref: go-verify-deps

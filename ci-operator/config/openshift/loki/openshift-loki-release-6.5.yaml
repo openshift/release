@@ -6,7 +6,7 @@ base_images:
   loki:
     name: loki
     namespace: logging
-    tag: v3.7.8
+    tag: v3.7.10
   lokistack-gateway:
     name: lokistack-gateway
     namespace: logging
@@ -20,7 +20,6 @@ build_root:
     name: builder
     namespace: ocp
     tag: rhel-9-golang-1.26-openshift-4.23
-  use_build_cache: true
 images:
   items:
   - context_dir: operator
@@ -43,7 +42,7 @@ operator:
   substitutions:
   - pullspec: quay.io/openshift-logging/loki-operator:0.1.0
     with: pipeline:loki-operator
-  - pullspec: quay.io/openshift-logging/loki:.+
+  - pullspec: quay.io/openshift-logging/loki:.*
     with: pipeline:loki
   - pullspec: quay.io/observatorium/api:latest
     with: pipeline:lokistack-gateway
@@ -55,8 +54,6 @@ promotion:
       loki-operator-bundle: loki-operator-bundle
     name: "6.5"
     namespace: logging
-prowgen:
-  enable_secrets_store_csi_driver: true
 releases:
   latest:
     release:

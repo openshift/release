@@ -53,7 +53,7 @@ default:
       status: MODIFIED
     state_after_validation:
       status: POST
-    target_version: 5.1.0
+    target_version: 5.2.0
     valid_states:
     - status: NEW
     - status: ASSIGNED
@@ -72,7 +72,7 @@ default:
       status: MODIFIED
     state_after_validation:
       status: POST
-    target_version: 5.1.0
+    target_version: 5.2.0
     valid_states:
     - status: NEW
     - status: ASSIGNED
@@ -175,6 +175,7 @@ default:
   openshift-4.22:
     dependent_bug_target_versions:
     - 5.0.0
+    - 5.0.z
     target_version: 4.22.z
     validate_by_default: true
   openshift-4.23:
@@ -193,25 +194,13 @@ default:
       status: CLOSED
     dependent_bug_target_versions:
     - 5.0.0
+    - 5.0.z
     target_version: 4.23.0
     validate_by_default: true
   openshift-5.0:
-    dependent_bug_states:
-    - status: MODIFIED
-    - status: ON_QA
-    - status: VERIFIED
-    - status: RELEASE PENDING
-    - resolution: ERRATA
-      status: CLOSED
-    - resolution: CURRENT RELEASE
-      status: CLOSED
-    - resolution: DONE
-      status: CLOSED
-    - resolution: DONE-ERRATA
-      status: CLOSED
     dependent_bug_target_versions:
     - 5.1.0
-    target_version: 5.0.0
+    target_version: 5.0.z
     validate_by_default: true
   openshift-5.1:
     dependent_bug_states:
@@ -248,6 +237,24 @@ default:
     dependent_bug_target_versions:
     - 5.3.0
     target_version: 5.2.0
+    validate_by_default: true
+  openshift-5.3:
+    dependent_bug_states:
+    - status: MODIFIED
+    - status: ON_QA
+    - status: VERIFIED
+    - status: RELEASE PENDING
+    - resolution: ERRATA
+      status: CLOSED
+    - resolution: CURRENT RELEASE
+      status: CLOSED
+    - resolution: DONE
+      status: CLOSED
+    - resolution: DONE-ERRATA
+      status: CLOSED
+    dependent_bug_target_versions:
+    - 5.4.0
+    target_version: 5.3.0
     validate_by_default: true
   release-4.6:
     dependent_bug_target_versions:
@@ -347,6 +354,7 @@ default:
   release-4.22:
     dependent_bug_target_versions:
     - 5.0.0
+    - 5.0.z
     target_version: 4.22.0
     validate_by_default: true
   release-4.23:
@@ -365,25 +373,13 @@ default:
       status: CLOSED
     dependent_bug_target_versions:
     - 5.0.0
+    - 5.0.z
     target_version: 4.23.0
     validate_by_default: true
   release-5.0:
-    dependent_bug_states:
-    - status: MODIFIED
-    - status: ON_QA
-    - status: VERIFIED
-    - status: RELEASE PENDING
-    - resolution: ERRATA
-      status: CLOSED
-    - resolution: CURRENT RELEASE
-      status: CLOSED
-    - resolution: DONE
-      status: CLOSED
-    - resolution: DONE-ERRATA
-      status: CLOSED
     dependent_bug_target_versions:
     - 5.1.0
-    target_version: 5.0.0
+    target_version: 5.0.z
     validate_by_default: true
   release-5.1:
     dependent_bug_states:
@@ -421,6 +417,24 @@ default:
     - 5.3.0
     target_version: 5.2.0
     validate_by_default: true
+  release-5.3:
+    dependent_bug_states:
+    - status: MODIFIED
+    - status: ON_QA
+    - status: VERIFIED
+    - status: RELEASE PENDING
+    - resolution: ERRATA
+      status: CLOSED
+    - resolution: CURRENT RELEASE
+      status: CLOSED
+    - resolution: DONE
+      status: CLOSED
+    - resolution: DONE-ERRATA
+      status: CLOSED
+    dependent_bug_target_versions:
+    - 5.4.0
+    target_version: 5.3.0
+    validate_by_default: true
 orgs:
   osac-project:
     default:
@@ -428,6 +442,10 @@ orgs:
         skip_target_version_check: true
   openshift-eng:
     repos:
+      initiative-engine-console:
+        branches:
+          '*':
+            skip_target_version_check: true
       jira-lifecycle-plugin:
         branches:
           main:
@@ -436,6 +454,70 @@ orgs:
             release_notes_default_text: "Cause: What actions or circumstances cause this bug to present.\r\nConsequence: What happens when the bug presents.\r\nFix: What was done to fix the bug.\r\nResult: Bug doesn’t present anymore."
   openshift:
     repos:
+      aws-load-balancer-controller:
+        branches:
+          openshift-rel-1.2:
+            # exclude_defaults drops all inherited settings; everything from default['*'] except
+            # dependent_bug_states is restated below. Neither dependent_bug_states nor
+            # dependent_bug_target_versions is set here, so this branch no longer requires
+            # dependent bugs. These values will not automatically inherit future global,
+            # org-level, or repo-level default changes.
+            add_external_link: true
+            allowed_security_levels:
+            - default
+            - Red Hat Employee
+            - Red Hat Partner
+            exclude_defaults: true
+            is_open: true
+            require_release_notes: true
+            release_notes_default_text: "Cause: What actions or circumstances cause this bug to present.\r\nConsequence: What happens when the bug presents.\r\nFix: What was done to fix the bug.\r\nResult: Bug doesn’t present anymore."
+            state_after_close:
+              status: NEW
+            premerge_state_after_close:
+              status: NEW
+            state_after_merge:
+              status: MODIFIED
+            premerge_state_after_merge:
+              status: VERIFIED
+            state_after_validation:
+              status: POST
+            premerge_state_after_validation:
+              status: POST
+            valid_states:
+            - status: NEW
+            - status: ASSIGNED
+            - status: POST
+      aws-load-balancer-operator:
+        branches:
+          release-1.2:
+            # exclude_defaults drops all inherited settings; everything from default['*'] except
+            # dependent_bug_states is restated below, so this branch no longer requires dependent
+            # bugs. These values will not track future global or org-level default changes.
+            add_external_link: true
+            allowed_security_levels:
+            - default
+            - Red Hat Employee
+            - Red Hat Partner
+            exclude_defaults: true
+            is_open: true
+            require_release_notes: true
+            release_notes_default_text: "Cause: What actions or circumstances cause this bug to present.\r\nConsequence: What happens when the bug presents.\r\nFix: What was done to fix the bug.\r\nResult: Bug doesn’t present anymore."
+            state_after_close:
+              status: NEW
+            premerge_state_after_close:
+              status: NEW
+            state_after_merge:
+              status: MODIFIED
+            premerge_state_after_merge:
+              status: VERIFIED
+            state_after_validation:
+              status: POST
+            premerge_state_after_validation:
+              status: POST
+            valid_states:
+            - status: NEW
+            - status: ASSIGNED
+            - status: POST
       ceph-csi:
         branches:
           '*':
@@ -1153,58 +1235,58 @@ orgs:
         target_version: odf-4.13.12
         validate_by_default: true
       release-4.14:
-        target_version: odf-4.14.29
+        target_version: odf-4.14.43
         validate_by_default: true
       release-4.14-compatibility:
-        target_version: odf-4.14.29
+        target_version: odf-4.14.43
         validate_by_default: true
       release-4.15:
-        target_version: odf-4.15.28
+        target_version: odf-4.15.32
         validate_by_default: true
       release-4.15-compatibility:
-        target_version: odf-4.15.28
+        target_version: odf-4.15.32
         validate_by_default: true
       release-4.16:
-        target_version: odf-4.16.36
+        target_version: odf-4.16.38
         validate_by_default: true
       release-4.16-compatibility:
-        target_version: odf-4.16.36
+        target_version: odf-4.16.38
         validate_by_default: true
       release-4.17:
-        target_version: odf-4.17.28
+        target_version: odf-4.17.30
         validate_by_default: true
       release-4.17-compatibility:
-        target_version: odf-4.17.28
+        target_version: odf-4.17.30
         validate_by_default: true
       release-4.18:
-        target_version: odf-4.18.30
+        target_version: odf-4.18.32
         validate_by_default: true
       release-4.18-compatibility:
-        target_version: odf-4.18.30
+        target_version: odf-4.18.32
         validate_by_default: true
       release-4.19:
-        target_version: odf-4.19.25
+        target_version: odf-4.19.27
         validate_by_default: true
       release-4.19-compatibility:
-        target_version: odf-4.19.25
+        target_version: odf-4.19.27
         validate_by_default: true
       release-4.20:
-        target_version: odf-4.20.20
+        target_version: odf-4.20.22
         validate_by_default: true
       release-4.20-compatibility:
-        target_version: odf-4.20.20
+        target_version: odf-4.20.22
         validate_by_default: true
       release-4.21:
-        target_version: odf-4.21.14
+        target_version: odf-4.21.16
         validate_by_default: true
       release-4.21-compatibility:
-        target_version: odf-4.21.14
+        target_version: odf-4.21.16
         validate_by_default: true
       release-4.22:
-        target_version: odf-4.22.6
+        target_version: odf-4.22.11
         validate_by_default: true
       release-4.22-compatibility:
-        target_version: odf-4.22.6
+        target_version: odf-4.22.11
         validate_by_default: true
       release-4.23:
         target_version: odf-4.23
@@ -1213,10 +1295,16 @@ orgs:
         target_version: odf-4.23
         validate_by_default: true
       release-5.0:
-        target_version: odf-5.0
+        target_version: odf-5.0.3
         validate_by_default: true
       release-5.0-compatibility:
-        target_version: odf-5.0
+        target_version: odf-5.0.3
+        validate_by_default: true
+      release-5.1:
+        target_version: odf-5.1
+        validate_by_default: true
+      release-5.1-compatibility:
+        target_version: odf-5.1
         validate_by_default: true
   openshift-kni:
     repos:
@@ -1273,7 +1361,7 @@ orgs:
             - status: ASSIGNED
             - status: POST
           master:
-            target_version: quay-v3.19.0
+            target_version: quay-v5.1.0
             validate_by_default: true
           redhat-3.10:
             dependent_bug_target_versions:
@@ -1317,8 +1405,13 @@ orgs:
             validate_by_default: true
           redhat-3.18:
             dependent_bug_target_versions:
-            - quay-v3.19.0
+            - quay-v5.0.z
             target_version: quay-v3.18.z
+            validate_by_default: true
+          redhat-5.0:
+            dependent_bug_target_versions:
+            - quay-v5.1.0
+            target_version: quay-v5.0.z
             validate_by_default: true
       quay-operator:
         branches:
@@ -1340,7 +1433,7 @@ orgs:
             - status: ASSIGNED
             - status: POST
           master:
-            target_version: quay-v3.19.0
+            target_version: quay-v5.1.0
             validate_by_default: true
           redhat-3.10:
             dependent_bug_target_versions:
@@ -1386,6 +1479,11 @@ orgs:
             dependent_bug_target_versions:
             - quay-v3.19.0
             target_version: quay-v3.18.z
+            validate_by_default: true
+          redhat-5.0:
+            dependent_bug_target_versions:
+            - quay-v5.1.0
+            target_version: quay-v5.0.z
             validate_by_default: true
 premerge_verification:
   excluded_repositories:

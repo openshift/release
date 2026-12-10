@@ -7,10 +7,7 @@ build_root:
   image_stream_tag:
     name: maistra-builder
     namespace: ci
-    tag: upstream-1.26
-  use_build_cache: true
-prowgen:
-  enable_secrets_store_csi_driver: true
+    tag: upstream-1.26-go-1.26
 releases:
   latest:
     release:
@@ -108,17 +105,15 @@ tests:
     env:
       BASE_DOMAIN: servicemesh.devcluster.openshift.com
       HUB: quay.io/sail-dev
-      INSTALLATION_METHOD: helm
-      MAISTRA_BUILDER_IMAGE: quay.io/sail-dev/build-tools:release-1.26-512a1e34a2bc63dd3c54ddcba27df1bcf95e7360
+      IMAGE_TAG_SUFFIX: r31
       MAISTRA_NAMESPACE: maistra-e2e-test
       MAISTRA_SC_POD: maistra-e2e-test-sc-pod
       OLM: "false"
-      REPORT_TO_REPORT_PORTAL: "true"
-      TEST_FILE_NAME: report.xml
-      TEST_SUITE_DESC: Sail Operator e2e
+      SKIP_BUILD: "true"
+      SKIP_CREATE_TEST_RESOURCES: "true"
       XDG_CACHE_HOME: /tmp/cache
     test:
-    - ref: servicemesh-sail-operator-copy-src
+    - ref: servicemesh-sail-operator-build-image
     - ref: servicemesh-sail-operator-e2e-ocp
     workflow: servicemesh-istio-e2e-profile
 - as: e2e-ocp-arm
@@ -136,18 +131,16 @@ tests:
       COMPUTE_NODE_TYPE: r6g.xlarge
       CONTROL_PLANE_INSTANCE_TYPE: r6g.xlarge
       HUB: quay.io/sail-dev
-      INSTALLATION_METHOD: helm
-      MAISTRA_BUILDER_IMAGE: quay.io/sail-dev/build-tools:release-1.26-512a1e34a2bc63dd3c54ddcba27df1bcf95e7360
+      IMAGE_TAG_SUFFIX: r31
       MAISTRA_NAMESPACE: maistra-e2e-test
       MAISTRA_SC_POD: maistra-e2e-test-sc-pod
       OCP_ARCH: arm64
       OLM: "false"
-      REPORT_TO_REPORT_PORTAL: "true"
-      TEST_FILE_NAME: report.xml
-      TEST_SUITE_DESC: Sail Operator e2e
+      SKIP_BUILD: "true"
+      SKIP_CREATE_TEST_RESOURCES: "true"
       XDG_CACHE_HOME: /tmp/cache
     test:
-    - ref: servicemesh-sail-operator-copy-src
+    - ref: servicemesh-sail-operator-build-image
     - ref: servicemesh-sail-operator-e2e-ocp
     workflow: servicemesh-istio-e2e-profile
 - always_run: false
@@ -159,18 +152,16 @@ tests:
       COMPUTE_NODE_TYPE: r6g.xlarge
       CONTROL_PLANE_INSTANCE_TYPE: r6g.xlarge
       HUB: quay.io/sail-dev
-      INSTALLATION_METHOD: helm
-      MAISTRA_BUILDER_IMAGE: quay.io/sail-dev/build-tools:release-1.26-512a1e34a2bc63dd3c54ddcba27df1bcf95e7360
+      IMAGE_TAG_SUFFIX: r31
       MAISTRA_NAMESPACE: maistra-e2e-test
       MAISTRA_SC_POD: maistra-e2e-test-sc-pod
       OCP_ARCH: arm64
       OLM: "false"
-      REPORT_TO_REPORT_PORTAL: "true"
-      TEST_FILE_NAME: report.xml
-      TEST_SUITE_DESC: Sail Operator e2e
+      SKIP_BUILD: "true"
+      SKIP_CREATE_TEST_RESOURCES: "true"
       XDG_CACHE_HOME: /tmp/cache
     test:
-    - ref: servicemesh-sail-operator-copy-src
+    - ref: servicemesh-sail-operator-build-image
     - ref: servicemesh-sail-operator-e2e-ocp
     workflow: servicemesh-istio-e2e-profile
 - always_run: false
@@ -180,7 +171,7 @@ tests:
     cluster_profile: ossm-aws
     env:
       BASE_DOMAIN: servicemesh.devcluster.openshift.com
-      MAISTRA_BUILDER_IMAGE: quay.io/sail-dev/build-tools:release-1.26-512a1e34a2bc63dd3c54ddcba27df1bcf95e7360
+      MAISTRA_BUILDER_IMAGE: quay.io/sail-dev/build-tools:release-1.26-go1.26.9
       MAISTRA_NAMESPACE: maistra-e2e-test
       MAISTRA_SC_POD: maistra-e2e-test-sc-pod
       XDG_CACHE_HOME: /tmp/cache

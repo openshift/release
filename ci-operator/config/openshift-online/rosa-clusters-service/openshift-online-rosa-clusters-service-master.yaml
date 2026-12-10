@@ -15,18 +15,25 @@ images:
       COPY src/ /opt/app-root/src
       WORKDIR /opt/app-root/src/rosa-clusters-service
       USER root
-      RUN dnf install -y git go make jq python3 python3-pip skopeo wget xz
+      RUN dnf install -y git gcc make jq python3 python3-pip skopeo wget xz
       RUN dnf clean all
+      COPY golang/ /usr/lib/golang/
+      ENV GOROOT=/usr/lib/golang
+      ENV GOPATH=/tmp/go
+      ENV GOCACHE=/tmp/go-build
+      ENV PATH=/usr/lib/golang/bin:${PATH}
+      RUN go version
       RUN curl -sL https://mirror.openshift.com/pub/openshift-v4/clients/ocp/stable/openshift-client-linux.tar.gz | tar xzf - -C /usr/local/bin oc
     from: nested-podman
     inputs:
       src:
         paths:
+        - destination_dir: golang
+          source_path: /usr/lib/golang/.
         - destination_dir: src
           source_path: /go/src/github.com/openshift-online/rosa-clusters-service
     to: golang-plus
 prowgen:
-  enable_secrets_store_csi_driver: true
   expose: true
   private: true
 resources:
@@ -141,7 +148,6 @@ tests:
   capabilities:
   - intranet
   - nested-podman
-  cluster: build05
   commands: |
     source prow/load_prow_secrets.sh
     set -x
@@ -159,7 +165,6 @@ tests:
   capabilities:
   - intranet
   - nested-podman
-  cluster: build05
   commands: |
     source prow/load_prow_secrets.sh
     set -x
@@ -177,7 +182,6 @@ tests:
   capabilities:
   - intranet
   - nested-podman
-  cluster: build05
   commands: |
     source prow/load_prow_secrets.sh
     set -x
@@ -195,7 +199,6 @@ tests:
   capabilities:
   - intranet
   - nested-podman
-  cluster: build05
   commands: |
     source prow/load_prow_secrets.sh
     set -x
@@ -213,7 +216,6 @@ tests:
   capabilities:
   - intranet
   - nested-podman
-  cluster: build05
   commands: |
     source prow/load_prow_secrets.sh
     set -x
@@ -226,6 +228,85 @@ tests:
   - collection: rosa-clusters-service
     group: rosa-clusters-service-sandbox
     mount_path: /usr/local/rosa-clusters-service-sandbox
+- as: pr-check-database
+  capabilities:
+  - nested-podman
+  commands: |
+    set -x
+    export HOME=$(mktemp -d)
+    PODMAN_PID=""
+    cleanup() {
+        if [[ -n "$PODMAN_PID" ]]; then
+            kill "$PODMAN_PID" 2>/dev/null || true
+            wait "$PODMAN_PID" 2>/dev/null || true
+        fi
+    }
+    trap cleanup EXIT
+
+    podman system service --time=0 &
+    PODMAN_PID=$!
+
+    SOCKET_PATH=$(podman info --format '{{.Host.RemoteSocket.Path}}')
+    for i in $(seq 1 30); do
+        [ -S "$SOCKET_PATH" ] && break
+        sleep 1
+    done
+    export DOCKER_HOST="unix://${SOCKET_PATH}"
+
+    make database_test_container
+  container:
+    from: golang-plus
+  nested_podman: true
+- as: integration
+  capabilities:
+  - nested-podman
+  commands: |
+    set -x
+    export HOME=$(mktemp -d)
+    PODMAN_PID=""
+    cleanup() {
+        if [[ -n "$PODMAN_PID" ]]; then
+            kill "$PODMAN_PID" 2>/dev/null || true
+            wait "$PODMAN_PID" 2>/dev/null || true
+        fi
+    }
+    trap cleanup EXIT
+
+    podman system service --time=0 &
+    PODMAN_PID=$!
+
+    SOCKET_PATH=$(podman info --format '{{.Host.RemoteSocket.Path}}')
+    for i in $(seq 1 30); do
+        [ -S "$SOCKET_PATH" ] && break
+        sleep 1
+    done
+    export DOCKER_HOST="unix://${SOCKET_PATH}"
+
+    # Runs the CS-level integration suite (test/integration): all external
+    # dependencies are mocked and the harness starts its own Postgres
+    # testcontainer against this nested podman socket. The image and its
+    # version are owned by the suite (shared test constant), not pinned here.
+    # TESTCONTAINERS_RYUK_DISABLED=true is baked into the make target.
+    # Capture the failure status without relying on errexit semantics so the
+    # report collection below runs whether the tests pass or fail.
+    test_status=0
+    make integration_test || test_status=$?
+
+    artifact_dir="${ARTIFACT_DIR:-.}"
+    # ginkgo writes the junit report into the suite's directory (the make
+    # target does not pass --output-dir); copy it out for Prow test reporting.
+    for junit in test/integration/junit.xml junit.xml; do
+        if [ -f "$junit" ]; then
+            cp "$junit" "${artifact_dir}/junit-integration.xml" 2>/dev/null || true
+            echo "Saved junit report to ${artifact_dir}/junit-integration.xml"
+            break
+        fi
+    done
+    exit $test_status
+  container:
+    from: golang-plus
+  nested_podman: true
+  optional: true
 - as: go-unit-publish-coverage
   commands: |
     set -x

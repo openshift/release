@@ -21,7 +21,8 @@ if [[ -n "${SHARED_DIR}" && -s "${SHARED_DIR}/proxy-conf.sh" ]]; then
     [[ "${_wasTracing}" == "true" ]] && set -x
 fi
 
-
+typeset sourceProvider="${MTV_SOURCE_PROVIDER}"
+typeset destinationProvider="${MTV_DESTINATION_PROVIDER}"
 
 # ValidateConfig — fail fast if storage map env vars are missing.
 function ValidateConfig () {
@@ -30,13 +31,36 @@ function ValidateConfig () {
     true
 }
 
+# ResolveProviderName — read a provider name resolved by p2p-mtv-wait-acm-providers from
+# SHARED_DIR/mtv-acm-provider-name-<spokeIndex> when the caller did not pin an explicit name.
+function ResolveProviderName () {
+    typeset -n _out="${1:?}"; (($#)) && shift
+    typeset spokeIndex="${1:?}"; (($#)) && shift
+    typeset sharedFile="${SHARED_DIR}/mtv-acm-provider-name-${spokeIndex}"
+
+    [[ -n "${_out}" ]] && return 0
+    [[ -s "${sharedFile}" ]] || {
+        printf 'ERROR: no provider name for spoke index %s (set MTV_SOURCE_PROVIDER/' "${spokeIndex}" >&2
+        printf 'MTV_DESTINATION_PROVIDER, or run p2p-mtv-wait-acm-providers first)\n' >&2
+        return 1
+    }
+    _out="$(tr -d '[:space:]' < "${sharedFile}")"
+}
+
+# ResolveProviderNames — fill in sourceProvider/destinationProvider from ACM discovery
+# (p2p-mtv-wait-acm-providers) unless MTV_SOURCE_PROVIDER/MTV_DESTINATION_PROVIDER pinned them.
+function ResolveProviderNames () {
+    ResolveProviderName sourceProvider "${MTV_SOURCE_SPOKE_INDEX}"
+    ResolveProviderName destinationProvider "${MTV_DEST_SPOKE_INDEX}"
+}
+
 # RefreshProviderInventory — trigger MTV to re-scan spoke storage/network before map validation.
 function RefreshProviderInventory () {
     typeset providerName="${1:?}"; (($#)) && shift
     typeset ts
 
     ts="$(date -u +%s)"
-    oc annotate "provider/${providerName}" -n "${MTV_NAMESPACE}" \
+    oc annotate "provider/${providerName}" -n "${MTV_PROVIDER_NAMESPACE}" \
         "forklift.konveyor.io/inventory-refresh=${ts}" --overwrite
     true
 }
@@ -45,7 +69,7 @@ function RefreshProviderInventory () {
 function WaitProviderReady () {
     typeset providerName="${1:?}"; (($#)) && shift
 
-    oc wait "provider/${providerName}" -n "${MTV_NAMESPACE}" \
+    oc wait "provider/${providerName}" -n "${MTV_PROVIDER_NAMESPACE}" \
         --for=condition=Ready --timeout="${MTV_PROVIDER_READY_TIMEOUT}"
     true
 }
@@ -55,9 +79,9 @@ function WaitProviderReady () {
 function ApplyNetworkMap () {
     jq -n \
         --arg name    "${MTV_NETWORK_MAP_NAME}" \
-        --arg ns      "${MTV_NAMESPACE}" \
-        --arg srcProv "${MTV_SOURCE_PROVIDER}" \
-        --arg dstProv "${MTV_DESTINATION_PROVIDER}" \
+        --arg ns      "${MTV_PROVIDER_NAMESPACE}" \
+        --arg srcProv "${sourceProvider}" \
+        --arg dstProv "${destinationProvider}" \
         '{
             apiVersion: "forklift.konveyor.io/v1beta1",
             kind: "NetworkMap",
@@ -78,11 +102,11 @@ function ApplyNetworkMap () {
 function ApplyStorageMap () {
     jq -n \
         --arg name     "${MTV_STORAGE_MAP_NAME}" \
-        --arg ns       "${MTV_NAMESPACE}" \
+        --arg ns       "${MTV_PROVIDER_NAMESPACE}" \
         --arg srcName  "${MTV_SOURCE_STORAGE_NAME}" \
         --arg dstClass "${MTV_DESTINATION_STORAGE_CLASS}" \
-        --arg srcProv  "${MTV_SOURCE_PROVIDER}" \
-        --arg dstProv  "${MTV_DESTINATION_PROVIDER}" \
+        --arg srcProv  "${sourceProvider}" \
+        --arg dstProv  "${destinationProvider}" \
         '{
             apiVersion: "forklift.konveyor.io/v1beta1",
             kind: "StorageMap",
@@ -102,13 +126,40 @@ function ApplyStorageMap () {
 }
 
 # WaitMapReady — wait until MTV validates network/storage mapping against provider inventory.
+# Fail fast on permanent *NotValid conditions (e.g. DestinationStorageNotValid=NotFound):
+# those are set at first reconcile and do not clear by waiting out MTV_MAP_READY_TIMEOUT.
 function WaitMapReady () {
     typeset kind="${1:?}"; (($#)) && shift
     typeset name="${1:?}"; (($#)) && shift
+    typeset -i deadline pollSeconds=5
+    typeset ready json invalid
 
-    oc wait "${kind}/${name}" -n "${MTV_NAMESPACE}" \
-        --for=condition=Ready --timeout="${MTV_MAP_READY_TIMEOUT}"
-    true
+    case "${MTV_MAP_READY_TIMEOUT}" in
+      (*m) deadline=$(( SECONDS + ${MTV_MAP_READY_TIMEOUT%m} * 60 ));;
+      (*s) deadline=$(( SECONDS + ${MTV_MAP_READY_TIMEOUT%s} ));;
+      (*)  deadline=$(( SECONDS + MTV_MAP_READY_TIMEOUT ));;
+    esac
+
+    while (( SECONDS < deadline )); do
+        json="$(oc get "${kind}/${name}" -n "${MTV_PROVIDER_NAMESPACE}" -o json)"
+        ready="$(jq -r 'first(.status.conditions[]? | select(.type == "Ready") | .status) // ""' <<<"${json}")"
+        [[ "${ready}" == "True" ]] && return 0
+
+        # Destination*NotValid blocks Ready permanently. Source*NotValid can coexist with Ready=True.
+        invalid="$(jq -c '[.status.conditions[]? | select(.type | test("^Destination.*NotValid$")) | select(.status == "True") | {type, reason, message}]' <<<"${json}")"
+        if [[ "${invalid}" != "[]" && -n "${invalid}" ]]; then
+            printf 'ERROR: %s/%s will not become Ready: permanent destination NotValid condition(s): %s\n' \
+                "${kind}" "${name}" "${invalid}" >&2
+            printf 'hint: MTV inventory rejected destination storage/network; waiting the full timeout will not help.\n' >&2
+            oc get "${kind}/${name}" -n "${MTV_PROVIDER_NAMESPACE}" -o yaml >&2 || true
+            return 1
+        fi
+        sleep "${pollSeconds}"
+    done
+
+    printf 'ERROR: %s/%s not Ready after %s\n' "${kind}" "${name}" "${MTV_MAP_READY_TIMEOUT}" >&2
+    oc get "${kind}/${name}" -n "${MTV_PROVIDER_NAMESPACE}" -o yaml >&2 || true
+    return 1
 }
 
 # --- Main ---
@@ -117,14 +168,16 @@ function WaitMapReady () {
 
 ValidateConfig
 
-oc get ns "${MTV_NAMESPACE}"
+oc get ns "${MTV_PROVIDER_NAMESPACE}"
 
-WaitProviderReady "${MTV_SOURCE_PROVIDER}"
-WaitProviderReady "${MTV_DESTINATION_PROVIDER}"
+ResolveProviderNames
+
+WaitProviderReady "${sourceProvider}"
+WaitProviderReady "${destinationProvider}"
 
 if [[ "${MTV_SKIP_INVENTORY_REFRESH}" != "true" ]]; then
-    RefreshProviderInventory "${MTV_SOURCE_PROVIDER}"
-    RefreshProviderInventory "${MTV_DESTINATION_PROVIDER}"
+    RefreshProviderInventory "${sourceProvider}"
+    RefreshProviderInventory "${destinationProvider}"
 fi
 
 ApplyNetworkMap
@@ -133,6 +186,6 @@ ApplyStorageMap
 WaitMapReady networkmap "${MTV_NETWORK_MAP_NAME}"
 WaitMapReady storagemap "${MTV_STORAGE_MAP_NAME}"
 
-oc get networkmap,storagemap -n "${MTV_NAMESPACE}" \
+oc get networkmap,storagemap -n "${MTV_PROVIDER_NAMESPACE}" \
     >> "${ARTIFACT_DIR}/mtv-migration-maps-status.txt"
 true

@@ -55,6 +55,8 @@ typeset sourceKubeconfig="${MTV_SOURCE_SPOKE_KUBECONFIG}"
 typeset destKubeconfig="${MTV_DEST_SPOKE_KUBECONFIG}"
 typeset targetNs="${MTV_TEST_VM_TARGET_NAMESPACE}"
 typeset diagDir=""
+typeset sourceProvider="${MTV_SOURCE_PROVIDER}"
+typeset destinationProvider="${MTV_DESTINATION_PROVIDER}"
 
 # VmName — return the VM name for a 1-based index.
 # When vmCount=1 returns MTV_TEST_VM_NAME unchanged (backward compat).
@@ -73,6 +75,17 @@ function HubOc () {
     oc --kubeconfig="${KUBECONFIG}" "$@"
 }
 
+# planKubeconfig — identity used for Plan/Migration create under the ACM MTV Plan
+# admission webhook. Installer kubeconfig is usually system:admin (client-cert /
+# system:masters + credential-id extras); Constrained Impersonation then makes the
+# webhook's UserPermission check fail. Prefer an OAuth-style identity (kube:admin).
+typeset planKubeconfig="${MTV_PLAN_KUBECONFIG:-${KUBECONFIG}}"
+
+# PlanHubOc — hub oc as the Plan-admission identity (may differ from HubOc).
+function PlanHubOc () {
+    oc --kubeconfig="${planKubeconfig}" "$@"
+}
+
 # SourceOc — run oc against the source spoke.
 function SourceOc () {
     oc --kubeconfig="${sourceKubeconfig}" "$@"
@@ -81,6 +94,293 @@ function SourceOc () {
 # DestOc — run oc against the destination spoke.
 function DestOc () {
     oc --kubeconfig="${destKubeconfig}" "$@"
+}
+
+# EnsureMtvPlanWebhookImpersonationRbac — ACM mtv-integrations-manager must be able to
+# impersonate-on UserPermission GETs under Constrained Impersonation (k8s >= 1.36).
+# Without these verbs every Plan create fails with "Authorization check for cluster access failed".
+function EnsureMtvPlanWebhookImpersonationRbac () {
+    typeset roleName="${MTV_INTEGRATIONS_MANAGER_CLUSTERROLE:-mtv-integrations-manager-role}"
+    typeset rulesJson haveImpersonateOn
+
+    rulesJson="$(HubOc get "clusterrole/${roleName}" -o json)"
+    haveImpersonateOn="$(jq -r '
+        [.rules[]?
+         | select((.apiGroups // []) | index("clusterview.open-cluster-management.io"))
+         | select((.resources // []) | index("userpermissions"))
+         | .verbs[]?]
+        | any(startswith("impersonate-on:"))
+        ' <<<"${rulesJson}")"
+    if [[ "${haveImpersonateOn}" == "true" ]]; then
+        return 0
+    fi
+
+    : "Patching ${roleName} with Constrained Impersonation verbs for UserPermission GETs"
+    HubOc patch "clusterrole/${roleName}" --type=json -p='[
+      {
+        "op": "add",
+        "path": "/rules/-",
+        "value": {
+          "apiGroups": ["clusterview.open-cluster-management.io"],
+          "resources": ["userpermissions", "kubevirtprojects", "managedclusters"],
+          "verbs": [
+            "impersonate-on:user-info:get",
+            "impersonate-on:user-info:list",
+            "impersonate-on:user-info:watch"
+          ]
+        }
+      },
+      {
+        "op": "add",
+        "path": "/rules/-",
+        "value": {
+          "apiGroups": ["authentication.k8s.io"],
+          "resources": ["userextras/scopes.authorization.openshift.io"],
+          "verbs": ["impersonate"]
+        }
+      }
+    ]'
+    true
+}
+
+# EnsureSupportedPlanIdentity — switch Plan/Migration create off system:admin when needed.
+# Uses SHARED_DIR/kubeadmin-password + hub API to mint an OAuth kube:admin kubeconfig
+# (no credential-id / not in system:masters). Idempotent: reuses SHARED_DIR file when present.
+function EnsureSupportedPlanIdentity () {
+    typeset whoami apiUrl passwordFile oauthKc
+
+    if [[ -n "${MTV_PLAN_KUBECONFIG}" && -r "${MTV_PLAN_KUBECONFIG}" ]]; then
+        planKubeconfig="${MTV_PLAN_KUBECONFIG}"
+        whoami="$(PlanHubOc whoami)"
+        : "Using MTV_PLAN_KUBECONFIG identity ${whoami}"
+        [[ "${whoami}" != "system:admin" ]] || {
+            printf 'ERROR: MTV_PLAN_KUBECONFIG is still system:admin; Plan webhook will deny\n' >&2
+            return 1
+        }
+        return 0
+    fi
+
+    whoami="$(HubOc whoami)"
+    if [[ "${whoami}" != "system:admin" ]]; then
+        planKubeconfig="${KUBECONFIG}"
+        : "Hub KUBECONFIG identity ${whoami} is usable for Plan create"
+        return 0
+    fi
+
+    [[ "${MTV_PLAN_USE_KUBEADMIN_OAUTH}" == "true" ]] || {
+        printf 'ERROR: hub identity is system:admin and MTV_PLAN_USE_KUBEADMIN_OAUTH!=true; ' >&2
+        printf 'ACM MTV Plan webhook cannot authorize installer kubeconfig under Constrained Impersonation\n' >&2
+        return 1
+    }
+
+    [[ -n "${SHARED_DIR}" ]]
+    passwordFile="${SHARED_DIR}/kubeadmin-password"
+    [[ -s "${passwordFile}" ]] || {
+        printf 'ERROR: %s missing; cannot mint kube:admin OAuth kubeconfig for Plan create\n' \
+            "${passwordFile}" >&2
+        return 1
+    }
+
+    oauthKc="${SHARED_DIR}/kubeconfig-kubeadmin-oauth"
+    apiUrl="$(HubOc config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
+    [[ -n "${apiUrl}" ]]
+
+    if [[ -s "${oauthKc}" ]]; then
+        whoami="$(oc --kubeconfig="${oauthKc}" whoami 2>/dev/null || true)"
+        if [[ "${whoami}" == "kube:admin" ]]; then
+            planKubeconfig="${oauthKc}"
+            : "Reusing ${oauthKc} as Plan identity kube:admin"
+            return 0
+        fi
+    fi
+
+    : "Minting OAuth kube:admin kubeconfig for Plan admission (${oauthKc})"
+    # Disable xtrace while password is on the command line.
+    typeset _wasTracing=''
+    [[ $- == *x* ]] && _wasTracing=true || _wasTracing=false
+    set +x
+    # Local hubs often use installer-signed APIs; CI shared kubeconfigs may already trust CA.
+    if ! KUBECONFIG="${oauthKc}" oc login "${apiUrl}" -u kubeadmin -p "$(tr -d '[:space:]' < "${passwordFile}")" \
+            --insecure-skip-tls-verify=true </dev/null; then
+        [[ "${_wasTracing}" == "true" ]] && set -x
+        printf 'ERROR: oc login as kubeadmin failed for Plan identity\n' >&2
+        return 1
+    fi
+    [[ "${_wasTracing}" == "true" ]] && set -x
+
+    whoami="$(oc --kubeconfig="${oauthKc}" whoami)"
+    [[ "${whoami}" == "kube:admin" ]] || {
+        printf 'ERROR: expected kube:admin after oauth login, got %s\n' "${whoami}" >&2
+        return 1
+    }
+    planKubeconfig="${oauthKc}"
+    true
+}
+
+# BuildPlanJson — Plan CR JSON for name $1 (same shape as ApplyPlan).
+function BuildPlanJson () {
+    typeset planName="${1:?}"
+    typeset -i i
+    typeset vmsJson="[]"
+
+    for (( i = 1; i <= vmCount; i++ )); do
+        vmsJson="$(jq -cn \
+            --argjson vms "${vmsJson}" \
+            --arg name "$(VmName "${i}")" \
+            --arg ns "${MTV_TEST_VM_NAMESPACE}" \
+            '$vms + [{"name": $name, "namespace": $ns}]')"
+    done
+
+    jq -cn \
+        --arg planName "${planName}" \
+        --arg ns "${MTV_PROVIDER_NAMESPACE}" \
+        --arg srcProvider "${sourceProvider}" \
+        --arg dstProvider "${destinationProvider}" \
+        --arg tgtNs "${targetNs}" \
+        --arg netMap "${MTV_NETWORK_MAP_NAME}" \
+        --arg storMap "${MTV_STORAGE_MAP_NAME}" \
+        --argjson vms "${vmsJson}" \
+        --arg planType "${MTV_PLAN_TYPE}" \
+        '{
+            "apiVersion": "forklift.konveyor.io/v1beta1",
+            "kind": "Plan",
+            "metadata": {"name": $planName, "namespace": $ns},
+            "spec": {
+                "provider": {
+                    "source": {"name": $srcProvider, "namespace": $ns},
+                    "destination": {"name": $dstProvider, "namespace": $ns}
+                },
+                "targetNamespace": $tgtNs,
+                "map": {
+                    "network": {"name": $netMap, "namespace": $ns},
+                    "storage": {"name": $storMap, "namespace": $ns}
+                },
+                "vms": $vms,
+                "type": $planType
+            }
+        }'
+}
+
+# AssertPlanWebhookPresent — TC-B5: do not green the job by deleting/disabling the webhook.
+function AssertPlanWebhookPresent () {
+    typeset whName="${MTV_PLAN_WEBHOOK_CONFIG_NAME:-mtv-plan-webhook-validating-configuration}"
+
+    HubOc get "validatingwebhookconfiguration/${whName}" 1>/dev/null || {
+        printf 'ERROR: %s missing; Plan admission webhook must stay enabled\n' "${whName}" >&2
+        return 1
+    }
+    true
+}
+
+# ProbePlanCreateAsSystemAdmin — installer system:admin Plan create under validate.mtv.plan.
+# ACM-52415 hard-fail: if system:admin is denied (Constrained Impersonation /
+# Authorization check for cluster access failed), abort immediately — no kube:admin
+# workaround. If admission allows system:admin, return 0 and continue. Skip when identity
+# is not system:admin unless MTV_PLAN_REQUIRE_SYSTEM_ADMIN_DENY=true.
+function ProbePlanCreateAsSystemAdmin () {
+    typeset whoami probeName planJson errFile outFile
+    typeset -i rc=0
+
+    [[ "${MTV_PLAN_WEBHOOK_IDENTITY_TEST}" == "true" ]] || {
+        : "MTV_PLAN_WEBHOOK_IDENTITY_TEST!=true; skipping system:admin Plan admission probe"
+        return 0
+    }
+
+    whoami="$(HubOc whoami)"
+    if [[ "${whoami}" != "system:admin" ]]; then
+        if [[ "${MTV_PLAN_REQUIRE_SYSTEM_ADMIN_DENY}" == "true" ]]; then
+            printf 'ERROR: hub whoami=%s but MTV_PLAN_REQUIRE_SYSTEM_ADMIN_DENY=true\n' "${whoami}" >&2
+            exit 1
+        fi
+        : "Hub whoami=${whoami}; skip system:admin Plan webhook probe"
+        return 0
+    fi
+
+    probeName="${MTV_PLAN_NAME}-webhook-deny-probe"
+    planJson="$(BuildPlanJson "${probeName}")"
+    errFile="$(mktemp)"
+    outFile="$(mktemp)"
+    # dry-run=server still hits validating admission; leaves no Plan object behind.
+    set +e
+    printf '%s\n' "${planJson}" | HubOc create -f - --dry-run=server >"${outFile}" 2>"${errFile}"
+    rc=$?
+    set -e
+
+    if [[ -n "${ARTIFACT_DIR}" ]]; then
+        mkdir -p "${ARTIFACT_DIR}/plan-webhook-identity"
+        {
+            printf 'whoami=%s\nrc=%d\n' "${whoami}" "${rc}"
+            printf '--- stderr ---\n'
+            cat "${errFile}"
+            printf '\n--- stdout ---\n'
+            cat "${outFile}"
+        } > "${ARTIFACT_DIR}/plan-webhook-identity/system-admin-plan-probe${migrationSuffix}.txt"
+    fi
+
+    if (( rc == 0 )); then
+        : "Plan create as system:admin allowed by validate.mtv.plan"
+        rm -f "${errFile}" "${outFile}"
+        return 0
+    fi
+
+    if grep -qE 'validate\.mtv\.plan|Authorization check for cluster access failed' "${errFile}"; then
+        printf 'ERROR: ACM-52415 — ACM MTV Plan admission denied system:admin ' >&2
+        printf '(validate.mtv.plan / Constrained Impersonation; Authorization check for cluster access failed). Hard-fail; no kube:admin workaround.\n' >&2
+        cat "${errFile}" >&2
+        rm -f "${errFile}" "${outFile}"
+        return 1
+    fi
+
+    printf 'ERROR: system:admin Plan create failed with unexpected error:\n' >&2
+    cat "${errFile}" >&2
+    rm -f "${errFile}" "${outFile}"
+    return 1
+}
+
+# AssertPlanWebhookAllowsPlanIdentity — after workaround, PlanHubOc must pass admission
+# (dry-run=server) before the real ApplyPlan.
+function AssertPlanWebhookAllowsPlanIdentity () {
+    typeset whoami probeName planJson errFile outFile
+    typeset -i rc=0
+
+    [[ "${MTV_PLAN_WEBHOOK_IDENTITY_TEST}" == "true" ]] || return 0
+
+    whoami="$(PlanHubOc whoami)"
+    [[ "${whoami}" != "system:admin" ]] || {
+        printf 'ERROR: Plan identity is still system:admin after EnsureSupportedPlanIdentity\n' >&2
+        return 1
+    }
+
+    probeName="${MTV_PLAN_NAME}-webhook-allow-probe"
+    planJson="$(BuildPlanJson "${probeName}")"
+    errFile="$(mktemp)"
+    outFile="$(mktemp)"
+    set +e
+    printf '%s\n' "${planJson}" | PlanHubOc create -f - --dry-run=server >"${outFile}" 2>"${errFile}"
+    rc=$?
+    set -e
+
+    if [[ -n "${ARTIFACT_DIR}" ]]; then
+        mkdir -p "${ARTIFACT_DIR}/plan-webhook-identity"
+        {
+            printf 'whoami=%s\nrc=%d\n' "${whoami}" "${rc}"
+            printf '--- stderr ---\n'
+            cat "${errFile}"
+            printf '\n--- stdout ---\n'
+            cat "${outFile}"
+        } > "${ARTIFACT_DIR}/plan-webhook-identity/plan-identity-allow${migrationSuffix}.txt"
+    fi
+
+    if (( rc != 0 )); then
+        printf 'ERROR: Plan create as %s denied by webhook (workaround failed):\n' "${whoami}" >&2
+        cat "${errFile}" >&2
+        rm -f "${errFile}" "${outFile}"
+        return 1
+    fi
+
+    : "Plan webhook allowed identity ${whoami}"
+    rm -f "${errFile}" "${outFile}"
+    true
 }
 
 # ResolveSpokeKubeconfigs — source and destination spoke admin kubeconfigs.
@@ -112,18 +412,42 @@ function ResolveSpokeKubeconfigs () {
     [[ -r "${destKubeconfig}" ]]
 }
 
+# ResolveProviderName — read a provider name resolved by p2p-mtv-wait-acm-providers from
+# SHARED_DIR/mtv-acm-provider-name-<spokeIndex> when the caller did not pin an explicit name.
+function ResolveProviderName () {
+    typeset -n _out="${1:?}"; (($#)) && shift
+    typeset spokeIndex="${1:?}"; (($#)) && shift
+    typeset sharedFile="${SHARED_DIR}/mtv-acm-provider-name-${spokeIndex}"
+
+    [[ -n "${_out}" ]] && return 0
+    [[ -s "${sharedFile}" ]] || {
+        printf 'ERROR: no provider name for spoke index %s (set MTV_SOURCE_PROVIDER/' "${spokeIndex}" >&2
+        printf 'MTV_DESTINATION_PROVIDER, or run p2p-mtv-wait-acm-providers first)\n' >&2
+        return 1
+    }
+    _out="$(tr -d '[:space:]' < "${sharedFile}")"
+}
+
+# ResolveProviderNames — fill in sourceProvider/destinationProvider from ACM discovery
+# (p2p-mtv-wait-acm-providers), keyed by the same spoke index used for kubeconfig resolution,
+# unless MTV_SOURCE_PROVIDER/MTV_DESTINATION_PROVIDER pinned them explicitly.
+function ResolveProviderNames () {
+    ResolveProviderName sourceProvider "${sourceSpokeIndex}"
+    ResolveProviderName destinationProvider "${destSpokeIndex}"
+}
+
 # DumpDiagnostics — write MTV and VM state to ARTIFACT_DIR on failure.
 function DumpDiagnostics () {
     [[ -n "${ARTIFACT_DIR}" ]] || return 0
     diagDir="${ARTIFACT_DIR}/mtv-live-migration${migrationSuffix}-diagnostics"
     mkdir -p "${diagDir}"
-    HubOc get plan,migration,networkmap,storagemap,provider -n "${MTV_NAMESPACE}" \
+    HubOc get plan,migration,networkmap,storagemap,provider -n "${MTV_PROVIDER_NAMESPACE}" \
         > "${diagDir}/hub-mtv-resources.txt" 2>&1 || true
-    HubOc describe "plan/${MTV_PLAN_NAME}" -n "${MTV_NAMESPACE}" \
+    HubOc describe "plan/${MTV_PLAN_NAME}" -n "${MTV_PROVIDER_NAMESPACE}" \
         > "${diagDir}/plan-describe.txt" 2>&1 || true
-    HubOc describe "migration/${MTV_MIGRATION_NAME}" -n "${MTV_NAMESPACE}" \
+    HubOc describe "migration/${MTV_MIGRATION_NAME}" -n "${MTV_PROVIDER_NAMESPACE}" \
         > "${diagDir}/migration-describe.txt" 2>&1 || true
-    HubOc get events -n "${MTV_NAMESPACE}" --sort-by='.lastTimestamp' \
+    HubOc get events -n "${MTV_PROVIDER_NAMESPACE}" --sort-by='.lastTimestamp' \
         > "${diagDir}/hub-mtv-events.txt" 2>&1 || true
 
     typeset -i k
@@ -167,7 +491,7 @@ function OnError () {
 # WaitProviderReady — gate until MTV Provider is Ready.
 function WaitProviderReady () {
     typeset providerName="${1:?}"; (($#)) && shift
-    HubOc wait "provider/${providerName}" -n "${MTV_NAMESPACE}" \
+    HubOc wait "provider/${providerName}" -n "${MTV_PROVIDER_NAMESPACE}" \
         --for=condition=Ready --timeout="${MTV_PLAN_READY_TIMEOUT}"
 }
 
@@ -175,7 +499,7 @@ function WaitProviderReady () {
 function WaitMapReady () {
     typeset kind="${1:?}"; (($#)) && shift
     typeset name="${1:?}"; (($#)) && shift
-    HubOc wait "${kind}/${name}" -n "${MTV_NAMESPACE}" \
+    HubOc wait "${kind}/${name}" -n "${MTV_PROVIDER_NAMESPACE}" \
         --for=condition=Ready --timeout="${MTV_PLAN_READY_TIMEOUT}"
 }
 
@@ -229,7 +553,7 @@ function PreflightVmStorageMapped () {
     typeset -i i
     typeset vmName vmSc scUid mapJson mapped
 
-    mapJson="$(HubOc get "storagemap/${MTV_STORAGE_MAP_NAME}" -n "${MTV_NAMESPACE}" -o json)"
+    mapJson="$(HubOc get "storagemap/${MTV_STORAGE_MAP_NAME}" -n "${MTV_PROVIDER_NAMESPACE}" -o json)"
 
     for (( i = 1; i <= vmCount; i++ )); do
         vmName="$(VmName "${i}")"
@@ -247,8 +571,8 @@ function PreflightVmStorageMapped () {
 
 # PreflightHub — providers and maps must be Ready before Plan creation.
 function PreflightHub () {
-    WaitProviderReady "${MTV_SOURCE_PROVIDER}"
-    WaitProviderReady "${MTV_DESTINATION_PROVIDER}"
+    WaitProviderReady "${sourceProvider}"
+    WaitProviderReady "${destinationProvider}"
     WaitMapReady networkmap "${MTV_NETWORK_MAP_NAME}"
     WaitMapReady storagemap "${MTV_STORAGE_MAP_NAME}"
 }
@@ -362,7 +686,7 @@ function MigrationPipelinePhase () {
     typeset stepName="${1:?}"; (($#)) && shift
     typeset migJson phase
 
-    migJson="$(HubOc get "migration/${MTV_MIGRATION_NAME}" -n "${MTV_NAMESPACE}" -o json || true)"
+    migJson="$(HubOc get "migration/${MTV_MIGRATION_NAME}" -n "${MTV_PROVIDER_NAMESPACE}" -o json || true)"
     [[ -n "${migJson}" ]] || return 0
 
     phase="$(jq -r --arg vm "${vmName}" --arg step "${stepName}" \
@@ -427,7 +751,7 @@ function RefreshProviderInventory () {
     typeset ts
 
     ts="$(date -u +%s)"
-    HubOc annotate "provider/${providerName}" -n "${MTV_NAMESPACE}" \
+    HubOc annotate "provider/${providerName}" -n "${MTV_PROVIDER_NAMESPACE}" \
         "forklift.konveyor.io/inventory-refresh=${ts}" --overwrite
 }
 
@@ -435,11 +759,11 @@ function RefreshProviderInventory () {
 function RefreshProvidersForLivePlan () {
     [[ "${MTV_PLAN_TYPE}" != "live" ]] && return 0
 
-    RefreshProviderInventory "${MTV_SOURCE_PROVIDER}"
-    RefreshProviderInventory "${MTV_DESTINATION_PROVIDER}"
-    HubOc wait "provider/${MTV_SOURCE_PROVIDER}" -n "${MTV_NAMESPACE}" \
+    RefreshProviderInventory "${sourceProvider}"
+    RefreshProviderInventory "${destinationProvider}"
+    HubOc wait "provider/${sourceProvider}" -n "${MTV_PROVIDER_NAMESPACE}" \
         --for=condition=Ready --timeout="${MTV_PROVIDER_INVENTORY_REFRESH_WAIT}"
-    HubOc wait "provider/${MTV_DESTINATION_PROVIDER}" -n "${MTV_NAMESPACE}" \
+    HubOc wait "provider/${destinationProvider}" -n "${MTV_PROVIDER_NAMESPACE}" \
         --for=condition=Ready --timeout="${MTV_PROVIDER_INVENTORY_REFRESH_WAIT}"
 }
 
@@ -467,57 +791,20 @@ function CleanupDestinationStaleResources () {
 }
 
 # ApplyPlan — create or update MTV Plan CR including all VMs via jq marshalling.
+# Uses PlanHubOc (kube:admin after webhook deny probe), not installer system:admin.
 function ApplyPlan () {
-    typeset -i i
-    typeset vmsJson="[]"
     typeset planJson
 
-    for (( i = 1; i <= vmCount; i++ )); do
-        vmsJson="$(jq -cn \
-            --argjson vms "${vmsJson}" \
-            --arg name "$(VmName "${i}")" \
-            --arg ns "${MTV_TEST_VM_NAMESPACE}" \
-            '$vms + [{"name": $name, "namespace": $ns}]')"
-    done
-
-    planJson="$(jq -cn \
-        --arg planName "${MTV_PLAN_NAME}" \
-        --arg ns "${MTV_NAMESPACE}" \
-        --arg srcProvider "${MTV_SOURCE_PROVIDER}" \
-        --arg dstProvider "${MTV_DESTINATION_PROVIDER}" \
-        --arg tgtNs "${targetNs}" \
-        --arg netMap "${MTV_NETWORK_MAP_NAME}" \
-        --arg storMap "${MTV_STORAGE_MAP_NAME}" \
-        --argjson vms "${vmsJson}" \
-        --arg planType "${MTV_PLAN_TYPE}" \
-        '{
-            "apiVersion": "forklift.konveyor.io/v1beta1",
-            "kind": "Plan",
-            "metadata": {"name": $planName, "namespace": $ns},
-            "spec": {
-                "provider": {
-                    "source": {"name": $srcProvider, "namespace": $ns},
-                    "destination": {"name": $dstProvider, "namespace": $ns}
-                },
-                "targetNamespace": $tgtNs,
-                "map": {
-                    "network": {"name": $netMap, "namespace": $ns},
-                    "storage": {"name": $storMap, "namespace": $ns}
-                },
-                "vms": $vms,
-                "type": $planType
-            }
-        }')"
-
+    planJson="$(BuildPlanJson "${MTV_PLAN_NAME}")"
     printf '%s\n' "${planJson}" | {
-        HubOc create -f - --dry-run=client -o json --save-config |
+        PlanHubOc create -f - --dry-run=client -o json --save-config |
         jq -c .
-    } | HubOc apply -f -
+    } | PlanHubOc apply -f -
 }
 
 # WaitPlanReady — wait for Plan Ready condition.
 function WaitPlanReady () {
-    HubOc wait "plan/${MTV_PLAN_NAME}" -n "${MTV_NAMESPACE}" \
+    HubOc wait "plan/${MTV_PLAN_NAME}" -n "${MTV_PROVIDER_NAMESPACE}" \
         --for=condition=Ready --timeout="${MTV_PLAN_READY_TIMEOUT}"
 }
 
@@ -527,7 +814,7 @@ function ApplyMigration () {
     # consistent with ApplyNetworkMap / ApplyStorageMap / ApplyPlan.
     jq -cn \
         --arg migName  "${MTV_MIGRATION_NAME}" \
-        --arg ns       "${MTV_NAMESPACE}" \
+        --arg ns       "${MTV_PROVIDER_NAMESPACE}" \
         --arg planName "${MTV_PLAN_NAME}" \
         '{
             "apiVersion": "forklift.konveyor.io/v1beta1",
@@ -536,9 +823,9 @@ function ApplyMigration () {
             "spec": {"plan": {"name": $planName, "namespace": $ns}}
         }' \
     | {
-        HubOc create -f - --dry-run=client -o yaml --save-config
+        PlanHubOc create -f - --dry-run=client -o yaml --save-config
       } \
-    | HubOc apply -f -
+    | PlanHubOc apply -f -
 }
 
 # ParseOcWaitDurationSeconds — convert oc wait duration (e.g. 2h, 15m) to seconds.
@@ -557,7 +844,7 @@ function ParseOcWaitDurationSeconds () {
 
 # PrintMigrationPipeline — log migration VM pipeline phases.
 function PrintMigrationPipeline () {
-    HubOc get "migration/${MTV_MIGRATION_NAME}" -n "${MTV_NAMESPACE}" \
+    HubOc get "migration/${MTV_MIGRATION_NAME}" -n "${MTV_PROVIDER_NAMESPACE}" \
         -o jsonpath='{range .status.vms[*]}{.name}{"\n"}{range .pipeline[*]}  {.name}: {.phase}{"\n"}{end}{"\n"}{end}' \
         || true
 }
@@ -569,18 +856,22 @@ function WaitMigrationSucceeded () {
 
     deadline=$((SECONDS + $(ParseOcWaitDurationSeconds "${MTV_MIGRATION_TIMEOUT}")))
 
+    # Fail fast if ApplyMigration never created the CR (avoids hours of NotFound polls).
+    # Explicit return: JStep runs this on the LHS of || so errexit is disabled in the body.
+    HubOc get "migration/${MTV_MIGRATION_NAME}" -n "${MTV_PROVIDER_NAMESPACE}" -o name >/dev/null || return 1
+
     while (( SECONDS < deadline )); do
-        succeededStatus="$(HubOc get "migration/${MTV_MIGRATION_NAME}" -n "${MTV_NAMESPACE}" \
+        succeededStatus="$(HubOc get "migration/${MTV_MIGRATION_NAME}" -n "${MTV_PROVIDER_NAMESPACE}" \
             -o jsonpath='{.status.conditions[?(@.type=="Succeeded")].status}' || true)"
-        failedStatus="$(HubOc get "migration/${MTV_MIGRATION_NAME}" -n "${MTV_NAMESPACE}" \
+        failedStatus="$(HubOc get "migration/${MTV_MIGRATION_NAME}" -n "${MTV_PROVIDER_NAMESPACE}" \
             -o jsonpath='{.status.conditions[?(@.type=="Failed")].status}' || true)"
-        msg="$(HubOc get "migration/${MTV_MIGRATION_NAME}" -n "${MTV_NAMESPACE}" \
+        msg="$(HubOc get "migration/${MTV_MIGRATION_NAME}" -n "${MTV_PROVIDER_NAMESPACE}" \
             -o jsonpath='{.status.conditions[?(@.type=="Succeeded")].message}' || true)"
 
         [[ "${succeededStatus}" == "True" ]] && return 0
 
         if [[ "${failedStatus}" == "True" ]]; then
-            HubOc get "migration/${MTV_MIGRATION_NAME}" -n "${MTV_NAMESPACE}" \
+            HubOc get "migration/${MTV_MIGRATION_NAME}" -n "${MTV_PROVIDER_NAMESPACE}" \
                 -o jsonpath='{range .status.conditions[*]}{.type}{": "}{.status}{" — "}{.message}{"\n"}{end}' \
                 1>&2 || true
             PrintMigrationPipeline 1>&2
@@ -712,29 +1003,43 @@ function VerifyAllVmsSsh () {
     (( failed == 0 ))
 }
 
-# JStep — run a function, append PASS/FAIL record to junitFile, propagate exit code.
+# JStep — run a function, append PASS/FAIL record to junitFile.
+# On failure, exit the enclosing subshell (do not return): with an ERR trap set,
+# a non-zero return from a function does not reliably stop later steps under set -e,
+# which previously let WaitMigrationSucceeded spin for hours after ApplyPlan failed.
+# Use --allow-fail to record FAIL and continue (return 0): SSH probe only.
+# ACM-52415 Plan webhook deny is a hard fail (no kube:admin workaround).
 function JStep () {
+    typeset isFailAllowed=false
+    if [[ "${1:-}" == '--allow-fail' ]]; then
+        isFailAllowed=true
+        shift
+    fi
     typeset name="${1:?}"; shift
     typeset -i t0=$SECONDS rc=0
     "$@" || rc=$?
     typeset -i elapsed=$(( SECONDS - t0 ))
     if (( rc == 0 )); then
         printf 'PASS\t%s\t%d\t\n' "${name}" "${elapsed}" >> "${junitFile}"
-    else
-        printf 'FAIL\t%s\t%d\tFailed (rc=%d); see diagnostics in mtv-live-migration%s-diagnostics/\n' \
-            "${name}" "${elapsed}" "${rc}" "${migrationSuffix}" >> "${junitFile}"
+        return 0
     fi
-    return "${rc}"
+    printf 'FAIL\t%s\t%d\tFailed (rc=%d); see diagnostics in mtv-live-migration%s-diagnostics/\n' \
+        "${name}" "${elapsed}" "${rc}" "${migrationSuffix}" >> "${junitFile}"
+    if [[ "${isFailAllowed}" == 'true' ]]; then
+        # FAIL already recorded; return 0 so set -e / ERR does not abort remaining steps.
+        return 0
+    fi
+    exit "${rc}"
 }
 
 # XmlEscape — replace XML special characters for attribute/text values.
 function XmlEscape () {
     typeset s="${1}"
-    s="${s//&/&amp;}"
-    s="${s//</&lt;}"
-    s="${s//>/&gt;}"
-    s="${s//\"/&quot;}"
-    s="${s//\'/&apos;}"
+    s="${s//&/\&amp;}"
+    s="${s//</\&lt;}"
+    s="${s//>/\&gt;}"
+    s="${s//\"/\&quot;}"
+    s="${s//\'/\&apos;}"
     printf '%s' "${s}"
 }
 
@@ -756,13 +1061,15 @@ function WriteJunit () {
     done < "${junitFile}"
 
     {
+        typeset suiteName="${LP_QE__CR__TS_NAME__PFX__ACM:+${LP_QE__CR__TS_NAME__PFX__ACM}--}cclm-live-migration${migrationSuffix}"
+        typeset escapedSuiteName; escapedSuiteName="$(XmlEscape "${suiteName}")"
         printf '<?xml version="1.0" encoding="UTF-8"?>\n'
-        printf '<testsuite name="cclm-live-migration%s" tests="%d" failures="%d" errors="0" skipped="0" time="%d">\n' \
-            "${migrationSuffix}" "${total}" "${failures}" "${totalTime}"
+        printf '<testsuite name="%s" tests="%d" failures="%d" errors="0" skipped="0" time="%d">\n' \
+            "${escapedSuiteName}" "${total}" "${failures}" "${totalTime}"
         while IFS=$'\t' read -r status name elapsed failMsg; do
             typeset escapedName; escapedName="$(XmlEscape "${name}")"
-            printf '  <testcase name="%s" classname="cclm-live-migration%s" time="%d">\n' \
-                "${escapedName}" "${migrationSuffix}" "${elapsed}"
+            printf '  <testcase name="%s" classname="%s" time="%d">\n' \
+                "${escapedName}" "${escapedSuiteName}" "${elapsed}"
             if [[ "${status}" == "FAIL" ]]; then
                 typeset escapedMsg; escapedMsg="$(XmlEscape "${failMsg}")"
                 printf '    <failure message="%s">%s</failure>\n' \
@@ -784,6 +1091,7 @@ typeset -i cclmStepRc=0
     trap OnError ERR
 
     ResolveSpokeKubeconfigs
+    ResolveProviderNames
     targetNs="${targetNs:-${MTV_TEST_VM_NAMESPACE}}"
 
     [[ "${MTV_PLAN_TYPE}" == "live" || "${MTV_PLAN_TYPE}" == "cold" ]]
@@ -796,10 +1104,14 @@ typeset -i cclmStepRc=0
     JStep "Preflight: Provider Inventory Refresh"        RefreshProvidersForLivePlan
     JStep "Preflight: Source VMs Running"                PreflightSourceVm
     JStep "Preflight: VM Storage Classes Mapped"         PreflightVmStorageMapped
+    JStep "Preflight: Plan webhook ValidatingWebhook present" AssertPlanWebhookPresent
+    # ACM-52415: hard-fail immediately if system:admin Plan create is denied by validate.mtv.plan.
+    # No kube:admin / impersonation workaround — product must allow the CI caller.
+    JStep "Plan webhook: system:admin Plan admission (ACM-52415)" \
+        ProbePlanCreateAsSystemAdmin
     [[ "${cleanupDestBeforeMigration}" == "true" ]] && \
         JStep "Pre-migration: Cleanup stale destination resources" CleanupDestinationStaleResources
-    JStep "Migration: Apply Plan"                        ApplyPlan
-    JStep "Migration: Plan Ready"                        WaitPlanReady
+    JStep "Migration: Apply Plan"                        ApplyPlan    JStep "Migration: Plan Ready"                        WaitPlanReady
     JStep "Migration: Apply Migration"                   ApplyMigration
     JStep "Migration: Succeeded"                         WaitMigrationSucceeded
     JStep "Verification: Destination VMIs Running"       VerifyMigration
@@ -807,16 +1119,16 @@ typeset -i cclmStepRc=0
     JStep "Verification: Source VMIM Not Failed"         VerifySourceVmimNotFailed
 
     # SSH port probe is best-effort: failure is recorded in JUnit but does not
-    # block overall migration success (|| true prevents ERR trap from firing).
-    JStep "Verification: VM SSH Port Probe" VerifyAllVmsSsh || true
+    # block overall migration success (--allow-fail keeps JStep from exiting).
+    JStep --allow-fail "Verification: VM SSH Port Probe" VerifyAllVmsSsh
 
     if [[ -n "${ARTIFACT_DIR}" ]]; then
         mkdir -p "${ARTIFACT_DIR}"
         {
-            HubOc get "plan/${MTV_PLAN_NAME}" "migration/${MTV_MIGRATION_NAME}" -n "${MTV_NAMESPACE}" -o wide
-            HubOc get "plan/${MTV_PLAN_NAME}" -n "${MTV_NAMESPACE}" \
+            HubOc get "plan/${MTV_PLAN_NAME}" "migration/${MTV_MIGRATION_NAME}" -n "${MTV_PROVIDER_NAMESPACE}" -o wide
+            HubOc get "plan/${MTV_PLAN_NAME}" -n "${MTV_PROVIDER_NAMESPACE}" \
                 -o jsonpath='{range .status.conditions[*]}{.type}{": "}{.status}{" — "}{.message}{"\n"}{end}'
-            HubOc get "migration/${MTV_MIGRATION_NAME}" -n "${MTV_NAMESPACE}" \
+            HubOc get "migration/${MTV_MIGRATION_NAME}" -n "${MTV_PROVIDER_NAMESPACE}" \
                 -o jsonpath='{range .status.conditions[*]}{.type}{": "}{.status}{" — "}{.message}{"\n"}{end}'
             PrintMigrationPipeline
             typeset -i m

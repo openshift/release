@@ -56,8 +56,6 @@ operator:
     with: velero-plugin-for-microsoft-azure-oadp-1.5
   - pullspec: quay.io/konveyor/velero:oadp-1.5
     with: velero-oadp-1.5
-prowgen:
-  enable_secrets_store_csi_driver: true
 releases:
   latest:
     candidate:
@@ -81,6 +79,13 @@ tests:
     dependencies:
       OO_INDEX: ci-index
     env:
+      DEPENDS_ON_CANDIDATES: |-
+        openshift/velero RELATED_IMAGE_VELERO Dockerfile.ubi
+        openshift/openshift-velero-plugin RELATED_IMAGE_OPENSHIFT_VELERO_PLUGIN
+        openshift/velero-plugin-for-aws RELATED_IMAGE_VELERO_PLUGIN_FOR_AWS Dockerfile.ubi
+        openshift/velero-plugin-for-legacy-aws RELATED_IMAGE_VELERO_PLUGIN_FOR_LEGACY_AWS Dockerfile.ubi
+        openshift/velero-plugin-for-microsoft-azure RELATED_IMAGE_VELERO_PLUGIN_FOR_MICROSOFT_AZURE Dockerfile.ubi
+        openshift/velero-plugin-for-gcp RELATED_IMAGE_VELERO_PLUGIN_FOR_GCP Dockerfile.ubi
       OADP_BRANCH: oadp-1.5
       OO_CHANNEL: stable
       OO_INSTALL_NAMESPACE: openshift-adp
@@ -89,7 +94,12 @@ tests:
       TEST_NAME: e2e-test-cli-aws
     post:
     - ref: oadp-analyze-e2e-failure
+    pre:
+    - chain: ipi-aws-pre
+    - ref: optional-operators-subscribe
+    - ref: oadp-depends-on-build
     test:
+    - ref: oadp-apply-depends-on-images
     - as: e2e
       cli: latest
       commands: make TEST_CLI=true test-e2e
@@ -111,6 +121,13 @@ tests:
     dependencies:
       OO_INDEX: ci-index
     env:
+      DEPENDS_ON_CANDIDATES: |-
+        openshift/velero RELATED_IMAGE_VELERO Dockerfile.ubi
+        openshift/openshift-velero-plugin RELATED_IMAGE_OPENSHIFT_VELERO_PLUGIN
+        openshift/velero-plugin-for-aws RELATED_IMAGE_VELERO_PLUGIN_FOR_AWS Dockerfile.ubi
+        openshift/velero-plugin-for-legacy-aws RELATED_IMAGE_VELERO_PLUGIN_FOR_LEGACY_AWS Dockerfile.ubi
+        openshift/velero-plugin-for-microsoft-azure RELATED_IMAGE_VELERO_PLUGIN_FOR_MICROSOFT_AZURE Dockerfile.ubi
+        openshift/velero-plugin-for-gcp RELATED_IMAGE_VELERO_PLUGIN_FOR_GCP Dockerfile.ubi
       OADP_BRANCH: oadp-1.5
       OO_CHANNEL: stable
       OO_INSTALL_NAMESPACE: openshift-adp
@@ -119,7 +136,12 @@ tests:
       TEST_NAME: e2e-test-aws
     post:
     - ref: oadp-analyze-e2e-failure
+    pre:
+    - chain: ipi-aws-pre
+    - ref: optional-operators-subscribe
+    - ref: oadp-depends-on-build
     test:
+    - ref: oadp-apply-depends-on-images
     - as: e2e
       cli: latest
       commands: make test-e2e
@@ -179,6 +201,14 @@ tests:
     dependencies:
       OO_INDEX: ci-index
     env:
+      DEPENDS_ON_CANDIDATES: |-
+        openshift/velero RELATED_IMAGE_VELERO Dockerfile.ubi
+        openshift/openshift-velero-plugin RELATED_IMAGE_OPENSHIFT_VELERO_PLUGIN
+        openshift/velero-plugin-for-aws RELATED_IMAGE_VELERO_PLUGIN_FOR_AWS Dockerfile.ubi
+        openshift/velero-plugin-for-legacy-aws RELATED_IMAGE_VELERO_PLUGIN_FOR_LEGACY_AWS Dockerfile.ubi
+        openshift/velero-plugin-for-microsoft-azure RELATED_IMAGE_VELERO_PLUGIN_FOR_MICROSOFT_AZURE Dockerfile.ubi
+        openshift/velero-plugin-for-gcp RELATED_IMAGE_VELERO_PLUGIN_FOR_GCP Dockerfile.ubi
+        migtools/kubevirt-velero-plugin RELATED_IMAGE_KUBEVIRT_VELERO_PLUGIN Dockerfile.ubi
       OADP_BRANCH: oadp-1.5
       OO_CHANNEL: stable
       OO_INSTALL_NAMESPACE: openshift-adp
@@ -187,7 +217,12 @@ tests:
       TEST_NAME: e2e-test-kubevirt-aws
     post:
     - ref: oadp-analyze-e2e-failure
+    pre:
+    - chain: ipi-aws-pre
+    - ref: optional-operators-subscribe
+    - ref: oadp-depends-on-build
     test:
+    - ref: oadp-apply-depends-on-images
     - as: e2e
       cli: latest
       commands: make TEST_VIRT=true test-e2e
@@ -247,6 +282,14 @@ tests:
     dependencies:
       OO_INDEX: ci-index
     env:
+      DEPENDS_ON_CANDIDATES: |-
+        openshift/velero RELATED_IMAGE_VELERO Dockerfile.ubi
+        openshift/openshift-velero-plugin RELATED_IMAGE_OPENSHIFT_VELERO_PLUGIN
+        openshift/velero-plugin-for-aws RELATED_IMAGE_VELERO_PLUGIN_FOR_AWS Dockerfile.ubi
+        openshift/velero-plugin-for-legacy-aws RELATED_IMAGE_VELERO_PLUGIN_FOR_LEGACY_AWS Dockerfile.ubi
+        openshift/velero-plugin-for-microsoft-azure RELATED_IMAGE_VELERO_PLUGIN_FOR_MICROSOFT_AZURE Dockerfile.ubi
+        openshift/velero-plugin-for-gcp RELATED_IMAGE_VELERO_PLUGIN_FOR_GCP Dockerfile.ubi
+        openshift/hypershift-oadp-plugin RELATED_IMAGE_HYPERSHIFT_VELERO_PLUGIN
       OADP_BRANCH: oadp-1.5
       OO_CHANNEL: stable
       OO_INSTALL_NAMESPACE: openshift-adp
@@ -255,7 +298,12 @@ tests:
       TEST_NAME: e2e-test-hcp-aws
     post:
     - ref: oadp-analyze-e2e-failure
+    pre:
+    - chain: ipi-aws-pre
+    - ref: optional-operators-subscribe
+    - ref: oadp-depends-on-build
     test:
+    - ref: oadp-apply-depends-on-images
     - as: e2e
       cli: latest
       commands: make TEST_HCP=true test-e2e

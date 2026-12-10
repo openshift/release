@@ -15,6 +15,10 @@ base_images:
     name: "5.0"
     namespace: ocp-kni
     tag: lifecycle-agent-operator-bundle
+  previous-lca:
+    name: "4.22"
+    namespace: ocp-kni
+    tag: lifecycle-agent-operator-bundle
   recert:
     name: recert
     namespace: edge-infrastructure
@@ -23,8 +27,6 @@ base_images:
     name: "5.0"
     namespace: ocp
     tag: tests
-prowgen:
-  enable_secrets_store_csi_driver: true
 releases:
   latest:
     integration:
@@ -50,13 +52,14 @@ tests:
       Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs>
       {{end}}'
   steps:
-    cluster_profile: openshift-org-aws
+    cluster_profile: aws-telco
     dependencies:
       BIP_ORCHESTRATE_VM_REF: pipeline:bip-orchestrate-vm
       IB_ORCHESTRATE_VM_REF: pipeline:ib-orchestrate-vm
       LCA_PULL_REF: pipeline:lifecycle-agent-operator
       OO_BUNDLE: pipeline:lifecycle-agent-operator-bundle
       RECERT_IMAGE: pipeline:recert
+      TARGET_LCA_REF: pipeline:previous-lca
       TESTS_PULL_REF: pipeline:tests
     env:
       OADP_FBC_IMAGE: quay.io/redhat-user-workloads/ocp-art-tenant/art-fbc:oadp-1.6__v4.22__oadp-rhel9-operator
@@ -80,7 +83,7 @@ tests:
       Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs>
       {{end}}'
   steps:
-    cluster_profile: openshift-org-aws
+    cluster_profile: aws-telco
     dependencies:
       BIP_ORCHESTRATE_VM_REF: pipeline:bip-orchestrate-vm
       IB_ORCHESTRATE_VM_REF: pipeline:ib-orchestrate-vm
@@ -110,13 +113,14 @@ tests:
       Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs>
       {{end}}'
   steps:
-    cluster_profile: openshift-org-aws
+    cluster_profile: aws-telco
     dependencies:
       BIP_ORCHESTRATE_VM_REF: pipeline:bip-orchestrate-vm
       IB_ORCHESTRATE_VM_REF: pipeline:ib-orchestrate-vm
       LCA_PULL_REF: pipeline:lifecycle-agent-operator
       OO_BUNDLE: pipeline:lifecycle-agent-operator-bundle
       RECERT_IMAGE: pipeline:recert
+      TARGET_LCA_REF: pipeline:previous-lca
       TESTS_PULL_REF: pipeline:tests
     env:
       CONFORMANCE_SUITE: openshift/conformance/parallel
@@ -141,7 +145,7 @@ tests:
       Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs>
       {{end}}'
   steps:
-    cluster_profile: openshift-org-aws
+    cluster_profile: aws-telco
     dependencies:
       BIP_ORCHESTRATE_VM_REF: pipeline:bip-orchestrate-vm
       IB_ORCHESTRATE_VM_REF: pipeline:ib-orchestrate-vm

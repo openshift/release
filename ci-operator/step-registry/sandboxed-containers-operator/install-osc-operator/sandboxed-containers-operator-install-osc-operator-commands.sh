@@ -9,10 +9,12 @@
 # Environment Variables:
 #   OSC_INSTALL                   - "true" to install, "false" to skip (default: false)
 #   OSC_NAMESPACE                 - Namespace for operator (default: openshift-sandboxed-containers-operator)
-#   CATALOG_SOURCE_IMAGE      - Custom catalog image (optional)
+#   CATALOG_SOURCE_IMAGE      - Custom catalog image (optional). A quay.io image
+#                               tagged :latest is resolved at runtime to the
+#                               newest <X.Y.Z>-<unix_epoch> build tag.
 #   OSC_CHARTS_REPO               - Charts repo URL
 #   OSC_CHARTS_REF                - Charts git ref (default: main)
-#   PEERPODS_CREDENTIALS_MODE     - Credentials mode when peer-pods enabled (default: cco)
+#   CREDENTIALS_MODE                 - Credentials mode when peer-pods enabled (default: cco)
 #   ENABLEPEERPODS                - "true" to enable peer-pods (default: false)
 #   WORKLOAD_TO_TEST              - "kata", "peer-pods", or "coco" (default: kata)
 #   RUST_RUNTIME                  - "true" to use the Rust runtime (default: false)
@@ -33,12 +35,30 @@ export KUBECONFIG=${KUBECONFIG:-${SHARED_DIR}/kubeconfig}
 OSC_INSTALL=${OSC_INSTALL:-false}
 OSC_NAMESPACE=${OSC_NAMESPACE:-openshift-sandboxed-containers-operator}
 CATALOG_SOURCE_IMAGE=${CATALOG_SOURCE_IMAGE:-}
+if [[ -z "${CATALOG_SOURCE_IMAGE}" && -f "${SHARED_DIR}/catalog-source-image" ]]; then
+  CATALOG_SOURCE_IMAGE=$(cat "${SHARED_DIR}/catalog-source-image")
+fi
+# Disconnected runs install from the CatalogSource created from the mirror by
+# sandboxed-containers-operator-post-install-isolation-common-mirror-operator,
+# which already mirrored the Pre-GA catalog when one was requested.
+MIRROR_CATALOG_SOURCE=""
+if [[ -f "${SHARED_DIR}/disconnected_catalog_source_name" ]]; then
+  MIRROR_CATALOG_SOURCE=$(<"${SHARED_DIR}/disconnected_catalog_source_name")
+  CATALOG_SOURCE_IMAGE=""
+fi
 OSC_CHARTS_REPO=${OSC_CHARTS_REPO:-https://github.com/confidential-devhub/charts.git}
 OSC_CHARTS_REF=${OSC_CHARTS_REF:-main}
-PEERPODS_CREDENTIALS_MODE="${PEERPODS_CREDENTIALS_MODE:-cco}"
+CREDENTIALS_MODE="${CREDENTIALS_MODE:-cco}"
 ENABLEPEERPODS=${ENABLEPEERPODS:-false}
 WORKLOAD_TO_TEST=${WORKLOAD_TO_TEST:-kata}
+USE_OLMV1=${USE_OLMV1:-false}
 OSC_DEV_CATALOG_NAME="osc-operator-dev-catalog"
+# Marker that the Konflux mirror sets are applied and that the OLM catalogs
+# have settled after the resulting rollout. It is written by
+# sandboxed-containers-operator-mirror-konflux, which runs earlier in the pre
+# chain, and also tells the helm chart not to recreate the mirror sets with its
+# own narrower copy.
+KONFLUX_MIRRORS_MARKER="${SHARED_DIR}/konflux-mirrors-applied"
 
 OC_RETRY_COUNT=${OC_RETRY_COUNT:-3}
 OC_RETRY_INTERVAL=${OC_RETRY_INTERVAL:-20}
@@ -56,11 +76,24 @@ if ! command -v helm &> /dev/null; then
   exit 1
 fi
 
+# OLM v1 requires OpenShift 4.22+
+if [[ "${USE_OLMV1}" == "true" ]]; then
+  OCP_VERSION=$(oc get clusterversion version -o jsonpath='{.status.desired.version}' 2>/dev/null || echo "")
+  OCP_MAJOR=$(echo "${OCP_VERSION}" | cut -d. -f1)
+  OCP_MINOR=$(echo "${OCP_VERSION}" | cut -d. -f2)
+  if [[ -n "${OCP_MAJOR}" && -n "${OCP_MINOR}" ]] && \
+     [[ ${OCP_MAJOR} -lt 4 || ( ${OCP_MAJOR} -eq 4 && ${OCP_MINOR} -lt 22 ) ]]; then
+    echo ">>> ERROR: OLM v1 requires OpenShift 4.22 or newer (detected: ${OCP_VERSION})"
+    exit 1
+  fi
+fi
+
 # Show configuration
 echo ">>> OSC charts: ${OSC_CHARTS_REPO} (ref: ${OSC_CHARTS_REF})"
 echo ">>> Namespace: ${OSC_NAMESPACE}"
 echo ">>> Workload: ${WORKLOAD_TO_TEST}"
 echo ">>> Peer-pods: ${ENABLEPEERPODS}"
+echo ">>> OLM v1: ${USE_OLMV1}"
 if [[ -n "${CATALOG_SOURCE_IMAGE}" ]]; then
   echo ">>> Catalog source: ${OSC_DEV_CATALOG_NAME} (image: ${CATALOG_SOURCE_IMAGE})"
 else
@@ -105,6 +138,11 @@ function wait_until() {
   local timeout_seconds="$2"
   local check_interval="$3"
   local condition_command="$4"
+  # Require the condition to hold for this many seconds before declaring
+  # success. Protects against conditions that are only transiently true
+  # (see wait_for_kataconfig). 0 keeps the check-when-polled behavior of
+  # the short waits (existence checks, rollout complete, ...).
+  local stability_seconds="${5:-0}"
 
   local max_iterations=$((timeout_seconds / check_interval))
   local progress_interval=$((60 / check_interval))
@@ -112,14 +150,33 @@ function wait_until() {
 
   echo ">>> Waiting for ${description} (timeout: ${timeout_seconds}s, interval: ${check_interval}s)..." >&2
 
+  local stable_since=-1
   for (( i = 1; i <= max_iterations; i++ )); do
     if eval "${condition_command}" 2>/dev/null; then
-      echo ">>> ${description} - SUCCESS (after $((i * check_interval))s)" >&2
-      return 0
+      if (( stability_seconds == 0 )); then
+        echo ">>> ${description} - SUCCESS (after $((i * check_interval))s)" >&2
+        return 0
+      fi
+      if (( stable_since < 0 )); then
+        stable_since=${SECONDS}
+        echo ">>> ${description} - condition met, confirming it holds for ${stability_seconds}s..." >&2
+      elif (( SECONDS - stable_since >= stability_seconds )); then
+        echo ">>> ${description} - SUCCESS (condition held for ${stability_seconds}s)" >&2
+        return 0
+      fi
+    elif (( stable_since >= 0 )); then
+      # The condition was met and then lost: it was a passing window, not a
+      # settled state. Start over.
+      echo ">>> ${description} - condition was met but did not hold, waiting again..." >&2
+      stable_since=-1
     fi
 
     if [[ $((i % progress_interval)) -eq 0 ]]; then
-      echo ">>> Still waiting for ${description} (${i}/${max_iterations}, $((i * check_interval))s elapsed)..." >&2
+      if (( stable_since >= 0 )); then
+        echo ">>> ${description} - condition holding, $((SECONDS - stable_since))s/${stability_seconds}s confirmed..." >&2
+      else
+        echo ">>> Still waiting for ${description} (${i}/${max_iterations}, $((i * check_interval))s elapsed)..." >&2
+      fi
     fi
 
     [[ ${i} -lt ${max_iterations} ]] && sleep "${check_interval}"
@@ -127,6 +184,28 @@ function wait_until() {
 
   echo ">>> ERROR: ${description} - TIMEOUT after ${timeout_seconds}s" >&2
   return 1
+}
+
+# Dump the cluster state needed to diagnose an OLM resolution stall, where a
+# CatalogSource reports READY and its gRPC endpoint then refuses connections.
+# Catalog pod age and restart counts show whether the pod was replaced; node and
+# MachineConfigPool state shows whether a rollout drained it; the catalog-operator
+# log shows what the resolver itself hit.
+function dump_olm_diagnostics() {
+  echo ">>> CatalogSources in openshift-marketplace:" >&2
+  oc get catalogsource -n openshift-marketplace -o wide || true
+  oc get catalogsource -n openshift-marketplace -o yaml || true
+  echo ">>> Catalog pods in openshift-marketplace:" >&2
+  oc get pods -n openshift-marketplace -o wide || true
+  oc describe pods -n openshift-marketplace -l olm.catalogSource | tail -120 || true
+  echo ">>> Recent events in openshift-marketplace:" >&2
+  oc get events -n openshift-marketplace --sort-by=.lastTimestamp | tail -50 || true
+  echo ">>> MachineConfigPools:" >&2
+  oc get mcp || true
+  echo ">>> Nodes:" >&2
+  oc get nodes || true
+  echo ">>> OLM catalog-operator log:" >&2
+  oc logs -n openshift-operator-lifecycle-manager deploy/catalog-operator --tail=200 || true
 }
 
 
@@ -183,10 +262,18 @@ function mirror_konflux() {
     oc get mcp || true
     return 1
   fi
+
+  touch "${KONFLUX_MIRRORS_MARKER}"
 }
 
+# Resolve the newest immutable "<X.Y.Z>-<unix_epoch>" release tag of a Quay
+# repository. The Quay tag API lists tags newest-first, so the first regex
+# match in page order is the newest release build.
+# Args: $1 - repository path on quay.io (e.g. redhat-user-workloads/ose-osc-tenant/osc-test-fbc-v1-14)
+# Echoes: the newest matching tag, or "latest" as a fallback when none is found.
 function latest_catsrc_image_tag() {
-    local api_url="https://quay.io/api/v1/repository/redhat-user-workloads/ose-osc-tenant/osc-test-fbc/tag/"
+    local quay_repo="$1"
+    local api_url="https://quay.io/api/v1/repository/${quay_repo}/tag/"
     local page=1
     local max_pages=20
 
@@ -226,13 +313,26 @@ function setup_catalog_source() {
 
   echo ">>> Setting up catalog source image for Pre-GA install"
 
-  mirror_konflux
+  # sandboxed-containers-operator-mirror-konflux applies the mirror sets and
+  # waits for the rollout and for OLM to settle before this step runs. Applying
+  # them here as well would roll the nodes a second time and put the
+  # Subscription back in the cold-catalog window that step exists to avoid.
+  if [[ -f "${KONFLUX_MIRRORS_MARKER}" ]]; then
+    echo ">>> Konflux mirror sets already applied by sandboxed-containers-operator-mirror-konflux"
+  else
+    mirror_konflux
+  fi
 
-  local default_catsrc_image="quay.io/redhat-user-workloads/ose-osc-tenant/osc-test-fbc"
-  if [[ "${CATALOG_SOURCE_IMAGE}" = "${default_catsrc_image}:latest" ]]; then
+  # Resolve a floating :latest tag to the newest immutable <X.Y.Z>-<unix_epoch>
+  # build tag of whatever quay.io repository is configured, so the exact catalog
+  # tested is recorded (catalog-source-image.env) and reproducible. Works for
+  # any quay.io repository (e.g. the per-release osc-test-fbc-vN-M catalogs).
+  # Digest references, specific tags and non-quay.io images are used as-is.
+  if [[ "${CATALOG_SOURCE_IMAGE}" =~ ^quay\.io/([^@]+):latest$ ]]; then
+    local catsrc_repo_path="${BASH_REMATCH[1]}"
     local catsrc_image_tag
-    catsrc_image_tag=$(latest_catsrc_image_tag)
-    CATALOG_SOURCE_IMAGE="${default_catsrc_image}:${catsrc_image_tag}"
+    catsrc_image_tag=$(latest_catsrc_image_tag "${catsrc_repo_path}")
+    CATALOG_SOURCE_IMAGE="quay.io/${catsrc_repo_path}:${catsrc_image_tag}"
     echo ">>> Resolved :latest to tag: ${catsrc_image_tag}"
   else
     echo ">>> Using provided catalog image: ${CATALOG_SOURCE_IMAGE}"
@@ -307,6 +407,17 @@ function render_osc_operator_chart() {
     "--set" "namespaceOverride=${OSC_NAMESPACE}"
   )
 
+  # The chart ships an ImageTagMirrorSet/ImageDigestMirrorSet of its own, named
+  # "osc-registry" just like the one mirror_konflux applied from the operator
+  # repository. Letting the chart create it would overwrite the authoritative
+  # set with a narrower copy that covers neither the per-release osc-*-vN-M
+  # repositories nor every component, breaking digest pulls for the bundle and
+  # operands. Keep the mirrors already on the cluster.
+  if [[ -f "${KONFLUX_MIRRORS_MARKER}" ]]; then
+    helm_args+=("--set" "dev.createMirrorSets=false")
+    echo ">>> Helm: dev.createMirrorSets=false (konflux mirror sets already applied)" >&2
+  fi
+
   if [[ "${CATALOG_SOURCE_NAME}" == "redhat-operators" ]]; then
     helm_args+=("--set" "dev.enabled=false")
     echo ">>> Helm: dev.enabled=false (GA redhat-operators catalog)" >&2
@@ -315,6 +426,53 @@ function render_osc_operator_chart() {
     echo ">>> Helm: dev.enabled=true, dev.image=${CATALOG_SOURCE_IMAGE}" >&2
   else
     helm_args+=("--set" "dev.enabled=false")
+  fi
+
+  if [[ "${CREDENTIALS_MODE}" == "sts" ]]; then
+    local provider
+    provider=$(get_cloud_provider)
+
+    case "${provider}" in
+      azure)
+        local client_id tenant_id subscription_id
+        client_id=$(oc_with_retry oc get configmap osc-identity -n default -o jsonpath='{.data.clientId}')
+        tenant_id=$(oc_with_retry oc get configmap osc-identity -n default -o jsonpath='{.data.tenantId}')
+        subscription_id=$(oc_with_retry oc get configmap osc-identity -n default -o jsonpath='{.data.subscriptionId}')
+
+        if [[ -z "${client_id}" || -z "${tenant_id}" || -z "${subscription_id}" ]]; then
+          echo ">>> ERROR: osc-identity ConfigMap missing required fields" >&2
+          return 1
+        fi
+
+        helm_args+=("--set-json" "subscription.config.env=[{\"name\":\"CLIENTID\",\"value\":\"${client_id}\"},{\"name\":\"TENANTID\",\"value\":\"${tenant_id}\"},{\"name\":\"SUBSCRIPTIONID\",\"value\":\"${subscription_id}\"}]")
+        echo ">>> Helm: STS/Azure subscription env vars injected (CLIENTID=${client_id})" >&2
+        ;;
+      aws)
+        if [[ ! -s "${SHARED_DIR}/osc-irsa-role-arn" ]]; then
+          echo ">>> ERROR: ${SHARED_DIR}/osc-irsa-role-arn not found" >&2
+          return 1
+        fi
+
+        local role_arn
+        role_arn=$(cat "${SHARED_DIR}/osc-irsa-role-arn")
+
+        helm_args+=("--set-json" "subscription.config.env=[{\"name\":\"ROLEARN\",\"value\":\"${role_arn}\"}]")
+        echo ">>> Helm: STS/AWS subscription env vars injected (ROLEARN=${role_arn})" >&2
+        ;;
+      *)
+        echo ">>> WARNING: STS mode not implemented for provider: ${provider}" >&2
+        ;;
+    esac
+  fi
+
+  if [[ "${USE_OLMV1}" == "true" ]]; then
+    if [[ -z "${CATALOG_SOURCE_IMAGE}" ]]; then
+      echo ">>> ERROR: USE_OLMV1=true requires CATALOG_SOURCE_IMAGE to be set" >&2
+      return 1
+    fi
+    helm_args+=("--set" "olmv1.enabled=true" "--set" "dev.enabled=true" "--set" "dev.image=${CATALOG_SOURCE_IMAGE}")
+    helm_args+=("--api-versions" "olm.operatorframework.io/v1/ClusterExtension" "--api-versions" "olm.operatorframework.io/v1/ClusterCatalog")
+    echo ">>> Helm: olmv1.enabled=true, dev.image=${CATALOG_SOURCE_IMAGE}" >&2
   fi
 
   local helm_output
@@ -441,6 +599,26 @@ function render_osc_operands_chart() {
   echo "$helm_output"
 }
 
+function setup_sts_secrets() {
+  if [[ "${CREDENTIALS_MODE}" != "sts" ]]; then
+    return 0
+  fi
+
+  local provider
+  provider=$(get_cloud_provider)
+
+  if [[ "${provider}" == "aws" ]] && [[ -s "${SHARED_DIR}/osc-irsa-role-arn" ]]; then
+    local role_arn
+    role_arn=$(cat "${SHARED_DIR}/osc-irsa-role-arn")
+
+    echo ">>> Creating peer-pods-image-creation-secret with IRSA credentials"
+    oc_with_retry oc create secret generic peer-pods-image-creation-secret \
+      --from-literal=AWS_ROLE_ARN="${role_arn}" \
+      --from-literal=AWS_WEB_IDENTITY_TOKEN_FILE="/var/run/secrets/openshift/serviceaccount/token" \
+      -n "${OSC_NAMESPACE}"
+  fi
+}
+
 function install_osc_operator() {
   local charts_dir="$1"
 
@@ -449,10 +627,17 @@ function install_osc_operator() {
   echo ">>> Creating namespace ${OSC_NAMESPACE}"
   oc create namespace "${OSC_NAMESPACE}" 2>/dev/null || true
 
+  setup_sts_secrets
+
   local operator_yaml="${SCRATCH}/operator-manifests.yaml"
   if ! render_osc_operator_chart "${charts_dir}" > "${operator_yaml}"; then
     echo ">>> ERROR: Failed to render operator chart"
     return 1
+  fi
+
+  if [[ -n "${MIRROR_CATALOG_SOURCE}" ]]; then
+    echo ">>> Disconnected: subscribing from CatalogSource ${MIRROR_CATALOG_SOURCE}"
+    sed -i "s/^\(\s*source:\s*\)redhat-operators\s*$/\1${MIRROR_CATALOG_SOURCE}/" "${operator_yaml}"
   fi
 
   echo ">>> Rendered operator objects:"
@@ -461,58 +646,21 @@ function install_osc_operator() {
   oc_with_retry oc apply -f "${operator_yaml}"
 
   # The helm chart creates osc-operator-dev-catalog unconditionally regardless of dev.enabled
-  # (helm chart bug).  When using the GA redhat-operators catalog the dev catalog has no valid
-  # image and will never become READY, blocking Stage 0 of wait_for_operator().  Delete it so
-  # the wait only covers catalogs that are actually needed.
-  if [[ "${CATALOG_SOURCE_NAME}" == "redhat-operators" ]]; then
+  # (helm chart bug). Delete the invalid dev catalog when using a GA or mirrored catalog.
+  if [[ "${CATALOG_SOURCE_NAME}" == "redhat-operators" || -n "${MIRROR_CATALOG_SOURCE}" ]]; then
     echo ">>> redhat-operators catalog in use; deleting spurious ${OSC_DEV_CATALOG_NAME} CatalogSource (helm chart bug)"
     oc delete catalogsource "${OSC_DEV_CATALOG_NAME}" -n openshift-marketplace --ignore-not-found=true || true
   fi
 }
 
-function wait_for_operator() {
-  # Stage 0: Wait for ALL CatalogSources to be READY (600s)
-  echo ">>> Waiting for all CatalogSources to be READY..."
-  local all_catalogs_ready=false
-  for i in {1..120}; do
-    local catalog_states
-    catalog_states=$(oc get catalogsource -n openshift-marketplace -o jsonpath='{range .items[*]}{.metadata.name}={.status.connectionState.lastObservedState}{"\n"}{end}' 2>/dev/null || echo "")
-
-    if [[ -z "${catalog_states}" ]]; then
-      [[ ${i} -lt 120 ]] && sleep 5
-      continue
-    fi
-
-    local total_catalogs ready_catalogs
-    total_catalogs=$(echo "${catalog_states}" | wc -l)
-    ready_catalogs=$(echo "${catalog_states}" | grep -c "=READY" || true)
-    ready_catalogs=${ready_catalogs:-0}
-
-    if [[ ${ready_catalogs} -eq ${total_catalogs} && ${ready_catalogs} -gt 0 ]]; then
-      echo ">>> All CatalogSources are READY (${ready_catalogs}/${total_catalogs})"
-      all_catalogs_ready=true
-      break
-    fi
-
-    if [[ $((i % 6)) -eq 0 ]]; then
-      echo ">>> CatalogSources ready: ${ready_catalogs}/${total_catalogs} ($((i*5))s elapsed)..."
-    fi
-
-    [[ ${i} -lt 120 ]] && sleep 5
-  done
-
-  if [[ "${all_catalogs_ready}" != "true" ]]; then
-    echo ">>> ERROR: Not all CatalogSources are READY after 600s"
-    oc get catalogsource -n openshift-marketplace -o custom-columns=NAME:.metadata.name,STATE:.status.connectionState.lastObservedState || true
-    return 1
-  fi
-
-  # Stage 1: Wait for the dev CatalogSource created by the helm chart
-  if [[ -n "${CATALOG_SOURCE_IMAGE}" ]]; then
-    if ! wait_until "CatalogSource ${OSC_DEV_CATALOG_NAME} READY" 300 5 \
+function wait_for_operator_olmv0() {
+  # Wait only for the dev CatalogSource created by this step. GA and disconnected
+  # installs use existing catalogs; the mirror step waits for its own catalog.
+  if [[ -n "${CATALOG_SOURCE_IMAGE}" && "${CATALOG_SOURCE_NAME}" != "redhat-operators" && -z "${MIRROR_CATALOG_SOURCE}" ]]; then
+    if ! wait_until "CatalogSource ${OSC_DEV_CATALOG_NAME} READY" 600 5 \
       "[[ \"\$(oc get catalogsource -n openshift-marketplace '${OSC_DEV_CATALOG_NAME}' -o jsonpath='{.status.connectionState.lastObservedState}' 2>/dev/null)\" == \"READY\" ]]"; then
-      oc get catalogsource -n openshift-marketplace || true
       oc describe catalogsource -n openshift-marketplace "${OSC_DEV_CATALOG_NAME}" || true
+      dump_olm_diagnostics
       return 1
     fi
   fi
@@ -522,6 +670,7 @@ function wait_for_operator() {
     "oc get subscription -n '${OSC_NAMESPACE}' sandboxed-containers-operator -o jsonpath='{.status.installplan.name}' 2>/dev/null | grep -q '^install-'"; then
     echo ">>> ERROR: Subscription has no InstallPlan reference" >&2
     oc get subscription -n "${OSC_NAMESPACE}" sandboxed-containers-operator -o yaml || true
+    dump_olm_diagnostics
     return 1
   fi
 
@@ -546,6 +695,32 @@ function wait_for_operator() {
   local csv_name
   csv_name=$(oc get csv -n "${OSC_NAMESPACE}" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || echo "")
   echo ">>> CSV ${csv_name} is Succeeded"
+}
+
+function wait_for_operator_olmv1() {
+  # Stage 1: Wait for ClusterCatalog to be Serving (300s)
+  if ! wait_until "ClusterCatalog ${OSC_DEV_CATALOG_NAME} Serving" 300 10 \
+    "[[ \"\$(oc get clustercatalog '${OSC_DEV_CATALOG_NAME}' -o jsonpath='{.status.conditions[?(@.type==\"Serving\")].status}' 2>/dev/null)\" == \"True\" ]]"; then
+    echo ">>> ERROR: ClusterCatalog ${OSC_DEV_CATALOG_NAME} not ready" >&2
+    oc get clustercatalog "${OSC_DEV_CATALOG_NAME}" -o yaml || true
+    return 1
+  fi
+
+  # Stage 2: Wait for ClusterExtension Installed (600s)
+  if ! wait_until "ClusterExtension sandboxed-containers Installed" 600 10 \
+    "[[ \"\$(oc get clusterextension sandboxed-containers -o jsonpath='{.status.conditions[?(@.type==\"Installed\")].status}' 2>/dev/null)\" == \"True\" ]]"; then
+    echo ">>> ERROR: ClusterExtension not installed" >&2
+    oc get clusterextension sandboxed-containers -o yaml || true
+    return 1
+  fi
+}
+
+function wait_for_operator() {
+  if [[ "${USE_OLMV1}" == "true" ]]; then
+    wait_for_operator_olmv1
+  else
+    wait_for_operator_olmv0
+  fi
 
   # Stage 5: Wait for controller-manager Deployment to be Available (900s)
   if ! wait_until "controller-manager deployment Available" 900 5 \
@@ -593,15 +768,14 @@ function create_peer_pods_secret() {
     return 0
   fi
 
-  case "${PEERPODS_CREDENTIALS_MODE}" in
+  case "${CREDENTIALS_MODE}" in
     cco)
       echo ">>> Identity mode: cco (Cloud Credential Operator handles credentials)"
       return 0
       ;;
     sts)
-      echo ">>> Identity mode: sts (credentials via subscription environment)"
-      echo ">>> ERROR: sts handler not implemented yet"
-      return 1
+      echo ">>> Identity mode: sts (workload identity - peer-pods-secret not needed)"
+      return 0
       ;;
     manual|*)
       echo ">>> Identity mode: manual (copying credentials from peerpods-param-secret)"
@@ -650,8 +824,18 @@ function create_peer_pods_secret() {
       fi
       ;;
     aws)
-      echo ">>> ERROR: manual credentials handler not implemented for AWS"
-      return 1
+      # Extract AWS credentials
+      local auth_json
+      auth_json=$(oc get secret peerpods-param-secret -n default -o jsonpath='{.data.auth\.json}' 2>/dev/null || echo "")
+      if [[ -n "${auth_json}" ]]; then
+        echo "${auth_json}" | base64 -d > "${SCRATCH}/auth.json"
+        oc_with_retry oc create secret generic peer-pods-secret \
+          -n "${OSC_NAMESPACE}" \
+          --from-file="${SCRATCH}/auth.json"
+        rm -f "${SCRATCH}/auth.json"
+      else
+        echo ">>> WARNING: Could not extract AWS credentials from peerpods-param-secret"
+      fi
       ;;
     *)
       echo ">>> WARNING: peer-pods-secret creation not implemented for provider: ${provider}"
@@ -673,9 +857,18 @@ function wait_for_kataconfig() {
   kataconfig_name=$(oc get kataconfig -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || echo "")
   echo ">>> KataConfig name: ${kataconfig_name}"
 
-  # Wait for KataConfig InProgress condition to be False (7200s / 2h)
+  # Wait for the KataConfig InProgress condition to be False, and to stay
+  # False (7200s / 2h timeout, 300s stability window). The condition is not
+  # monotonic: when the podvm image creation job fails, the operator resets
+  # InProgress at the end of that reconcile, and the next reconcile
+  # (retriggered by the deleted job and the crash-looping cloud-api-adaptor
+  # pods) recreates the job and sets InProgress back to True. A single False
+  # reading can therefore be a passing window in a failing loop rather than
+  # the final state, so the condition must hold before the KataConfig is
+  # called ready.
   if ! wait_until "KataConfig ready (InProgress=False)" 7200 30 \
-    "[[ \"\$(oc get kataconfig '${kataconfig_name}' -o jsonpath='{.status.conditions[?(@.type==\"InProgress\")].status}' 2>/dev/null)\" == \"False\" ]]"; then
+    "[[ \"\$(oc get kataconfig '${kataconfig_name}' -o jsonpath='{.status.conditions[?(@.type==\"InProgress\")].status}' 2>/dev/null)\" == \"False\" ]]" \
+    300; then
     echo ">>> ERROR: KataConfig not ready after 2 hours"
     oc get kataconfig "${kataconfig_name}" -o yaml || true
     oc get nodes || true
@@ -763,6 +956,7 @@ echo "========================================="
 echo ">>> OSC Operator Installation"
 echo ">>> Workload: ${WORKLOAD_TO_TEST}"
 echo ">>> Peer-pods: ${ENABLEPEERPODS}"
+echo ">>> OLM v1: ${USE_OLMV1}"
 echo "========================================="
 
 # Phase 1: Set up CatalogSource (if Pre-GA)

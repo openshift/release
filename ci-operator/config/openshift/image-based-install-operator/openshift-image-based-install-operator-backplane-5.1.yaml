@@ -32,8 +32,6 @@ promotion:
   to:
   - name: "5.1"
     namespace: stolostron
-prowgen:
-  enable_secrets_store_csi_driver: true
 releases:
   latest:
     candidate:
@@ -90,7 +88,7 @@ tests:
 - as: e2e-ibio
   capabilities:
   - intranet
-  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)
+  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)|(^go\.mod$)|(^vendor/modules\.txt$)
   steps:
     cluster_profile: packet-assisted
     dependencies:
@@ -107,7 +105,7 @@ tests:
   as: e2e-ibio-v4v6
   capabilities:
   - intranet
-  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)
+  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)|(^go\.mod$)|(^vendor/modules\.txt$)
   steps:
     cluster_profile: packet-assisted
     dependencies:
@@ -125,7 +123,7 @@ tests:
   as: e2e-ibio-v6v4
   capabilities:
   - intranet
-  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)
+  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)|(^go\.mod$)|(^vendor/modules\.txt$)
   steps:
     cluster_profile: packet-assisted
     dependencies:
@@ -135,7 +133,7 @@ tests:
       IBIO_IMAGE: image-based-install-operator
       OPENSHIFT_INSTALL_RELEASE_IMAGE: release:latest
     env:
-      CLUSTERTYPE: assisted_medium_el9
+      CLUSTERTYPE: assisted_large_el9
       IP_STACK: v6v4
       SEED_IMAGE_TAG: 4.22-v6v4
     workflow: image-based-install-operator-ofcir
@@ -193,6 +191,7 @@ tests:
       IBIO_IMAGE: image-based-install-operator
       OPENSHIFT_INSTALL_RELEASE_IMAGE: release:latest
     env:
+      CLUSTERTYPE: assisted_large_el9
       IP_STACK: v6v4
       SEED_IMAGE_TAG: 4.22-v6v4
     workflow: image-based-install-operator-ofcir
@@ -200,7 +199,7 @@ tests:
   capabilities:
   - intranet
   optional: true
-  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)
+  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)|(^go\.mod$)|(^vendor/modules\.txt$)
   steps:
     cluster_profile: packet-assisted
     dependencies:
@@ -218,7 +217,7 @@ tests:
   capabilities:
   - intranet
   optional: true
-  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)
+  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)|(^go\.mod$)|(^vendor/modules\.txt$)
   steps:
     cluster_profile: packet-assisted
     dependencies:
@@ -237,7 +236,7 @@ tests:
   capabilities:
   - intranet
   optional: true
-  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)
+  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)|(^go\.mod$)|(^vendor/modules\.txt$)
   steps:
     cluster_profile: packet-assisted
     dependencies:
@@ -247,7 +246,7 @@ tests:
       IBIO_IMAGE: image-based-install-operator
       OPENSHIFT_INSTALL_RELEASE_IMAGE: release:latest
     env:
-      CLUSTERTYPE: assisted_medium_el9
+      CLUSTERTYPE: assisted_large_el9
       IP_STACK: v6v4
       SEED_IMAGE_TAG: 4.22-v6v4
     workflow: image-based-install-operator-ofcir-reinstall
@@ -305,6 +304,7 @@ tests:
       IBIO_IMAGE: image-based-install-operator
       OPENSHIFT_INSTALL_RELEASE_IMAGE: release:latest
     env:
+      CLUSTERTYPE: assisted_large_el9
       IP_STACK: v6v4
       SEED_IMAGE_TAG: 4.22-v6v4
     workflow: image-based-install-operator-ofcir-reinstall
@@ -322,6 +322,12 @@ tests:
         OSCI_RELEASE_BRANCH=backplane-5.1
       RELEASE_REF: backplane-5.1
     workflow: ocm-ci-manifest-update
+- as: verify-deps
+  steps:
+    env:
+      CHECK_MOD_LIST: "false"
+    test:
+    - ref: go-verify-deps
 zz_generated_metadata:
   branch: backplane-5.1
   org: openshift

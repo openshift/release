@@ -11,8 +11,6 @@ promotion:
   to:
   - name: "5.1"
     namespace: stolostron
-prowgen:
-  enable_secrets_store_csi_driver: true
 resources:
   '*':
     limits:
@@ -28,6 +26,16 @@ tests:
       SOURCE_IMAGE_REF: multicluster-observability-addon
     env:
       IMAGE_REPO: multicluster-observability-addon
+      REGISTRY_ORG: stolostron
+    workflow: ocm-ci-image-mirror
+- as: latest-image-mirror-multicluster-observability-addon
+  postsubmit: true
+  steps:
+    dependencies:
+      SOURCE_IMAGE_REF: multicluster-observability-addon
+    env:
+      IMAGE_REPO: multicluster-observability-addon
+      IMAGE_TAG: latest-5.1
       REGISTRY_ORG: stolostron
     workflow: ocm-ci-image-mirror
 - as: fast-forward

@@ -16,8 +16,7 @@ images:
   items:
   - dockerfile_path: web/Containerfile.playwright
     to: quay-playwright-runner
-prowgen:
-  enable_secrets_store_csi_driver: true
+  skip_if_only_changed: ^(\.agents/|\.claude/|ci-generator/|docs/|.*\.md$)
 releases:
   latest:
     candidate:
@@ -43,6 +42,13 @@ tests:
   capabilities:
   - intranet
   cron: 0 8 * * 2
+  reporter_config:
+    channel: '#team-quay-downstream-notifications'
+    job_states_to_report:
+    - failure
+    - error
+    report_template: ':red_circle: *{{.Spec.Job}}* run {{.Status.BuildID}} ended *{{.Status.State}}*:
+      {{.Status.URL}} <@U0AKNPBBVT7>'
   steps:
     cluster_profile: libvirt-s390x-vpn
     dependencies:
@@ -54,7 +60,7 @@ tests:
       PLAYWRIGHT_GREP_INVERT: '@auth:OIDC|@auth:LDAP|@feature:QUOTA_NOTIFICATIONS|@upgrade-seed|@upgrade-verify|@webhook|saves
         and loads architecture filter with mirror configuration|loads existing architecture
         filter from saved mirror configuration'
-      QUAY_BUILDER_IMAGE: registry.redhat.io/quay/quay-builder-rhel9@sha256:9ced74943d3147fb6eac6df05c50a47553d550586be736068c47767c6f68c777
+      PLAYWRIGHT_REF_MODE: strict
       QUAY_DEPLOY_MAILPIT: "false"
       QUAY_EXTRA_CONFIG: |
         FEATURE_PROGRAMMATIC_BOOTSTRAP: false

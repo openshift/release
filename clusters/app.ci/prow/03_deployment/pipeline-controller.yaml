@@ -1,22 +1,9 @@
 ---
 apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: pipeline-controller-agentic-state
-  namespace: ci
-  labels:
-    app: prow
-    component: pipeline-controller
-spec:
-  accessModes:
-    - ReadWriteOnce
-  resources:
-    requests:
-      storage: 20Gi
----
-apiVersion: v1
 kind: Service
 metadata:
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
   name: pipeline-controller
   namespace: ci
 spec:
@@ -34,6 +21,7 @@ metadata:
   namespace: ci
   name: pipeline-controller
   labels:
+    ci.openshift.io/gitops-managed: 'true'
     app: prow
     component: pipeline-controller
   annotations:
@@ -112,6 +100,7 @@ spec:
             # Keep git-sync's published link (jobs) in the path. Never point the
             # recursive job loader at the git-sync root containing .git/.worktrees.
             - --job-config-path=/etc/jobs/git/jobs/ci-operator/jobs
+            - --job-config-path=/etc/jobs/efs
             - --github-app-id=$(GITHUB_APP_ID)
             - --github-app-private-key-path=/etc/github/cert
             - --github-endpoint=http://ghproxy
@@ -119,9 +108,11 @@ spec:
             - --github-graphql-endpoint=http://ghproxy/graphql
             - --config-file=/var/repo/release/core-services/pipeline-controller/config.yaml
             - --lgtm-config-file=/var/repo/release/core-services/pipeline-controller/lgtm-config.yaml
-            # Requires a controller image with agentic selection support.
+            # Reuse hook's /override rules and grant Chai permission to mark the gate.
+            - --plugin-config=/var/repo/release/core-services/prow/02_config/_plugins.yaml
+            - --mark-pipeline-gate-allowed-users=redhat-chai-bot
+            # Trust Chai comments during the agentic handoff.
             - --agentic-trusted-author=redhat-chai-bot
-            - --agentic-state-dir=/var/lib/pipeline-controller/agentic
             - --hmac-secret-file=/etc/webhook/hmac.yaml
             - --endpoint=/
           env:
@@ -146,8 +137,6 @@ spec:
               readOnly: true
             - name: release
               mountPath: /var/repo
-            - name: combined-jobs
-              mountPath: /etc/jobs
             - name: job-configs
               mountPath: /etc/jobs/efs
               readOnly: true
@@ -157,8 +146,6 @@ spec:
             - name: hmac
               mountPath: /etc/webhook
               readOnly: true
-            - name: agentic-state
-              mountPath: /var/lib/pipeline-controller
         - name: git-sync
           command:
             - /git-sync
@@ -218,8 +205,6 @@ spec:
           emptyDir: {}
         - name: jobs-git
           emptyDir: {}
-        - name: combined-jobs
-          emptyDir: {}
         - name: job-configs
           persistentVolumeClaim:
             claimName: job-configs-nfs
@@ -229,6 +214,3 @@ spec:
         - name: config-sparse-checkout
           configMap:
             name: prow-config-sparse-checkout
-        - name: agentic-state
-          persistentVolumeClaim:
-            claimName: pipeline-controller-agentic-state

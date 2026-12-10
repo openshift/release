@@ -20,7 +20,7 @@ base_images:
     namespace: ci
     tag: latest
   tools:
-    name: "5.1"
+    name: "5.2"
     namespace: ocp
     tag: tools
 binary_build_commands: make build
@@ -39,15 +39,13 @@ promotion:
   to:
   - excluded_images:
     - origin-devcontainer
-    name: "5.1"
+    name: "5.2"
     namespace: ocp
   - excluded_images:
     - tests
     - hello-openshift
     name: origin-devcontainer
     namespace: ci
-prowgen:
-  enable_secrets_store_csi_driver: true
 raw_steps:
 - pipeline_image_cache_step:
     commands: |
@@ -64,19 +62,19 @@ raw_steps:
 releases:
   initial:
     integration:
-      name: "5.1"
+      name: "5.2"
       namespace: ocp
   latest:
     integration:
       include_built_images: true
-      name: "5.1"
+      name: "5.2"
       namespace: ocp
   nightly-arm64:
     candidate:
       architecture: arm64
       product: ocp
       stream: nightly
-      version: "5.1"
+      version: "5.2"
 resources:
   '*':
     requests:
@@ -87,6 +85,8 @@ resources:
       cpu: "3"
       memory: 7Gi
   tests:
+    limits:
+      memory: 10Gi
     requests:
       cpu: "3"
       memory: 7Gi
@@ -116,6 +116,8 @@ tests:
   skip_if_only_changed: ^(?:docs|\.github)/|\.md$|^(?:\.gitignore|OWNERS|OWNERS_ALIASES|PROJECT|LICENSE)$
 - as: go-verify-deps
   steps:
+    env:
+      CHECK_GOPROXY_AVAILABILITY: "true"
     test:
     - ref: go-verify-deps
 - always_run: false
@@ -456,17 +458,10 @@ tests:
   pipeline_run_if_changed: (baremetal|metal3|ironic)|^(test/extended/edge_topologies)
   steps:
     cluster_profile: equinix-edge-enablement
+    env:
+      TEST_SUITE: openshift/two-node/tnf-metrics
+      TEST_TYPE: suite-conformance
     workflow: baremetalds-two-node-fencing
-- always_run: false
-  as: e2e-metal-ovn-two-node-fencing-recovery
-  capabilities:
-  - intranet
-  - nested-podman
-  optional: true
-  pipeline_run_if_changed: (baremetal|metal3|ironic)|^(test/extended/edge_topologies)
-  steps:
-    cluster_profile: equinix-edge-enablement
-    workflow: baremetalds-two-node-fencing-recovery
 - always_run: false
   as: e2e-metal-ipi-ovn
   capabilities:
@@ -583,12 +578,16 @@ tests:
     workflow: baremetalds-e2e-ovn-bgp-dualstack-local-gw
 - always_run: false
   as: e2e-metal-ovn-single-node-live-iso
+  capabilities:
+  - intranet
   optional: true
   steps:
     cluster_profile: equinix-edge-enablement
     workflow: baremetalds-sno
 - always_run: false
   as: e2e-metal-ovn-single-node-with-worker-live-iso
+  capabilities:
+  - intranet
   optional: true
   steps:
     cluster_profile: equinix-edge-enablement
@@ -904,31 +903,34 @@ tests:
     - ref: openshift-e2e-test
     workflow: openshift-e2e-aws-ovn
 - always_run: false
-  as: e2e-aws-tls-observed-config
+  as: e2e-aws-tls-observed-config-techpreview
   optional: true
   steps:
     cluster_profile: openshift-org-aws
     env:
       COMPUTE_NODE_TYPE: m5.4xlarge
+      FEATURE_SET: TechPreviewNoUpgrade
       TEST_SUITE: openshift/tls-observed-config
     test:
     - ref: openshift-e2e-test
     workflow: ipi-aws
 - always_run: false
-  as: e2e-aws-tls-observed-config-hypershift
+  as: e2e-aws-tls-observed-config-hypershift-techpreview
   optional: true
   steps:
     cluster_profile: hypershift-aws
     env:
+      GUEST_FEATURE_SET: TechPreviewNoUpgrade
       TEST_SUITE: openshift/tls-observed-config
     workflow: hypershift-aws-conformance
 - always_run: false
-  as: e2e-aws-tls-observed-config-fips
+  as: e2e-aws-tls-observed-config-fips-techpreview
   optional: true
   steps:
     cluster_profile: openshift-org-aws
     env:
       COMPUTE_NODE_TYPE: m5.4xlarge
+      FEATURE_SET: TechPreviewNoUpgrade
       FIPS_ENABLED: "true"
       TEST_SUITE: openshift/tls-observed-config
     pre:

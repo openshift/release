@@ -5,15 +5,15 @@ build_root:
     tag: rhel-9-release-golang-1.26-openshift-5.0
 images:
   items:
-  - dockerfile_path: Containerfile
+  - additional_architectures:
+    - arm64
+    dockerfile_path: Containerfile
     to: lightspeed-agentic-alerts-adapter
 promotion:
   to:
   - namespace: osa
     tag: latest
     tag_by_commit: true
-prowgen:
-  enable_secrets_store_csi_driver: true
 resources:
   '*':
     limits:
@@ -23,9 +23,30 @@ resources:
       memory: 2Gi
 tests:
 - as: unit
-  commands: GOFLAGS="-mod=readonly" GOMODCACHE=/tmp/gomodcache make test
+  commands: |
+    export CODECOV_TOKEN=$(cat /tmp/secret/CODECOV_TOKEN)
+    GOFLAGS="-mod=readonly" GOMODCACHE=/tmp/gomodcache make test
   container:
     from: src
+  secret:
+    collection: openshift-lightspeed-service-creds
+    group: ols-codecov-token-lightspeed-agentic-alerts-adapter
+    mount_path: /tmp/secret
+  skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|LICENSE)$
+- as: unit-arm64
+  capabilities:
+  - arm64
+  commands: |
+    export CODECOV_TOKEN=$(cat /tmp/secret/CODECOV_TOKEN)
+    GOFLAGS="-mod=readonly" GOMODCACHE=/tmp/gomodcache make test
+  container:
+    from: src
+  node_architecture: arm64
+  optional: true
+  secret:
+    collection: openshift-lightspeed-service-creds
+    group: ols-codecov-token-lightspeed-agentic-alerts-adapter
+    mount_path: /tmp/secret
   skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|LICENSE)$
 - as: lint
   commands: GOFLAGS="-mod=readonly" GOMODCACHE=/tmp/gomodcache GOLANGCI_LINT_CACHE=/tmp/.cache

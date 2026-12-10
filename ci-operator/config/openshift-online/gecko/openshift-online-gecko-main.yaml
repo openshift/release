@@ -3,13 +3,24 @@ base_images:
     name: gcp-hcp-firestore-tests
     namespace: ci
     tag: latest
+  gcp-hcp-e2e-tests:
+    name: gcp-hcp-e2e-tests
+    namespace: ci
+    tag: latest
+  gcp-hcp-infra-src:
+    name: gcp-hcp-infra-src
+    namespace: ci
+    tag: latest
 build_root:
   image_stream_tag:
-    name: builder
-    namespace: ocp
-    tag: rhel-9-golang-1.26-openshift-4.23
-prowgen:
-  enable_secrets_store_csi_driver: true
+    name: hi-go
+    namespace: ci
+    tag: 1.27-fips-builder
+releases:
+  latest:
+    release:
+      channel: stable
+      version: "4.22"
 resources:
   '*':
     limits:
@@ -17,11 +28,18 @@ resources:
     requests:
       cpu: 100m
       memory: 200Mi
+  test:
+    limits:
+      memory: 8Gi
+    requests:
+      cpu: "4"
+      memory: 4Gi
 tests:
 - as: lint
   commands: |
-    unset GOFLAGS
-    export GOLANGCI_LINT_CACHE=/tmp/golangci-lint
+    GOCACHE=$(mktemp -d /tmp/go-build.XXXXXXXXXX) || exit $?
+    GOLANGCI_LINT_CACHE=$(mktemp -d /tmp/golangci-lint.XXXXXXXXXX) || exit $?
+    export GOCACHE GOLANGCI_LINT_CACHE
     make lint
   container:
     from: src
@@ -48,6 +66,12 @@ tests:
   container:
     clone: true
     from: firestore-tests
+- always_run: false
+  as: e2e-platform
+  optional: true
+  steps:
+    cluster_profile: platform-gcp
+    workflow: gcp-hcp-e2e
 zz_generated_metadata:
   branch: main
   org: openshift-online

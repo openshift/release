@@ -41,7 +41,6 @@ base_images:
     tag: openstack-cinder-csi-driver-operator-test
 build_root:
   from_repository: true
-  use_build_cache: true
 canonical_go_repository: github.com/openshift/hypershift
 images:
   items:
@@ -70,7 +69,6 @@ promotion:
     namespace: hypershift
     tag: "5.0"
 prowgen:
-  enable_secrets_store_csi_driver: true
   private: true
 releases:
   initial:
@@ -193,8 +191,9 @@ tests:
   as: agentic-qe-aws
   optional: true
   steps:
-    cluster_profile: hypershift-aws
+    cluster_profile: openshift-org-aws
     env:
+      HYPERSHIFT_GUEST_INFRA_OCP_ACCOUNT: "true"
       TECH_PREVIEW_NO_UPGRADE: "true"
     workflow: hypershift-agentic-qe-aws
 - always_run: false
@@ -231,6 +230,7 @@ tests:
     env:
       AUTH_THROUGH_CERTS: "true"
       CI_TESTS_RUN: ^TestCreateClusterCustomConfig$
+      HYPERSHIFT_AZURE_LOCATION: westus3
       HYPERSHIFT_AZURE_MANAGED_HSM: "true"
       HYPERSHIFT_AZURE_MANAGED_HSM_LOCATION: eastus
       HYPERSHIFT_AZURE_MARKETPLACE_IMAGE_OFFER: ""
@@ -313,15 +313,6 @@ tests:
       TECH_PREVIEW_NO_UPGRADE: "true"
     workflow: hypershift-aws-e2e-v2
 - always_run: false
-  as: e2e-v2-aws-techpreview-osimagestream
-  optional: true
-  steps:
-    cluster_profile: hypershift-aws
-    env:
-      GUEST_FEATURE_SET: TechPreviewNoUpgrade
-      TECH_PREVIEW_NO_UPGRADE: "true"
-    workflow: hypershift-aws-e2e-v2-osimagestream
-- always_run: false
   as: e2e-v2-aws-backuprestore
   optional: true
   steps:
@@ -379,7 +370,6 @@ tests:
     cluster_profile: hypershift-azure
     env:
       ENABLE_HYPERSHIFT_CERT_ROTATION_SCALE: "true"
-      HYPERSHIFT_AZURE_LOCATION: centralus
       NODEPOOL_N1_VERSION: "4.22"
     workflow: hypershift-azure-e2e-v2-self-managed
 - always_run: false
@@ -482,6 +472,7 @@ tests:
     workflow: hypershift-aws-e2e-nested
 - always_run: false
   as: e2e-kubevirt-aws-ovn-reduced
+  optional: true
   pipeline_skip_if_only_changed: (^(\.tekton|\.github|\.claude|docs|examples|enhancements|contrib|\.cursor|test/envtest)/)|(\.md$)|((^|/)OWNERS$)|(/overrides\.yaml$)|(^renovate\.json$)|(/\.testcoverage\.yml$)|(^\.gitlint$)|(^\.gitignore$)|(^\.coderabbit\.yaml$)|(^\.dockerignore$)|(^codecov\.yml$)|(^(?:[^t/][^/]*|t|t[^e/][^/]*|te|te[^s/][^/]*|tes|tes[^t/][^/]*|test[^/]+)/.*_test\.go$)
   steps:
     cluster_profile: openshift-org-aws
@@ -718,7 +709,7 @@ tests:
   steps:
     cluster_profile: hypershift-gcp
     env:
-      GKE_REGION: us-central1
+      GKE_REGION: northamerica-northeast2
       GKE_RELEASE_CHANNEL: stable
     workflow: hypershift-gcp-gke-e2e-v2
 - always_run: false

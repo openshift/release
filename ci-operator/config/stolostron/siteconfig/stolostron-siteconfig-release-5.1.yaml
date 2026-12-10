@@ -12,7 +12,7 @@ build_root:
   image_stream_tag:
     name: builder
     namespace: stolostron
-    tag: go1.25-linux
+    tag: go1.26-linux
 images:
   items:
   - dockerfile_path: Dockerfile
@@ -27,14 +27,18 @@ promotion:
   - disabled: true
     name: "5.1"
     namespace: stolostron
-prowgen:
-  enable_secrets_store_csi_driver: true
 resources:
   '*':
     requests:
       cpu: 100m
       memory: 200Mi
 tests:
+- always_run: true
+  as: ci-job
+  commands: |
+    make ci-job
+  container:
+    from: src
 - as: sonar-pre-submit
   commands: |
     export SELF="make -f /opt/build-harness/Makefile.prow"

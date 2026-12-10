@@ -11,6 +11,10 @@ if [ -f "${SHARED_DIR}/skip.txt" ]; then
   exit 0
 fi
 
+if [[ -f "${SHARED_DIR}/nrop-upgrades-deploy-version" ]]; then
+  VERSION=$(cat "${SHARED_DIR}/nrop-upgrades-deploy-version")
+fi
+
 
 echo "Copy inventory files"
 mkdir -pv ${ECO_CI_CD_INVENTORY_PATH}/group_vars
@@ -43,7 +47,6 @@ ansible-playbook ./playbooks/compute/delete_old_clusters.yml \
 EXTRA_VARS="kubeconfig=/home/telcov10n/project/generated/${CLUSTER_NAME}/auth/kubeconfig"
 EXTRA_VARS="${EXTRA_VARS} release=${VERSION}"
 EXTRA_VARS="${EXTRA_VARS} cluster_name=${CLUSTER_NAME}"
-EXTRA_VARS="${EXTRA_VARS} ocp_version_facts_dev_version=${OCP_VERSION_RELEASE_TYPE}"
 EXTRA_VARS="${EXTRA_VARS} ocp_version_release_age_max_days=${OCP_VERSION_RELEASE_AGE_MAX_DAYS}"
 EXTRA_VARS="${EXTRA_VARS} internal_registry=true"
 EXTRA_VARS="${EXTRA_VARS} cpu_partitioning=${WORKLOAD_PARTITIONING}"
@@ -55,4 +58,3 @@ echo "Deploy SNO OCP for cnf-compute-nrop testing"
 ansible-playbook ./playbooks/deploy-ocp-hybrid-multinode.yml \
     -i ./inventories/ocp-deployment/build-inventory.py \
     --extra-vars "${EXTRA_VARS}"
-

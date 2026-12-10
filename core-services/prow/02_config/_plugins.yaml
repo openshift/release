@@ -2,7 +2,11 @@ blunderbuss:
   ignore_drafts: true
   max_request_count: 2
   request_count: 2
-branch_cleaner: {}
+branch_cleaner:
+  preserved_branches:
+    traust-security:
+    - ^main$
+    - ^development$
 bugzilla:
   default:
     '*':
@@ -375,6 +379,7 @@ config_updater:
       - build01
       - build02
       - build03
+      - build04
       - build05
       - build06
       - build07
@@ -394,6 +399,7 @@ config_updater:
       - build01
       - build02
       - build03
+      - build04
       - build05
       - build06
       - build07
@@ -423,6 +429,8 @@ config_updater:
     clusters/app.ci/publicize/_config.yaml:
       clusters:
         app.ci:
+        - ci
+        core-ci:
         - ci
       key: config.yaml
       name: publicize-config
@@ -493,6 +501,8 @@ config_updater:
       clusters:
         app.ci:
         - ci
+        core-ci:
+        - ci
       gzip: true
       name: jira-lifecycle-plugin-config
     core-services/pr-reminder/_config.yaml:
@@ -538,15 +548,21 @@ config_updater:
       clusters:
         app.ci:
         - ci
+        core-ci:
+        - ci
       name: deck-extensions
     core-services/prow/02_config/deck-internal-extensions/*:
       clusters:
         app.ci:
         - ci
+        core-ci:
+        - ci
       name: deck-internal-extensions
     core-services/prow/02_config/qe-private-deck-extensions/*:
       clusters:
         app.ci:
+        - ci
+        core-ci:
         - ci
       name: qe-private-deck-extensions
     core-services/release-controller/_repos/ocp-3.*:
@@ -583,7 +599,21 @@ config_updater:
       clusters:
         app.ci:
         - ci
+        core-ci:
+        - ci
       name: retester-config
+    core-services/slack-bot/_ops-alerts.yaml:
+      clusters:
+        core-ci:
+        - ci
+      key: _ops-alerts.yaml
+      name: ops-alert-dashboard-classification
+    core-services/sync-rover-groups/_config.yaml:
+      clusters:
+        core-ci:
+        - ci
+      key: ownership.yaml
+      name: gsm-proxy-ownership
 dco:
   openshift/rosa:
     trusted_apps:
@@ -644,6 +674,9 @@ label:
   - verified
   - ready-for-human-review
   - reliability
+  - hotfix
+  - do-not-merge/needs-hotfix-approval
+  - do-not-merge/version-blocked
   restricted_labels:
     '*':
     - allowed_teams:
@@ -700,6 +733,15 @@ label:
       - openshift-staff-engineers
       - technical-release-team
       label: ci/severity-critical
+    - allowed_users:
+      - redhat-chai-bot
+      label: chai-risk-assessment/low
+    - allowed_users:
+      - redhat-chai-bot
+      label: chai-risk-assessment/moderate
+    - allowed_users:
+      - redhat-chai-bot
+      label: chai-risk-assessment/critical
 override:
   allow_top_level_owners: true
   allowed_github_teams:
@@ -710,6 +752,8 @@ override:
     - openshift-sustaining-engineers
     osac-project:
     - wg-infra
+    redhat-developer/rhdh:
+    - rhdh-ci-overriders
 owners:
   filenames:
     netobserv/flowlogs-pipeline:
@@ -743,6 +787,12 @@ owners:
       owners: DOWNSTREAM_OWNERS
       owners_aliases: DOWNSTREAM_OWNERS_ALIASES
     openshift/contour-operator:
+      owners: DOWNSTREAM_OWNERS
+      owners_aliases: DOWNSTREAM_OWNERS_ALIASES
+    openshift/csi-driver-nfs:
+      owners: DOWNSTREAM_OWNERS
+      owners_aliases: DOWNSTREAM_OWNERS_ALIASES
+    openshift/etcd:
       owners: DOWNSTREAM_OWNERS
       owners_aliases: DOWNSTREAM_OWNERS_ALIASES
     openshift/external-dns:
@@ -787,6 +837,8 @@ owners:
   labels_denylist:
   - approved
   - lgtm
+  skip_collaborators:
+  - openshift-online/hp-gitops-manifests
 project_config:
   project_org_configs:
     redhat-developer:

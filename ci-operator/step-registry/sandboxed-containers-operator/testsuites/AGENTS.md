@@ -38,13 +38,12 @@ do). Without it, `best_effort` is ignored and a failing suite blocks the rest.
 
 ### Gate
 
-The post suites run in `post`, which ci-operator executes **even when `pre` (setup)
+The testsuites steps run in `post`, which ci-operator executes **even when `pre` (setup)
 failed** — so without a guard they run against a broken cluster and emit a flood of
 meaningless failures. The guard is the `testsuites-gate` step (at the component
-root, `testsuites-gate/`): it runs in the **`test` phase** (via the shared
-`sandboxed-containers-operator-test` chain, before `openshift-extended-test`) and
-creates the file `${SHARED_DIR}/testsuites_gate`. Each post suite skips when that
-file is absent.
+root, `testsuites-gate/`): it is the sole step in the **`test` phase**'s shared
+`sandboxed-containers-operator-test` chain and creates the file
+`${SHARED_DIR}/testsuites_gate`. Each post suite skips when that file is absent.
 
 This leans on a ci-operator behaviour: **a failed `pre` step skips the entire `test`
 phase**, so the gate step never runs, the file is never created, and every post suite
@@ -121,8 +120,10 @@ presence is the sole signal.
    `best_effort: true`.
 5. To actually run it, set `TESTS_<SUITE_NAME>_ENABLE: "true"` on the desired
    test(s) in the configs — that's a config change; see the config AGENTS.md.
-6. `make registry-metadata && make jobs` (checkconfig validates the registry and
-   the image graph).
+6. For a registry-only suite or chain change, run
+   `make registry-metadata && make validate-step-registry`. If you also wire
+   the suite into ci-operator configs, run `make update && make checkconfig`;
+   `make update` includes config/registry validation and metadata generation.
 
 ## Reference example: `kata-upstream`
 

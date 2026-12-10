@@ -1,6 +1,8 @@
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
 metadata:
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
   name: build-clusters
   namespace: openshift-gitops
 spec:
@@ -72,7 +74,17 @@ spec:
     kind: CertManager
   - group: operator.openshift.io
     kind: DNS
+  - group: admissionregistration.k8s.io
+    kind: ValidatingAdmissionPolicy
+  - group: admissionregistration.k8s.io
+    kind: ValidatingAdmissionPolicyBinding
+  - group: karpenter.sh
+    kind: NodePool
+  - group: karpenter.k8s.aws
+    kind: EC2NodeClass
   namespaceResourceWhitelist:
+  - group: ''
+    kind: Secret
   - group: apps
     kind: Deployment
   - group: apps

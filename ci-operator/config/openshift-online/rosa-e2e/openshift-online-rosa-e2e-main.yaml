@@ -24,8 +24,6 @@ promotion:
   to:
   - namespace: ci
     tag: latest
-prowgen:
-  enable_secrets_store_csi_driver: true
 releases:
   latest:
     candidate:
@@ -52,7 +50,7 @@ tests:
     from: src
 - as: e2e-rosa-hcp-smoke
   optional: true
-  run_if_changed: ^(pkg/|test/|Containerfile|go\.(mod|sum))
+  run_if_changed: ^(pkg/.*\.go|test/.*\.go|Containerfile|go\.(mod|sum))$
   steps:
     cluster_profile: rosa-e2e-01
     env:
@@ -63,13 +61,13 @@ tests:
       LABEL_FILTER: Importance:Critical && Platform:HCP && (Area:ClusterLifecycle
         || Area:DataPlane || Area:ManagementPlane || Area:Upgrade)
       OCM_LOGIN_ENV: staging
-      OPENSHIFT_VERSION: "4.21"
+      OPENSHIFT_VERSION: "5.0"
       REGION: us-west-2
       REPLICAS: "3"
     workflow: rosa-e2e-hcp
 - as: e2e-rosa-classic-smoke
   optional: true
-  run_if_changed: ^(pkg/|test/|Containerfile|go\.(mod|sum))
+  run_if_changed: ^(pkg/.*\.go|test/.*\.go|Containerfile|go\.(mod|sum))$
   steps:
     cluster_profile: rosa-e2e-01
     env:
@@ -78,7 +76,7 @@ tests:
       LABEL_FILTER: Importance:Critical && Platform:Classic && (Area:ClusterLifecycle
         || Area:DataPlane || Area:ManagementPlane || Area:Upgrade)
       OCM_LOGIN_ENV: staging
-      OPENSHIFT_VERSION: "4.21"
+      OPENSHIFT_VERSION: "4.22"
       REPLICAS: "3"
     workflow: rosa-e2e-classic
 zz_generated_metadata:

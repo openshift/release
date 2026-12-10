@@ -3,6 +3,10 @@ base_images:
     name: "4.13"
     namespace: ocp
     tag: base
+  commitchecker:
+    name: commitchecker
+    namespace: ci
+    tag: latest
 build_root:
   from_repository: true
 canonical_go_repository: k8s.io/cloud-provider-openstack
@@ -21,8 +25,6 @@ promotion:
   to:
   - name: "4.13"
     namespace: ocp
-prowgen:
-  enable_secrets_store_csi_driver: true
 releases:
   initial:
     integration:
@@ -43,6 +45,12 @@ tests:
   commands: make test
   container:
     from: src
+- as: verify-commits
+  commands: |
+    commitchecker --start ${PULL_BASE_SHA:-release-4.13}
+  container:
+    from: commitchecker
+  optional: true
 zz_generated_metadata:
   branch: release-4.13
   org: openshift

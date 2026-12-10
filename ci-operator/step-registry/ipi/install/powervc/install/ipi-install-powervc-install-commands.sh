@@ -22,9 +22,9 @@ set -o errtrace
 #   DEBUG - Enable debug logging (default: false)
 
 # Global constants
-readonly POWERVC_TOOL_VERSION="v2.4.10"
-readonly YQ_VERSION="v4.53.6"
-readonly IBMCLOUD_VERSION="2.47.1"
+readonly POWERVC_TOOL_VERSION="v2.4.14"
+readonly YQ_VERSION="v4.54.3"
+readonly IBMCLOUD_VERSION="2.49.0"
 
 # Color codes for output (only use if terminal supports it)
 if [[ -t 2 ]]; then
@@ -119,6 +119,31 @@ trap 'error_handler ${LINENO} $?' ERR
 # ============================================================================
 # Utility Functions
 # ============================================================================
+
+#######################################
+# Read a required secret file from SECRETS_DIR, failing with a clear message
+# if it is missing.
+#
+# Arguments:
+#   $1 - Name of the secret file within SECRETS_DIR.
+# Globals:
+#   SECRETS_DIR – (in) directory the secret file is read from.
+# Outputs:
+#   Writes the file contents to stdout.
+# Returns:
+#   0 on success; exits non-zero if the file does not exist.
+#######################################
+function read_secret() {
+	local name="${1}"
+	local path="${SECRETS_DIR}/${name}"
+
+	if [[ ! -f "${path}" ]]; then
+		log_error "Required secret file is missing: ${path}"
+		exit 1
+	fi
+
+	cat "${path}"
+}
 
 #######################################
 # Retry a command a fixed number of times with a constant delay between
@@ -241,7 +266,7 @@ function download_tool_w_sha() {
 # the EXIT trap when the subshell returns.
 #
 # Arguments:
-#   $1 - yq release version tag (required, e.g. v4.53.6).
+#   $1 - yq release version tag (required, e.g. v4.54.3).
 #   $2 - (optional) release asset name. Defaults to yq_linux_amd64.
 #   $3 - (optional) destination path for the installed binary. Defaults to yq.
 # Returns:
@@ -401,6 +426,16 @@ function install_required_tools() {
 	fi
 	mv "${tmp_bin_dir}/${tool_bin}" "${tmp_bin_dir}/PowerVC-Tool"
 
+	# Install GrabConsole
+	tool_bin="GrabConsole-linux-${machine}"
+	powervc_url="https://github.com/IBM/ocp-ipi-powervc/releases/download/${POWERVC_TOOL_VERSION}/${tool_bin}"
+	if ! download_tool_w_sha "${powervc_url}" "${tmp_bin_dir}/${tool_bin}" "${tool_bin} ${POWERVC_TOOL_VERSION}"; then
+		log_error "Could not download ${powervc_url}"
+		popd > /dev/null || true
+		return 1
+	fi
+	mv "${tmp_bin_dir}/${tool_bin}" "${tmp_bin_dir}/GrabConsole"
+
 	# Install yq-v4 if not present
 	if ! command -v yq-v4 &> /dev/null; then
 		log_info "Installing yq-v4 version ${YQ_VERSION}"
@@ -421,12 +456,28 @@ function install_required_tools() {
 	if [[ ! -f "${ibmcloud_tarball}" ]]; then
 		log_info "Installing IBM Cloud CLI version ${IBMCLOUD_VERSION}"
 
-		local ibmcloud_url="https://download.clis.cloud.ibm.com/ibm-cloud-cli/${IBMCLOUD_VERSION}/IBM_Cloud_CLI_${IBMCLOUD_VERSION}_amd64.tar.gz"
+		# Newer versions are served from ibm-cloud-cli-dn; older versions
+		# (e.g. 2.47.1) are only available from the original ibm-cloud-cli path.
+		local ibmcloud_base_url="https://download.clis.cloud.ibm.com"
+		local ibmcloud_file="IBM_Cloud_CLI_${IBMCLOUD_VERSION}_amd64.tar.gz"
+		local ibmcloud_url=""
+		local ibmcloud_path
+		local ibmcloud_downloaded=false
 
-		if ! retry_command 3 5 "Download IBM Cloud CLI" \
-			curl --fail --connect-timeout 30 --max-time 120 \
-				--location --output "${ibmcloud_tarball}" "${ibmcloud_url}"; then
-			log_error "Could not download ${ibmcloud_url}"
+		for ibmcloud_path in ibm-cloud-cli-dn ibm-cloud-cli; do
+			ibmcloud_url="${ibmcloud_base_url}/${ibmcloud_path}/${IBMCLOUD_VERSION}/${ibmcloud_file}"
+			if retry_command 3 5 "Download IBM Cloud CLI" \
+				curl --fail --connect-timeout 30 --max-time 120 \
+					--location --output "${ibmcloud_tarball}" "${ibmcloud_url}"; then
+				ibmcloud_downloaded=true
+				break
+			fi
+			log_info "Could not download ${ibmcloud_url}"
+			rm -f "${ibmcloud_tarball}"
+		done
+
+		if ! ${ibmcloud_downloaded}; then
+			log_error "Could not download IBM Cloud CLI version ${IBMCLOUD_VERSION} from any known location"
 			popd > /dev/null || true
 			return 1
 		fi
@@ -1010,6 +1061,28 @@ function dump_resources() {
 		--shouldDebug false; then
 		log_warning "PowerVC-Tool watch-create failed, but continuing"
 	fi
+
+	# Read each secret into a standalone assignment. A combined
+	# `local var=$(read_secret ...)` would mask a read_secret exit with the
+	# always-zero exit code of the local builtin, preventing errexit from firing.
+	# Declaring local separately keeps errexit able to see the failure.
+	local hmc_passwords
+	hmc_passwords="$(read_secret HMC_PASSWORDS)"
+	export SSH_PASSWORDS="${hmc_passwords}"
+
+	local nodes=( "bootstrap" "master-0" "master-1" "master-2" )
+
+	for node in "${nodes[@]}"
+	do
+		if ! GrabConsole \
+			--cloud "${CLOUD}" \
+			--cluster-dir "${DIR}" \
+			--nudge \
+			${node}
+		then
+			log_warning "GrabConsole failed, but continuing"
+		fi
+	done
 }
 
 # ============================================================================
@@ -1093,7 +1166,9 @@ if [[ ! -f "${SECRETS_DIR}/IBMCLOUD_API_KEY" ]]; then
 	exit 2
 fi
 
-IBMCLOUD_API_KEY=$(cat "${SECRETS_DIR}/IBMCLOUD_API_KEY")
+IBMCLOUD_API_KEY="$(read_secret IBMCLOUD_API_KEY)"
+export IBMCLOUD_API_KEY="${IBMCLOUD_API_KEY}"
+
 if [[ -z "${IBMCLOUD_API_KEY}" ]]; then
 	log_error "IBMCLOUD_API_KEY is empty"
 	exit 2
@@ -1356,8 +1431,12 @@ fi
 date "+%s" > "${SHARED_DIR}/TEST_TIME_INSTALL_END"
 date "+%F %X" > "${SHARED_DIR}/CLUSTER_INSTALL_END_TIME"
 
-# Dump resources information
-dump_resources
+# Dump resources information (watch-create and GrabConsole) only on failure
+if [[ ${ret} -ne 0 ]]; then
+	dump_resources
+else
+	log_info "Cluster created successfully, skipping dump_resources"
+fi
 
 # Extract installation statistics
 log_info "Extracting installation statistics..."

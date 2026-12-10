@@ -2,14 +2,15 @@ build_root:
   from_repository: true
 images:
   items:
-  - dockerfile_path: Dockerfile.openshift
+  - additional_architectures:
+    - arm64
+    dockerfile_path: Dockerfile.openshift
     to: external-dns
+  skip_if_only_changed: ^renovate\.json$
 promotion:
   to:
   - name: external-dns
     namespace: external-dns-operator
-prowgen:
-  enable_secrets_store_csi_driver: true
 releases:
   initial:
     integration:
@@ -30,6 +31,7 @@ tests:
   commands: make test
   container:
     from: src
+  skip_if_only_changed: ^renovate\.json$
 zz_generated_metadata:
   branch: master
   org: openshift

@@ -40,6 +40,48 @@ Because these variants are near-identical, a change to a shared test step
 usually has to be applied to **all** of them at once — see graph-build coupling
 below.
 
+## OWNERS File — Synced from Upstream, Single Source of Truth
+
+`ci-operator/config/openshift/sandboxed-containers-operator/OWNERS` is
+**auto-generated and synced** from the upstream
+`openshift/sandboxed-containers-operator` repo's root `OWNERS` file via
+`https://github.com/openshift/ci-tools` tooling (OWNERS_ALIASES are expanded
+and non-`openshift`-org logins are filtered out — see the header comment in the
+file itself). It reflects the actual approvers/reviewers of the product repo.
+
+- **Do not hand-edit this file.** Changes are overwritten on the next sync; to
+  change approvers/reviewers, edit the upstream repo's `OWNERS` file instead.
+- This file is the **source of truth** that every `OWNERS` file under
+  `../../../step-registry/sandboxed-containers-operator/` (the top-level one and
+  one per ref/chain/workflow subdirectory) is kept in sync with, via
+  [`sync-owners.sh`](sync-owners.sh) (a real-file copy, **not** a symlink — see
+  below for why). Run it after this file changes:
+  ```bash
+  ./ci-operator/config/openshift/sandboxed-containers-operator/sync-owners.sh
+  ```
+  then commit the resulting step-registry `OWNERS` changes alongside it.
+
+### Why a sync script instead of a symlink
+
+A step-registry `OWNERS` symlinked across to this file (e.g.
+`../../config/openshift/sandboxed-containers-operator/OWNERS`) looks tempting —
+one editable file, everything else just points at it — but it **breaks CI for
+the entire `openshift/release` repo**, not just OSC:
+`generate-registry-metadata` (run by `make registry-metadata`, part of
+`make update`, and by the repo-wide `hack/validate-registry-metadata.sh` Prow
+check) operates on a **copy of `ci-operator/step-registry` alone** —
+`ci-operator/config` is never present in that context — so any symlink
+pointing out of `step-registry/` resolves to nothing there and the tool aborts
+hard for the whole registry, not just this component. (Confirmed locally: a
+`step-registry/.../OWNERS` symlink to `../../config/.../OWNERS` makes
+`make registry-metadata` fail with "missing OWNERS file" for every affected
+path.) The 2,800+ existing OWNERS symlinks elsewhere in `step-registry/` only
+ever point to a parent directory **within `step-registry/` itself**
+(`../OWNERS`) for exactly this reason. Real-file copies plus an explicit sync
+script are the only approach compatible with that tooling boundary. See the
+[Step-registry AGENTS.md "OWNERS Files" section](../../../step-registry/sandboxed-containers-operator/AGENTS.md#owners-files--kept-in-sync-with-config-owners-via-sync-ownerssh)
+for the step-registry side of this convention.
+
 ## Pipeline Images Primer
 
 `ci-operator` builds a pipeline image graph per config:
@@ -99,7 +141,9 @@ activation a single-line diff.
 |-----|-------|-----|-----|
 | `*-kata` | ✅ active | — | — |
 | `*-peerpods` | ✅ active | ✅ active | disabled (placeholder) |
-| `*-coco` | disabled (placeholder) | — | disabled (placeholder) |
+| `*-coco` | disabled (placeholder) | disabled (4.22 placeholder) | disabled (placeholder) |
+| `*-kata-disconnected` | ✅ active | — | — |
+| `*-peerpods-disconnected` | disabled (placeholder) | — | — |
 
 Update this table whenever a job type is activated or disabled.
 
@@ -114,7 +158,7 @@ Variant    4.22   4.21   4.20
 ---------- -----  -----  -----
 azure-kata  5 0   10 0   15 0     # window 00:05–00:15, ~3h jobs
 azure-pp   20 3   25 3   30 3     # window 03:20–03:30 (after kata closes)
-aws-pp      6 0   11 0   16 0     # parallel with Azure (no shared capacity)
+aws-pp     36 0   41 0   46 0     # window 00:36–00:46 (after cli-yq rebuild; see below)
 ```
 
 **Azure capacity constraint:** Azure is shared and each job runs ~3h. New Azure
@@ -122,9 +166,15 @@ job types must be scheduled into a non-overlapping window after the previous
 window closes. The current kata window (00:05–00:15 start, done by ~03:05–03:15)
 is followed by the peerpods window (03:20–03:30).
 
-**AWS runs in parallel with Azure** — there is no shared capacity constraint, so
-AWS jobs slot into the same early window (00:06–00:16) with a 1-minute drift
-from the Azure kata slots to avoid Prow API collisions.
+**AWS runs in parallel with Azure** — there is no shared capacity constraint.
+AWS jobs run in the 00:36–00:46 window (shifted +30 minutes from the original
+00:06–00:16 slots): the nightly `cli-yq` multi-arch image rebuild
+(MultiArchBuildConfig `cli-yq`, namespace `ci`) completes around 00:08 UTC and
+removes the previous image digest on re-push, so jobs starting in the
+00:00–00:16 window resolved `ocp/cli-yq:latest` before the rebuild landed and
+then failed with ImagePullBackOff (manifest unknown) in the
+`sandboxed-containers-operator-aws-region-override` step. The 5-minute stagger
+between variants is preserved.
 
 ### Conventions when enabling a new job type
 
@@ -143,16 +193,35 @@ Update this section whenever a new job type is activated or disabled, a window
 shifts, or a new provider is added. Include the reason for any window change so
 the next editor can see why the current layout exists.
 
+## Updating `KATA_RPM_VERSION`
+
+Whenever you change `KATA_RPM_VERSION` (bumping to a new GA/tagged build, or
+pointing at a scratch build), **verify the RPM actually resolves before
+committing** — a typo'd NVR or build task only surfaces hours later when a
+job fails on a real cluster. Emulate the download logic from
+[`sandboxed-containers-operator-update-kata-rpm-commands.sh`](../../../step-registry/sandboxed-containers-operator/update-kata-rpm/sandboxed-containers-operator-update-kata-rpm-commands.sh)
+locally.
+
+Only after the test passes should you run `make ci-operator-config`
+and `make jobs` and commit.
+
 ## Verify Changes
 
 Always regenerate and validate after editing configs:
 ```bash
 make ci-operator-config   # determinize config formatting & key ordering
-make jobs                 # prowgen + checkconfig + sanitize
+make jobs                 # ci-operator-checkconfig + prowgen + sanitize
+make checkconfig          # validate Prow configuration
 ```
-`make jobs` runs **`checkconfig`**, which resolves the image graph — this is what
-catches `from:`/`build_root` mistakes locally. Commit the edited configs **and**
-any regenerated files under `ci-operator/jobs/`. Never hand-edit `ci-operator/jobs/`.
+`make jobs` first runs `ci-operator-checkconfig`, which validates config-to-
+registry references and the static image graph (`defaults.FromConfigStatic`),
+catching `from:`/`build_root` mistakes locally. The in-cluster
+`ci/prow/ci-operator-registry` job runs configresolver with a service account; it
+loads the config and registry and checks in-cluster access, then exits before
+integrated image-stream lookup. `make jobs` then generates and sanitizes Prow
+jobs. The separate `make checkconfig` target validates Prow configuration.
+Commit the edited configs **and** any regenerated files under
+`ci-operator/jobs/`. Never hand-edit `ci-operator/jobs/`.
 
 Notes:
 - openshift/release presubmits are rehearsed with **`/pj-rehearse <job-name>`**,
@@ -174,6 +243,8 @@ AGENTS.md update:
 - Test names or workflow references added to/removed from the config variants.
 - A nightly job type is enabled, disabled, or rescheduled (update the Nightly
   Periodic Jobs section — table, schedule block, and window rationale).
+- The OWNERS sync source or mechanism changes (e.g., upstream repo renamed, sync
+  tooling changed), or the symlink convention in the step-registry changes.
 
 The linked AGENTS.md files
 ([Step-registry AGENTS.md](../../../step-registry/sandboxed-containers-operator/AGENTS.md),

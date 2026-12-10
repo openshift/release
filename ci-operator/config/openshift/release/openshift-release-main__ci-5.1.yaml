@@ -7,8 +7,6 @@ base_images:
     name: vsphere-python
     namespace: ci
     tag: latest
-prowgen:
-  enable_secrets_store_csi_driver: true
 releases:
   initial:
     candidate:
@@ -110,9 +108,8 @@ tests:
       PUBLISH: Internal
       TEST_SKIPS: Ensure HTTPRoute object is created\|The HAProxy router should pass
         the http2 tests\|The HAProxy router should pass the h2spec conformance tests\|should
-        serve a basic image on each replica with a private image\|regional PD should
-        store data and sync across zones\|API LBs follow /readyz of kube-apiserver
-        and stop sending requests
+        serve a basic image on each replica with a private image\|API LBs follow /readyz
+        of kube-apiserver and stop sending requests
     observers:
       enable:
       - observers-resource-watch
@@ -136,9 +133,8 @@ tests:
       PUBLISH: Internal
       TEST_SKIPS: Ensure HTTPRoute object is created\|The HAProxy router should pass
         the http2 tests\|The HAProxy router should pass the h2spec conformance tests\|should
-        serve a basic image on each replica with a private image\|regional PD should
-        store data and sync across zones\|API LBs follow /readyz of kube-apiserver
-        and stop sending requests
+        serve a basic image on each replica with a private image\|API LBs follow /readyz
+        of kube-apiserver and stop sending requests
       TLS_13_ENABLE_TLS_ADHERENCE: "true"
       TLS_13_TLS_ADHERENCE_POLICY: StrictAllComponents
     observers:
@@ -149,7 +145,7 @@ tests:
     - ref: openshift-e2e-test
     workflow: openshift-e2e-gcd
 - as: e2e-gcp-ovn-rhcos10-fips-techpreview-serial
-  interval: 168h
+  cron: 56 4 * * 4
   shard_count: 2
   steps:
     cluster_profile: openshift-org-gcp
@@ -194,7 +190,7 @@ tests:
       - observers-resource-watch
     workflow: openshift-e2e-aws-ovn
 - as: e2e-aws-ovn-proxy
-  interval: 168h
+  cron: 1 2 * * 3
   steps:
     cluster_profile: openshift-org-aws
     observers:
@@ -202,7 +198,7 @@ tests:
       - observers-resource-watch
     workflow: openshift-e2e-aws-proxy
 - as: e2e-aws-ovn-serial
-  interval: 168h
+  cron: 52 22 * * 3
   steps:
     cluster_profile: openshift-org-aws
     observers:
@@ -532,7 +528,7 @@ tests:
       - observers-resource-watch
     workflow: openshift-e2e-azure-ovn
 - as: e2e-gcp-ovn-techpreview
-  interval: 168h
+  cron: 58 3 * * 2
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -547,7 +543,7 @@ tests:
     - ref: openshift-e2e-test
     workflow: openshift-e2e-gcp-ovn
 - as: e2e-gcp-ovn-rhcos10-techpreview
-  interval: 168h
+  cron: 29 21 * * 2
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -563,7 +559,7 @@ tests:
     - ref: openshift-e2e-test
     workflow: openshift-e2e-gcp-ovn
 - as: e2e-gcp-ovn
-  interval: 168h
+  cron: 5 11 * * 2
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -573,7 +569,7 @@ tests:
       - observers-resource-watch
     workflow: openshift-e2e-gcp-ovn
 - as: e2e-gcp-ovn-rhcos9-techpreview
-  interval: 168h
+  cron: 31 7 * * 5
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -590,7 +586,7 @@ tests:
     - ref: openshift-e2e-test
     workflow: openshift-e2e-gcp-ovn
 - as: e2e-gcp-ovn-rhcos9-10-techpreview
-  interval: 168h
+  cron: 59 22 * * 5
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -608,7 +604,7 @@ tests:
     - ref: openshift-e2e-test
     workflow: openshift-e2e-gcp-ovn
 - as: e2e-gcp-ovn-xpn
-  interval: 168h
+  cron: 32 0 * * 5
   steps:
     cluster_profile: openshift-org-gcp
     observers:
@@ -616,7 +612,7 @@ tests:
       - observers-resource-watch
     workflow: openshift-e2e-gcp-xpn
 - as: e2e-gcp-ovn-mount-ns-hiding
-  interval: 168h
+  cron: 2 0 * * 3
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -628,8 +624,8 @@ tests:
       - observers-resource-watch
     workflow: openshift-e2e-gcp-mount-ns-hiding
 - as: e2e-gcp-ovn-techpreview-serial
-  interval: 168h
-  shard_count: 2
+  cron: 58 11 * * 2
+  shard_count: 3
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -645,7 +641,7 @@ tests:
     workflow: openshift-e2e-gcp-serial
   timeout: 5h0m0s
 - as: e2e-gcp-ovn-rhcos10-techpreview-serial
-  interval: 168h
+  cron: 3 22 * * 5
   shard_count: 2
   steps:
     cluster_profile: openshift-org-gcp
@@ -679,7 +675,7 @@ tests:
     - ref: openshift-e2e-test
     workflow: openshift-e2e-gcp
 - as: e2e-gcp-ovn-upgrade
-  interval: 168h
+  cron: 44 3 * * 6
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -689,7 +685,7 @@ tests:
       - observers-resource-watch
     workflow: openshift-upgrade-gcp-ovn
 - as: e2e-gcp-ovn-techpreview-upgrade
-  interval: 168h
+  cron: 8 8 * * 0
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -705,7 +701,7 @@ tests:
     - ref: openshift-e2e-test
     workflow: openshift-upgrade-gcp-ovn
 - as: e2e-gcp-ovn-upgrade-out-of-change
-  interval: 168h
+  cron: 45 9 * * 0
   steps:
     cluster_profile: openshift-org-gcp
     dependencies:
@@ -718,7 +714,7 @@ tests:
       - observers-resource-watch
     workflow: openshift-upgrade-gcp-ovn
 - as: e2e-gcp-cilium
-  interval: 168h
+  cron: 28 18 * * 3
   steps:
     cluster_profile: openshift-org-gcp
     observers:
@@ -726,7 +722,7 @@ tests:
       - observers-resource-watch
     workflow: openshift-e2e-gcp-cilium
 - as: e2e-gcp-secureboot
-  interval: 168h
+  cron: 12 13 * * 0
   steps:
     cluster_profile: openshift-org-gcp
     observers:
@@ -773,7 +769,7 @@ tests:
       - observers-resource-watch
     workflow: openshift-upgrade-gcp-runc
 - as: e2e-aws-runc-upgrade
-  cron: '@daily'
+  cron: 8 6 * * 0
   steps:
     cluster_profile: openshift-org-aws
     env:

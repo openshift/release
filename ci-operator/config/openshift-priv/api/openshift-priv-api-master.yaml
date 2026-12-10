@@ -21,20 +21,19 @@ images:
     to: cluster-config-api
 promotion:
   to:
-  - name: "5.1"
+  - name: "5.2"
     namespace: ocp-priv
 prowgen:
-  enable_secrets_store_csi_driver: true
   private: true
 releases:
   initial:
     integration:
-      name: "5.1"
+      name: "5.2"
       namespace: ocp-priv
   latest:
     integration:
       include_built_images: true
-      name: "5.1"
+      name: "5.2"
       namespace: ocp-priv
 resources:
   '*':
@@ -156,6 +155,14 @@ tests:
   pipeline_run_if_changed: ^Dockerfile\.ocp$|^Makefile$|^(manifests/.*|payload-command/.*|payload-manifests/.*)$
   steps:
     cluster_profile: openshift-org-aws
+    workflow: openshift-e2e-aws
+- always_run: false
+  as: e2e-aws-ovn-customnoupgrade
+  pipeline_run_if_changed: ^Dockerfile\.ocp$|^Makefile$|^(manifests/.*|payload-command/.*|payload-manifests/.*)$
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      FEATURE_SET: CustomNoUpgrade
     workflow: openshift-e2e-aws
 - always_run: false
   as: e2e-aws-ovn-techpreview

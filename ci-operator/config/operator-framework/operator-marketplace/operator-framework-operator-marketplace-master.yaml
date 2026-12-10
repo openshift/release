@@ -1,6 +1,6 @@
 base_images:
   base-rhel9:
-    name: "5.1"
+    name: "5.2"
     namespace: ocp
     tag: base-rhel9
 build_root:
@@ -12,19 +12,17 @@ images:
     to: operator-marketplace
 promotion:
   to:
-  - name: "5.1"
+  - name: "5.2"
     namespace: ocp
-prowgen:
-  enable_secrets_store_csi_driver: true
 releases:
   initial:
     integration:
-      name: "5.1"
+      name: "5.2"
       namespace: ocp
   latest:
     integration:
       include_built_images: true
-      name: "5.1"
+      name: "5.2"
       namespace: ocp
 resources:
   '*':
@@ -43,6 +41,7 @@ tests:
     workflow: openshift-e2e-gcp
 - always_run: false
   as: e2e-aws-ovn-serial
+  shard_count: 2
   steps:
     cluster_profile: openshift-org-aws
     workflow: openshift-e2e-aws-ovn-serial
@@ -80,6 +79,7 @@ tests:
 - as: verify-deps
   steps:
     env:
+      CHECK_GOPROXY_AVAILABILITY: "true"
       CHECK_MOD_LIST: "false"
     test:
     - ref: go-verify-deps

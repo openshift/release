@@ -66,6 +66,16 @@ images:
     to: gsm-secret-sync
   - additional_architectures:
     - arm64
+    context_dir: images/gsm-proxy/
+    from: os
+    inputs:
+      bin:
+        paths:
+        - destination_dir: .
+          source_path: /go/bin/gsm-proxy
+    to: gsm-proxy
+  - additional_architectures:
+    - arm64
     context_dir: images/check-cluster-profiles-config/
     from: os
     inputs:
@@ -318,6 +328,16 @@ images:
         - destination_dir: .
           source_path: /go/bin/sanitize-prow-jobs
     to: prow-job-dispatcher
+  - additional_architectures:
+    - arm64
+    context_dir: images/prow-job-runner/
+    from: os
+    inputs:
+      bin:
+        paths:
+        - destination_dir: .
+          source_path: /go/bin/prow-job-runner
+    to: prow-job-runner
   - additional_architectures:
     - arm64
     context_dir: images/auto-testgrid-generator/
@@ -738,19 +758,12 @@ images:
         - destination_dir: .
           source_path: /usr/local/bin/oc
     to: multi-arch-builder-controller
-  reporter_config:
-    channel: '#ops-testplatform'
-    job_states_to_report:
-    - failure
-    - error
-    report_template: ':failed: Job *{{.Spec.Job}}* ended with *{{.Status.State}}*.
-      <{{.Status.URL}}|View logs> {{end}}'
+  - dockerfile_path: .devcontainer/Dockerfile
+    to: ci-tools-devcontainer
 promotion:
   to:
   - namespace: ci
     tag: latest
-prowgen:
-  enable_secrets_store_csi_driver: true
 resources:
   '*':
     requests:
@@ -788,7 +801,7 @@ tests:
   node_architecture: arm64
 - always_run: false
   as: e2e
-  pipeline_run_if_changed: ^(cmd/(ci-operator|ci-operator-configresolver|pod-scaler|gsm-secret-sync|ci-secret-generator|ci-secret-bootstrap)/|pkg/|test/e2e/|Makefile|go\.(mod|sum)$)
+  pipeline_run_if_changed: ^(cmd/(ci-operator|ci-operator-configresolver|pod-scaler|gsm-secret-sync|gsm-proxy|ci-secret-generator|ci-secret-bootstrap)/|pkg/|test/e2e/|Makefile|go\.(mod|sum)$)
   steps:
     test:
     - as: e2e
@@ -912,8 +925,7 @@ tests:
     from: src
   node_architecture: arm64
 - as: frontend-checks
-  commands: make cmd/pod-scaler/frontend/dist/dummy cmd/repo-init/frontend/dist/dummy
-    verify-frontend-format frontend-checks
+  commands: make cmd/pod-scaler/frontend/dist/dummy verify-frontend-format frontend-checks
   container:
     from: bin
   node_architecture: arm64

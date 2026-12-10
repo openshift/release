@@ -40,11 +40,11 @@ base_images:
     namespace: hypershift
     tag: latest
   ocp_os:
-    name: "5.1"
+    name: "5.2"
     namespace: ocp
-    tag: rhel-coreos
+    tag: rhel-coreos-10
   tls-scanner-tool:
-    name: "5.1"
+    name: "5.2"
     namespace: ocp
     tag: tls-scanner-tool
 build_root:
@@ -79,20 +79,23 @@ promotion:
     - custom-os-image
     - src-with-skopeo
     - zacks-toolbox
-    name: "5.1"
+    name: "5.2"
     namespace: ocp
-prowgen:
-  enable_secrets_store_csi_driver: true
 releases:
   initial:
     integration:
-      name: "5.1"
+      name: "5.2"
       namespace: ocp
   latest:
     integration:
       include_built_images: true
-      name: "5.1"
+      name: "5.2"
       namespace: ocp
+  stable-latest:
+    release:
+      architecture: amd64
+      channel: candidate
+      version: "5.0"
 resources:
   '*':
     requests:
@@ -105,6 +108,12 @@ tests:
   commands: make test-unit
   container:
     from: src
+- always_run: false
+  as: kit-it
+  optional: true
+  steps:
+    cluster_profile: openshift-org-aws
+    workflow: kit-it
 - always_run: false
   as: e2e-agent-compact-ipv4
   capabilities:
@@ -121,7 +130,7 @@ tests:
   steps:
     cluster_profile: equinix-ocp-metal
     test:
-    - ref: agent-e2e-compact-ipv4-iso-no-registry-validation
+    - ref: agent-e2e-iso-no-registry-validation
     - as: iri-e2e-step
       cli: latest
       commands: |
@@ -136,12 +145,16 @@ tests:
     workflow: agent-e2e-compact-ipv4-iso-no-registry
 - always_run: false
   as: e2e-metal-ovn-two-node-arbiter
+  capabilities:
+  - intranet
   optional: true
   steps:
     cluster_profile: equinix-edge-enablement
     workflow: baremetalds-two-node-arbiter
 - always_run: false
   as: e2e-metal-ovn-two-node-fencing
+  capabilities:
+  - intranet
   optional: true
   steps:
     cluster_profile: equinix-edge-enablement
@@ -215,7 +228,6 @@ tests:
   commands: hack/markdown/markdownlint.sh
   container:
     from: test-bin
-  optional: true
   run_if_changed: \.md$
 - as: verify
   commands: |
@@ -232,6 +244,17 @@ tests:
   optional: true
   steps:
     cluster_profile: openshift-org-gcp
+    workflow: openshift-upgrade-gcp
+- always_run: true
+  as: e2e-gcp-mco-upgrade
+  optional: true
+  steps:
+    cluster_profile: openshift-org-gcp
+    dependencies:
+      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:stable-latest
+      OPENSHIFT_UPGRADE_RELEASE_IMAGE_OVERRIDE: release:latest
+    env:
+      TEST_TYPE: mco-upgrade
     workflow: openshift-upgrade-gcp
 - always_run: false
   as: e2e-gcp-rt-op
@@ -783,6 +806,7 @@ tests:
 - as: verify-deps
   steps:
     env:
+      CHECK_GOPROXY_AVAILABILITY: "true"
       CHECK_MOD_LIST: "false"
     test:
     - ref: go-verify-deps
@@ -835,7 +859,7 @@ tests:
     - ref: openshift-e2e-test
     workflow: openshift-e2e-gcp
 - always_run: false
-  as: e2e-azure-ovn-multidisk-techpreview
+  as: e2e-azure-ovn-multidisk
   optional: true
   steps:
     cluster_profile: openshift-org-azure
@@ -847,7 +871,7 @@ tests:
       AZURE_MULTIDISK_CONTROL_PLANE_DISKS: |
         etcd:etcddisk:64:0:Premium_LRS:
         user-defined:containers:32:1:StandardSSD_LRS:/var/lib/containers
-      FEATURE_SET: TechPreviewNoUpgrade
+      COMPUTE_NODE_TYPE: Standard_D4as_v6
     observers:
       enable:
       - observers-resource-watch

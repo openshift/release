@@ -3,9 +3,6 @@ build_root:
     name: release
     namespace: openshift
     tag: rhel-8-release-golang-1.22-openshift-4.18
-  use_build_cache: true
-prowgen:
-  enable_secrets_store_csi_driver: true
 releases:
   latest:
     release:
@@ -29,17 +26,16 @@ tests:
       region: us-east-2
     owner: rhdh
     product: ocp
-    timeout: 1h0m0s
-    version: "4.20"
+    timeout: 1h30m0s
+    version: "4.22"
   max_concurrency: 2
   optional: true
   steps:
     allow_skip_on_success: true
-    post:
-    - ref: redhat-developer-rhdh-plugin-export-overlays-send-data-router
-    - chain: gather
+    env:
+      INSTALLATION_METHOD: helm
     test:
-    - ref: redhat-developer-rhdh-plugin-export-overlays-ocp-helm
+    - ref: redhat-developer-rhdh-plugin-export-overlays-ocp-e2e
     workflow: generic-claim
 - always_run: false
   as: e2e-ocp-helm-nightly-pr-scoped
@@ -50,17 +46,16 @@ tests:
       region: us-east-2
     owner: rhdh
     product: ocp
-    timeout: 1h0m0s
-    version: "4.20"
+    timeout: 1h30m0s
+    version: "4.22"
   max_concurrency: 2
   optional: true
   steps:
     allow_skip_on_success: true
-    post:
-    - ref: redhat-developer-rhdh-plugin-export-overlays-send-data-router
-    - chain: gather
+    env:
+      INSTALLATION_METHOD: helm
     test:
-    - ref: redhat-developer-rhdh-plugin-export-overlays-ocp-helm
+    - ref: redhat-developer-rhdh-plugin-export-overlays-ocp-e2e
     workflow: generic-claim
 - always_run: false
   as: e2e-ocp-helm-nightly
@@ -71,19 +66,102 @@ tests:
       region: us-east-2
     owner: rhdh
     product: ocp
-    timeout: 1h0m0s
-    version: "4.20"
+    timeout: 1h30m0s
+    version: "4.22"
   cron: 30 2 * * MON,TUE,WED,THU,FRI
   max_concurrency: 1
   optional: true
   presubmit: true
   steps:
     allow_skip_on_success: true
-    post:
-    - ref: redhat-developer-rhdh-plugin-export-overlays-send-data-router
-    - chain: gather
+    env:
+      INSTALLATION_METHOD: helm
     test:
-    - ref: redhat-developer-rhdh-plugin-export-overlays-ocp-helm
+    - ref: redhat-developer-rhdh-plugin-export-overlays-ocp-e2e
+    workflow: generic-claim
+- as: e2e-ocp-helm-osl-rc
+  cluster_claim:
+    architecture: amd64
+    cloud: aws
+    labels:
+      region: us-east-2
+    owner: rhdh
+    product: ocp
+    timeout: 1h30m0s
+    version: "4.22"
+  cron: 0 0 31 2 *
+  max_concurrency: 1
+  steps:
+    env:
+      E2E_WORKSPACE: orchestrator
+    pre:
+    - ref: ipi-install-rbac
+    - ref: openshift-configure-cincinnati
+    - ref: redhat-developer-rhdh-plugin-export-overlays-ocp-helm-osl-rc
+    test:
+    - ref: redhat-developer-rhdh-plugin-export-overlays-ocp-e2e
+    workflow: generic-claim
+- always_run: false
+  as: e2e-ocp-operator
+  cluster_claim:
+    architecture: amd64
+    cloud: aws
+    labels:
+      region: us-east-2
+    owner: rhdh
+    product: ocp
+    timeout: 1h30m0s
+    version: "4.22"
+  max_concurrency: 2
+  optional: true
+  steps:
+    allow_skip_on_success: true
+    env:
+      INSTALLATION_METHOD: operator
+    test:
+    - ref: redhat-developer-rhdh-plugin-export-overlays-ocp-e2e
+    workflow: generic-claim
+- always_run: false
+  as: e2e-ocp-operator-nightly-pr-scoped
+  cluster_claim:
+    architecture: amd64
+    cloud: aws
+    labels:
+      region: us-east-2
+    owner: rhdh
+    product: ocp
+    timeout: 1h30m0s
+    version: "4.22"
+  max_concurrency: 2
+  optional: true
+  steps:
+    allow_skip_on_success: true
+    env:
+      INSTALLATION_METHOD: operator
+    test:
+    - ref: redhat-developer-rhdh-plugin-export-overlays-ocp-e2e
+    workflow: generic-claim
+- always_run: false
+  as: e2e-ocp-operator-nightly
+  cluster_claim:
+    architecture: amd64
+    cloud: aws
+    labels:
+      region: us-east-2
+    owner: rhdh
+    product: ocp
+    timeout: 1h30m0s
+    version: "4.22"
+  cron: 30 0 * * MON,TUE,WED,THU,FRI
+  max_concurrency: 1
+  optional: true
+  presubmit: true
+  steps:
+    allow_skip_on_success: true
+    env:
+      INSTALLATION_METHOD: operator
+    test:
+    - ref: redhat-developer-rhdh-plugin-export-overlays-ocp-e2e
     workflow: generic-claim
 zz_generated_metadata:
   branch: release-2.1

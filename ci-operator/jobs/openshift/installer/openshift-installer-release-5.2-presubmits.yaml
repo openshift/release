@@ -26,7 +26,6 @@ presubmits:
         - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
         - --report-credentials-file=/etc/report/credentials
         - --target=[images]
-        - --target=[release:latest]
         - --variant=artifacts
         command:
         - ci-operator
@@ -86,7 +85,6 @@ presubmits:
     name: pull-ci-openshift-installer-release-5.2-aws-private
     optional: true
     rerun_command: /test aws-private
-    run_if_changed: aws
     spec:
       containers:
       - args:
@@ -1612,6 +1610,118 @@ presubmits:
         secret:
           secretName: result-aggregator
     trigger: (?m)^/test( | .* )e2e-agent-two-node-fencing-ipv4,?($|\s.*)
+  - agent: kubernetes
+    always_run: false
+    annotations:
+      pipeline_run_if_changed: ^(cmd|pkg|data).*/agent/
+    branches:
+    - ^release-5\.2$
+    - ^release-5\.2-
+    cluster: build12
+    context: ci/prow/e2e-agent-two-node-fencing-ipv4-mac
+    decorate: true
+    decoration_config:
+      sparse_checkout_files:
+      - .ci-operator.yaml
+      - images/baremetal/Dockerfile.ci
+      - images/installer/Dockerfile.ci
+      - images/installer/Dockerfile.upi.ci
+      - images/libvirt/Dockerfile.ci
+      - images/openstack/Dockerfile.ci
+    labels:
+      capability/intranet: intranet
+      capability/nested-podman: nested-podman
+      ci-operator.openshift.io/cloud: equinix-ocp-metal
+      ci-operator.openshift.io/cloud-cluster-profile: equinix-ocp-metal
+      ci.openshift.io/generator: prowgen
+      pj-rehearse.openshift.io/can-be-rehearsed: "true"
+    name: pull-ci-openshift-installer-release-5.2-e2e-agent-two-node-fencing-ipv4-mac
+    optional: true
+    rerun_command: /test e2e-agent-two-node-fencing-ipv4-mac
+    spec:
+      containers:
+      - args:
+        - --enable-secrets-store-csi-driver=true
+        - --gcs-upload-secret=/secrets/gcs/service-account.json
+        - --gsm-config=/etc/gsm-config/gsm-config.yaml
+        - --gsm-credentials-file=/etc/gsm-credentials/key.json
+        - --gsm-project-config=/etc/gsm-config/gsm-project-config.yaml
+        - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
+        - --lease-server-credentials-file=/etc/boskos/credentials
+        - --report-credentials-file=/etc/report/credentials
+        - --secret-dir=/secrets/ci-pull-credentials
+        - --target=e2e-agent-two-node-fencing-ipv4-mac
+        command:
+        - ci-operator
+        env:
+        - name: HTTP_SERVER_IP
+          valueFrom:
+            fieldRef:
+              fieldPath: status.podIP
+        image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
+        imagePullPolicy: Always
+        name: ""
+        ports:
+        - containerPort: 8080
+          name: http
+        resources:
+          requests:
+            cpu: 10m
+        volumeMounts:
+        - mountPath: /etc/boskos
+          name: boskos
+          readOnly: true
+        - mountPath: /secrets/ci-pull-credentials
+          name: ci-pull-credentials
+          readOnly: true
+        - mountPath: /secrets/gcs
+          name: gcs-credentials
+          readOnly: true
+        - mountPath: /etc/gsm-config
+          name: gsm-config
+          readOnly: true
+        - mountPath: /etc/gsm-credentials
+          name: gsm-sa-key
+          readOnly: true
+        - mountPath: /secrets/manifest-tool
+          name: manifest-tool-local-pusher
+          readOnly: true
+        - mountPath: /etc/pull-secret
+          name: pull-secret
+          readOnly: true
+        - mountPath: /etc/report
+          name: result-aggregator
+          readOnly: true
+      serviceAccountName: ci-operator
+      volumes:
+      - name: boskos
+        secret:
+          items:
+          - key: credentials
+            path: credentials
+          secretName: boskos-credentials
+      - name: ci-pull-credentials
+        secret:
+          secretName: ci-pull-credentials
+      - configMap:
+          name: gsm-config
+        name: gsm-config
+      - csi:
+          driver: secrets-store.csi.k8s.io
+          readOnly: true
+          volumeAttributes:
+            secretProviderClass: ci-operator-sa-key-spc
+        name: gsm-sa-key
+      - name: manifest-tool-local-pusher
+        secret:
+          secretName: manifest-tool-local-pusher
+      - name: pull-secret
+        secret:
+          secretName: registry-pull-credentials
+      - name: result-aggregator
+        secret:
+          secretName: result-aggregator
+    trigger: (?m)^/test( | .* )e2e-agent-two-node-fencing-ipv4-mac,?($|\s.*)
   - agent: kubernetes
     always_run: false
     annotations:
@@ -3735,6 +3845,115 @@ presubmits:
     - ^release-5\.2$
     - ^release-5\.2-
     cluster: build12
+    context: ci/prow/e2e-aws-ovn-nested-virtualization-techpreview
+    decorate: true
+    decoration_config:
+      sparse_checkout_files:
+      - .ci-operator.yaml
+      - images/baremetal/Dockerfile.ci
+      - images/installer/Dockerfile.ci
+      - images/installer/Dockerfile.upi.ci
+      - images/libvirt/Dockerfile.ci
+      - images/openstack/Dockerfile.ci
+    labels:
+      capability/intranet: intranet
+      ci-operator.openshift.io/cloud: aws
+      ci-operator.openshift.io/cloud-cluster-profile: openshift-org-aws
+      ci.openshift.io/generator: prowgen
+      pj-rehearse.openshift.io/can-be-rehearsed: "true"
+    name: pull-ci-openshift-installer-release-5.2-e2e-aws-ovn-nested-virtualization-techpreview
+    optional: true
+    rerun_command: /test e2e-aws-ovn-nested-virtualization-techpreview
+    spec:
+      containers:
+      - args:
+        - --enable-secrets-store-csi-driver=true
+        - --gcs-upload-secret=/secrets/gcs/service-account.json
+        - --gsm-config=/etc/gsm-config/gsm-config.yaml
+        - --gsm-credentials-file=/etc/gsm-credentials/key.json
+        - --gsm-project-config=/etc/gsm-config/gsm-project-config.yaml
+        - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
+        - --lease-server-credentials-file=/etc/boskos/credentials
+        - --report-credentials-file=/etc/report/credentials
+        - --secret-dir=/secrets/ci-pull-credentials
+        - --target=e2e-aws-ovn-nested-virtualization-techpreview
+        command:
+        - ci-operator
+        env:
+        - name: HTTP_SERVER_IP
+          valueFrom:
+            fieldRef:
+              fieldPath: status.podIP
+        image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
+        imagePullPolicy: Always
+        name: ""
+        ports:
+        - containerPort: 8080
+          name: http
+        resources:
+          requests:
+            cpu: 10m
+        volumeMounts:
+        - mountPath: /etc/boskos
+          name: boskos
+          readOnly: true
+        - mountPath: /secrets/ci-pull-credentials
+          name: ci-pull-credentials
+          readOnly: true
+        - mountPath: /secrets/gcs
+          name: gcs-credentials
+          readOnly: true
+        - mountPath: /etc/gsm-config
+          name: gsm-config
+          readOnly: true
+        - mountPath: /etc/gsm-credentials
+          name: gsm-sa-key
+          readOnly: true
+        - mountPath: /secrets/manifest-tool
+          name: manifest-tool-local-pusher
+          readOnly: true
+        - mountPath: /etc/pull-secret
+          name: pull-secret
+          readOnly: true
+        - mountPath: /etc/report
+          name: result-aggregator
+          readOnly: true
+      serviceAccountName: ci-operator
+      volumes:
+      - name: boskos
+        secret:
+          items:
+          - key: credentials
+            path: credentials
+          secretName: boskos-credentials
+      - name: ci-pull-credentials
+        secret:
+          secretName: ci-pull-credentials
+      - configMap:
+          name: gsm-config
+        name: gsm-config
+      - csi:
+          driver: secrets-store.csi.k8s.io
+          readOnly: true
+          volumeAttributes:
+            secretProviderClass: ci-operator-sa-key-spc
+        name: gsm-sa-key
+      - name: manifest-tool-local-pusher
+        secret:
+          secretName: manifest-tool-local-pusher
+      - name: pull-secret
+        secret:
+          secretName: registry-pull-credentials
+      - name: result-aggregator
+        secret:
+          secretName: result-aggregator
+    trigger: (?m)^/test( | .* )e2e-aws-ovn-nested-virtualization-techpreview,?($|\s.*)
+  - agent: kubernetes
+    always_run: false
+    branches:
+    - ^release-5\.2$
+    - ^release-5\.2-
+    cluster: build12
     context: ci/prow/e2e-aws-ovn-pki-default-techpreview
     decorate: true
     decoration_config:
@@ -4942,6 +5161,115 @@ presubmits:
     - ^release-5\.2$
     - ^release-5\.2-
     cluster: build12
+    context: ci/prow/e2e-aws-ovn-tls-modern
+    decorate: true
+    decoration_config:
+      sparse_checkout_files:
+      - .ci-operator.yaml
+      - images/baremetal/Dockerfile.ci
+      - images/installer/Dockerfile.ci
+      - images/installer/Dockerfile.upi.ci
+      - images/libvirt/Dockerfile.ci
+      - images/openstack/Dockerfile.ci
+    labels:
+      capability/intranet: intranet
+      ci-operator.openshift.io/cloud: aws
+      ci-operator.openshift.io/cloud-cluster-profile: openshift-org-aws
+      ci.openshift.io/generator: prowgen
+      pj-rehearse.openshift.io/can-be-rehearsed: "true"
+    name: pull-ci-openshift-installer-release-5.2-e2e-aws-ovn-tls-modern
+    optional: true
+    rerun_command: /test e2e-aws-ovn-tls-modern
+    spec:
+      containers:
+      - args:
+        - --enable-secrets-store-csi-driver=true
+        - --gcs-upload-secret=/secrets/gcs/service-account.json
+        - --gsm-config=/etc/gsm-config/gsm-config.yaml
+        - --gsm-credentials-file=/etc/gsm-credentials/key.json
+        - --gsm-project-config=/etc/gsm-config/gsm-project-config.yaml
+        - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
+        - --lease-server-credentials-file=/etc/boskos/credentials
+        - --report-credentials-file=/etc/report/credentials
+        - --secret-dir=/secrets/ci-pull-credentials
+        - --target=e2e-aws-ovn-tls-modern
+        command:
+        - ci-operator
+        env:
+        - name: HTTP_SERVER_IP
+          valueFrom:
+            fieldRef:
+              fieldPath: status.podIP
+        image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
+        imagePullPolicy: Always
+        name: ""
+        ports:
+        - containerPort: 8080
+          name: http
+        resources:
+          requests:
+            cpu: 10m
+        volumeMounts:
+        - mountPath: /etc/boskos
+          name: boskos
+          readOnly: true
+        - mountPath: /secrets/ci-pull-credentials
+          name: ci-pull-credentials
+          readOnly: true
+        - mountPath: /secrets/gcs
+          name: gcs-credentials
+          readOnly: true
+        - mountPath: /etc/gsm-config
+          name: gsm-config
+          readOnly: true
+        - mountPath: /etc/gsm-credentials
+          name: gsm-sa-key
+          readOnly: true
+        - mountPath: /secrets/manifest-tool
+          name: manifest-tool-local-pusher
+          readOnly: true
+        - mountPath: /etc/pull-secret
+          name: pull-secret
+          readOnly: true
+        - mountPath: /etc/report
+          name: result-aggregator
+          readOnly: true
+      serviceAccountName: ci-operator
+      volumes:
+      - name: boskos
+        secret:
+          items:
+          - key: credentials
+            path: credentials
+          secretName: boskos-credentials
+      - name: ci-pull-credentials
+        secret:
+          secretName: ci-pull-credentials
+      - configMap:
+          name: gsm-config
+        name: gsm-config
+      - csi:
+          driver: secrets-store.csi.k8s.io
+          readOnly: true
+          volumeAttributes:
+            secretProviderClass: ci-operator-sa-key-spc
+        name: gsm-sa-key
+      - name: manifest-tool-local-pusher
+        secret:
+          secretName: manifest-tool-local-pusher
+      - name: pull-secret
+        secret:
+          secretName: registry-pull-credentials
+      - name: result-aggregator
+        secret:
+          secretName: result-aggregator
+    trigger: (?m)^/test( | .* )e2e-aws-ovn-tls-modern,?($|\s.*)
+  - agent: kubernetes
+    always_run: false
+    branches:
+    - ^release-5\.2$
+    - ^release-5\.2-
+    cluster: build12
     context: ci/prow/e2e-aws-ovn-upgrade
     decorate: true
     decoration_config:
@@ -5264,6 +5592,117 @@ presubmits:
         secret:
           secretName: result-aggregator
     trigger: (?m)^/test( | .* )e2e-aws-upi-proxy,?($|\s.*)
+  - agent: kubernetes
+    always_run: false
+    annotations:
+      pipeline_run_if_changed: azure
+    branches:
+    - ^release-5\.2$
+    - ^release-5\.2-
+    cluster: build12
+    context: ci/prow/e2e-azure-capacity-reservation
+    decorate: true
+    decoration_config:
+      sparse_checkout_files:
+      - .ci-operator.yaml
+      - images/baremetal/Dockerfile.ci
+      - images/installer/Dockerfile.ci
+      - images/installer/Dockerfile.upi.ci
+      - images/libvirt/Dockerfile.ci
+      - images/openstack/Dockerfile.ci
+    labels:
+      capability/intranet: intranet
+      ci-operator.openshift.io/cloud: azure4
+      ci-operator.openshift.io/cloud-cluster-profile: openshift-org-azure
+      ci.openshift.io/generator: prowgen
+      pj-rehearse.openshift.io/can-be-rehearsed: "true"
+    name: pull-ci-openshift-installer-release-5.2-e2e-azure-capacity-reservation
+    optional: true
+    rerun_command: /test e2e-azure-capacity-reservation
+    spec:
+      containers:
+      - args:
+        - --enable-secrets-store-csi-driver=true
+        - --gcs-upload-secret=/secrets/gcs/service-account.json
+        - --gsm-config=/etc/gsm-config/gsm-config.yaml
+        - --gsm-credentials-file=/etc/gsm-credentials/key.json
+        - --gsm-project-config=/etc/gsm-config/gsm-project-config.yaml
+        - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
+        - --lease-server-credentials-file=/etc/boskos/credentials
+        - --report-credentials-file=/etc/report/credentials
+        - --secret-dir=/secrets/ci-pull-credentials
+        - --target=e2e-azure-capacity-reservation
+        command:
+        - ci-operator
+        env:
+        - name: HTTP_SERVER_IP
+          valueFrom:
+            fieldRef:
+              fieldPath: status.podIP
+        image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
+        imagePullPolicy: Always
+        name: ""
+        ports:
+        - containerPort: 8080
+          name: http
+        resources:
+          requests:
+            cpu: 10m
+        volumeMounts:
+        - mountPath: /etc/boskos
+          name: boskos
+          readOnly: true
+        - mountPath: /secrets/ci-pull-credentials
+          name: ci-pull-credentials
+          readOnly: true
+        - mountPath: /secrets/gcs
+          name: gcs-credentials
+          readOnly: true
+        - mountPath: /etc/gsm-config
+          name: gsm-config
+          readOnly: true
+        - mountPath: /etc/gsm-credentials
+          name: gsm-sa-key
+          readOnly: true
+        - mountPath: /secrets/manifest-tool
+          name: manifest-tool-local-pusher
+          readOnly: true
+        - mountPath: /etc/pull-secret
+          name: pull-secret
+          readOnly: true
+        - mountPath: /etc/report
+          name: result-aggregator
+          readOnly: true
+      serviceAccountName: ci-operator
+      volumes:
+      - name: boskos
+        secret:
+          items:
+          - key: credentials
+            path: credentials
+          secretName: boskos-credentials
+      - name: ci-pull-credentials
+        secret:
+          secretName: ci-pull-credentials
+      - configMap:
+          name: gsm-config
+        name: gsm-config
+      - csi:
+          driver: secrets-store.csi.k8s.io
+          readOnly: true
+          volumeAttributes:
+            secretProviderClass: ci-operator-sa-key-spc
+        name: gsm-sa-key
+      - name: manifest-tool-local-pusher
+        secret:
+          secretName: manifest-tool-local-pusher
+      - name: pull-secret
+        secret:
+          secretName: registry-pull-credentials
+      - name: result-aggregator
+        secret:
+          secretName: result-aggregator
+    trigger: (?m)^/test( | .* )e2e-azure-capacity-reservation,?($|\s.*)
   - agent: kubernetes
     always_run: false
     branches:
@@ -6146,7 +6585,7 @@ presubmits:
     - ^release-5\.2$
     - ^release-5\.2-
     cluster: build12
-    context: ci/prow/e2e-azure-ovn-multidisk-techpreview
+    context: ci/prow/e2e-azure-ovn-multidisk
     decorate: true
     decoration_config:
       sparse_checkout_files:
@@ -6162,9 +6601,9 @@ presubmits:
       ci-operator.openshift.io/cloud-cluster-profile: openshift-org-azure
       ci.openshift.io/generator: prowgen
       pj-rehearse.openshift.io/can-be-rehearsed: "true"
-    name: pull-ci-openshift-installer-release-5.2-e2e-azure-ovn-multidisk-techpreview
+    name: pull-ci-openshift-installer-release-5.2-e2e-azure-ovn-multidisk
     optional: true
-    rerun_command: /test e2e-azure-ovn-multidisk-techpreview
+    rerun_command: /test e2e-azure-ovn-multidisk
     spec:
       containers:
       - args:
@@ -6177,7 +6616,7 @@ presubmits:
         - --lease-server-credentials-file=/etc/boskos/credentials
         - --report-credentials-file=/etc/report/credentials
         - --secret-dir=/secrets/ci-pull-credentials
-        - --target=e2e-azure-ovn-multidisk-techpreview
+        - --target=e2e-azure-ovn-multidisk
         command:
         - ci-operator
         env:
@@ -6248,7 +6687,7 @@ presubmits:
       - name: result-aggregator
         secret:
           secretName: result-aggregator
-    trigger: (?m)^/test( | .* )e2e-azure-ovn-multidisk-techpreview,?($|\s.*)
+    trigger: (?m)^/test( | .* )e2e-azure-ovn-multidisk,?($|\s.*)
   - agent: kubernetes
     always_run: false
     branches:
@@ -7246,7 +7685,7 @@ presubmits:
     - ^release-5\.2$
     - ^release-5\.2-
     cluster: build12
-    context: ci/prow/e2e-gcd-ovn-private-techpreview
+    context: ci/prow/e2e-gcd-ovn-private
     decorate: true
     decoration_config:
       sparse_checkout_files:
@@ -7262,9 +7701,9 @@ presubmits:
       ci-operator.openshift.io/cloud-cluster-profile: gcd
       ci.openshift.io/generator: prowgen
       pj-rehearse.openshift.io/can-be-rehearsed: "true"
-    name: pull-ci-openshift-installer-release-5.2-e2e-gcd-ovn-private-techpreview
+    name: pull-ci-openshift-installer-release-5.2-e2e-gcd-ovn-private
     optional: true
-    rerun_command: /test e2e-gcd-ovn-private-techpreview
+    rerun_command: /test e2e-gcd-ovn-private
     spec:
       containers:
       - args:
@@ -7277,7 +7716,7 @@ presubmits:
         - --lease-server-credentials-file=/etc/boskos/credentials
         - --report-credentials-file=/etc/report/credentials
         - --secret-dir=/secrets/ci-pull-credentials
-        - --target=e2e-gcd-ovn-private-techpreview
+        - --target=e2e-gcd-ovn-private
         command:
         - ci-operator
         env:
@@ -7348,7 +7787,116 @@ presubmits:
       - name: result-aggregator
         secret:
           secretName: result-aggregator
-    trigger: (?m)^/test( | .* )e2e-gcd-ovn-private-techpreview,?($|\s.*)
+    trigger: (?m)^/test( | .* )e2e-gcd-ovn-private,?($|\s.*)
+  - agent: kubernetes
+    always_run: false
+    branches:
+    - ^release-5\.2$
+    - ^release-5\.2-
+    cluster: build12
+    context: ci/prow/e2e-gcd-ovn-private-manual-oidc
+    decorate: true
+    decoration_config:
+      sparse_checkout_files:
+      - .ci-operator.yaml
+      - images/baremetal/Dockerfile.ci
+      - images/installer/Dockerfile.ci
+      - images/installer/Dockerfile.upi.ci
+      - images/libvirt/Dockerfile.ci
+      - images/openstack/Dockerfile.ci
+    labels:
+      capability/intranet: intranet
+      ci-operator.openshift.io/cloud: gcp
+      ci-operator.openshift.io/cloud-cluster-profile: gcd
+      ci.openshift.io/generator: prowgen
+      pj-rehearse.openshift.io/can-be-rehearsed: "true"
+    name: pull-ci-openshift-installer-release-5.2-e2e-gcd-ovn-private-manual-oidc
+    optional: true
+    rerun_command: /test e2e-gcd-ovn-private-manual-oidc
+    spec:
+      containers:
+      - args:
+        - --enable-secrets-store-csi-driver=true
+        - --gcs-upload-secret=/secrets/gcs/service-account.json
+        - --gsm-config=/etc/gsm-config/gsm-config.yaml
+        - --gsm-credentials-file=/etc/gsm-credentials/key.json
+        - --gsm-project-config=/etc/gsm-config/gsm-project-config.yaml
+        - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
+        - --lease-server-credentials-file=/etc/boskos/credentials
+        - --report-credentials-file=/etc/report/credentials
+        - --secret-dir=/secrets/ci-pull-credentials
+        - --target=e2e-gcd-ovn-private-manual-oidc
+        command:
+        - ci-operator
+        env:
+        - name: HTTP_SERVER_IP
+          valueFrom:
+            fieldRef:
+              fieldPath: status.podIP
+        image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
+        imagePullPolicy: Always
+        name: ""
+        ports:
+        - containerPort: 8080
+          name: http
+        resources:
+          requests:
+            cpu: 10m
+        volumeMounts:
+        - mountPath: /etc/boskos
+          name: boskos
+          readOnly: true
+        - mountPath: /secrets/ci-pull-credentials
+          name: ci-pull-credentials
+          readOnly: true
+        - mountPath: /secrets/gcs
+          name: gcs-credentials
+          readOnly: true
+        - mountPath: /etc/gsm-config
+          name: gsm-config
+          readOnly: true
+        - mountPath: /etc/gsm-credentials
+          name: gsm-sa-key
+          readOnly: true
+        - mountPath: /secrets/manifest-tool
+          name: manifest-tool-local-pusher
+          readOnly: true
+        - mountPath: /etc/pull-secret
+          name: pull-secret
+          readOnly: true
+        - mountPath: /etc/report
+          name: result-aggregator
+          readOnly: true
+      serviceAccountName: ci-operator
+      volumes:
+      - name: boskos
+        secret:
+          items:
+          - key: credentials
+            path: credentials
+          secretName: boskos-credentials
+      - name: ci-pull-credentials
+        secret:
+          secretName: ci-pull-credentials
+      - configMap:
+          name: gsm-config
+        name: gsm-config
+      - csi:
+          driver: secrets-store.csi.k8s.io
+          readOnly: true
+          volumeAttributes:
+            secretProviderClass: ci-operator-sa-key-spc
+        name: gsm-sa-key
+      - name: manifest-tool-local-pusher
+        secret:
+          secretName: manifest-tool-local-pusher
+      - name: pull-secret
+        secret:
+          secretName: registry-pull-credentials
+      - name: result-aggregator
+        secret:
+          secretName: result-aggregator
+    trigger: (?m)^/test( | .* )e2e-gcd-ovn-private-manual-oidc,?($|\s.*)
   - agent: kubernetes
     always_run: false
     annotations:
@@ -9341,7 +9889,7 @@ presubmits:
     - ^release-5\.2$
     - ^release-5\.2-
     cluster: build12
-    context: ci/prow/e2e-metal-ipi-bgp-vip
+    context: ci/prow/e2e-metal-ipi-bgp-vip-metallb-techpreview
     decorate: true
     decoration_config:
       sparse_checkout_files:
@@ -9357,9 +9905,9 @@ presubmits:
       ci-operator.openshift.io/cloud-cluster-profile: equinix-ocp-metal
       ci.openshift.io/generator: prowgen
       pj-rehearse.openshift.io/can-be-rehearsed: "true"
-    name: pull-ci-openshift-installer-release-5.2-e2e-metal-ipi-bgp-vip
+    name: pull-ci-openshift-installer-release-5.2-e2e-metal-ipi-bgp-vip-metallb-techpreview
     optional: true
-    rerun_command: /test e2e-metal-ipi-bgp-vip
+    rerun_command: /test e2e-metal-ipi-bgp-vip-metallb-techpreview
     spec:
       containers:
       - args:
@@ -9372,7 +9920,7 @@ presubmits:
         - --lease-server-credentials-file=/etc/boskos/credentials
         - --report-credentials-file=/etc/report/credentials
         - --secret-dir=/secrets/ci-pull-credentials
-        - --target=e2e-metal-ipi-bgp-vip
+        - --target=e2e-metal-ipi-bgp-vip-metallb-techpreview
         command:
         - ci-operator
         env:
@@ -9443,14 +9991,14 @@ presubmits:
       - name: result-aggregator
         secret:
           secretName: result-aggregator
-    trigger: (?m)^/test( | .* )e2e-metal-ipi-bgp-vip,?($|\s.*)
+    trigger: (?m)^/test( | .* )e2e-metal-ipi-bgp-vip-metallb-techpreview,?($|\s.*)
   - agent: kubernetes
     always_run: false
     branches:
     - ^release-5\.2$
     - ^release-5\.2-
     cluster: build12
-    context: ci/prow/e2e-metal-ipi-bgp-vip-metallb
+    context: ci/prow/e2e-metal-ipi-bgp-vip-ovn-bgp-evpn-techpreview
     decorate: true
     decoration_config:
       sparse_checkout_files:
@@ -9466,9 +10014,9 @@ presubmits:
       ci-operator.openshift.io/cloud-cluster-profile: equinix-ocp-metal
       ci.openshift.io/generator: prowgen
       pj-rehearse.openshift.io/can-be-rehearsed: "true"
-    name: pull-ci-openshift-installer-release-5.2-e2e-metal-ipi-bgp-vip-metallb
+    name: pull-ci-openshift-installer-release-5.2-e2e-metal-ipi-bgp-vip-ovn-bgp-evpn-techpreview
     optional: true
-    rerun_command: /test e2e-metal-ipi-bgp-vip-metallb
+    rerun_command: /test e2e-metal-ipi-bgp-vip-ovn-bgp-evpn-techpreview
     spec:
       containers:
       - args:
@@ -9481,7 +10029,7 @@ presubmits:
         - --lease-server-credentials-file=/etc/boskos/credentials
         - --report-credentials-file=/etc/report/credentials
         - --secret-dir=/secrets/ci-pull-credentials
-        - --target=e2e-metal-ipi-bgp-vip-metallb
+        - --target=e2e-metal-ipi-bgp-vip-ovn-bgp-evpn-techpreview
         command:
         - ci-operator
         env:
@@ -9552,14 +10100,14 @@ presubmits:
       - name: result-aggregator
         secret:
           secretName: result-aggregator
-    trigger: (?m)^/test( | .* )e2e-metal-ipi-bgp-vip-metallb,?($|\s.*)
+    trigger: (?m)^/test( | .* )e2e-metal-ipi-bgp-vip-ovn-bgp-evpn-techpreview,?($|\s.*)
   - agent: kubernetes
     always_run: false
     branches:
     - ^release-5\.2$
     - ^release-5\.2-
     cluster: build12
-    context: ci/prow/e2e-metal-ipi-bgp-vip-ovn-bgp
+    context: ci/prow/e2e-metal-ipi-bgp-vip-ovn-bgp-metallb-techpreview
     decorate: true
     decoration_config:
       sparse_checkout_files:
@@ -9575,9 +10123,9 @@ presubmits:
       ci-operator.openshift.io/cloud-cluster-profile: equinix-ocp-metal
       ci.openshift.io/generator: prowgen
       pj-rehearse.openshift.io/can-be-rehearsed: "true"
-    name: pull-ci-openshift-installer-release-5.2-e2e-metal-ipi-bgp-vip-ovn-bgp
+    name: pull-ci-openshift-installer-release-5.2-e2e-metal-ipi-bgp-vip-ovn-bgp-metallb-techpreview
     optional: true
-    rerun_command: /test e2e-metal-ipi-bgp-vip-ovn-bgp
+    rerun_command: /test e2e-metal-ipi-bgp-vip-ovn-bgp-metallb-techpreview
     spec:
       containers:
       - args:
@@ -9590,7 +10138,7 @@ presubmits:
         - --lease-server-credentials-file=/etc/boskos/credentials
         - --report-credentials-file=/etc/report/credentials
         - --secret-dir=/secrets/ci-pull-credentials
-        - --target=e2e-metal-ipi-bgp-vip-ovn-bgp
+        - --target=e2e-metal-ipi-bgp-vip-ovn-bgp-metallb-techpreview
         command:
         - ci-operator
         env:
@@ -9661,14 +10209,14 @@ presubmits:
       - name: result-aggregator
         secret:
           secretName: result-aggregator
-    trigger: (?m)^/test( | .* )e2e-metal-ipi-bgp-vip-ovn-bgp,?($|\s.*)
+    trigger: (?m)^/test( | .* )e2e-metal-ipi-bgp-vip-ovn-bgp-metallb-techpreview,?($|\s.*)
   - agent: kubernetes
     always_run: false
     branches:
     - ^release-5\.2$
     - ^release-5\.2-
     cluster: build12
-    context: ci/prow/e2e-metal-ipi-bgp-vip-ovn-bgp-metallb
+    context: ci/prow/e2e-metal-ipi-bgp-vip-ovn-bgp-techpreview
     decorate: true
     decoration_config:
       sparse_checkout_files:
@@ -9684,9 +10232,9 @@ presubmits:
       ci-operator.openshift.io/cloud-cluster-profile: equinix-ocp-metal
       ci.openshift.io/generator: prowgen
       pj-rehearse.openshift.io/can-be-rehearsed: "true"
-    name: pull-ci-openshift-installer-release-5.2-e2e-metal-ipi-bgp-vip-ovn-bgp-metallb
+    name: pull-ci-openshift-installer-release-5.2-e2e-metal-ipi-bgp-vip-ovn-bgp-techpreview
     optional: true
-    rerun_command: /test e2e-metal-ipi-bgp-vip-ovn-bgp-metallb
+    rerun_command: /test e2e-metal-ipi-bgp-vip-ovn-bgp-techpreview
     spec:
       containers:
       - args:
@@ -9699,7 +10247,7 @@ presubmits:
         - --lease-server-credentials-file=/etc/boskos/credentials
         - --report-credentials-file=/etc/report/credentials
         - --secret-dir=/secrets/ci-pull-credentials
-        - --target=e2e-metal-ipi-bgp-vip-ovn-bgp-metallb
+        - --target=e2e-metal-ipi-bgp-vip-ovn-bgp-techpreview
         command:
         - ci-operator
         env:
@@ -9770,7 +10318,116 @@ presubmits:
       - name: result-aggregator
         secret:
           secretName: result-aggregator
-    trigger: (?m)^/test( | .* )e2e-metal-ipi-bgp-vip-ovn-bgp-metallb,?($|\s.*)
+    trigger: (?m)^/test( | .* )e2e-metal-ipi-bgp-vip-ovn-bgp-techpreview,?($|\s.*)
+  - agent: kubernetes
+    always_run: false
+    branches:
+    - ^release-5\.2$
+    - ^release-5\.2-
+    cluster: build12
+    context: ci/prow/e2e-metal-ipi-bgp-vip-techpreview
+    decorate: true
+    decoration_config:
+      sparse_checkout_files:
+      - .ci-operator.yaml
+      - images/baremetal/Dockerfile.ci
+      - images/installer/Dockerfile.ci
+      - images/installer/Dockerfile.upi.ci
+      - images/libvirt/Dockerfile.ci
+      - images/openstack/Dockerfile.ci
+    labels:
+      capability/intranet: intranet
+      ci-operator.openshift.io/cloud: equinix-ocp-metal
+      ci-operator.openshift.io/cloud-cluster-profile: equinix-ocp-metal
+      ci.openshift.io/generator: prowgen
+      pj-rehearse.openshift.io/can-be-rehearsed: "true"
+    name: pull-ci-openshift-installer-release-5.2-e2e-metal-ipi-bgp-vip-techpreview
+    optional: true
+    rerun_command: /test e2e-metal-ipi-bgp-vip-techpreview
+    spec:
+      containers:
+      - args:
+        - --enable-secrets-store-csi-driver=true
+        - --gcs-upload-secret=/secrets/gcs/service-account.json
+        - --gsm-config=/etc/gsm-config/gsm-config.yaml
+        - --gsm-credentials-file=/etc/gsm-credentials/key.json
+        - --gsm-project-config=/etc/gsm-config/gsm-project-config.yaml
+        - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
+        - --lease-server-credentials-file=/etc/boskos/credentials
+        - --report-credentials-file=/etc/report/credentials
+        - --secret-dir=/secrets/ci-pull-credentials
+        - --target=e2e-metal-ipi-bgp-vip-techpreview
+        command:
+        - ci-operator
+        env:
+        - name: HTTP_SERVER_IP
+          valueFrom:
+            fieldRef:
+              fieldPath: status.podIP
+        image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
+        imagePullPolicy: Always
+        name: ""
+        ports:
+        - containerPort: 8080
+          name: http
+        resources:
+          requests:
+            cpu: 10m
+        volumeMounts:
+        - mountPath: /etc/boskos
+          name: boskos
+          readOnly: true
+        - mountPath: /secrets/ci-pull-credentials
+          name: ci-pull-credentials
+          readOnly: true
+        - mountPath: /secrets/gcs
+          name: gcs-credentials
+          readOnly: true
+        - mountPath: /etc/gsm-config
+          name: gsm-config
+          readOnly: true
+        - mountPath: /etc/gsm-credentials
+          name: gsm-sa-key
+          readOnly: true
+        - mountPath: /secrets/manifest-tool
+          name: manifest-tool-local-pusher
+          readOnly: true
+        - mountPath: /etc/pull-secret
+          name: pull-secret
+          readOnly: true
+        - mountPath: /etc/report
+          name: result-aggregator
+          readOnly: true
+      serviceAccountName: ci-operator
+      volumes:
+      - name: boskos
+        secret:
+          items:
+          - key: credentials
+            path: credentials
+          secretName: boskos-credentials
+      - name: ci-pull-credentials
+        secret:
+          secretName: ci-pull-credentials
+      - configMap:
+          name: gsm-config
+        name: gsm-config
+      - csi:
+          driver: secrets-store.csi.k8s.io
+          readOnly: true
+          volumeAttributes:
+            secretProviderClass: ci-operator-sa-key-spc
+        name: gsm-sa-key
+      - name: manifest-tool-local-pusher
+        secret:
+          secretName: manifest-tool-local-pusher
+      - name: pull-secret
+        secret:
+          secretName: registry-pull-credentials
+      - name: result-aggregator
+        secret:
+          secretName: result-aggregator
+    trigger: (?m)^/test( | .* )e2e-metal-ipi-bgp-vip-techpreview,?($|\s.*)
   - agent: kubernetes
     always_run: false
     annotations:
@@ -13871,7 +14528,7 @@ presubmits:
     branches:
     - ^release-5\.2$
     - ^release-5\.2-
-    cluster: build12
+    cluster: build02
     context: ci/prow/gofmt
     decorate: true
     decoration_config:
@@ -13941,7 +14598,7 @@ presubmits:
     branches:
     - ^release-5\.2$
     - ^release-5\.2-
-    cluster: build12
+    cluster: build02
     context: ci/prow/golint
     decorate: true
     decoration_config:
@@ -14011,7 +14668,7 @@ presubmits:
     branches:
     - ^release-5\.2$
     - ^release-5\.2-
-    cluster: build12
+    cluster: build02
     context: ci/prow/govet
     decorate: true
     decoration_config:
@@ -14105,7 +14762,6 @@ presubmits:
         - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
         - --report-credentials-file=/etc/report/credentials
         - --target=[images]
-        - --target=[release:latest]
         command:
         - ci-operator
         image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
@@ -14467,7 +15123,7 @@ presubmits:
     branches:
     - ^release-5\.2$
     - ^release-5\.2-
-    cluster: build12
+    cluster: build02
     context: ci/prow/shellcheck
     decorate: true
     decoration_config:
@@ -14537,7 +15193,7 @@ presubmits:
     branches:
     - ^release-5.2$
     - ^release-5.2-
-    cluster: build12
+    cluster: build02
     context: ci/prow/tf-fmt
     decorate: true
     labels:
@@ -14567,7 +15223,7 @@ presubmits:
     branches:
     - ^release-5.2$
     - ^release-5.2-
-    cluster: build12
+    cluster: build02
     context: ci/prow/tf-lint
     decorate: true
     labels:
@@ -14596,7 +15252,7 @@ presubmits:
     branches:
     - ^release-5\.2$
     - ^release-5\.2-
-    cluster: build12
+    cluster: build02
     context: ci/prow/unit
     decorate: true
     decoration_config:
@@ -14666,7 +15322,7 @@ presubmits:
     branches:
     - ^release-5\.2$
     - ^release-5\.2-
-    cluster: build12
+    cluster: build02
     context: ci/prow/verify-codegen
     decorate: true
     decoration_config:
@@ -14735,7 +15391,7 @@ presubmits:
     branches:
     - ^release-5\.2$
     - ^release-5\.2-
-    cluster: build12
+    cluster: build02
     context: ci/prow/verify-deps
     decorate: true
     decoration_config:
@@ -14840,7 +15496,7 @@ presubmits:
     branches:
     - ^release-5\.2$
     - ^release-5\.2-
-    cluster: build12
+    cluster: build02
     context: ci/prow/verify-vendor
     decorate: true
     decoration_config:
@@ -14910,7 +15566,7 @@ presubmits:
     branches:
     - ^release-5\.2$
     - ^release-5\.2-
-    cluster: build12
+    cluster: build02
     context: ci/prow/yaml-lint
     decorate: true
     decoration_config:

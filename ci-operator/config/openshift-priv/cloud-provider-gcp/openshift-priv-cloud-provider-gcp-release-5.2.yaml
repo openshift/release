@@ -52,12 +52,12 @@ promotion:
   to:
   - additional_images:
       cloud-provider-gcp-rpms: rpms
+    disabled: true
     excluded_images:
     - rhel-coreos
     name: "5.2"
     namespace: ocp-priv
 prowgen:
-  enable_secrets_store_csi_driver: true
   private: true
 raw_steps:
 - rpm_image_injection_step:
@@ -75,11 +75,17 @@ releases:
       namespace: ocp-priv
 resources:
   '*':
-    limits:
-      memory: 4Gi
     requests:
       cpu: 100m
       memory: 200Mi
+  bin:
+    requests:
+      cpu: "3"
+      memory: 8Gi
+  gcp-cloud-controller-manager:
+    requests:
+      cpu: "3"
+      memory: 8Gi
 rpm_build_commands: openshift-hack/build-rpms.sh 4.20.0
 rpm_build_location: _output/RPMS/x86_64
 tests:

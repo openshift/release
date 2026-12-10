@@ -7,6 +7,9 @@ ref:
     interop-tests-openshift-virtualization-upgrade-prep step; uses the CI Operator-guaranteed
     CNV_TARGET_VERSION env default when the file is absent.
     Network upgrade tests are excluded via --ignore=tests/network/.
+    When the installed (source) CNV is below 4.22, tests/infrastructure/vm_template/ is also
+    ignored: those tests create VirtualMachineTemplate resources before the CNV upgrade,
+    and template.kubevirt.io is not available before CNV 4.22.
   from: openshift-virtualization-tests-sshpass
   commands: interop-tests-openshift-virtualization-upgrade-tests-commands.sh
   timeout: 4h0m0s
@@ -54,8 +57,14 @@ ref:
   - name: MAP_TESTS
     default: "false"
     documentation: Specify whether to update the test suite name for reporting tools
+  - name: LP_QE__CR__TS_NAME__PFX__CNV
+    default: ""
+    documentation: |-
+      Component Readiness test-suite name prefix for CNV junit remapping.
+      Set by the job config to match ci-test-mapping. When MAP_TESTS is true,
+      this step prepends the value to the original pytest suite name.
   - name: CNV_TARGET_MAJOR_MINOR
-    default: "4.21"
+    default: ""
     documentation: |-
       Target CNV major.minor (e.g. 4.21). Used only by the upgrade-prep step to resolve
       and write ${SHARED_DIR}/cnv-target-version; passed here so the job config sets it once.

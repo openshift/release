@@ -4,6 +4,7 @@ set -euo pipefail
 LOG="${ARTIFACT_DIR}/cleanup.log"
 log() { echo "$(date -u '+%Y-%m-%d %H:%M:%S UTC') | $*" | tee -a "${LOG}"; }
 CLEANUP_FAILED=0
+GAR_TFC_RUN_PENDING=false
 
 # Validate required dependencies
 for cmd in jq gcloud curl; do
@@ -48,6 +49,7 @@ fi
 
 REGION_PROJECT=$(<"${SHARED_DIR}/region-project-id")
 REGION_CLUSTER=$(<"${SHARED_DIR}/region-cluster-name")
+REGION_FOLDER_ID=$(cat "${SHARED_DIR}/region-folder-id" 2>/dev/null || echo "")
 MC_PROJECT=$(<"${SHARED_DIR}/mc-project-id")
 MC_CLUSTER=$(<"${SHARED_DIR}/mc-cluster-name")
 SERVICE_PROJECT=$(cat "${SHARED_DIR}/service-project-id" 2>/dev/null || echo "")
@@ -60,6 +62,9 @@ MC_PROJECT_NUMBER=$(gcloud projects describe "${MC_PROJECT}" --format='value(pro
 
 log "Infrastructure to clean up:"
 log "  Region:   ${REGION_PROJECT} (#${REGION_PROJECT_NUMBER}) / ${REGION_CLUSTER}"
+if [[ -n "${REGION_FOLDER_ID}" ]]; then
+  log "  Folder:   ${REGION_FOLDER_ID}"
+fi
 log "  MC:       ${MC_PROJECT} (#${MC_PROJECT_NUMBER}) / ${MC_CLUSTER}"
 if [[ -n "${SERVICE_PROJECT}" ]]; then
   log "  Service:  ${SERVICE_PROJECT}"
@@ -69,6 +74,210 @@ if [[ -n "${CUSTOMER_PROJECT}" ]]; then
 fi
 log "  Region:   ${REGION}"
 log ""
+
+tfc_gar_request() {
+  local token=$1 path=$2
+  shift 2
+  curl -fsS --max-time 20 \
+    --header "Authorization: Bearer ${token}" \
+    --header "Content-Type: application/vnd.api+json" \
+    "$@" "https://app.terraform.io/api/v2/${path}"
+}
+
+# Poll for a saved plan or terminal run status. In the stop phase, request
+# discard or cancel when available, but wait for a terminal status either way.
+wait_for_gar_run() {
+  local token=$1 run_id=$2 phase=$3 run status action requested_action=""
+  local timeout=300
+  if [[ "${phase}" == "stop" ]]; then
+    timeout=60
+  fi
+  local deadline=$((SECONDS + timeout))
+  while (( SECONDS < deadline )); do
+    run=$(tfc_gar_request "${token}" "runs/${run_id}") || return 1
+    status=$(jq -er '.data.attributes.status' <<<"${run}") || return 1
+    case "${phase}:${status}" in
+      plan:planned_and_saved|*:planned_and_finished|*:applied|*:errored|*:canceled|*:force_canceled|*:discarded|*:policy_soft_failed)
+        printf '%s\n' "${run}"
+        return 0
+        ;;
+    esac
+    if [[ "${phase}" == "stop" ]]; then
+      action=$(jq -r '.data.attributes.actions |
+        if ."is-discardable" == true then "discard"
+        elif ."is-cancelable" == true then "cancel"
+        else empty end' <<<"${run}") || return 1
+      if [[ -n "${action}" && "${action}" != "${requested_action}" ]]; then
+        log "  Requesting ${action} for HCP Terraform run ${run_id} (${status})" >&2
+        requested_action=${action}
+        tfc_gar_request "${token}" "runs/${run_id}/actions/${action}" --request POST >/dev/null || true
+      fi
+    fi
+    sleep 5
+  done
+  return 1
+}
+
+validate_gar_destroy_plan() {
+  local target=$1 secret=$2 member=$3
+  local rejections reason
+  # Plan JSON can include sensitive values, including in resource addresses.
+  # Emit only fixed rejection messages and resource type names, not jq errors.
+  if ! rejections=$(jq -rs --arg target "${target}" --arg secret "${secret}" --arg member "${member}" \
+    --arg project "${REGION_PROJECT}" --arg project_number "${REGION_PROJECT_NUMBER}" \
+    --arg region "${REGION}" '
+      def require($ok; $reason): if $ok then empty else $reason end;
+      def secret_matches:
+        . == $secret or . == "projects/362564225263/secrets/default-openshift-gar-quay-secret";
+      def grant_rejections:
+        require((.secret_id | secret_matches); "target IAM secret does not match"),
+        require(.member == $member; "target IAM member does not match"),
+        require(.role == "roles/secretmanager.secretAccessor"; "target IAM role does not match"),
+        require((.condition // []) == []; "target IAM grant is conditional");
+      def managed_delete: .mode == "managed" and .change.actions == ["delete"];
+      def in_run_region: .project == $project and .location == $region;
+      def allowed_delete:
+        managed_delete and (
+          if .address == $target then
+            .change.before | isempty(grant_rejections)
+          elif .address == "module.region.module.gar_quay_cache[0].time_sleep.upstream_iam" then
+            .change.before.triggers | (.secret_id | secret_matches) and .member == $member
+          elif .address == "module.region.module.gar_quay_cache[0].google_artifact_registry_repository.cache" then
+            .change.before | in_run_region and .repository_id == "gcp-hcp-quay"
+          elif .address == "module.region.module.gar_quay_cache[0].google_artifact_registry_rule.deny_downloads" then
+            .change.before | in_run_region and .repository_id == "gcp-hcp-quay" and .rule_id == "deny-downloads"
+          elif .address == "module.region.google_artifact_registry_repository_iam_member.config_connector_quay_policy_manager[0]" then
+            .change.before | in_run_region and
+              .repository == "projects/\($project)/locations/\($region)/repositories/gcp-hcp-quay"
+          elif .address == "module.region.google_secret_manager_secret_version.argocd_cluster" then
+            .change.before.secret | . == "projects/\($project)/secrets/argocd-cluster" or
+              . == "projects/\($project_number)/secrets/argocd-cluster"
+          else false end
+        );
+      def allowed_change:
+        .change.actions == ["no-op"] or (.mode == "data" and .change.actions == ["read"]) or allowed_delete;
+      def resource_type:
+        .type | if type == "string" and test("^[a-z][a-z0-9_]{0,127}$") then . else "unknown" end;
+      def change_rejections:
+        if .address == $target and managed_delete then
+          .change.before | grant_rejections
+        elif managed_delete then
+          "delete is not allowed or does not match the expected dependency (\(resource_type))"
+        else
+          "unexpected resource action (\(resource_type))"
+        end;
+      if length != 1 or (.[0] | type) != "object" then
+        "expected one JSON plan object"
+      else
+        .[0] | [
+          require(.errored != true; "Terraform marked the plan as errored"),
+          require((.action_invocations // []) == []; "plan contains Terraform action invocations"),
+          if (.resource_changes | type) == "array" then
+            .resource_changes |
+              require(any(.[]; .address == $target and managed_delete); "plan is missing the target IAM grant deletion"),
+              (.[] | select(allowed_change | not) | change_rejections)
+          else
+            "plan is missing a resource_changes array"
+          end
+        ] | unique[]
+      end
+    ' 2>/dev/null); then
+    log "  WARNING: GAR destroy plan contains invalid JSON or unexpected fields"
+    return 1
+  fi
+  if [[ -n "${rejections}" ]]; then
+    while IFS= read -r reason; do
+      log "  WARNING: GAR destroy plan rejected: ${reason}"
+    done <<< "${rejections}"
+    return 1
+  fi
+}
+
+queue_gar_destroy_plan() {
+  local token=$1 workspace_name=$2 target=$3
+  local workspace_id state_run config_version payload
+
+  workspace_id=$(tfc_gar_request "${token}" "organizations/${TFC_ORGANIZATION:-hp-platform-engineering}/workspaces/${workspace_name}" |
+    jq -er 'select(.data.attributes."execution-mode" == "remote") | .data.id | select(test("^ws-[a-zA-Z0-9]+$"))') || return 1
+  # Reuse the configuration that produced this workspace's state, not a new checkout.
+  state_run=$(tfc_gar_request "${token}" "workspaces/${workspace_id}/current-state-version" |
+    jq -er '.data.relationships.run.data.id | select(test("^run-[a-zA-Z0-9]+$"))') || return 1
+  config_version=$(tfc_gar_request "${token}" "runs/${state_run}" |
+    jq -er '.data.relationships."configuration-version".data.id | select(test("^cv-[a-zA-Z0-9]+$"))') || return 1
+  payload=$(jq -cn --arg workspace "${workspace_id}" --arg config "${config_version}" --arg target "${target}" '
+    {data: {type: "runs",
+      attributes: {message: "Remove run-owned GAR Quay secret grant", "is-destroy": true, "target-addrs": [$target],
+        "save-plan": true, "auto-apply": false},
+      relationships: {workspace: {data: {type: "workspaces", id: $workspace}},
+        "configuration-version": {data: {type: "configuration-versions", id: $config}}}}}
+  ') || return 1
+  tfc_gar_request "${token}" "runs" --data "${payload}" |
+    jq -er '.data.id | select(test("^run-[a-zA-Z0-9]+$"))'
+}
+
+complete_gar_destroy_run() {
+  local token=$1 destroy_run=$2 target=$3 secret=$4 member=$5
+  local run status plan
+  run=$(wait_for_gar_run "${token}" "${destroy_run}" plan) || return 1
+  status=$(jq -er '.data.attributes.status' <<<"${run}") || return 1
+  if [[ "${status}" != "planned_and_saved" ]]; then
+    GAR_TFC_RUN_PENDING=false
+    if [[ "${status}" == "planned_and_finished" ]] &&
+      jq -e '.data.attributes."has-changes" == false' <<<"${run}" >/dev/null; then
+      log "  No tracked GAR resources to destroy"
+      return 0
+    fi
+    return 1
+  fi
+
+  if ! plan=$(tfc_gar_request "${token}" "runs/${destroy_run}/plan/json-output" --location --proto-redir '=https'); then
+    log "  WARNING: Could not download the GAR destroy plan for ${destroy_run}; not applying"
+    return 1
+  fi
+  if ! validate_gar_destroy_plan "${target}" "${secret}" "${member}" <<< "${plan}"; then
+    log "  WARNING: GAR destroy plan for ${destroy_run} did not pass validation; not applying"
+    return 1
+  fi
+
+  tfc_gar_request "${token}" "runs/${destroy_run}/actions/apply" --request POST >/dev/null || return 1
+  run=$(wait_for_gar_run "${token}" "${destroy_run}" apply) || return 1
+  GAR_TFC_RUN_PENDING=false
+  jq -e '.data.attributes.status == "applied"' <<<"${run}" >/dev/null || return 1
+  log "  HCP Terraform applied the destroy plan for ${member}"
+}
+
+cleanup_gar_secret_binding() {
+  log "--- Deleting shared Quay secret binding through HCP Terraform ---"
+
+  local run_id member workspace_name token destroy_run
+  local target='module.region.module.gar_quay_cache[0].google_secret_manager_secret_iam_member.upstream_token'
+  local secret='projects/gcp-hcp-int-global/secrets/default-openshift-gar-quay-secret'
+  if [[ ! "${BUILD_ID:-}" =~ ^[0-9]{16,19}$ ||
+    ! "${REGION_PROJECT_NUMBER}" =~ ^[1-9][0-9]*$ ||
+    ! -s "${SHARED_DIR}/workspace-name" || ! -r "${TF_CLI_CONFIG_FILE}" ]]; then
+    return 1
+  fi
+  run_id="b$(printf '%s' "${BUILD_ID}" | sha256sum | cut -c1-7)" || return 1
+  workspace_name=$(<"${SHARED_DIR}/workspace-name")
+  [[ "${workspace_name}" == "platform-e2e-${run_id}" &&
+    "${REGION_PROJECT}" =~ ^e2e-reg-[a-z0-9-]+-${run_id}$ ]] || return 1
+  member="serviceAccount:service-${REGION_PROJECT_NUMBER}@gcp-sa-artifactregistry.iam.gserviceaccount.com"
+  log "  Workspace: ${workspace_name}; Secret Accessor member: ${member} on ${secret}"
+
+  token=$(jq -er '.credentials["app.terraform.io"].token | strings | select(length > 0)' "${TF_CLI_CONFIG_FILE}") || return 1
+  destroy_run=$(queue_gar_destroy_plan "${token}" "${workspace_name}" "${target}") || return 1
+  # Never clear state or force-unlock while this run may still be active.
+  GAR_TFC_RUN_PENDING=true
+  log "  Reviewing saved destroy plan for HCP Terraform run ${destroy_run}"
+  if complete_gar_destroy_run "${token}" "${destroy_run}" "${target}" "${secret}" "${member}"; then
+    return 0
+  fi
+  if [[ "${GAR_TFC_RUN_PENDING}" == "true" ]] &&
+    wait_for_gar_run "${token}" "${destroy_run}" stop >/dev/null; then
+    GAR_TFC_RUN_PENDING=false
+  fi
+  return 1
+}
 
 # Helper: build kubeconfig with fresh access token using Connect Gateway
 build_kubeconfig() {
@@ -291,6 +500,39 @@ delete_project() {
     log "  ERROR: Failed to delete project ${project} (exit code: ${exit_code})"
     return 1
   fi
+}
+
+# ========================================================================
+# Phase 5b: Delete the per-run E2E folder
+# ========================================================================
+delete_folder() {
+  local folder_id=$1
+  local label=$2
+  local attempt
+  local output
+
+  if [[ -z "${folder_id}" ]]; then
+    log "  ERROR: No folder ID available for ${label} cleanup"
+    return 1
+  fi
+
+  log "--- [${label}] Deleting folder: ${folder_id} ---"
+  for attempt in 1 2 3; do
+    if output=$(gcloud resource-manager folders delete "${folder_id}" --quiet 2>&1); then
+      echo "${output}" | tee -a "${LOG}"
+      log "  Folder ${folder_id} deletion initiated"
+      return 0
+    fi
+
+    echo "${output}" | tee -a "${LOG}"
+    if [[ ${attempt} -lt 3 ]]; then
+      log "  Folder deletion failed; waiting for project deletion to propagate (attempt ${attempt}/3)"
+      sleep 5
+    fi
+  done
+
+  log "  ERROR: Failed to delete folder ${folder_id} after 3 attempts"
+  return 1
 }
 
 # ========================================================================
@@ -648,6 +890,11 @@ if [[ -n "${SERVICE_PROJECT}" ]]; then
   gcloud endpoints services delete "hcp-api.endpoints.${SERVICE_PROJECT}.cloud.goog" --project="${SERVICE_PROJECT}" --quiet 2>/dev/null || true
 fi
 
+# Use the original Terraform workspace before deleting the project and clearing state.
+if ! cleanup_gar_secret_binding; then
+  log "WARNING: HCP Terraform did not confirm removal of the run's shared Quay secret binding"
+fi
+
 # Phase 5: Force-delete projects (this is the key difference from terraform destroy)
 log ""
 log "=== Force-deleting GCP projects ==="
@@ -661,9 +908,27 @@ if [[ -n "${CUSTOMER_PROJECT}" ]]; then
   delete_project "${CUSTOMER_PROJECT}" "Customer" || CLEANUP_FAILED=1
 fi
 
+folder_cleanup_succeeded=false
+if [[ -n "${REGION_FOLDER_ID}" ]]; then
+  if delete_folder "${REGION_FOLDER_ID}" "E2E Region"; then
+    folder_cleanup_succeeded=true
+  else
+    CLEANUP_FAILED=1
+  fi
+else
+  log "ERROR: No E2E region folder ID available; retaining TFC workspace and state for auto-destroy"
+  CLEANUP_FAILED=1
+fi
+
 # Phase 6: Clear TFC workspace state
 log ""
-clear_tfc_workspace || CLEANUP_FAILED=1
+if [[ "${GAR_TFC_RUN_PENDING}" == "true" ]]; then
+  log "WARNING: Could not confirm the GAR Terraform run ended; leaving workspace state untouched"
+elif [[ "${folder_cleanup_succeeded}" == "true" ]]; then
+  clear_tfc_workspace || CLEANUP_FAILED=1
+else
+  log "Skipping TFC workspace cleanup because folder cleanup did not complete"
+fi
 
 log ""
 if [[ "${CLEANUP_FAILED}" -ne 0 ]]; then
@@ -673,5 +938,7 @@ if [[ "${CLEANUP_FAILED}" -ne 0 ]]; then
 fi
 
 log "=== Cleanup complete ==="
-log "Projects are now in PENDING_DELETE state (30-day soft delete)"
-log "TFC workspace state has been cleared"
+log "Projects and the per-run folder are now in PENDING_DELETE state (30-day soft delete)"
+if [[ "${GAR_TFC_RUN_PENDING}" != "true" ]]; then
+  log "TFC workspace state has been cleared"
+fi

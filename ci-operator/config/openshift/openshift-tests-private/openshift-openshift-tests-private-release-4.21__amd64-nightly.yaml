@@ -92,7 +92,6 @@ base_images:
     namespace: ci
     tag: latest
 prowgen:
-  enable_secrets_store_csi_driver: true
   expose: true
   private: true
 releases:
@@ -1297,31 +1296,6 @@ tests:
     test:
     - chain: openshift-e2e-test-hypershift-qe
     workflow: cucushift-installer-rehearse-aws-ipi-ovn-hypershift-guest-advanced
-- as: aws-ipi-ovn-hypershift-guest-ipsec-f14
-  cron: 36 16 2,18 * *
-  reporter_config:
-    channel: '#forum-prow-hypershift-qe-ci'
-    job_states_to_report:
-    - error
-    - failure
-    - success
-    report_template: '{{if eq .Status.State "success"}} :rainbow: Job *{{.Spec.Job}}*
-      ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs> :rainbow: {{else}}
-      :volcano: Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View
-      logs> :volcano: {{end}}'
-  steps:
-    cluster_profile: aws-qe
-    env:
-      BASE_DOMAIN: qe.devcluster.openshift.com
-      HYPERSHIFT_AWS_REGION: us-east-1
-      HYPERSHIFT_HC_ZONES: us-east-1a,us-east-1b,us-east-1c
-      HYPERSHIFT_NODE_COUNT: "1"
-      PUBLIC_ONLY: "true"
-      TEST_FILTERS: ~ChkUpgrade&;~DisconnectedOnly&;~NonPreRelease&;~HyperShiftMGMT&;~MicroShiftOnly&;~NonHyperShiftHOST&;~Serial&;~Disruptive&
-      TEST_TIMEOUT: "30"
-    test:
-    - chain: openshift-e2e-test-hypershift-qe
-    workflow: cucushift-installer-rehearse-aws-ipi-ovn-hypershift-guest-ipsec
 - as: aws-ipi-ovn-hypershift-guest-longduration-f14
   cron: 6 8 2,16 * *
   reporter_config:
@@ -1443,28 +1417,6 @@ tests:
     test:
     - chain: openshift-e2e-test-hypershift-qe-mgmt-longrun
     workflow: cucushift-installer-rehearse-aws-ipi-ovn-hypershift
-- as: aws-ipi-ovn-hypershift-private-guest-f14
-  cron: 2 1 14,30 * *
-  reporter_config:
-    channel: '#forum-prow-hypershift-qe-ci'
-    job_states_to_report:
-    - error
-    - failure
-    - success
-    report_template: '{{if eq .Status.State "success"}} :rainbow: Job *{{.Spec.Job}}*
-      ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs> :rainbow: {{else}}
-      :volcano: Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View
-      logs> :volcano: {{end}}'
-  steps:
-    cluster_profile: aws-qe
-    env:
-      BASE_DOMAIN: qe.devcluster.openshift.com
-      HYPERSHIFT_FEATURE_SET: TechPreviewNoUpgrade
-      TEST_FILTERS: ~ChkUpgrade&;~DisconnectedOnly&;~NonPreRelease&;~HyperShiftMGMT&;~MicroShiftOnly&;~NonHyperShiftHOST&;~Serial&;~Disruptive&
-      TEST_TIMEOUT: "30"
-    test:
-    - chain: openshift-e2e-test-hypershift-qe
-    workflow: cucushift-installer-rehearse-aws-ipi-ovn-hypershift-private-guest
 - as: aws-ipi-ovn-hypershift-private-mgmt-f14
   cron: 16 10 9,23 * *
   reporter_config:
@@ -2683,26 +2635,6 @@ tests:
     test:
     - chain: openshift-e2e-test-hypershift-qe
     workflow: cucushift-installer-rehearse-azure-aks-hypershift-ephemeral-creds-guest
-- as: azure-aks-hypershift-etcd-disk-encryption-guest-f14
-  cron: 36 3 10,24 * *
-  reporter_config:
-    channel: '#forum-prow-hypershift-qe-ci'
-    job_states_to_report:
-    - error
-    - failure
-    - success
-    report_template: '{{if eq .Status.State "success"}} :rainbow: Job *{{.Spec.Job}}*
-      ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs> :rainbow: {{else}}
-      :volcano: Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View
-      logs> :volcano: {{end}}'
-  steps:
-    cluster_profile: azure-qe
-    env:
-      TEST_FILTERS: ~ChkUpgrade&;~DisconnectedOnly&;~NonPreRelease&;~HyperShiftMGMT&;~MicroShiftOnly&;~NonHyperShiftHOST&;~Serial&;~Disruptive&
-      TEST_TIMEOUT: "30"
-    test:
-    - chain: openshift-e2e-test-hypershift-qe
-    workflow: cucushift-installer-rehearse-azure-aks-hypershift-etcd-disk-encryption-guest
 - as: azure-aks-hypershift-ext-oidc-tp-guest-f14
   cron: 43 21 1,17 * *
   reporter_config:
@@ -2764,19 +2696,6 @@ tests:
     test:
     - chain: openshift-e2e-test-hypershift-qe
     workflow: cucushift-installer-rehearse-azure-aks-hypershift-registry-overrides-guest
-- as: azure-aks-hypershift-install-f14-longduration
-  cron: 54 0 5,19 * *
-  steps:
-    cluster_profile: azure-qe
-    env:
-      IS_ACTIVE_CLUSTER_OPENSHIFT: "false"
-      TEST_FILTERS: ~ChkUpgrade&;~DisconnectedOnly&;~MicroShiftOnly&;HyperShiftAKSINSTALL&
-      TEST_SCENARIOS: Hypershift
-      TEST_TIMEOUT: "90"
-    test:
-    - ref: openshift-extended-test-longduration
-    - ref: openshift-e2e-test-qe-report
-    workflow: cucushift-installer-rehearse-azure-aks-hypershift-install
 - as: azure-ipi-ovn-hypershift-guest-n1minor-cli-f28
   cron: 17 13 3 * *
   reporter_config:
@@ -3328,7 +3247,7 @@ tests:
   steps:
     cluster_profile: equinix-ocp-metal-qe
     env:
-      AUX_HOST: openshift-qe-metal-ci.arm.eng.rdu2.redhat.com
+      AUX_HOST: openshift-qe-metal-ci.ocp.eng.rdu2.dc.redhat.com
       architecture: amd64
       masters: "3"
       workers: "2"
@@ -4808,7 +4727,7 @@ tests:
   steps:
     cluster_profile: equinix-ocp-metal-qe
     env:
-      AUX_HOST: openshift-qe-metal-ci.arm.eng.rdu2.redhat.com
+      AUX_HOST: openshift-qe-metal-ci.ocp.eng.rdu2.dc.redhat.com
       ENABLE_DISK_ENCRYPTION: "true"
       RESERVE_BOOTSTRAP: "false"
       architecture: amd64
@@ -4845,7 +4764,7 @@ tests:
   steps:
     cluster_profile: equinix-ocp-metal-qe
     env:
-      AUX_HOST: openshift-qe-metal-ci.arm.eng.rdu2.redhat.com
+      AUX_HOST: openshift-qe-metal-ci.ocp.eng.rdu2.dc.redhat.com
       ENABLE_ETCD_ENCRYPTION: "true"
       ENABLE_KDUMP: "true"
       RESERVE_BOOTSTRAP: "false"
@@ -4864,7 +4783,7 @@ tests:
     cluster_profile: equinix-ocp-metal-qe
     env:
       ADDITIONAL_ENABLED_CAPABILITIES: baremetal MachineAPI Ingress
-      AUX_HOST: openshift-qe-metal-ci.arm.eng.rdu2.redhat.com
+      AUX_HOST: openshift-qe-metal-ci.ocp.eng.rdu2.dc.redhat.com
       BASELINE_CAPABILITY_SET: None
       ENABLE_ETCD_ENCRYPTION: "true"
       RESERVE_BOOTSTRAP: "false"
@@ -4883,7 +4802,7 @@ tests:
   steps:
     cluster_profile: equinix-ocp-metal-qe
     env:
-      AUX_HOST: openshift-qe-metal-ci.arm.eng.rdu2.redhat.com
+      AUX_HOST: openshift-qe-metal-ci.ocp.eng.rdu2.dc.redhat.com
       RT_ENABLED: "true"
       architecture: amd64
       masters: "3"
@@ -4902,7 +4821,7 @@ tests:
       ADDITIONAL_WORKER_ARCHITECTURE: x86_64
       ADDITIONAL_WORKERS: "2"
       ADDITIONAL_WORKERS_DAY2: "true"
-      AUX_HOST: openshift-qe-metal-ci.arm.eng.rdu2.redhat.com
+      AUX_HOST: openshift-qe-metal-ci.ocp.eng.rdu2.dc.redhat.com
       ENABLE_DISK_ENCRYPTION: "true"
       ENABLE_DISK_MIRRORING: "true"
       ENABLE_ETCD_ENCRYPTION: "true"
@@ -4921,7 +4840,7 @@ tests:
   steps:
     cluster_profile: equinix-ocp-metal-qe
     env:
-      AUX_HOST: openshift-qe-metal-ci.arm.eng.rdu2.redhat.com
+      AUX_HOST: openshift-qe-metal-ci.ocp.eng.rdu2.dc.redhat.com
       FIPS_ENABLED: "true"
       IPSEC_OVN: "true"
       architecture: amd64
@@ -4937,7 +4856,7 @@ tests:
   steps:
     cluster_profile: equinix-ocp-metal-qe
     env:
-      AUX_HOST: openshift-qe-metal-ci.arm.eng.rdu2.redhat.com
+      AUX_HOST: openshift-qe-metal-ci.ocp.eng.rdu2.dc.redhat.com
       FIPS_ENABLED: "true"
       IPSEC_OVN: "true"
       architecture: amd64
@@ -4953,7 +4872,7 @@ tests:
   steps:
     cluster_profile: equinix-ocp-metal-qe
     env:
-      AUX_HOST: openshift-qe-metal-ci.arm.eng.rdu2.redhat.com
+      AUX_HOST: openshift-qe-metal-ci.ocp.eng.rdu2.dc.redhat.com
       E2E_RUN_TAGS: '@disconnected'
       FIPS_ENABLED: "true"
       IPSEC_OVN: "true"
@@ -4971,7 +4890,7 @@ tests:
   steps:
     cluster_profile: equinix-ocp-metal-qe
     env:
-      AUX_HOST: openshift-qe-metal-ci.arm.eng.rdu2.redhat.com
+      AUX_HOST: openshift-qe-metal-ci.ocp.eng.rdu2.dc.redhat.com
       ENABLE_LOCAL_GATEWAY_MODE: "true"
       FIPS_ENABLED: "true"
       architecture: amd64

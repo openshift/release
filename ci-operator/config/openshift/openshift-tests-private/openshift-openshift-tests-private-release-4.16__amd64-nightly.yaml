@@ -76,7 +76,6 @@ base_images:
     namespace: ci
     tag: latest
 prowgen:
-  enable_secrets_store_csi_driver: true
   expose: true
   private: true
 releases:
@@ -888,27 +887,6 @@ tests:
     test:
     - chain: openshift-e2e-test-hypershift-qe-mgmt
     workflow: cucushift-installer-rehearse-aws-ipi-ovn-hypershift-mce-power
-- as: aws-ipi-ovn-hypershift-private-guest-f14
-  cron: 21 18 2,18 * *
-  reporter_config:
-    channel: '#forum-prow-hypershift-qe-ci'
-    job_states_to_report:
-    - error
-    - failure
-    - success
-    report_template: '{{if eq .Status.State "success"}} :rainbow: Job *{{.Spec.Job}}*
-      ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs> :rainbow: {{else}}
-      :volcano: Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View
-      logs> :volcano: {{end}}'
-  steps:
-    cluster_profile: aws-qe
-    env:
-      BASE_DOMAIN: qe.devcluster.openshift.com
-      TEST_FILTERS: ~ChkUpgrade&;~DisconnectedOnly&;~NonPreRelease&;~HyperShiftMGMT&;~MicroShiftOnly&;~NonHyperShiftHOST&;~Serial&;~Disruptive&
-      TEST_TIMEOUT: "30"
-    test:
-    - chain: openshift-e2e-test-hypershift-qe
-    workflow: cucushift-installer-rehearse-aws-ipi-ovn-hypershift-private-guest
 - as: aws-ipi-ovn-hypershift-private-mgmt-f14
   cron: 16 20 3,17 * *
   reporter_config:
@@ -2622,7 +2600,7 @@ tests:
   steps:
     cluster_profile: equinix-ocp-metal-qe
     env:
-      AUX_HOST: openshift-qe-metal-ci.arm.eng.rdu2.redhat.com
+      AUX_HOST: openshift-qe-metal-ci.ocp.eng.rdu2.dc.redhat.com
       architecture: amd64
       masters: "3"
       workers: "2"
@@ -2636,7 +2614,7 @@ tests:
   steps:
     cluster_profile: equinix-ocp-metal-qe
     env:
-      AUX_HOST: openshift-qe-metal-ci.arm.eng.rdu2.redhat.com
+      AUX_HOST: openshift-qe-metal-ci.ocp.eng.rdu2.dc.redhat.com
       architecture: amd64
       masters: "3"
       workers: "0"
@@ -3265,7 +3243,7 @@ tests:
   steps:
     cluster_profile: equinix-ocp-metal-qe
     env:
-      AUX_HOST: openshift-qe-metal-ci.arm.eng.rdu2.redhat.com
+      AUX_HOST: openshift-qe-metal-ci.ocp.eng.rdu2.dc.redhat.com
       RT_ENABLED: "true"
       architecture: amd64
       masters: "3"
@@ -3281,7 +3259,7 @@ tests:
   steps:
     cluster_profile: equinix-ocp-metal-qe
     env:
-      AUX_HOST: openshift-qe-metal-ci.arm.eng.rdu2.redhat.com
+      AUX_HOST: openshift-qe-metal-ci.ocp.eng.rdu2.dc.redhat.com
       ENABLE_ETCD_ENCRYPTION: "true"
       ENABLE_KDUMP: "true"
       RESERVE_BOOTSTRAP: "false"
@@ -3300,7 +3278,7 @@ tests:
     cluster_profile: equinix-ocp-metal-qe
     env:
       ADDITIONAL_ENABLED_CAPABILITIES: baremetal MachineAPI Ingress
-      AUX_HOST: openshift-qe-metal-ci.arm.eng.rdu2.redhat.com
+      AUX_HOST: openshift-qe-metal-ci.ocp.eng.rdu2.dc.redhat.com
       BASELINE_CAPABILITY_SET: None
       ENABLE_ETCD_ENCRYPTION: "true"
       RESERVE_BOOTSTRAP: "false"
@@ -3319,7 +3297,7 @@ tests:
   steps:
     cluster_profile: equinix-ocp-metal-qe
     env:
-      AUX_HOST: openshift-qe-metal-ci.arm.eng.rdu2.redhat.com
+      AUX_HOST: openshift-qe-metal-ci.ocp.eng.rdu2.dc.redhat.com
       RT_ENABLED: "true"
       architecture: amd64
       masters: "3"
@@ -3338,7 +3316,7 @@ tests:
       ADDITIONAL_WORKER_ARCHITECTURE: x86_64
       ADDITIONAL_WORKERS: "2"
       ADDITIONAL_WORKERS_DAY2: "true"
-      AUX_HOST: openshift-qe-metal-ci.arm.eng.rdu2.redhat.com
+      AUX_HOST: openshift-qe-metal-ci.ocp.eng.rdu2.dc.redhat.com
       ENABLE_DISK_ENCRYPTION: "true"
       ENABLE_DISK_MIRRORING: "true"
       ENABLE_ETCD_ENCRYPTION: "true"
@@ -3357,7 +3335,7 @@ tests:
   steps:
     cluster_profile: equinix-ocp-metal-qe
     env:
-      AUX_HOST: openshift-qe-metal-ci.arm.eng.rdu2.redhat.com
+      AUX_HOST: openshift-qe-metal-ci.ocp.eng.rdu2.dc.redhat.com
       ENABLE_DISK_ENCRYPTION: "true"
       ENABLE_ETCD_ENCRYPTION: "true"
       architecture: amd64
@@ -3373,7 +3351,7 @@ tests:
   steps:
     cluster_profile: equinix-ocp-metal-qe
     env:
-      AUX_HOST: openshift-qe-metal-ci.arm.eng.rdu2.redhat.com
+      AUX_HOST: openshift-qe-metal-ci.ocp.eng.rdu2.dc.redhat.com
       ENABLE_DISK_ENCRYPTION: "true"
       ENABLE_ETCD_ENCRYPTION: "true"
       architecture: amd64
@@ -3389,7 +3367,7 @@ tests:
   steps:
     cluster_profile: equinix-ocp-metal-qe
     env:
-      AUX_HOST: openshift-qe-metal-ci.arm.eng.rdu2.redhat.com
+      AUX_HOST: openshift-qe-metal-ci.ocp.eng.rdu2.dc.redhat.com
       FIPS_ENABLED: "true"
       IPSEC_OVN: "true"
       architecture: amd64
@@ -3405,7 +3383,7 @@ tests:
   steps:
     cluster_profile: equinix-ocp-metal-qe
     env:
-      AUX_HOST: openshift-qe-metal-ci.arm.eng.rdu2.redhat.com
+      AUX_HOST: openshift-qe-metal-ci.ocp.eng.rdu2.dc.redhat.com
       FIPS_ENABLED: "true"
       IPSEC_OVN: "true"
       architecture: amd64
@@ -3421,7 +3399,7 @@ tests:
   steps:
     cluster_profile: equinix-ocp-metal-qe
     env:
-      AUX_HOST: openshift-qe-metal-ci.arm.eng.rdu2.redhat.com
+      AUX_HOST: openshift-qe-metal-ci.ocp.eng.rdu2.dc.redhat.com
       E2E_RUN_TAGS: '@disconnected'
       FIPS_ENABLED: "true"
       IPSEC_OVN: "true"

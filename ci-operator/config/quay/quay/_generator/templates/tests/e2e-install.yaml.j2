@@ -9,28 +9,21 @@ tests:
       # Mailpit stays off and the @feature:MAILING specs self-skip.
       QUAY_DEPLOY_MAILPIT: "false"
 {%- endif %}
-      PLAYWRIGHT_GREP_INVERT: '{{ d.playwright_grep_invert }}'
-      QUAY_BUILDER_IMAGE: registry.redhat.io/quay/quay-builder-rhel9@sha256:9ced74943d3147fb6eac6df05c50a47553d550586be736068c47767c6f68c777
-      QUAY_EXTRA_CONFIG: |
-        FEATURE_PROGRAMMATIC_BOOTSTRAP: false
-        FEATURE_USER_METADATA: true
-        FEATURE_IMMUTABLE_TAGS: true
-        FEATURE_SPARSE_INDEX: true
-        FEATURE_QUOTA_NOTIFICATIONS: true
-        FEATURE_EDIT_QUOTA: true
-        FEATURE_CHANGE_TAG_EXPIRATION: true
-        FEATURE_IMAGE_PULL_STATS: false
-        LOG_ARCHIVE_LOCATION: default
-        ACTION_LOG_ARCHIVE_LOCATION: default
-        SESSION_TIMEOUT: 2h
-        DEFAULT_UI: react
-        SUPER_USERS:
-          - admin
-        GLOBAL_READONLY_SUPER_USERS:
-          - readonly
-{%- if fips %}
-        FEATURE_FIPS: true
+{%- if dualstack %}
+      IP_FAMILY: DualStackIPv6Primary
 {%- endif %}
+      PLAYWRIGHT_GREP_INVERT: '{{ d.playwright_grep_invert }}'
+{%- if source == "nightly" %}
+      PLAYWRIGHT_REF_MODE: strict
+{%- endif %}
+{%- if storage == "odf" %}
+      SETUP_NOOBAA: "true"
+{%- endif %}
+{%- if storage in ("odf", "dellecs") %}
+      QUAY_STORAGE_PROVIDER: {{ storage }}
+{%- endif %}
+      QUAY_EXTRA_CONFIG: |
+{{ d.quay_extra_config(fips=fips, dualstack=dualstack, quay_version=quay_version | default("")) | indent(8, true) }}
     test:
 {%- if fips %}
     - ref: fips-check-fips-or-die
@@ -41,5 +34,14 @@ tests:
     - ref: quay-provisioning-builder
     - ref: quay-deploy-mailpit
     - ref: quay-deploy-jaeger
+{%- if storage == "odf" %}
+    - ref: quay-install-odf-operator
+{%- endif %}
+{%- if database_provision_ref %}
+    - ref: "{{ database_provision_ref }}"
+{%- endif %}
     - ref: "{{ deploy_ref }}"
+{%- if dualstack %}
+    - ref: quay-check-dualstack
+{%- endif %}
     - ref: quay-test-e2e

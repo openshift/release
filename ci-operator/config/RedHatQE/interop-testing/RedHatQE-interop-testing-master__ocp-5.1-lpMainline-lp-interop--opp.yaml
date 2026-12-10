@@ -1,4 +1,8 @@
 base_images:
+  acmqe-grc-test:
+    name: "2.17"
+    namespace: acm-qe
+    tag: acmqe-grc-test
   clc-ui-e2e:
     name: "2.17"
     namespace: acm-qe
@@ -7,6 +11,10 @@ base_images:
     name: "5.1"
     namespace: ocp
     tag: cli
+  console-e2e:
+    name: main
+    namespace: acm-qe
+    tag: console-e2e
   fetch-managed-clusters:
     name: autotest
     namespace: acm-qe
@@ -56,8 +64,21 @@ images:
           && rm -f openshift-client-linux.tar.gz /tmp/checksum.txt
       USER 1001
     to: acs-smoke-runner
-prowgen:
-  enable_secrets_store_csi_driver: true
+  - dockerfile_literal: |
+      FROM registry.access.redhat.com/ubi9/go-toolset:1.24 AS builder
+      USER root
+      RUN git clone https://github.com/stolostron/policy-collection.git /src/policy-collection \
+          && cd /src/policy-collection \
+          && git checkout 6d80aff5dda558516fced50640d028bce8dd2341 \
+          && git rev-parse HEAD \
+          && cd openshift-tests-ext \
+          && mkdir -p /out \
+          && CGO_ENABLED=0 GOFLAGS=-mod=mod go build -trimpath -ldflags='-s -w' -o /out/acm-policy-tests ./cmd/acm-policy-tests/... \
+          && gzip -9 -c /out/acm-policy-tests > /out/acm-policy-tests.gz
+
+      FROM registry.ci.openshift.org/ocp/5.1:tests
+      COPY --from=builder /out/acm-policy-tests.gz /usr/bin/acm-policy-tests.gz
+    to: acm-policy-tests-composite
 releases:
   latest:
     candidate:
@@ -89,24 +110,33 @@ tests:
     allow_best_effort_post_steps: true
     cluster_profile: aws-cspi-qe
     env:
+      AWS_COMPUTE_VOLUME_SIZE: "500"
       BASE_DOMAIN: cspilp.interop.ccitredhat.com
-      COMPUTE_NODE_REPLICAS: "6"
+      COMPUTE_NODE_REPLICAS: "3"
       COMPUTE_NODE_TYPE: m6a.2xlarge
       CONTROL_PLANE_INSTANCE_TYPE: m6a.2xlarge
-      DR__RP__CR_COMP_NAME: lp-interop--OPP
+      E2E_OCP_INTEROP: "1"
+      E2E_SKIP_ANSIBLE_PREP: "1"
       FIREWATCH_CONFIG_FILE_PATH: https://raw.githubusercontent.com/CSPI-QE/cspi-utils/refs/heads/main/firewatch-base-configs/opp/lp-interop-aws.json
       FIREWATCH_DEFAULT_JIRA_ADDITIONAL_LABELS: '["5.1-lp","opp-aws-lp","opp-lp"]'
       FIREWATCH_DEFAULT_JIRA_ASSIGNEE: mpruitt@redhat.com
       FIREWATCH_DEFAULT_JIRA_EPIC: INTEROP-9181
       FIREWATCH_DEFAULT_JIRA_PROJECT: LPINTEROP
       FIREWATCH_FAIL_WITH_TEST_FAILURES: "false"
+      INTEROP__OPP__ACS__EXPECTATION: absent-by-design
+      LP_QE__CR__TS_NAME__PFX__ACM: lp-interop--ACM--OPP
+      LP_QE__CR__TS_NAME__PFX__ODF: lp-interop--ODF--OPP
+      LP_QE__CR__TS_NAME__PFX__QUAY: lp-interop--Quay--OPP
       MAP_TESTS: "true"
+      MCP_WAIT_TIMEOUT: "4200"
+      ODF_OPERATOR_CHANNEL: stable-4.22
+      ODF_VERSION_MAJOR_MINOR: "4.22"
       OPERATORS: |
         [
           {"name": "advanced-cluster-management", "source": "redhat-operators", "channel": "release-2.17", "install_namespace": "ocm", "target_namespaces": "ocm", "operator_group": "acm-operator-group"}
         ]
       QUAY_OPERATOR_CHANNEL: stable-3.17
-      SKIP_POLICIES: policy-acs-central-ca-bundle,policy-acs-central-status,policy-acs-monitor-certs,policy-acs-operator-central,policy-acs-sync-resources,policy-advanced-managed-cluster-security,policy-advanced-managed-cluster-status,policy-compliance-operator-install,policy-config-quay,policy-hub-quay-bridge,policy-install-quay,policy-observability-operator,policy-observability-storage,policy-observability-storage-status,policy-odf,policy-odf-cluster,policy-odf-noobaa,policy-odf-status,policy-quay-bridge,policy-quay-status
+      SKIP_POLICIES: policy-acs-central-ca-bundle,policy-acs-central-status,policy-acs-monitor-certs,policy-acs-operator-central,policy-acs-sync-resources,policy-advanced-managed-cluster-security,policy-advanced-managed-cluster-status,policy-config-quay,policy-compliance-operator-install,policy-hub-quay-bridge,policy-install-quay,policy-observability-operator,policy-observability-storage,policy-observability-storage-status,policy-odf,policy-odf-cluster,policy-odf-noobaa,policy-odf-status,policy-quay-bridge,policy-quay-status
       ZONES_COUNT: "3"
     post:
     - ref: acm-fetch-operator-versions
@@ -118,18 +148,22 @@ tests:
     - ref: acm-tests-clc-destroy
     - ref: gather-aws-console
     - chain: ipi-deprovision
-    - ref: mpiit-data-router-reporter
     - ref: firewatch-report-issues
     pre:
     - ref: ipi-conf
     - ref: ipi-conf-telemetry
     - ref: ipi-conf-aws-custom-az
     - ref: ipi-conf-aws
+    - ref: ipi-conf-aws-rootvolume
     - ref: ipi-install-monitoringpvc
     - chain: ipi-install
+    - ref: interop-opp-disk-diag
+    - ref: interop-opp-kubelet-config
+    - ref: interop-opp-wait-for-api
     test:
     - ref: install-operators
     - ref: acm-mch
+    - ref: interop-opp-deploy-acs
     - ref: acm-policies-openshift-plus-setup
     - ref: acm-policies-openshift-plus
     - ref: interop-opp-wait-mcp
@@ -138,69 +172,16 @@ tests:
     - ref: acm-tests-clc-smoke
     - ref: acm-fetch-managed-clusters
     - ref: acm-opp-app
+    - ref: interop-opp-odf-health
+    - ref: interop-tests-ocs-tests
     - ref: interop-tests-opp-quay-smoke
+    - ref: acm-tests-alc
+    - ref: acm-tests-grc
+    - ref: interop-tests-opp-acm--policy--all
+    - ref: interop-tests-opp-acm--policy--smoke
+    - ref: acm-tests-clc-create
+    - ref: interop-opp-observability-odf
     - ref: interop-opp-skip-ratio-gate
-- as: cr--full-stack--vsphere
-  capabilities:
-  - intranet
-  cluster: vsphere02
-  cron: 0 3,15 * * *
-  reporter_config:
-    channel: '#opp-discussion'
-    job_states_to_report:
-    - success
-    - failure
-    - error
-    report_template: '{{if eq .Status.State "success"}} :slack-green: Job *{{.Spec.Job}}*
-      ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs> {{else}} :failed:
-      Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs>
-      {{end}}'
-  steps:
-    allow_best_effort_post_steps: true
-    cluster_profile: vsphere-elastic
-    env:
-      COMPUTE_NODE_REPLICAS: "6"
-      DR__RP__CR_COMP_NAME: lp-interop--OPP
-      FIREWATCH_CONFIG_FILE_PATH: https://raw.githubusercontent.com/CSPI-QE/cspi-utils/refs/heads/main/firewatch-base-configs/opp/lp-interop-vsphere.json
-      FIREWATCH_DEFAULT_JIRA_ADDITIONAL_LABELS: '["5.1-lp","opp-vsphere-lp","opp-lp"]'
-      FIREWATCH_DEFAULT_JIRA_ASSIGNEE: mpruitt@redhat.com
-      FIREWATCH_DEFAULT_JIRA_EPIC: INTEROP-9181
-      FIREWATCH_DEFAULT_JIRA_PROJECT: LPINTEROP
-      FIREWATCH_FAIL_WITH_TEST_FAILURES: "false"
-      MAP_TESTS: "true"
-      OPENSHIFT_REQUIRED_CORES: "72"
-      OPENSHIFT_REQUIRED_MEMORY: "288"
-      OPERATORS: |
-        [
-          {"name": "advanced-cluster-management", "source": "redhat-operators", "channel": "release-2.17", "install_namespace": "ocm", "target_namespaces": "ocm", "operator_group": "acm-operator-group"}
-        ]
-      QUAY_OPERATOR_CHANNEL: stable-3.17
-      SIZE_VARIANT: large
-      SKIP_POLICIES: policy-acs-central-ca-bundle,policy-acs-central-status,policy-acs-monitor-certs,policy-acs-operator-central,policy-acs-sync-resources,policy-advanced-managed-cluster-security,policy-advanced-managed-cluster-status,policy-compliance-operator-install,policy-config-quay,policy-hub-quay-bridge,policy-install-quay,policy-observability-operator,policy-observability-storage,policy-observability-storage-status,policy-odf,policy-odf-cluster,policy-odf-noobaa,policy-odf-status,policy-quay-bridge,policy-quay-status
-    post:
-    - ref: acm-fetch-operator-versions
-    - ref: acm-must-gather
-    - ref: mce-must-gather
-    - ref: interop-opp-must-gather-acs
-    - ref: interop-opp-must-gather-odf
-    - chain: ipi-vsphere-post
-    - ref: interop-opp-scrub-vsphere-creds
-    - ref: mpiit-data-router-reporter
-    - ref: firewatch-report-issues
-    pre:
-    - chain: ipi-vsphere-pre
-    - ref: interop-opp-disk-diag
-    - ref: interop-opp-kubelet-config
-    - ref: interop-opp-wait-for-api
-    test:
-    - ref: install-operators
-    - ref: acm-mch
-    - ref: acm-policies-openshift-plus-setup
-    - ref: acm-policies-openshift-plus
-    - ref: interop-opp-wait-mcp
-    - ref: acm-opp-app
-    - ref: interop-opp-skip-ratio-gate
-    workflow: acm-ipi-vsphere
 - as: full-stack--fips--aws
   capabilities:
   - intranet
@@ -220,10 +201,13 @@ tests:
     allow_best_effort_post_steps: true
     cluster_profile: aws-cspi-qe
     env:
+      AWS_COMPUTE_VOLUME_SIZE: "500"
       BASE_DOMAIN: cspilp.interop.ccitredhat.com
-      COMPUTE_NODE_REPLICAS: "6"
+      COMPUTE_NODE_REPLICAS: "3"
       COMPUTE_NODE_TYPE: m6a.2xlarge
       CONTROL_PLANE_INSTANCE_TYPE: m6a.2xlarge
+      E2E_OCP_INTEROP: "1"
+      E2E_SKIP_ANSIBLE_PREP: "1"
       FIPS_ENABLED: "true"
       FIREWATCH_CONFIG_FILE_PATH: https://raw.githubusercontent.com/CSPI-QE/cspi-utils/refs/heads/main/firewatch-base-configs/opp/lp-interop-aws.json
       FIREWATCH_DEFAULT_JIRA_ADDITIONAL_LABELS: '["5.1-lp","opp-aws-lp","opp-lp","fips"]'
@@ -231,12 +215,20 @@ tests:
       FIREWATCH_DEFAULT_JIRA_EPIC: INTEROP-9181
       FIREWATCH_DEFAULT_JIRA_PROJECT: LPINTEROP
       FIREWATCH_FAIL_WITH_TEST_FAILURES: "false"
+      INTEROP__OPP__ACS__EXPECTATION: absent-by-design
+      LP_QE__CR__TS_NAME__PFX__ACM: lp-interop--ACM--OPP
+      LP_QE__CR__TS_NAME__PFX__ODF: lp-interop--ODF--OPP
+      LP_QE__CR__TS_NAME__PFX__QUAY: lp-interop--Quay--OPP
+      MAP_TESTS: "true"
+      MCP_WAIT_TIMEOUT: "4200"
+      ODF_OPERATOR_CHANNEL: stable-4.22
+      ODF_VERSION_MAJOR_MINOR: "4.22"
       OPERATORS: |
         [
           {"name": "advanced-cluster-management", "source": "redhat-operators", "channel": "release-2.17", "install_namespace": "ocm", "target_namespaces": "ocm", "operator_group": "acm-operator-group"}
         ]
       QUAY_OPERATOR_CHANNEL: stable-3.17
-      SKIP_POLICIES: policy-acs-central-ca-bundle,policy-acs-central-status,policy-acs-monitor-certs,policy-acs-operator-central,policy-acs-sync-resources,policy-advanced-managed-cluster-security,policy-advanced-managed-cluster-status,policy-compliance-operator-install,policy-config-quay,policy-hub-quay-bridge,policy-install-quay,policy-observability-operator,policy-observability-storage,policy-observability-storage-status,policy-odf,policy-odf-cluster,policy-odf-noobaa,policy-odf-status,policy-quay-bridge,policy-quay-status
+      SKIP_POLICIES: policy-acs-central-ca-bundle,policy-acs-central-status,policy-acs-monitor-certs,policy-acs-operator-central,policy-acs-sync-resources,policy-advanced-managed-cluster-security,policy-advanced-managed-cluster-status,policy-config-quay,policy-compliance-operator-install,policy-hub-quay-bridge,policy-install-quay,policy-observability-operator,policy-observability-storage,policy-observability-storage-status,policy-odf,policy-odf-cluster,policy-odf-noobaa,policy-odf-status,policy-quay-bridge,policy-quay-status
       ZONES_COUNT: "3"
     post:
     - ref: acm-fetch-operator-versions
@@ -254,11 +246,16 @@ tests:
     - ref: ipi-conf-telemetry
     - ref: ipi-conf-aws-custom-az
     - ref: ipi-conf-aws
+    - ref: ipi-conf-aws-rootvolume
     - ref: ipi-install-monitoringpvc
     - chain: ipi-install
+    - ref: interop-opp-disk-diag
+    - ref: interop-opp-kubelet-config
+    - ref: interop-opp-wait-for-api
     test:
     - ref: install-operators
     - ref: acm-mch
+    - ref: interop-opp-deploy-acs
     - ref: acm-policies-openshift-plus-setup
     - ref: acm-policies-openshift-plus
     - ref: interop-opp-wait-mcp
@@ -267,7 +264,16 @@ tests:
     - ref: acm-tests-clc-smoke
     - ref: acm-fetch-managed-clusters
     - ref: acm-opp-app
+    - ref: interop-opp-odf-health
+    - ref: interop-tests-ocs-tests
     - ref: interop-tests-opp-quay-smoke
+    - ref: acm-tests-alc
+    - ref: acm-tests-grc
+    - ref: interop-tests-opp-acm--policy--all
+    - ref: interop-tests-opp-acm--policy--smoke
+    - ref: acm-tests-clc-create
+    - ref: interop-opp-observability-odf
+    - ref: interop-opp-skip-ratio-gate
 zz_generated_metadata:
   branch: master
   org: RedHatQE

@@ -12,8 +12,6 @@ build_root:
     name: builder
     namespace: ocp
     tag: rhel-9-golang-1.24-openshift-4.21
-prowgen:
-  enable_secrets_store_csi_driver: true
 resources:
   '*':
     requests:
@@ -39,6 +37,11 @@ tests:
   container:
     from: src
   run_if_changed: ^(ci-operator/step-registry/hyperfleet/risk-scorer/|hack/hyperfleet/validate-risk-scorer-step\.sh).*
+- as: go-verify-deps-python-test
+  commands: bash hack/go-verify-deps/run-tests.sh
+  container:
+    from: src
+  run_if_changed: ^(ci-operator/step-registry/go/verify-deps/|hack/go-verify-deps/).*
 - as: ship-status-component-monitor-config
   commands: /app/component-monitor --validate-only --config-path=core-services/ship-status/component-monitor-config.yaml
     --kubeconfig-dir=/etc/kubeconfig

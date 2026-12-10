@@ -37,20 +37,19 @@ images:
     to: cluster-kube-apiserver-operator
 promotion:
   to:
-  - name: "5.1"
+  - name: "5.2"
     namespace: ocp-priv
 prowgen:
-  enable_secrets_store_csi_driver: true
   private: true
 releases:
   initial:
     integration:
-      name: "5.1"
+      name: "5.2"
       namespace: ocp-priv
   latest:
     integration:
       include_built_images: true
-      name: "5.1"
+      name: "5.2"
       namespace: ocp-priv
 resources:
   '*':
@@ -126,16 +125,11 @@ tests:
   pipeline_run_if_changed: ^(vendor/github.com/openshift/library-go/pkg/operator/encryption)|^(test/e2e-encryption-rotation)|^(test/library/encryption)
   steps:
     cluster_profile: openshift-org-gcp
+    env:
+      ENCRYPTION_PROVIDER: aescbc
+      TEST_SUITE: openshift/cluster-kube-apiserver-operator/encryption-rotation
     test:
-    - as: test
-      cli: latest
-      commands: |
-        make test-e2e-encryption-rotation-aescbc JUNITFILE=${ARTIFACT_DIR}/junit_report.xml --warn-undefined-variables
-      from: src
-      resources:
-        requests:
-          cpu: 100m
-      timeout: 4h0m0s
+    - ref: openshift-e2e-test
     workflow: ipi-gcp
 - always_run: false
   as: e2e-gcp-operator-encryption-rotation-aesgcm
@@ -144,17 +138,11 @@ tests:
   steps:
     cluster_profile: openshift-org-gcp
     env:
+      ENCRYPTION_PROVIDER: aesgcm
       FEATURE_SET: TechPreviewNoUpgrade
+      TEST_SUITE: openshift/cluster-kube-apiserver-operator/encryption-rotation
     test:
-    - as: test
-      cli: latest
-      commands: |
-        make test-e2e-encryption-rotation-aesgcm JUNITFILE=${ARTIFACT_DIR}/junit_report.xml --warn-undefined-variables
-      from: src
-      resources:
-        requests:
-          cpu: 100m
-      timeout: 4h0m0s
+    - ref: openshift-e2e-test
     workflow: ipi-gcp
 - always_run: false
   as: e2e-gcp-operator-encryption-perf-aescbc
@@ -188,6 +176,8 @@ tests:
     workflow: openshift-e2e-aws-serial
 - always_run: false
   as: e2e-metal-single-node-live-iso
+  capabilities:
+  - intranet
   optional: true
   steps:
     cluster_profile: equinix-edge-enablement
@@ -203,16 +193,12 @@ tests:
   optional: true
   steps:
     cluster_profile: openshift-org-aws
+    env:
+      TEST_ARGS: --disable-monitor=legacy-node-invariants,legacy-test-framework-invariants,legacy-kube-apiserver-invariants,legacy-etcd-invariants
+        --cluster-stability=Disruptive
+      TEST_SUITE: openshift/cluster-kube-apiserver-operator/disruptive-single-node
     test:
-    - as: test
-      cli: latest
-      commands: |
-        make test-e2e-sno-disruptive JUNITFILE=${ARTIFACT_DIR}/junit_report.xml --warn-undefined-variables
-      from: src
-      resources:
-        requests:
-          cpu: 100m
-      timeout: 4h0m0s
+    - ref: openshift-e2e-test
     workflow: openshift-e2e-aws-single-node
 - always_run: false
   as: e2e-gcp-operator-single-node
@@ -247,19 +233,16 @@ tests:
 - always_run: false
   as: e2e-gcp-operator-encryption-rotation-single-node
   optional: true
-  pipeline_run_if_changed: ^(vendor/github.com/openshift/library-go/pkg/operator/encryption)|^(test/e2e-encryption)|^(test/library/encryption)
+  pipeline_run_if_changed: ^(vendor/github.com/openshift/library-go/pkg/operator/encryption)|^(test/e2e-encryption-rotation)|^(test/library/encryption)
   steps:
     cluster_profile: openshift-org-gcp
+    env:
+      ENCRYPTION_PROVIDER: aescbc
+      TEST_ARGS: --disable-monitor=legacy-node-invariants,legacy-test-framework-invariants
+        --cluster-stability=Disruptive
+      TEST_SUITE: openshift/cluster-kube-apiserver-operator/encryption-rotation
     test:
-    - as: test
-      cli: latest
-      commands: |
-        make test-e2e-encryption-rotation JUNITFILE=${ARTIFACT_DIR}/junit_report.xml --warn-undefined-variables
-      from: src
-      resources:
-        requests:
-          cpu: 100m
-      timeout: 4h0m0s
+    - ref: openshift-e2e-test
     workflow: openshift-e2e-gcp-single-node
 - always_run: false
   as: e2e-gcp-operator-encryption-perf-single-node
@@ -421,7 +404,6 @@ tests:
   steps:
     cluster_profile: openshift-org-aws
     env:
-      FEATURE_SET: TechPreviewNoUpgrade
       TEST_SUITE: openshift/cluster-kube-apiserver-operator/encryption-kms
       VAULT_ENTERPRISE_IMAGE: quay.io/openshifttest/vault-enterprise:2.0.0-ent
       VAULT_KMS_PLUGIN_IMAGE: quay.io/openshifttest/vault-kube-kms@sha256:222bba6cc71fb7527bac262b67f614152491105c25f3f0a7a19385a5d878123a
@@ -436,10 +418,10 @@ tests:
   steps:
     cluster_profile: openshift-org-aws
     env:
-      FEATURE_SET: TechPreviewNoUpgrade
       TEST_SUITE: openshift/cluster-kube-apiserver-operator/encryption-kms-2
       VAULT_ENTERPRISE_IMAGE: quay.io/openshifttest/vault-enterprise:2.0.0-ent
       VAULT_KMS_PLUGIN_IMAGE: quay.io/openshifttest/vault-kube-kms@sha256:222bba6cc71fb7527bac262b67f614152491105c25f3f0a7a19385a5d878123a
+      VAULT_KMS_PLUGIN_IMAGE_UPDATE: quay.io/openshifttest/vault-kube-kms-to-upgrade@sha256:bdb4a6732adcdf613b75ad117e1b0adc42ce2d5e13b248e6981246663e6e365c
     test:
     - chain: etcd-encryption-vault-setup
     - ref: openshift-e2e-test
@@ -450,7 +432,6 @@ tests:
   steps:
     cluster_profile: openshift-org-gcp
     env:
-      FEATURE_SET: TechPreviewNoUpgrade
       TEST_SUITE: openshift/cluster-kube-apiserver-operator/encryption-kms-rotation
       VAULT_ENTERPRISE_IMAGE: quay.io/openshifttest/vault-enterprise:2.0.0-ent
       VAULT_KMS_PLUGIN_IMAGE: quay.io/openshifttest/vault-kube-kms@sha256:222bba6cc71fb7527bac262b67f614152491105c25f3f0a7a19385a5d878123a
@@ -464,7 +445,6 @@ tests:
   steps:
     cluster_profile: openshift-org-aws
     env:
-      FEATURE_SET: TechPreviewNoUpgrade
       TEST_ARGS: --disable-monitor=legacy-node-invariants,legacy-test-framework-invariants,legacy-kube-apiserver-invariants,legacy-etcd-invariants
         --cluster-stability=Disruptive
       TEST_SUITE: openshift/cluster-kube-apiserver-operator/encryption-kms
@@ -474,6 +454,37 @@ tests:
     - chain: etcd-encryption-vault-setup
     - ref: openshift-e2e-test
     workflow: openshift-e2e-aws-single-node
+- always_run: false
+  as: e2e-aws-operator-encryption-kms-3
+  optional: true
+  pipeline_run_if_changed: ^(vendor/github.com/openshift/library-go/pkg/operator/encryption)|^(test/e2e-encryption-kms)|^(test/library/encryption)
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      TEST_ARGS: --disable-monitor=legacy-cvo-invariants,legacy-test-framework-invariants-pathological,kubelet-container-restarts
+      TEST_SUITE: openshift/cluster-kube-apiserver-operator/encryption-kms-3
+      VAULT_ENTERPRISE_IMAGE: quay.io/openshifttest/vault-enterprise:2.0.0-ent
+      VAULT_KMS_PLUGIN_IMAGE: quay.io/openshifttest/vault-kube-kms@sha256:222bba6cc71fb7527bac262b67f614152491105c25f3f0a7a19385a5d878123a
+      VAULT_KMS_PLUGIN_IMAGE_UPDATE: quay.io/openshifttest/vault-kube-kms-to-upgrade@sha256:bdb4a6732adcdf613b75ad117e1b0adc42ce2d5e13b248e6981246663e6e365c
+    test:
+    - chain: etcd-encryption-vault-setup
+    - ref: openshift-e2e-test
+    workflow: ipi-aws
+- always_run: false
+  as: e2e-aws-encryption-kms-upgrade
+  optional: true
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      TEST_TYPE: upgrade-conformance
+      VAULT_ENTERPRISE_IMAGE: quay.io/openshifttest/vault-enterprise:2.0.0-ent
+      VAULT_HA_REPLICAS: "3"
+      VAULT_KMS_PLUGIN_IMAGE: quay.io/openshifttest/vault-kube-kms@sha256:222bba6cc71fb7527bac262b67f614152491105c25f3f0a7a19385a5d878123a
+    test:
+    - chain: etcd-encryption-vault-setup
+    - ref: etcd-encryption-vault-kms-enable
+    - ref: openshift-e2e-test
+    workflow: openshift-upgrade-aws
 zz_generated_metadata:
   branch: main
   org: openshift-priv

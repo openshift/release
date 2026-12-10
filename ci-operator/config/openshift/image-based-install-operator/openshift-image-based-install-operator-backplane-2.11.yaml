@@ -32,8 +32,6 @@ promotion:
   to:
   - name: "2.11"
     namespace: stolostron
-prowgen:
-  enable_secrets_store_csi_driver: true
 releases:
   latest:
     candidate:
@@ -90,7 +88,7 @@ tests:
 - as: e2e-ibio
   capabilities:
   - intranet
-  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)
+  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)|(^go\.mod$)|(^vendor/modules\.txt$)
   steps:
     cluster_profile: packet-assisted
     dependencies:
@@ -134,7 +132,7 @@ tests:
   capabilities:
   - intranet
   optional: true
-  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)
+  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)|(^go\.mod$)|(^vendor/modules\.txt$)
   steps:
     cluster_profile: packet-assisted
     dependencies:
@@ -188,6 +186,12 @@ tests:
         OSCI_RELEASE_BRANCH=backplane-2.11
       RELEASE_REF: backplane-2.11
     workflow: ocm-ci-manifest-update
+- as: verify-deps
+  steps:
+    env:
+      CHECK_MOD_LIST: "false"
+    test:
+    - ref: go-verify-deps
 zz_generated_metadata:
   branch: backplane-2.11
   org: openshift

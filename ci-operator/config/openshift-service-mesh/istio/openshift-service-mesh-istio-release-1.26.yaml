@@ -7,10 +7,7 @@ build_root:
   image_stream_tag:
     name: maistra-builder
     namespace: ci
-    tag: upstream-1.26
-  use_build_cache: true
-prowgen:
-  enable_secrets_store_csi_driver: true
+    tag: upstream-1.26-go-1.26
 releases:
   latest:
     release:
@@ -43,15 +40,12 @@ tests:
     cluster_profile: ossm-aws
     env:
       BASE_DOMAIN: servicemesh.devcluster.openshift.com
-      INSTALLATION_METHOD: helm
-      MAISTRA_BUILDER_IMAGE: quay.io/sail-dev/build-tools:release-1.26-512a1e34a2bc63dd3c54ddcba27df1bcf95e7360
+      IMAGE_TAG_SUFFIX: r126
+      MAISTRA_BUILDER_IMAGE: quay.io/sail-dev/build-tools:release-1.26-go1.26.9
       MAISTRA_NAMESPACE: maistra-e2e-test
       MAISTRA_SC_POD: maistra-e2e-test-sc-pod
-      REPORT_TO_REPORT_PORTAL: "true"
-      TEST_FILE_NAME: junit.xml
       TEST_HUB: quay.io/sail-dev
       TEST_SUITE: helm
-      TEST_SUITE_DESC: Istio Integration helm
     test:
     - ref: servicemesh-sail-operator-copy-src
     - ref: servicemesh-istio-images-build
@@ -65,15 +59,12 @@ tests:
     env:
       BASE_DOMAIN: servicemesh.devcluster.openshift.com
       COMPUTE_NODE_TYPE: m5.2xlarge
-      INSTALLATION_METHOD: helm
-      MAISTRA_BUILDER_IMAGE: quay.io/sail-dev/build-tools:release-1.26-512a1e34a2bc63dd3c54ddcba27df1bcf95e7360
+      IMAGE_TAG_SUFFIX: r126
+      MAISTRA_BUILDER_IMAGE: quay.io/sail-dev/build-tools:release-1.26-go1.26.9
       MAISTRA_NAMESPACE: maistra-e2e-test
       MAISTRA_SC_POD: maistra-e2e-test-sc-pod
-      REPORT_TO_REPORT_PORTAL: "true"
-      TEST_FILE_NAME: junit.xml
       TEST_HUB: quay.io/sail-dev
       TEST_SUITE: security
-      TEST_SUITE_DESC: Istio Integration security
     test:
     - ref: servicemesh-sail-operator-copy-src
     - ref: servicemesh-istio-images-build
@@ -86,15 +77,12 @@ tests:
     cluster_profile: ossm-aws
     env:
       BASE_DOMAIN: servicemesh.devcluster.openshift.com
-      INSTALLATION_METHOD: helm
-      MAISTRA_BUILDER_IMAGE: quay.io/sail-dev/build-tools:release-1.26-512a1e34a2bc63dd3c54ddcba27df1bcf95e7360
+      IMAGE_TAG_SUFFIX: r126
+      MAISTRA_BUILDER_IMAGE: quay.io/sail-dev/build-tools:release-1.26-go1.26.9
       MAISTRA_NAMESPACE: maistra-e2e-test
       MAISTRA_SC_POD: maistra-e2e-test-sc-pod
-      REPORT_TO_REPORT_PORTAL: "true"
-      TEST_FILE_NAME: junit.xml
       TEST_HUB: quay.io/sail-dev
       TEST_SUITE: pilot
-      TEST_SUITE_DESC: Istio Integration pilot
     test:
     - ref: servicemesh-sail-operator-copy-src
     - ref: servicemesh-istio-images-build
@@ -107,15 +95,12 @@ tests:
     cluster_profile: ossm-aws
     env:
       BASE_DOMAIN: servicemesh.devcluster.openshift.com
-      INSTALLATION_METHOD: helm
-      MAISTRA_BUILDER_IMAGE: quay.io/sail-dev/build-tools:release-1.26-512a1e34a2bc63dd3c54ddcba27df1bcf95e7360
+      IMAGE_TAG_SUFFIX: r126
+      MAISTRA_BUILDER_IMAGE: quay.io/sail-dev/build-tools:release-1.26-go1.26.9
       MAISTRA_NAMESPACE: maistra-e2e-test
       MAISTRA_SC_POD: maistra-e2e-test-sc-pod
-      REPORT_TO_REPORT_PORTAL: "true"
-      TEST_FILE_NAME: junit.xml
       TEST_HUB: quay.io/sail-dev
       TEST_SUITE: telemetry
-      TEST_SUITE_DESC: Istio Integration telemetry
     test:
     - ref: servicemesh-sail-operator-copy-src
     - ref: servicemesh-istio-images-build
@@ -129,15 +114,12 @@ tests:
     env:
       AMBIENT: "true"
       BASE_DOMAIN: servicemesh.devcluster.openshift.com
-      INSTALLATION_METHOD: helm
-      MAISTRA_BUILDER_IMAGE: quay.io/sail-dev/build-tools:release-1.26-512a1e34a2bc63dd3c54ddcba27df1bcf95e7360
+      IMAGE_TAG_SUFFIX: r126
+      MAISTRA_BUILDER_IMAGE: quay.io/sail-dev/build-tools:release-1.26-go1.26.9
       MAISTRA_NAMESPACE: maistra-e2e-test
       MAISTRA_SC_POD: maistra-e2e-test-sc-pod
-      REPORT_TO_REPORT_PORTAL: "true"
-      TEST_FILE_NAME: junit.xml
       TEST_HUB: quay.io/sail-dev
       TEST_SUITE: ambient
-      TEST_SUITE_DESC: Istio Integration ambient
     test:
     - ref: servicemesh-sail-operator-copy-src
     - ref: servicemesh-istio-images-build
@@ -155,6 +137,7 @@ tests:
       "-c go mod edit -replace="istio.io/istio=github.com/openshift-service-mesh/istio@release-1.26";go mod tidy;make gen" \
       '-t [release-3.1] Automator: Update Istio module' \
       -m bump-istio-mod-1.26 \
+      -l auto-merge \
       -b release-3.1
   container:
     from: src

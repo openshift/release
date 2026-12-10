@@ -1,4 +1,5 @@
 #!/bin/bash
+set -euxo pipefail; shopt -s inherit_errexit
 #
 # ACM Spoke Cluster Installation Script
 #
@@ -33,13 +34,19 @@
 #   - ClusterImageSet available for target OCP version
 #   - Sufficient leases acquired for the number of clusters
 #
+# A failed wget or curl must abort the step. The fetch is a command
+# substitution, so errexit does not stop the script: a failure becomes an
+# empty string, eval of that returns 0, and the step then dies at EnsureReqs
+# with "command not found". The || exit 1 keeps the download error as the cause.
+#
 
-set -euxo pipefail; shopt -s inherit_errexit
-eval "$(
+typeset _lib=""
+_lib="$(
     typeset -a _fURL=()
     type -t wget 1>/dev/null && _fURL=(wget -nv -O-) || _fURL=(curl -fsSL)
     "${_fURL[@]}" https://raw.githubusercontent.com/RedHatQE/OpenShift-LP-QE--Tools/f63f1f606b1d76f6ef2a3e78b4ec1ad7362d4fac/libs/bash/common/EnsureReqs.sh
-)"; EnsureReqs jq yq
+)" || exit 1
+eval "${_lib}"; EnsureReqs jq yq
 
 #=====================
 # Parse leased resources into array
@@ -73,6 +80,23 @@ fi
 # Ensure cluster count is a valid positive integer
 if [[ ! "${ACM_SPOKE_CLUSTER_COUNT}" =~ ^[1-9][0-9]*$ ]]; then
     : "ACM_SPOKE_CLUSTER_COUNT must be a positive integer, got: '${ACM_SPOKE_CLUSTER_COUNT}'"
+    exit 1
+fi
+
+# Hive ClusterDeployment.spec.installAttemptsLimit is *int32: a positive integer
+# no greater than 2147483647. Reject oversized values before jq --argjson.
+if [[ ! "${ACM_SPOKE_INSTALL_ATTEMPTS_LIMIT}" =~ ^[1-9][0-9]*$ ]]; then
+    : "ACM_SPOKE_INSTALL_ATTEMPTS_LIMIT must be a positive integer, got: '${ACM_SPOKE_INSTALL_ATTEMPTS_LIMIT}'"
+    exit 1
+fi
+if (( ${#ACM_SPOKE_INSTALL_ATTEMPTS_LIMIT} > 10 )) \
+    || [[ "${ACM_SPOKE_INSTALL_ATTEMPTS_LIMIT}" -gt 2147483647 ]]; then
+    : "ACM_SPOKE_INSTALL_ATTEMPTS_LIMIT exceeds Hive int32 maximum 2147483647, got: '${ACM_SPOKE_INSTALL_ATTEMPTS_LIMIT}'"
+    exit 1
+fi
+
+if [[ ! "${ACM_SPOKE_NODES_READY_TIMEOUT_MINUTES}" =~ ^[1-9][0-9]*$ ]]; then
+    : "ACM_SPOKE_NODES_READY_TIMEOUT_MINUTES must be a positive integer, got: '${ACM_SPOKE_NODES_READY_TIMEOUT_MINUTES}'"
     exit 1
 fi
 
@@ -169,7 +193,8 @@ fi
 # (names like img4.14.0-x86_64). When OPENSHIFT_INSTALL_EXPERIMENTAL_DISABLE_IMAGE_POLICY
 # is true, install from the hub payload instead so the spoke is the same unsigned
 # nightly as the hub (catalog image sets are signed GA and fail rpm-ostree rebase
-# onto nightlies). Hive does not pass that installer env into the spoke install.
+# onto nightlies). The same env is also injected into ClusterDeployment
+# provisioning.installerEnv so openshift-install opts out during bootstrap.
 if [[ -z "${ACM_SPOKE_CLUSTER_INITIAL_VERSION}" ]]; then
     : "ACM_SPOKE_CLUSTER_INITIAL_VERSION must be set (e.g. 4.20)"
     exit 1
@@ -445,6 +470,18 @@ ocEOF
     # the JSON form without any conversion step.
     # Process substitution <(...) feeds the generated config directly to oc create
     # without writing to /tmp; --rawfile keeps the SSH public key out of xtrace.
+    # INTEROP-9750: tag p2p spoke install-config with expirationDate so the periodic
+    # aws-deprovision-collector (aws-deprovision-collector-commands.sh:209) can select
+    # leaked spoke VPCs when the workflow aborts. Without userTags the collector has
+    # no signal, e.g. leaked acm-spoke-c694d-1-9vvcj from failed rehearse-88800 (cleaned
+    # in INTEROP-9746). TTL 12h (date -d '12 hours' --iso=minutes --utc) covers the
+    # 450m provision budget (ACM_SPOKE_INSTALL_TIMEOUT_MINUTES=450, 7.5h) + test window
+    # + buffer and exceeds the step's 11h timeout; collector adds 30m grace via
+    # CLUSTER_TTL="30 minutes ago". Format --iso=minutes --utc (e.g. 2026-11-20T16:00+00:00)
+    # matches the collector's lexical cutoff (date '+%Y-%m-%dT%H:%M+0000') and the
+    # ipi-conf-aws convention (ipi-conf-aws-commands.sh:33,272-274).
+    typeset expirationDate
+    expirationDate="$(date -d '12 hours' --iso=minutes --utc)"
     : "Creating install-config secret for region '${clusterRegion}'"
     oc -n "${clusterName}" create secret generic install-config \
         --type Opaque \
@@ -459,6 +496,7 @@ ocEOF
                 --argjson wkR  "${ACM_SPOKE_WORKER_REPLICAS}" \
                 --arg netType  "${ACM_SPOKE_NETWORK_TYPE}" \
                 --arg region   "${clusterRegion}" \
+                --arg expirationDate "${expirationDate}" \
                 --arg clusterNetCidr "${clusterNetworkCidr}" \
                 --arg machineNetCidr "${machineNetworkCidr}" \
                 --arg serviceNetCidr "${serviceNetworkCidr}" \
@@ -487,7 +525,7 @@ ocEOF
                         "machineNetwork": [{"cidr": $machineNetCidr}],
                         "serviceNetwork": [$serviceNetCidr]
                     },
-                    "platform": {"aws": {"region": $region}},
+                    "platform": {"aws": {"region": $region, "userTags": {"expirationDate": $expirationDate, "clusterName": $name}}},
                     "sshKey": ($sshKey | rtrimstr("\n"))
                 }'
         ) \
@@ -496,7 +534,14 @@ ocEOF
     # Create ClusterDeployment - this is the main Hive resource
     # that triggers the actual cluster installation
     # Note: Uses the cluster-specific region from the lease
-    : "Creating ClusterDeployment '${clusterName}' in region '${clusterRegion}'"
+    # installAttemptsLimit: maximum number of install attempts. A limit of 3
+    # permits three total attempts (one initial attempt and two retries) before
+    # Hive sets ProvisionStopped=True (InstallAttemptsLimitReached). Default 3
+    # matches Hive's own default and allows transient AWS errors
+    # (e.g. LoadBalancerLimitExceeded) to self-heal.
+    # The heredoc value is a placeholder. jq always overwrites
+    # spec.installAttemptsLimit from ACM_SPOKE_INSTALL_ATTEMPTS_LIMIT.
+    : "Creating ClusterDeployment '${clusterName}' in region '${clusterRegion}' (installAttemptsLimit=${ACM_SPOKE_INSTALL_ATTEMPTS_LIMIT})"
     {
         oc create -f - --dry-run=client -o json --save-config |
         jq -c \
@@ -505,6 +550,8 @@ ocEOF
             --arg domain     "${BASE_DOMAIN}" \
             --arg clusterSet "${clusterName}-set" \
             --arg imageSet   "${clusterImagesetName}" \
+            --argjson attempts "${ACM_SPOKE_INSTALL_ATTEMPTS_LIMIT}" \
+            --arg disableImagePolicy "${OPENSHIFT_INSTALL_EXPERIMENTAL_DISABLE_IMAGE_POLICY}" \
             '
             .metadata.name                                         = $name      |
             .metadata.namespace                                    = $name      |
@@ -513,7 +560,22 @@ ocEOF
             .spec.baseDomain                                       = $domain    |
             .spec.clusterName                                      = $name      |
             .spec.platform.aws.region                              = $region    |
-            .spec.provisioning.imageSetRef.name                    = $imageSet
+            .spec.installAttemptsLimit                             = $attempts  |
+            .spec.provisioning.imageSetRef.name                    = $imageSet  |
+            # Pass the job/step env into Hive so openshift-install on the spoke
+            # opts out of ClusterImagePolicy during bootstrap (unsigned nightlies).
+            # Append (do not replace) so any future installerEnv entries are preserved.
+            if $disableImagePolicy == "true" then
+              .spec.provisioning.installerEnv =
+                ((.spec.provisioning.installerEnv // [])
+                  | map(select(.name != "OPENSHIFT_INSTALL_EXPERIMENTAL_DISABLE_IMAGE_POLICY"))
+                  + [{
+                      "name": "OPENSHIFT_INSTALL_EXPERIMENTAL_DISABLE_IMAGE_POLICY",
+                      "value": "true"
+                    }])
+            else
+              .
+            end
             ' |
         yq -p json -o yaml eval .
     } 0<<'ocEOF' | oc apply -f -
@@ -539,13 +601,15 @@ spec:
         name: acm-aws-secret
   pullSecretRef:
     name: pull-secret
-  installAttemptsLimit: 1
+  # Placeholder. jq sets this from ACM_SPOKE_INSTALL_ATTEMPTS_LIMIT before apply.
+  installAttemptsLimit: 0
   provisioning:
     installConfigSecretRef:
       name: install-config
     imageSetRef:
       name: placeholder
-    sshPrivateKeyRef:
+    # installerEnv is injected by jq when OPENSHIFT_INSTALL_EXPERIMENTAL_DISABLE_IMAGE_POLICY=true
+    sshPrivateKeySecretRef:
       name: ssh-private-key
 ocEOF
 
@@ -649,9 +713,29 @@ WaitForManagedClusterAvailable() {
         : "ManagedCluster ${clusterIdx} (${clusterName}) - Available=True"
     else
         : "Timed out waiting for ManagedCluster '${clusterName}' Available=True — current conditions:"
+        # Condition text (type/status/reason) stays in the CI log. oc's stderr
+        # can contain API hostnames and auth details. Capture it outside the
+        # published artifact directory and move only the redacted file in, so a
+        # slow or killed oc does not leave raw stderr where CI publishes it.
+        typeset mcErr
+        mcErr="$(mktemp -t managedcluster-conditions.XXXXXX)"
         oc get managedcluster "${clusterName}" \
             -o jsonpath='{range .status.conditions[*]}{.type}={.status} ({.reason}){"\n"}{end}' \
-            2>/dev/null || true
+            2>"${mcErr}" \
+            || true
+        if [[ -s "${mcErr}" ]]; then
+            sed -E \
+                -e 's#https?://[^[:space:]"]+#<redacted-url>#g' \
+                -e 's#[Bb]earer[[:space:]]+[^[:space:]]+#Bearer <redacted>#g' \
+                -e 's#([Tt]oken|[Pp]assword)[=:][[:space:]]*[^[:space:]]+#\1=<redacted>#g' \
+                -e 's#([A-Za-z0-9-]+\.)+[A-Za-z]{2,}(:[0-9]+)?#<redacted-host>#g' \
+                -e 's#[0-9]{1,3}(\.[0-9]{1,3}){3}(:[0-9]+)?#<redacted-ip>#g' \
+                "${mcErr}" > "${mcErr}.redacted"
+            mv "${mcErr}.redacted" "${mcErr}"
+            mv "${mcErr}" "${ARTIFACT_DIR}/managedcluster-${clusterName}-conditions.err"
+        else
+            rm -f "${mcErr}"
+        fi
         return 1
     fi
 }
@@ -733,6 +817,63 @@ WaitForClusterProvisioned() {
 }
 
 #=====================
+# Function: DumpCancelledSpokeConditions
+#=====================
+# Best-effort ClusterDeployment conditions for a spoke whose wait was cancelled
+# because another spoke already failed. The cancelled wait never reaches its
+# own timeout or ProvisionStopped branch, so this is the post-mortem it would
+# have written. type/status/reason go to the CI log and to an artifact.
+#
+# Arguments:
+#   $1 - clusterName
+#
+DumpCancelledSpokeConditions() {
+    typeset clusterName="$1"
+    typeset cancelDiag="${ARTIFACT_DIR}/spoke-${clusterName}-cancelled-conditions.txt"
+
+    if oc -n "${clusterName}" get clusterdeployment "${clusterName}" -o json \
+        | jq -r '.status.conditions[]? | "  \(.type)=\(.status) reason=\(.reason // "N/A")"' \
+        > "${cancelDiag}"; then
+        if [[ -s "${cancelDiag}" ]]; then
+            : "ClusterDeployment conditions for cancelled spoke '${clusterName}':"
+            cat "${cancelDiag}" >&2
+        else
+            : "ClusterDeployment '${clusterName}' has no conditions yet"
+        fi
+    else
+        rm -f "${cancelDiag}"
+        : "Could not read ClusterDeployment conditions for cancelled spoke '${clusterName}'"
+    fi
+    true
+}
+
+#=====================
+# Function: ReapedProvisionPid
+#=====================
+# wait -n returns the exit status of the next spoke but not its pid.
+# wait -n -p would record the pid, and that form needs bash 5.1.
+# With monitor mode on, jobs -p still lists the waits that have not been
+# reaped, on bash 5.0 and 5.1. The missing pid is the one wait -n just collected.
+# Sets finishedPid. Returns 1 when no pending pid is missing.
+#
+ReapedProvisionPid() {
+    typeset -A alivePid=()
+    typeset jobPid=""
+    typeset pid=""
+    finishedPid=""
+    while IFS= read -r jobPid; do
+        [[ -n "${jobPid}" ]] && alivePid["${jobPid}"]=1
+    done < <(jobs -p)
+    for pid in "${provisionPendingArr[@]}"; do
+        if [[ -z "${alivePid[${pid}]+x}" ]]; then
+            finishedPid="${pid}"
+            return 0
+        fi
+    done
+    return 1
+}
+
+#=====================
 # Function: ExtractClusterCredentials
 #=====================
 # Extracts the admin kubeconfig and metadata from a provisioned cluster.
@@ -794,6 +935,68 @@ ExtractClusterCredentials() {
         fi
     fi
     true
+}
+
+#=====================
+# Function: WaitForSpokeNodesReady
+#=====================
+# After Hive Provisioned=True, wait until every spoke Node reports Ready=True.
+# Provisioned alone is not enough: workers can still be NotReady / SchedulingDisabled
+# during early MCP rollout, and later steps (CNV/ODF) must not start until nodes are Ready.
+#
+# Arguments:
+#   $1 - kubeconfig: Path to spoke admin kubeconfig
+#   $2 - clusterName: Spoke cluster name (logging)
+#   $3 - clusterIdx:  1-based index (logging)
+#
+WaitForSpokeNodesReady() {
+    typeset kubeconfig="${1:?}"
+    typeset clusterName="${2:?}"
+    typeset clusterIdx="${3:?}"
+    typeset -i pollInterval=30
+    typeset -i timeoutSecs=$(( ACM_SPOKE_NODES_READY_TIMEOUT_MINUTES * 60 ))
+    typeset -i expectedNodes=$(( ACM_SPOKE_CP_REPLICAS + ACM_SPOKE_WORKER_REPLICAS ))
+
+    : "Waiting for all ${expectedNodes} nodes Ready on spoke ${clusterIdx} (${clusterName}) (timeout=${ACM_SPOKE_NODES_READY_TIMEOUT_MINUTES}m)"
+
+    # Subshell isolates SECONDS so parallel waits (if ever used) stay independent.
+    (
+        SECONDS=0
+        typeset notReady=''
+        typeset -i readyCount=0 totalCount=0
+        typeset nodeSummary=''
+        while (( SECONDS < timeoutSecs )); do
+            nodeSummary="$(
+                oc --kubeconfig="${kubeconfig}" get nodes -o json |
+                jq -c '
+                    def ready: ((.status.conditions // [])
+                        | map(select(.type == "Ready"))
+                        | first
+                        | .status) == "True";
+                    {
+                        total: (.items | length),
+                        ready: ([.items[] | select(ready)] | length),
+                        notReady: ([.items[] | select(ready | not) | .metadata.name] | join(","))
+                    }'
+            )" || nodeSummary='{"total":0,"ready":0,"notReady":"<nodes-query-failed>"}'
+
+            totalCount="$(jq -r '.total // 0' <<<"${nodeSummary}")"
+            readyCount="$(jq -r '.ready // 0' <<<"${nodeSummary}")"
+            notReady="$(jq -r '.notReady // ""' <<<"${nodeSummary}")"
+
+            if [[ -z "${notReady}" ]] && (( readyCount >= expectedNodes && totalCount >= expectedNodes )); then
+                : "Cluster ${clusterIdx} (${clusterName}) - all ${readyCount}/${expectedNodes} nodes Ready"
+                exit 0
+            fi
+
+            : "Cluster ${clusterIdx} (${clusterName}) - waiting for nodes Ready: ready=${readyCount}/${expectedNodes} notReady=${notReady:-(none)} (${SECONDS}/${timeoutSecs}s)"
+            sleep "${pollInterval}"
+        done
+
+        : "Cluster ${clusterIdx} (${clusterName}) - timed out waiting for all nodes Ready (${ACM_SPOKE_NODES_READY_TIMEOUT_MINUTES}m; expected=${expectedNodes})"
+        oc --kubeconfig="${kubeconfig}" get nodes -o wide >&2 || true
+        exit 1
+    )
 }
 
 # Polls until every MachineConfigPool on the spoke is fully synchronized:
@@ -995,12 +1198,79 @@ done
 
 : "All cluster resources created. Waiting for provisioning..."
 
-# Phase 2: Wait for all clusters to complete provisioning
-# Each cluster typically takes 30-45 minutes to provision
+# Phase 2: Wait for all clusters concurrently. Each wait keeps its own
+# ACM_SPOKE_INSTALL_TIMEOUT_MINUTES budget, and the budgets overlap.
+# Each cluster typically takes 30-45 minutes to provision.
+# Job control stays on until these waits are collected. Each wait gets its own
+# process group, so the first failure can signal that group, including the poll
+# subshell. jobs -p then shows which spoke wait -n reaped, without wait -n -p.
+typeset -a provisionPendingArr=()
+typeset -A provisionNameByPid=()
+set -m
 for ((i = 0; i < ${#clusterNamesArr[@]}; i++)); do
     idx=$((i + 1))
-    WaitForClusterProvisioned "${clusterNamesArr[i]}" "${idx}"
+    # PS4 tags this wait's xtrace lines with the spoke name. The three waits
+    # share stdout, so the default trace prefix cannot tell them apart.
+    ( PS4="+[${clusterNamesArr[i]}] "; WaitForClusterProvisioned "${clusterNamesArr[i]}" "${idx}" ) &
+    provisionPendingArr+=("$!")
+    provisionNameByPid[$!]="${clusterNamesArr[i]}"
 done
+
+typeset -i provisionFailedCount=0
+typeset -i waitRc=0
+typeset finishedPid=""
+typeset -a stillPendingArr=()
+while (( ${#provisionPendingArr[@]} > 0 )); do
+    finishedPid=""
+    stillPendingArr=()
+    if wait -n; then
+        waitRc=0
+    else
+        waitRc=$?
+    fi
+    ReapedProvisionPid || true
+    if [[ -z "${finishedPid}" ]]; then
+        : "wait -n finished a spoke, but jobs -p could not identify which one"
+        exit 3
+    fi
+    if (( waitRc == 0 )); then
+        for pid in "${provisionPendingArr[@]}"; do
+            if [[ "${pid}" != "${finishedPid}" ]]; then
+                stillPendingArr+=("${pid}")
+            fi
+        done
+        provisionPendingArr=("${stillPendingArr[@]}")
+        continue
+    fi
+    : "Provisioning failed for cluster '${provisionNameByPid[${finishedPid}]}'"
+    (( provisionFailedCount++ )) || true
+    # Monitor mode has already identified the failed pid. Turn it off before
+    # the kill so the shell does not print a job-control "Terminated" line.
+    set +m
+    for pid in "${provisionPendingArr[@]}"; do
+        if [[ "${pid}" == "${finishedPid}" ]]; then
+            continue
+        fi
+        # Record conditions before the kill. The cancelled wait will not reach
+        # its own timeout or ProvisionStopped diagnostics.
+        DumpCancelledSpokeConditions "${provisionNameByPid[${pid}]}"
+        # The wait may already have exited. A missing process is not another failure.
+        kill -- "-${pid}" || true
+    done
+    for pid in "${provisionPendingArr[@]}"; do
+        if [[ "${pid}" == "${finishedPid}" ]]; then
+            continue
+        fi
+        # Reap the cancelled wait. Its status must not add to provisionFailedCount.
+        wait "${pid}" || true
+    done
+    break
+done
+set +m
+if (( provisionFailedCount > 0 )); then
+    : "${provisionFailedCount} cluster(s) failed to provision"
+    exit 3
+fi
 
 : "All clusters provisioned. Extracting credentials..."
 
@@ -1010,9 +1280,23 @@ for ((i = 0; i < ${#clusterNamesArr[@]}; i++)); do
     ExtractClusterCredentials "${clusterNamesArr[i]}" "${idx}"
 done
 
-: "All credentials extracted. Waiting for ACM klusterlet agents to become Available..."
+: "All credentials extracted. Waiting for all spoke nodes Ready..."
 
-# Phase 4: Wait for each ManagedCluster to show Available=True in ACM.
+# Phase 4: All Nodes Ready=True on each spoke (via extracted admin kubeconfig).
+# Hive Provisioned=True is not sufficient: workers may still be joining or
+# NotReady/SchedulingDisabled. Do not report install success until every node
+# is Ready.
+for ((i = 0; i < ${#clusterNamesArr[@]}; i++)); do
+    idx=$((i + 1))
+    WaitForSpokeNodesReady \
+        "${SHARED_DIR}/managed-cluster-kubeconfig-${idx}" \
+        "${clusterNamesArr[i]}" \
+        "${idx}"
+done
+
+: "All spoke nodes Ready. Waiting for ACM klusterlet agents to become Available..."
+
+# Phase 5: Wait for each ManagedCluster to show Available=True in ACM.
 # ClusterDeployment.Provisioned=True (Phase 2) only confirms the OCP bootstrap
 # completed. The ACM klusterlet agent on the spoke still needs to boot and
 # connect back to the hub. On bare-metal workers this can take significantly
@@ -1023,7 +1307,7 @@ for ((i = 0; i < ${#clusterNamesArr[@]}; i++)); do
     WaitForManagedClusterAvailable "${clusterNamesArr[i]}" "${idx}"
 done
 
-# Phase 5: Disable ClusterImagePolicy signature enforcement on spokes.
+# Phase 6: Disable ClusterImagePolicy signature enforcement on spokes.
 # DisableClusterImagePolicySignatureEnforcement marks the 'openshift' CIP unmanaged in the
 # CVO and deletes it, so CRI-O falls back to the permissive /etc/containers/policy.json
 # and unsigned nightly images can be pulled.
@@ -1044,7 +1328,7 @@ ln -sf "managed-cluster-metadata-1.json" "${SHARED_DIR}/managed-cluster-metadata
 
 # Print summary of created resources
 : "=========================================="
-: "All ${ACM_SPOKE_CLUSTER_COUNT} spoke cluster(s) provisioned and registered with ACM"
+: "All ${ACM_SPOKE_CLUSTER_COUNT} spoke cluster(s) provisioned, nodes Ready, and registered with ACM"
 : "=========================================="
 for ((i = 0; i < ${#clusterNamesArr[@]}; i++)); do
     idx=$((i + 1))

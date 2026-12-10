@@ -16,8 +16,6 @@ promotion:
   to:
   - name: "4.20"
     namespace: ocp
-prowgen:
-  enable_secrets_store_csi_driver: true
 releases:
   initial:
     integration:
@@ -169,40 +167,14 @@ tests:
       CONFIG_TYPE: minimal
       MANILA_SHARE_NETWORK_ID: b4b69cfe-b06e-4b01-ac34-4faa4bf94503
     workflow: openshift-e2e-openstack-csi-manila
-- always_run: false
-  as: hypershift-e2e-openstack-aws-csi-cinder
-  optional: true
-  steps:
-    cluster_profile: hypershift-aws
-    env:
-      CLUSTER_TYPE_OVERRIDE: openstack-vh-mecha-central
-      TECH_PREVIEW_NO_UPGRADE: "true"
-      TEST_CSI_DRIVER_MANIFEST: manifest-openstack-cinder.yaml
-      TEST_SUITE: openshift/csi
-    leases:
-    - env: OPENSTACK_CLOUD
-      resource_type: openstack-vh-mecha-central-quota-slice
-    workflow: hypershift-openstack-aws-conformance
-- always_run: false
-  as: hypershift-e2e-openstack-aws-csi-manila
-  optional: true
-  steps:
-    cluster_profile: hypershift-aws
-    env:
-      CLUSTER_TYPE_OVERRIDE: openstack-vh-mecha-central
-      TECH_PREVIEW_NO_UPGRADE: "true"
-      TEST_CSI_DRIVER_MANIFEST: manifest-openstack-manila.yaml
-      TEST_SUITE: openshift/csi
-    leases:
-    - env: OPENSTACK_CLOUD
-      resource_type: openstack-vh-mecha-central-quota-slice
-    workflow: hypershift-openstack-aws-conformance
 - as: hypershift-aws-e2e-external
   steps:
     cluster_profile: hypershift-aws
     workflow: hypershift-aws-e2e-external
 - as: verify-deps
   steps:
+    env:
+      CHECK_GOPROXY_AVAILABILITY: "true"
     test:
     - ref: go-verify-deps
 - as: security

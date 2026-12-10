@@ -66,6 +66,25 @@ cp -r _output/ ../_output
 # download prometheus script
 wget -N https://raw.githubusercontent.com/kiali/kiali/${KIALI_VERSION}/hack/use-openshift-prometheus.sh -O _output/kiali/hack/use-openshift-prometheus.sh
 chmod +x _output/kiali/hack/use-openshift-prometheus.sh
+# ensure-openshift-istio-proxies-podmonitor.sh exists only in Kiali >= 2.33
+helper_path="_output/kiali/hack/istio/ensure-openshift-istio-proxies-podmonitor.sh"
+helper_url="https://raw.githubusercontent.com/kiali/kiali/${KIALI_VERSION}/hack/istio/ensure-openshift-istio-proxies-podmonitor.sh"
+mkdir -p _output/kiali/hack/istio
+http_code=$(curl -sS -L -o "${helper_path}" -w "%{http_code}" "${helper_url}") || {
+  echo "ERROR: failed to download ${helper_path}"
+  rm -f "${helper_path}"
+  exit 1
+}
+if [[ "${http_code}" == "200" ]]; then
+  chmod +x "${helper_path}"
+elif [[ "${http_code}" == "404" ]]; then
+  echo "=== ensure-openshift-istio-proxies-podmonitor.sh not available (Kiali < 2.33); skipping"
+  rm -f "${helper_path}"
+else
+  echo "ERROR: failed to download ${helper_path} (HTTP ${http_code})"
+  rm -f "${helper_path}"
+  exit 1
+fi
 
 # remove v from ISTIO version if there is any
 [[ $ISTIO_SAMPLE_APP_VERSION == v* ]] && ISTIO_SAMPLE_APP_VERSION="${ISTIO_SAMPLE_APP_VERSION#v}" || ISTIO_SAMPLE_APP_VERSION="$ISTIO_SAMPLE_APP_VERSION"
@@ -103,15 +122,23 @@ export CYPRESS_USERNAME=${OCP_CRED_USR}
 export CYPRESS_PASSWD=${OCP_CRED_PSW}
 export CYPRESS_AUTH_PROVIDER="kube:admin"
 
+# disable colored output so ANSI escape sequences don't pollute CI build logs
+export NO_COLOR=1
+export FORCE_COLOR=0
 # for flaky tests
 export CYPRESS_RETRIES=2
 export TEST_GROUP="(@core-1 or @core-2) and @smoke and not @skip-ossmc and not @skip-lpinterop"
-yarn cypress:run:test-group:junit || true # do not fail on a exit code != 0 as it matches number of failed tests
+
+corepack enable
+hash -r
+# Use corepack yarn so package.json packageManager wins over /usr/bin/yarn (classic)
+corepack yarn install || corepack yarn install # try this 2 times as we often seen network issues during this step
+corepack yarn cypress:run:test-group:junit || true # do not fail on a exit code != 0 as it matches number of failed tests
 # save screenshots from the 1st run
 cp -r cypress/screenshots ${ARTIFACT_DIR}/ || true
 
 # merge all reports together
-yarn cypress:combine:reports
+corepack yarn cypress:combine:reports
 
 echo "Copying result xml and screenshots to ${ARTIFACT_DIR}"
 # the file name must start with 'junit'

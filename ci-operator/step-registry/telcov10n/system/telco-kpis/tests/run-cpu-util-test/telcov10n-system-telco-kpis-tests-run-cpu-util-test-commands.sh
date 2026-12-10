@@ -10,10 +10,11 @@ source "${SHARED_DIR}/telco-kpis-common-functions.sh"
 
 export_env_vars_from_json 'cpu_util' "${TEST_SETTINGS:-}" "${TEST_SETTINGS_DEFAULTS:-}"
 apply_gangway_overrides
-setup_continue_on_fail
-setup_debug_on_fail
 
 main() {
+    # Install unified exit handler (handles CONTINUE_ON_FAIL and DEBUG_ON_FAIL)
+    setup_telco_kpis_exit_handler
+
     echo "Running cpu_util test for spoke: ${SPOKE_CLUSTER}"
 
     setup_ansible_inventory "${SPOKE_CLUSTER}" "${HUB_CLUSTER}"
@@ -33,7 +34,7 @@ main() {
         DEBUG_FLAG="-vvv"
     fi
 
-    echo "Running cpu_util test (baseline: ${BASELINE}, duration: ${DURATION}, test_name: ${TEST_NAME})"
+    echo "Running cpu_util test (baseline: ${BASELINE}, duration: ${DURATION}, test_options: ${TEST_OPTIONS}, test_name: ${TEST_NAME})"
     local rc=0
     ansible-playbook ./playbooks/telco-kpis/run-test.yml \
         -i ./inventories/ocp-deployment/build-inventory.py \
@@ -43,6 +44,7 @@ main() {
         -e spoke_kubeconfig="${SPOKE_KUBECONFIG}" \
         -e duration="${DURATION}" \
         -e baseline="${BASELINE}" \
+        -e test_options="${TEST_OPTIONS}" \
         -e force_pull_test_runner_image="${FORCE_PULL_TEST_RUNNER_IMAGE}" \
         ${DEBUG_FLAG} || rc=$?
 

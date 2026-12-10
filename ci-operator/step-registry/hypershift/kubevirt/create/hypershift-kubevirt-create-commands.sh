@@ -176,6 +176,13 @@ if [[ $HYPERSHIFT_NP_AUTOREPAIR == "true" ]]; then
   EXTRA_ARGS="${EXTRA_ARGS} --auto-repair"
 fi
 
+if [[ "${HYPERSHIFT_NODE_QOS_CLASS}" == "Guaranteed" ]]; then
+  # Only pass --qos-class when explicitly opting into Guaranteed. Older hcp
+  # binaries (e.g. the one shipped with MCE 2.4) reject the flag entirely,
+  # even with the default Burstable value.
+  EXTRA_ARGS="${EXTRA_ARGS} --qos-class Guaranteed"
+fi
+
 case "${IP_STACK}" in
  "v4")
    EXTRA_ARGS="${EXTRA_ARGS} --service-cidr 172.32.0.0/16 --cluster-cidr 10.136.0.0/14 "

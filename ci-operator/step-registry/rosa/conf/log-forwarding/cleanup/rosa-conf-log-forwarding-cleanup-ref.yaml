@@ -1,0 +1,29 @@
+ref:
+  as: rosa-conf-log-forwarding-cleanup
+  from: rosa-aws-cli
+  grace_period: 10m
+  commands: rosa-conf-log-forwarding-cleanup-commands.sh
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  env:
+  - name: OCM_LOGIN_ENV
+    default: "staging"
+    documentation: The OCM environment to log into for rosa CLI calls. Supported values are [production, staging, integration].
+  - name: REGION
+    default: ""
+    documentation: AWS region fallback when cluster-metadata.json does not carry one.
+  documentation: |-
+    Cleans up after rosa-conf-log-forwarding: deletes the control-plane log
+    forwarder, the CustomerLogDistribution IAM role and the CloudWatch log
+    group the standard deprovision chain does not know about. The resource
+    names are derived deterministically from ${SHARED_DIR}/cluster-id, so the
+    step needs no state of its own and is a safe best-effort post step on any
+    job.
+
+    The forwarder must be deleted while the cluster still exists (it is
+    cluster-scoped OCM config; `rosa delete log-forwarder` cannot find it
+    after cluster deletion), so this step runs BEFORE rosa-cluster-deprovision.
+    Deleting the forwarder stops forwarding but does not delete stored logs,
+    which is why the log group is deleted here as well.

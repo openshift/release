@@ -93,8 +93,6 @@ promotion:
     namespace: edge-infrastructure
     tag: release-2.7
     tag_by_commit: true
-prowgen:
-  enable_secrets_store_csi_driver: true
 releases:
   latest:
     release:
@@ -111,16 +109,8 @@ tests:
 - as: unit-tests
   steps:
     test:
-    - as: run-and-upload-codecov
-      commands: |
-        ci/prow/unit-tests
-        curl -Os https://uploader.codecov.io/latest/linux/codecov
-        chmod +x codecov
-        ./codecov -t "$(cat /var/run/secrets/codecov-token)" -r "${REPO_OWNER}/${REPO_NAME}" -C "${PULL_PULL_SHA}" -P "${PULL_NUMBER}" -B "${PULL_HEAD_REF}" -N "${PULL_BASE_SHA}"
-      credentials:
-      - collection: kernel-module-management
-        group: codecov-token
-        mount_path: /var/run/secrets
+    - as: unit-tests
+      commands: ci/prow/unit-tests
       from: src
       resources:
         requests:
@@ -129,16 +119,8 @@ tests:
   postsubmit: true
   steps:
     test:
-    - as: run-and-upload-codecov
-      commands: |
-        ci/prow/unit-tests
-        curl -Os https://uploader.codecov.io/latest/linux/codecov
-        chmod +x codecov
-        ./codecov -t "$(cat /var/run/secrets/codecov-token)" -r "${REPO_OWNER}/${REPO_NAME}" -B "${PULL_BASE_REF}" -C "${PULL_BASE_SHA}"
-      credentials:
-      - collection: kernel-module-management
-        group: codecov-token
-        mount_path: /var/run/secrets
+    - as: unit-tests
+      commands: ci/prow/unit-tests
       from: src
       resources:
         requests:
@@ -204,6 +186,40 @@ tests:
       commands: |
         oc project default
         SKIP_MAKE_DEPLOY=true ./ci/prow/e2e-incluster-build
+      from: src
+      resources:
+        requests:
+          cpu: 1000m
+          memory: 500Mi
+    workflow: generic-claim
+- as: e2e-dra
+  cluster_claim:
+    architecture: amd64
+    cloud: aws
+    owner: rh-ecosystem-edge
+    product: ocp
+    timeout: 1h0m0s
+    version: "4.21"
+  steps:
+    test:
+    - as: install
+      cli: latest
+      commands: |
+        oc create namespace openshift-kmm
+        operator-sdk run bundle -n openshift-kmm --timeout 5m0s "$OO_BUNDLE"
+        oc wait --for=condition=Available -n openshift-kmm --timeout=1m deployment/kmm-operator-controller
+      dependencies:
+      - env: OO_BUNDLE
+        name: operator-bundle
+      from: operator-sdk
+      resources:
+        requests:
+          cpu: 1000m
+          memory: 500Mi
+    - as: run-test
+      cli: latest
+      commands: |
+        ./ci/prow/e2e-dra
       from: src
       resources:
         requests:
@@ -291,6 +307,7 @@ tests:
   steps:
     env:
       PROJECT_NAME: kmm
+      SNYK_PRE_EXECUTION_HOOK_CMD: rm -f internal/worker/cmdlog_test.go
     workflow: openshift-ci-security
 zz_generated_metadata:
   branch: release-2.7

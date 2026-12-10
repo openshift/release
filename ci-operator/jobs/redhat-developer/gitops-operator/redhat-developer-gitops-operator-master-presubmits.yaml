@@ -5,101 +5,8 @@ presubmits:
     branches:
     - ^master$
     - ^master-
-    cluster: build07
-    context: ci/prow/unit
-    decorate: true
-    decoration_config:
-      sparse_checkout_files:
-      - .ci-operator.yaml
-    labels:
-      ci.openshift.io/generator: prowgen
-      pj-rehearse.openshift.io/can-be-rehearsed: "true"
-    name: pull-ci-redhat-developer-gitops-operator-master-unit
-    rerun_command: /test unit
-    spec:
-      containers:
-      - args:
-        - --enable-secrets-store-csi-driver=true
-        - --gcs-upload-secret=/secrets/gcs/service-account.json
-        - --gsm-config=/etc/gsm-config/gsm-config.yaml
-        - --gsm-credentials-file=/etc/gsm-credentials/key.json
-        - --gsm-project-config=/etc/gsm-config/gsm-project-config.yaml
-        - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
-        - --lease-server-credentials-file=/etc/boskos/credentials
-        - --report-credentials-file=/etc/report/credentials
-        - --target=unit
-        command:
-        - ci-operator
-        env:
-        - name: HTTP_SERVER_IP
-          valueFrom:
-            fieldRef:
-              fieldPath: status.podIP
-        image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
-        imagePullPolicy: Always
-        name: ""
-        ports:
-        - containerPort: 8080
-          name: http
-        resources:
-          requests:
-            cpu: 10m
-        volumeMounts:
-        - mountPath: /etc/boskos
-          name: boskos
-          readOnly: true
-        - mountPath: /secrets/gcs
-          name: gcs-credentials
-          readOnly: true
-        - mountPath: /etc/gsm-config
-          name: gsm-config
-          readOnly: true
-        - mountPath: /etc/gsm-credentials
-          name: gsm-sa-key
-          readOnly: true
-        - mountPath: /secrets/manifest-tool
-          name: manifest-tool-local-pusher
-          readOnly: true
-        - mountPath: /etc/pull-secret
-          name: pull-secret
-          readOnly: true
-        - mountPath: /etc/report
-          name: result-aggregator
-          readOnly: true
-      serviceAccountName: ci-operator
-      volumes:
-      - name: boskos
-        secret:
-          items:
-          - key: credentials
-            path: credentials
-          secretName: boskos-credentials
-      - configMap:
-          name: gsm-config
-        name: gsm-config
-      - csi:
-          driver: secrets-store.csi.k8s.io
-          readOnly: true
-          volumeAttributes:
-            secretProviderClass: ci-operator-sa-key-spc
-        name: gsm-sa-key
-      - name: manifest-tool-local-pusher
-        secret:
-          secretName: manifest-tool-local-pusher
-      - name: pull-secret
-        secret:
-          secretName: registry-pull-credentials
-      - name: result-aggregator
-        secret:
-          secretName: result-aggregator
-    trigger: (?m)^/test( | .* )unit,?($|\s.*)
-  - agent: kubernetes
-    always_run: true
-    branches:
-    - ^master$
-    - ^master-
     cluster: build03
-    context: ci/prow/v4.14-ci-index-gitops-operator-bundle
+    context: ci/prow/v4.18-ci-index-gitops-operator-bundle
     decorate: true
     decoration_config:
       sparse_checkout_files:
@@ -109,11 +16,11 @@ presubmits:
       - openshift-ci/build-root/source-image/Dockerfile
     labels:
       capability/arm64: arm64
-      ci-operator.openshift.io/variant: v4.14
+      ci-operator.openshift.io/variant: v4.18
       ci.openshift.io/generator: prowgen
       pj-rehearse.openshift.io/can-be-rehearsed: "true"
-    name: pull-ci-redhat-developer-gitops-operator-master-v4.14-ci-index-gitops-operator-bundle
-    rerun_command: /test v4.14-ci-index-gitops-operator-bundle
+    name: pull-ci-redhat-developer-gitops-operator-master-v4.18-ci-index-gitops-operator-bundle
+    rerun_command: /test v4.18-ci-index-gitops-operator-bundle
     spec:
       containers:
       - args:
@@ -121,7 +28,7 @@ presubmits:
         - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
         - --report-credentials-file=/etc/report/credentials
         - --target=ci-index-gitops-operator-bundle
-        - --variant=v4.14
+        - --variant=v4.18
         command:
         - ci-operator
         image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
@@ -154,14 +61,14 @@ presubmits:
       - name: result-aggregator
         secret:
           secretName: result-aggregator
-    trigger: (?m)^/test( | .* )v4.14-ci-index-gitops-operator-bundle,?($|\s.*)
+    trigger: (?m)^/test( | .* )v4.18-ci-index-gitops-operator-bundle,?($|\s.*)
   - agent: kubernetes
     always_run: false
     branches:
     - ^master$
     - ^master-
     cluster: build03
-    context: ci/prow/v4.14-e2e
+    context: ci/prow/v4.18-e2e
     decorate: true
     decoration_config:
       sparse_checkout_files:
@@ -173,12 +80,12 @@ presubmits:
       capability/arm64: arm64
       ci-operator.openshift.io/cloud: aws
       ci-operator.openshift.io/cloud-cluster-profile: gitops-aws
-      ci-operator.openshift.io/variant: v4.14
+      ci-operator.openshift.io/variant: v4.18
       ci.openshift.io/generator: prowgen
       pj-rehearse.openshift.io/can-be-rehearsed: "true"
-    name: pull-ci-redhat-developer-gitops-operator-master-v4.14-e2e
+    name: pull-ci-redhat-developer-gitops-operator-master-v4.18-e2e
     optional: true
-    rerun_command: /test v4.14-e2e
+    rerun_command: /test v4.18-e2e
     skip_if_only_changed: ^docs/|\.(md|adoc)$|^(README|LICENSE|OWNERS)$
     spec:
       containers:
@@ -193,7 +100,7 @@ presubmits:
         - --report-credentials-file=/etc/report/credentials
         - --secret-dir=/secrets/ci-pull-credentials
         - --target=e2e
-        - --variant=v4.14
+        - --variant=v4.18
         command:
         - ci-operator
         env:
@@ -264,14 +171,14 @@ presubmits:
       - name: result-aggregator
         secret:
           secretName: result-aggregator
-    trigger: (?m)^/test( | .* )v4.14-e2e,?($|\s.*)
+    trigger: (?m)^/test( | .* )v4.18-e2e,?($|\s.*)
   - agent: kubernetes
     always_run: true
     branches:
     - ^master$
     - ^master-
     cluster: build03
-    context: ci/prow/v4.14-images
+    context: ci/prow/v4.18-images
     decorate: true
     decoration_config:
       sparse_checkout_files:
@@ -281,11 +188,11 @@ presubmits:
       - openshift-ci/build-root/source-image/Dockerfile
     labels:
       capability/arm64: arm64
-      ci-operator.openshift.io/variant: v4.14
+      ci-operator.openshift.io/variant: v4.18
       ci.openshift.io/generator: prowgen
       pj-rehearse.openshift.io/can-be-rehearsed: "true"
-    name: pull-ci-redhat-developer-gitops-operator-master-v4.14-images
-    rerun_command: /test v4.14-images
+    name: pull-ci-redhat-developer-gitops-operator-master-v4.18-images
+    rerun_command: /test v4.18-images
     spec:
       containers:
       - args:
@@ -293,7 +200,7 @@ presubmits:
         - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
         - --report-credentials-file=/etc/report/credentials
         - --target=[images]
-        - --variant=v4.14
+        - --variant=v4.18
         command:
         - ci-operator
         image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
@@ -326,14 +233,14 @@ presubmits:
       - name: result-aggregator
         secret:
           secretName: result-aggregator
-    trigger: (?m)^/test( | .* )v4.14-images,?($|\s.*)
+    trigger: (?m)^/test( | .* )v4.18-images,?($|\s.*)
   - agent: kubernetes
     always_run: false
     branches:
     - ^master$
     - ^master-
     cluster: build03
-    context: ci/prow/v4.14-kuttl-parallel
+    context: ci/prow/v4.18-kuttl-parallel
     decorate: true
     decoration_config:
       sparse_checkout_files:
@@ -345,12 +252,12 @@ presubmits:
       capability/arm64: arm64
       ci-operator.openshift.io/cloud: aws
       ci-operator.openshift.io/cloud-cluster-profile: gitops-aws
-      ci-operator.openshift.io/variant: v4.14
+      ci-operator.openshift.io/variant: v4.18
       ci.openshift.io/generator: prowgen
       pj-rehearse.openshift.io/can-be-rehearsed: "true"
-    name: pull-ci-redhat-developer-gitops-operator-master-v4.14-kuttl-parallel
+    name: pull-ci-redhat-developer-gitops-operator-master-v4.18-kuttl-parallel
     optional: true
-    rerun_command: /test v4.14-kuttl-parallel
+    rerun_command: /test v4.18-kuttl-parallel
     skip_if_only_changed: ^docs/|\.(md|adoc)$|^(README|LICENSE|OWNERS)$
     spec:
       containers:
@@ -365,7 +272,7 @@ presubmits:
         - --report-credentials-file=/etc/report/credentials
         - --secret-dir=/secrets/ci-pull-credentials
         - --target=kuttl-parallel
-        - --variant=v4.14
+        - --variant=v4.18
         command:
         - ci-operator
         env:
@@ -436,14 +343,14 @@ presubmits:
       - name: result-aggregator
         secret:
           secretName: result-aggregator
-    trigger: (?m)^/test( | .* )v4.14-kuttl-parallel,?($|\s.*)
+    trigger: (?m)^/test( | .* )v4.18-kuttl-parallel,?($|\s.*)
   - agent: kubernetes
     always_run: false
     branches:
     - ^master$
     - ^master-
     cluster: build03
-    context: ci/prow/v4.14-kuttl-sequential
+    context: ci/prow/v4.18-kuttl-sequential
     decorate: true
     decoration_config:
       sparse_checkout_files:
@@ -455,12 +362,12 @@ presubmits:
       capability/arm64: arm64
       ci-operator.openshift.io/cloud: aws
       ci-operator.openshift.io/cloud-cluster-profile: gitops-aws
-      ci-operator.openshift.io/variant: v4.14
+      ci-operator.openshift.io/variant: v4.18
       ci.openshift.io/generator: prowgen
       pj-rehearse.openshift.io/can-be-rehearsed: "true"
-    name: pull-ci-redhat-developer-gitops-operator-master-v4.14-kuttl-sequential
+    name: pull-ci-redhat-developer-gitops-operator-master-v4.18-kuttl-sequential
     optional: true
-    rerun_command: /test v4.14-kuttl-sequential
+    rerun_command: /test v4.18-kuttl-sequential
     skip_if_only_changed: ^docs/|\.(md|adoc)$|^(README|LICENSE|OWNERS)$
     spec:
       containers:
@@ -475,7 +382,7 @@ presubmits:
         - --report-credentials-file=/etc/report/credentials
         - --secret-dir=/secrets/ci-pull-credentials
         - --target=kuttl-sequential
-        - --variant=v4.14
+        - --variant=v4.18
         command:
         - ci-operator
         env:
@@ -546,14 +453,14 @@ presubmits:
       - name: result-aggregator
         secret:
           secretName: result-aggregator
-    trigger: (?m)^/test( | .* )v4.14-kuttl-sequential,?($|\s.*)
+    trigger: (?m)^/test( | .* )v4.18-kuttl-sequential,?($|\s.*)
   - agent: kubernetes
     always_run: true
     branches:
     - ^master$
     - ^master-
     cluster: build03
-    context: ci/prow/v4.19-ci-index-gitops-operator-bundle
+    context: ci/prow/v4.22-ci-index-gitops-operator-bundle
     decorate: true
     decoration_config:
       sparse_checkout_files:
@@ -563,11 +470,11 @@ presubmits:
       - openshift-ci/build-root/source-image/Dockerfile
     labels:
       capability/arm64: arm64
-      ci-operator.openshift.io/variant: v4.19
+      ci-operator.openshift.io/variant: v4.22
       ci.openshift.io/generator: prowgen
       pj-rehearse.openshift.io/can-be-rehearsed: "true"
-    name: pull-ci-redhat-developer-gitops-operator-master-v4.19-ci-index-gitops-operator-bundle
-    rerun_command: /test v4.19-ci-index-gitops-operator-bundle
+    name: pull-ci-redhat-developer-gitops-operator-master-v4.22-ci-index-gitops-operator-bundle
+    rerun_command: /test v4.22-ci-index-gitops-operator-bundle
     spec:
       containers:
       - args:
@@ -575,7 +482,7 @@ presubmits:
         - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
         - --report-credentials-file=/etc/report/credentials
         - --target=ci-index-gitops-operator-bundle
-        - --variant=v4.19
+        - --variant=v4.22
         command:
         - ci-operator
         image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
@@ -608,14 +515,14 @@ presubmits:
       - name: result-aggregator
         secret:
           secretName: result-aggregator
-    trigger: (?m)^/test( | .* )v4.19-ci-index-gitops-operator-bundle,?($|\s.*)
+    trigger: (?m)^/test( | .* )v4.22-ci-index-gitops-operator-bundle,?($|\s.*)
   - agent: kubernetes
     always_run: false
     branches:
     - ^master$
     - ^master-
     cluster: build03
-    context: ci/prow/v4.19-e2e
+    context: ci/prow/v4.22-e2e
     decorate: true
     decoration_config:
       sparse_checkout_files:
@@ -627,11 +534,11 @@ presubmits:
       capability/arm64: arm64
       ci-operator.openshift.io/cloud: aws
       ci-operator.openshift.io/cloud-cluster-profile: gitops-aws
-      ci-operator.openshift.io/variant: v4.19
+      ci-operator.openshift.io/variant: v4.22
       ci.openshift.io/generator: prowgen
       pj-rehearse.openshift.io/can-be-rehearsed: "true"
-    name: pull-ci-redhat-developer-gitops-operator-master-v4.19-e2e
-    rerun_command: /test v4.19-e2e
+    name: pull-ci-redhat-developer-gitops-operator-master-v4.22-e2e
+    rerun_command: /test v4.22-e2e
     skip_if_only_changed: ^docs/|\.(md|adoc)$|^(README|LICENSE|OWNERS)$
     spec:
       containers:
@@ -646,7 +553,7 @@ presubmits:
         - --report-credentials-file=/etc/report/credentials
         - --secret-dir=/secrets/ci-pull-credentials
         - --target=e2e
-        - --variant=v4.19
+        - --variant=v4.22
         command:
         - ci-operator
         env:
@@ -717,14 +624,14 @@ presubmits:
       - name: result-aggregator
         secret:
           secretName: result-aggregator
-    trigger: (?m)^/test( | .* )v4.19-e2e,?($|\s.*)
+    trigger: (?m)^/test( | .* )v4.22-e2e,?($|\s.*)
   - agent: kubernetes
     always_run: true
     branches:
     - ^master$
     - ^master-
     cluster: build03
-    context: ci/prow/v4.19-images
+    context: ci/prow/v4.22-images
     decorate: true
     decoration_config:
       sparse_checkout_files:
@@ -734,11 +641,11 @@ presubmits:
       - openshift-ci/build-root/source-image/Dockerfile
     labels:
       capability/arm64: arm64
-      ci-operator.openshift.io/variant: v4.19
+      ci-operator.openshift.io/variant: v4.22
       ci.openshift.io/generator: prowgen
       pj-rehearse.openshift.io/can-be-rehearsed: "true"
-    name: pull-ci-redhat-developer-gitops-operator-master-v4.19-images
-    rerun_command: /test v4.19-images
+    name: pull-ci-redhat-developer-gitops-operator-master-v4.22-images
+    rerun_command: /test v4.22-images
     spec:
       containers:
       - args:
@@ -746,7 +653,7 @@ presubmits:
         - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
         - --report-credentials-file=/etc/report/credentials
         - --target=[images]
-        - --variant=v4.19
+        - --variant=v4.22
         command:
         - ci-operator
         image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
@@ -779,14 +686,14 @@ presubmits:
       - name: result-aggregator
         secret:
           secretName: result-aggregator
-    trigger: (?m)^/test( | .* )v4.19-images,?($|\s.*)
+    trigger: (?m)^/test( | .* )v4.22-images,?($|\s.*)
   - agent: kubernetes
     always_run: false
     branches:
     - ^master$
     - ^master-
     cluster: build03
-    context: ci/prow/v4.19-kuttl-parallel
+    context: ci/prow/v4.22-kuttl-parallel
     decorate: true
     decoration_config:
       sparse_checkout_files:
@@ -798,11 +705,11 @@ presubmits:
       capability/arm64: arm64
       ci-operator.openshift.io/cloud: aws
       ci-operator.openshift.io/cloud-cluster-profile: gitops-aws
-      ci-operator.openshift.io/variant: v4.19
+      ci-operator.openshift.io/variant: v4.22
       ci.openshift.io/generator: prowgen
       pj-rehearse.openshift.io/can-be-rehearsed: "true"
-    name: pull-ci-redhat-developer-gitops-operator-master-v4.19-kuttl-parallel
-    rerun_command: /test v4.19-kuttl-parallel
+    name: pull-ci-redhat-developer-gitops-operator-master-v4.22-kuttl-parallel
+    rerun_command: /test v4.22-kuttl-parallel
     skip_if_only_changed: ^docs/|\.(md|adoc)$|^(README|LICENSE|OWNERS)$
     spec:
       containers:
@@ -817,7 +724,7 @@ presubmits:
         - --report-credentials-file=/etc/report/credentials
         - --secret-dir=/secrets/ci-pull-credentials
         - --target=kuttl-parallel
-        - --variant=v4.19
+        - --variant=v4.22
         command:
         - ci-operator
         env:
@@ -888,14 +795,14 @@ presubmits:
       - name: result-aggregator
         secret:
           secretName: result-aggregator
-    trigger: (?m)^/test( | .* )v4.19-kuttl-parallel,?($|\s.*)
+    trigger: (?m)^/test( | .* )v4.22-kuttl-parallel,?($|\s.*)
   - agent: kubernetes
     always_run: false
     branches:
     - ^master$
     - ^master-
     cluster: build03
-    context: ci/prow/v4.19-kuttl-sequential
+    context: ci/prow/v4.22-kuttl-sequential
     decorate: true
     decoration_config:
       sparse_checkout_files:
@@ -907,11 +814,11 @@ presubmits:
       capability/arm64: arm64
       ci-operator.openshift.io/cloud: aws
       ci-operator.openshift.io/cloud-cluster-profile: gitops-aws
-      ci-operator.openshift.io/variant: v4.19
+      ci-operator.openshift.io/variant: v4.22
       ci.openshift.io/generator: prowgen
       pj-rehearse.openshift.io/can-be-rehearsed: "true"
-    name: pull-ci-redhat-developer-gitops-operator-master-v4.19-kuttl-sequential
-    rerun_command: /test v4.19-kuttl-sequential
+    name: pull-ci-redhat-developer-gitops-operator-master-v4.22-kuttl-sequential
+    rerun_command: /test v4.22-kuttl-sequential
     skip_if_only_changed: ^docs/|\.(md|adoc)$|^(README|LICENSE|OWNERS)$
     spec:
       containers:
@@ -926,7 +833,7 @@ presubmits:
         - --report-credentials-file=/etc/report/credentials
         - --secret-dir=/secrets/ci-pull-credentials
         - --target=kuttl-sequential
-        - --variant=v4.19
+        - --variant=v4.22
         command:
         - ci-operator
         env:
@@ -997,4 +904,4 @@ presubmits:
       - name: result-aggregator
         secret:
           secretName: result-aggregator
-    trigger: (?m)^/test( | .* )v4.19-kuttl-sequential,?($|\s.*)
+    trigger: (?m)^/test( | .* )v4.22-kuttl-sequential,?($|\s.*)

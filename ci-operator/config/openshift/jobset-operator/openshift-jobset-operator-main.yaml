@@ -1,6 +1,6 @@
 base_images:
   kubernetes-sigs-jobset:
-    name: "5.1"
+    name: "5.2"
     namespace: ocp
     tag: kubernetes-sigs-jobset
 build_root:
@@ -11,10 +11,8 @@ images:
     to: jobset-operator
 promotion:
   to:
-  - name: "5.1"
+  - name: "5.2"
     namespace: ocp
-prowgen:
-  enable_secrets_store_csi_driver: true
 resources:
   '*':
     limits:
@@ -23,7 +21,7 @@ resources:
       cpu: 100m
       memory: 200Mi
 tag_specification:
-  name: "5.1"
+  name: "5.2"
   namespace: ocp
 tests:
 - as: verify
@@ -56,25 +54,6 @@ tests:
   steps:
     workflow: openshift-ci-security
 - always_run: false
-  as: e2e-aws-operator
-  pipeline_skip_if_only_changed: ^\.tekton/|bundle.Dockerfile|\.md$|^(LICENSE|OWNERS)$
-  steps:
-    cluster_profile: openshift-org-aws
-    test:
-    - as: test
-      cli: latest
-      commands: make test-e2e
-      dependencies:
-      - env: RELATED_IMAGE_OPERAND_IMAGE
-        name: pipeline:kubernetes-sigs-jobset
-      - env: OPERATOR_IMAGE
-        name: jobset-operator
-      from: src
-      resources:
-        requests:
-          cpu: 100m
-    workflow: ipi-aws
-- always_run: false
   as: e2e-aws-operand
   pipeline_skip_if_only_changed: ^\.tekton/|bundle.Dockerfile|\.md$|^(LICENSE|OWNERS)$
   steps:
@@ -95,7 +74,6 @@ tests:
     workflow: ipi-aws
 - always_run: false
   as: e2e-aws-operator-serial-ote
-  optional: true
   pipeline_skip_if_only_changed: ^\.tekton/|bundle.Dockerfile|\.md$|^(LICENSE|OWNERS)$
   steps:
     cluster_profile: openshift-org-aws
@@ -111,6 +89,16 @@ tests:
     - ref: fips-check
     test:
     - ref: openshift-tests-extension-setup-out-of-payload
+    - as: resolve-images
+      commands: |
+        echo "$RELATED_IMAGE_OPERAND_IMAGE" > "${SHARED_DIR}/operand-image"
+      dependencies:
+      - env: RELATED_IMAGE_OPERAND_IMAGE
+        name: pipeline:kubernetes-sigs-jobset
+      from: src
+      resources:
+        requests:
+          cpu: 100m
     - ref: openshift-e2e-test
     workflow: ipi-aws
 zz_generated_metadata:

@@ -1,0 +1,37 @@
+build_root:
+  project_image:
+    dockerfile_literal: |
+      FROM registry.access.redhat.com/ubi9/python-311@sha256:a0bdb55576fc5b8d6704279307817828ef027e1065533ceba133fe9516003a6c
+      # ci-operator's source build must read its root-owned OAuth credential.
+      USER 0
+prowgen:
+  expose: true
+resources:
+  '*':
+    limits:
+      memory: 1Gi
+    requests:
+      cpu: 100m
+      memory: 200Mi
+tests:
+- as: eof-formatting
+  commands: |
+    set -euo pipefail
+    pre_commit_env=$(mktemp -d)
+    export PRE_COMMIT_HOME=$(mktemp -d)
+    python3 -m venv "${pre_commit_env}"
+    # Use the same pinned CLI version and hook configuration as local pre-commit.
+    pre_commit_requirement=$(python3 -c 'import tomllib; print(next(dep for dep in tomllib.load(open("pyproject.toml", "rb"))["project"]["dependencies"] if dep.startswith("pre-commit==")))')
+    "${pre_commit_env}/bin/python" -m pip install --disable-pip-version-check "${pre_commit_requirement}"
+    "${pre_commit_env}/bin/pre-commit" run end-of-file-fixer --all-files --show-diff-on-failure
+  container:
+    from: src
+- as: dashboard-manifest
+  commands: python3 scripts/generate_dashboard_manifest.py --check
+  container:
+    from: src
+zz_generated_metadata:
+  branch: main
+  org: openshift-online
+  repo: rosa-boundary
+  variant: repository-checks

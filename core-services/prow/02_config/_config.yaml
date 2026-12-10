@@ -30,6 +30,7 @@ deck:
     rerun_auth_configs:
       github_users:
       - raelga
+      - sclarkso
   - repo: Azure/ARO-RP
     rerun_auth_configs:
       github_users:
@@ -209,6 +210,7 @@ deck:
   hidden_repos:
   - openshift/ose
   - openshift/online-registration
+  - osac-project/osac-ai-skills
   skip_storage_path_validation: false
   spyglass:
     bucket_aliases:
@@ -216,14 +218,16 @@ deck:
     gcs_browser_prefixes:
       '*': https://gcs.ci.openshift.org/gcs/
       openshift-eng/agent-qe-infra: https://gcsweb-qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/gcs/
+      openshift-eng/nhe-sriov-prow: https://gcsweb-qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/gcs/
       openshift-eng/olm-team-ai-helpers: https://gcsweb-qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/gcs/
-      openshift-eng/ship-help-bot: https://gcsweb-qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/gcs/
       openshift-hyperfleet/hyperfleet-adapter: https://gcsweb-qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/gcs/
       openshift-hyperfleet/hyperfleet-api: https://gcsweb-qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/gcs/
       openshift-hyperfleet/hyperfleet-broker: https://gcsweb-qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/gcs/
       openshift-hyperfleet/hyperfleet-sentinel: https://gcsweb-qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/gcs/
       openshift-kni/eco-ci-cd-private: https://gcsweb-qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/gcs/
       openshift-online/access-transparency-service: https://gcsweb-qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/gcs/
+      openshift-online/gcp-hcp-infra: https://gcsweb-qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/gcs/
+      openshift-online/socketcd: https://gcsweb-qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/gcs/
       openshift-priv: https://gcsweb-private-ci.apps.ci.l2s4.p1.openshiftapps.com/gcs/
       openshift/cucushift: https://gcsweb-qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/gcs/
       openshift/distributed-tracing-qe: https://gcsweb-qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/gcs/
@@ -271,6 +275,7 @@ deck:
           - '│ Error:'
           - Object got updated more than one time without a no-op update
           - ^not ok [1-9]
+          - Creating release image
         name: buildlog
       required_files:
       - ^build-log.txt
@@ -302,8 +307,6 @@ deck:
     size_limit: 500000000
   tide_update_period: 10s
 default_job_timeout: 24h0m0s
-disabled_clusters:
-- build04
 gangway:
   allowed_api_clients:
   - allowed_jobs_filters:
@@ -353,6 +356,8 @@ plank:
   - config:
       censor_secrets: true
       censoring_options:
+        exclude_directories:
+        - '**/gather-extra/artifacts/metrics/*.tar.gz'
         minimum_secret_length: 6
       gcs_configuration:
         bucket: test-platform-results-public
@@ -397,10 +402,10 @@ plank:
             memory: 250Mi
       timeout: 8h0m0s
       utility_images:
-        clonerefs: us-docker.pkg.dev/k8s-infra-prow/images/clonerefs:v20261005-27fe62bda
-        entrypoint: us-docker.pkg.dev/k8s-infra-prow/images/entrypoint:v20261005-27fe62bda
-        initupload: us-docker.pkg.dev/k8s-infra-prow/images/initupload:v20261005-27fe62bda
-        sidecar: us-docker.pkg.dev/k8s-infra-prow/images/sidecar:v20261005-27fe62bda
+        clonerefs: us-docker.pkg.dev/k8s-infra-prow/images/clonerefs:v20261207-4e163cf67
+        entrypoint: us-docker.pkg.dev/k8s-infra-prow/images/entrypoint:v20261207-4e163cf67
+        initupload: us-docker.pkg.dev/k8s-infra-prow/images/initupload:v20261207-4e163cf67
+        sidecar: us-docker.pkg.dev/k8s-infra-prow/images/sidecar:v20261207-4e163cf67
   - config:
       censoring_options:
         exclude_directories:
@@ -485,6 +490,20 @@ plank:
         mediaTypes:
           log: text/plain
       gcs_credentials_secret: gce-sa-credentials-gcs-qe-private-deck
+    repo: openshift-online/gcp-hcp-infra
+  - config:
+      gcs_configuration:
+        bucket: qe-private-deck
+        mediaTypes:
+          log: text/plain
+      gcs_credentials_secret: gce-sa-credentials-gcs-qe-private-deck
+    repo: openshift-online/socketcd
+  - config:
+      gcs_configuration:
+        bucket: qe-private-deck
+        mediaTypes:
+          log: text/plain
+      gcs_credentials_secret: gce-sa-credentials-gcs-qe-private-deck
     repo: openshift-hyperfleet/hyperfleet-api
   - config:
       gcs_configuration:
@@ -529,7 +548,7 @@ plank:
         mediaTypes:
           log: text/plain
       gcs_credentials_secret: gce-sa-credentials-gcs-qe-private-deck
-    repo: openshift-eng/ship-help-bot
+    repo: openshift-eng/nhe-sriov-prow
   - config:
       timeout: 12h0m0s
     repo: openshift/ovn-kubernetes
@@ -542,6 +561,9 @@ plank:
   - config:
       timeout: 24h0m0s
     repo: openshift/ols-load-generator
+  - config:
+      timeout: 23h55m0s
+    repo: openshift-psap/forge
   - config:
       timeout: 23h55m0s
     repo: openshift-psap/topsail
@@ -557,14 +579,16 @@ plank:
   job_url_prefix_config:
     '*': https://prow.ci.openshift.org/view/
     openshift-eng/agent-qe-infra: https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/view/
+    openshift-eng/nhe-sriov-prow: https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/view/
     openshift-eng/olm-team-ai-helpers: https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/view/
-    openshift-eng/ship-help-bot: https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/view/
     openshift-hyperfleet/hyperfleet-adapter: https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/view/
     openshift-hyperfleet/hyperfleet-api: https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/view/
     openshift-hyperfleet/hyperfleet-broker: https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/view/
     openshift-hyperfleet/hyperfleet-sentinel: https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/view/
     openshift-kni/eco-ci-cd-private: https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/view/
     openshift-online/access-transparency-service: https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/view/
+    openshift-online/gcp-hcp-infra: https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/view/
+    openshift-online/socketcd: https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/view/
     openshift-priv: https://deck-internal-ci.apps.ci.l2s4.p1.openshiftapps.com/view/
     openshift-priv/open-telemetry-opentelemetry-operator: https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/view/
     openshift-priv/openshift-tests-private: https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/view/
@@ -595,10 +619,10 @@ plank:
     openshift-eng/agent-qe-infra: '[Full PR test history](https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/pr-history?org={{.Spec.Refs.Org}}&repo={{.Spec.Refs.Repo}}&pr={{with
       index .Spec.Refs.Pulls 0}}{{.Number}}{{end}}). [Your PR dashboard](https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/pr?query=is:pr+state:open+author:{{with
       index .Spec.Refs.Pulls 0}}{{.Author}}{{end}}).'
-    openshift-eng/olm-team-ai-helpers: '[Full PR test history](https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/pr-history?org={{.Spec.Refs.Org}}&repo={{.Spec.Refs.Repo}}&pr={{with
+    openshift-eng/nhe-sriov-prow: '[Full PR test history](https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/pr-history?org={{.Spec.Refs.Org}}&repo={{.Spec.Refs.Repo}}&pr={{with
       index .Spec.Refs.Pulls 0}}{{.Number}}{{end}}). [Your PR dashboard](https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/pr?query=is:pr+state:open+author:{{with
       index .Spec.Refs.Pulls 0}}{{.Author}}{{end}}).'
-    openshift-eng/ship-help-bot: '[Full PR test history](https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/pr-history?org={{.Spec.Refs.Org}}&repo={{.Spec.Refs.Repo}}&pr={{with
+    openshift-eng/olm-team-ai-helpers: '[Full PR test history](https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/pr-history?org={{.Spec.Refs.Org}}&repo={{.Spec.Refs.Repo}}&pr={{with
       index .Spec.Refs.Pulls 0}}{{.Number}}{{end}}). [Your PR dashboard](https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/pr?query=is:pr+state:open+author:{{with
       index .Spec.Refs.Pulls 0}}{{.Author}}{{end}}).'
     openshift-hyperfleet/hyperfleet-adapter: '[Full PR test history](https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/pr-history?org={{.Spec.Refs.Org}}&repo={{.Spec.Refs.Repo}}&pr={{with
@@ -617,6 +641,12 @@ plank:
       index .Spec.Refs.Pulls 0}}{{.Number}}{{end}}). [Your PR dashboard](https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/pr?query=is:pr+state:open+author:{{with
       index .Spec.Refs.Pulls 0}}{{.Author}}{{end}}).'
     openshift-online/access-transparency-service: '[Full PR test history](https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/pr-history?org={{.Spec.Refs.Org}}&repo={{.Spec.Refs.Repo}}&pr={{with
+      index .Spec.Refs.Pulls 0}}{{.Number}}{{end}}). [Your PR dashboard](https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/pr?query=is:pr+state:open+author:{{with
+      index .Spec.Refs.Pulls 0}}{{.Author}}{{end}}).'
+    openshift-online/gcp-hcp-infra: '[Full PR test history](https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/pr-history?org={{.Spec.Refs.Org}}&repo={{.Spec.Refs.Repo}}&pr={{with
+      index .Spec.Refs.Pulls 0}}{{.Number}}{{end}}). [Your PR dashboard](https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/pr?query=is:pr+state:open+author:{{with
+      index .Spec.Refs.Pulls 0}}{{.Author}}{{end}}).'
+    openshift-online/socketcd: '[Full PR test history](https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/pr-history?org={{.Spec.Refs.Org}}&repo={{.Spec.Refs.Repo}}&pr={{with
       index .Spec.Refs.Pulls 0}}{{.Number}}{{end}}). [Your PR dashboard](https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/pr?query=is:pr+state:open+author:{{with
       index .Spec.Refs.Pulls 0}}{{.Author}}{{end}}).'
     openshift-priv: '[Full PR test history](https://deck-internal-ci.apps.ci.l2s4.p1.openshiftapps.com/pr-history?org={{.Spec.Refs.Org}}&repo={{.Spec.Refs.Repo}}&pr={{with
@@ -693,7 +723,15 @@ prowjob_default_entries:
 - cluster: '*'
   config:
     tenant_id: qe-private
-  repo: openshift-eng/ship-help-bot
+  repo: openshift-online/gcp-hcp-infra
+- cluster: '*'
+  config:
+    tenant_id: qe-private
+  repo: openshift-online/socketcd
+- cluster: '*'
+  config:
+    tenant_id: qe-private
+  repo: openshift-eng/nhe-sriov-prow
 prowjob_namespace: ci
 push_gateway:
   interval: 1m0s
@@ -724,6 +762,8 @@ tide:
   blocker_label: tide/merge-blocker
   context_options:
     from-branch-protection: true
+    optional-contexts:
+    - two-human-approvals
     optional-regex-contexts:
     - multi-pr-.*
     orgs:
@@ -733,6 +773,8 @@ tide:
             branches:
               main:
                 from-branch-protection: true
+                required-contexts:
+                - ci/pipeline-gate
                 required-if-present-contexts:
                 - change-detection
                 - lint
@@ -792,12 +834,114 @@ tide:
             - Red\ Hat\ Konflux.*
       openshift:
         repos:
+          agent-installer-utils:
+            required-contexts:
+            - ci/pipeline-gate
+          ansible-operator-plugins:
+            required-contexts:
+            - ci/pipeline-gate
+          ansible-service-broker:
+            required-contexts:
+            - ci/pipeline-gate
+          api:
+            required-contexts:
+            - ci/pipeline-gate
+          apiserver-network-proxy:
+            required-contexts:
+            - ci/pipeline-gate
+          app-netutil:
+            required-contexts:
+            - ci/pipeline-gate
           assisted-installer:
+            required-contexts:
+            - ci/pipeline-gate
             skip-unknown-contexts: true
+          assisted-installer-agent:
+            required-contexts:
+            - ci/pipeline-gate
+          assisted-service:
+            required-contexts:
+            - ci/pipeline-gate
           assisted-test-infra:
+            required-contexts:
+            - ci/pipeline-gate
             skip-unknown-contexts: true
+          autoscale-tests:
+            required-contexts:
+            - ci/pipeline-gate
           aws-account-operator:
             skip-unknown-contexts: true
+          aws-ebs-csi-driver:
+            required-contexts:
+            - ci/pipeline-gate
+          aws-ebs-csi-driver-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          aws-efs-csi-driver-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          aws-encryption-provider:
+            required-contexts:
+            - ci/pipeline-gate
+          aws-karpenter-provider-aws:
+            required-contexts:
+            - ci/pipeline-gate
+          aws-load-balancer-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          aws-node-termination-handler:
+            required-contexts:
+            - ci/pipeline-gate
+          aws-pod-identity-webhook:
+            required-contexts:
+            - ci/pipeline-gate
+          azure-disk-csi-driver:
+            required-contexts:
+            - ci/pipeline-gate
+          azure-disk-csi-driver-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          azure-file-csi-driver:
+            required-contexts:
+            - ci/pipeline-gate
+          azure-file-csi-driver-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          azure-kubernetes-kms:
+            required-contexts:
+            - ci/pipeline-gate
+          azure-service-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          azure-storage-azcopy:
+            required-contexts:
+            - ci/pipeline-gate
+          azure-workload-identity:
+            required-contexts:
+            - ci/pipeline-gate
+          baremetal-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          baremetal-runtimecfg:
+            required-contexts:
+            - ci/pipeline-gate
+          bgp-cloud-connector:
+            required-contexts:
+            - ci/pipeline-gate
+          bond-cni:
+            required-contexts:
+            - ci/pipeline-gate
+          build-test-images:
+            required-contexts:
+            - ci/pipeline-gate
+          builder:
+            required-contexts:
+            - ci/pipeline-gate
+          cert-manager-operator:
+            branches:
+              master:
+                required-contexts:
+                - ci/pipeline-gate
           cert-manager-operator-release:
             skip-unknown-contexts: true
           certman-operator:
@@ -806,12 +950,210 @@ tide:
             skip-unknown-contexts: true
           ci-tools:
             required-contexts:
-            - ci/tests-dispatched
+            - ci/pipeline-gate
+          cincinnati:
+            required-contexts:
+            - ci/pipeline-gate
+          cincinnati-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cli-manager:
+            required-contexts:
+            - ci/pipeline-gate
+          cli-manager-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cloud-credential-operator:
+            required-contexts:
+            - ci/pipeline-gate
           cloud-ingress-operator:
             skip-unknown-contexts: true
+          cloud-network-config-controller:
+            required-contexts:
+            - ci/pipeline-gate
+          cloud-provider-aws:
+            required-contexts:
+            - ci/pipeline-gate
+          cloud-provider-azure:
+            required-contexts:
+            - ci/pipeline-gate
+          cloud-provider-gcp:
+            required-contexts:
+            - ci/pipeline-gate
+          cloud-provider-ibm:
+            required-contexts:
+            - ci/pipeline-gate
+          cloud-provider-kubevirt:
+            required-contexts:
+            - ci/pipeline-gate
+          cloud-provider-nutanix:
+            required-contexts:
+            - ci/pipeline-gate
+          cloud-provider-openstack:
+            required-contexts:
+            - ci/pipeline-gate
+          cloud-provider-powervs:
+            required-contexts:
+            - ci/pipeline-gate
+          cloud-provider-vsphere:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-api:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-api-actuator-pkg:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-api-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-api-provider-alibaba:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-api-provider-aws:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-api-provider-azure:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-api-provider-baremetal:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-api-provider-gcp:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-api-provider-ibmcloud:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-api-provider-kubevirt:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-api-provider-libvirt:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-api-provider-metal3:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-api-provider-openstack:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-api-provider-ovirt:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-api-provider-vsphere:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-authentication-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-autoscaler-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-baremetal-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-bootstrap:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-capi-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-cloud-controller-manager-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-config-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-control-plane-machine-set-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-csi-snapshot-controller-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-dns-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-etcd-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-image-registry-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-ingress-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-kube-apiserver-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-kube-controller-manager-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-kube-descheduler-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-kube-scheduler-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-kube-storage-version-migrator-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-machine-approver:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-monitoring-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-network-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-nfd-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-node-tuning-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-olm-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-openshift-apiserver-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-openshift-controller-manager-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-policy-controller:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-resource-override-admission:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-resource-override-admission-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-samples-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-storage-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-update-console-plugin:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-update-keys:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-version-operator:
+            required-contexts:
+            - ci/pipeline-gate
           coderabbit:
             required-contexts:
             - CodeRabbit
+          community.okd:
+            required-contexts:
+            - ci/pipeline-gate
+          configmap-reload:
+            required-contexts:
+            - ci/pipeline-gate
           configuration-anomaly-detection:
             branches:
               main:
@@ -830,29 +1172,502 @@ tide:
                 - ci/prow/lint
                 - ci/prow/test
                 - ci/prow/validate
+          console:
+            required-contexts:
+            - ci/pipeline-gate
+          console-crontab-plugin:
+            required-contexts:
+            - ci/pipeline-gate
+          console-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          console-plugin-template:
+            required-contexts:
+            - ci/pipeline-gate
+          containernetworking-plugins:
+            required-contexts:
+            - ci/pipeline-gate
+          coredns:
+            required-contexts:
+            - ci/pipeline-gate
+          cri-o:
+            required-contexts:
+            - ci/pipeline-gate
+          csi-driver-nfs:
+            required-contexts:
+            - ci/pipeline-gate
+          csi-driver-shared-resource:
+            required-contexts:
+            - ci/pipeline-gate
+          csi-driver-shared-resource-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          csi-external-attacher:
+            required-contexts:
+            - ci/pipeline-gate
+          csi-external-provisioner:
+            required-contexts:
+            - ci/pipeline-gate
+          csi-external-resizer:
+            required-contexts:
+            - ci/pipeline-gate
+          csi-external-snapshot-metadata:
+            required-contexts:
+            - ci/pipeline-gate
+          csi-external-snapshotter:
+            required-contexts:
+            - ci/pipeline-gate
+          csi-livenessprobe:
+            required-contexts:
+            - ci/pipeline-gate
+          csi-node-driver-registrar:
+            required-contexts:
+            - ci/pipeline-gate
+          csi-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          custom-metrics-autoscaler-operator:
+            required-contexts:
+            - ci/pipeline-gate
           deadmanssnitch-operator:
             skip-unknown-contexts: true
+          driver-toolkit:
+            required-contexts:
+            - ci/pipeline-gate
+          egress-router-cni:
+            required-contexts:
+            - ci/pipeline-gate
+          elasticsearch-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          elasticsearch-proxy:
+            required-contexts:
+            - ci/pipeline-gate
+          etcd:
+            required-contexts:
+            - ci/pipeline-gate
+          external-dns-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          external-secrets-operator:
+            branches:
+              main:
+                required-contexts:
+                - ci/pipeline-gate
+          faas-console-plugin:
+            required-contexts:
+            - ci/pipeline-gate
+          file-integrity-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          frr:
+            required-contexts:
+            - ci/pipeline-gate
+          gcp-filestore-csi-driver-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          gcp-pd-csi-driver:
+            required-contexts:
+            - ci/pipeline-gate
+          gcp-pd-csi-driver-operator:
+            required-contexts:
+            - ci/pipeline-gate
           gcp-project-operator:
             skip-unknown-contexts: true
+          gcp-workload-identity-federation-webhook:
+            required-contexts:
+            - ci/pipeline-gate
+          grafana:
+            required-contexts:
+            - ci/pipeline-gate
+          hive:
+            required-contexts:
+            - ci/pipeline-gate
+          hypershift:
+            required-contexts:
+            - ci/pipeline-gate
+          ib-sriov-cni:
+            required-contexts:
+            - ci/pipeline-gate
+          ibm-powervs-block-csi-driver:
+            required-contexts:
+            - ci/pipeline-gate
+          ibm-powervs-block-csi-driver-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          ibm-vpc-block-csi-driver:
+            required-contexts:
+            - ci/pipeline-gate
+          ibm-vpc-block-csi-driver-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          image-customization-controller:
+            required-contexts:
+            - ci/pipeline-gate
+          image-registry:
+            required-contexts:
+            - ci/pipeline-gate
+          images:
+            required-contexts:
+            - ci/pipeline-gate
+          insights-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          insights-runtime-extractor:
+            required-contexts:
+            - ci/pipeline-gate
+          installer:
+            required-contexts:
+            - ci/pipeline-gate
+          ironic-agent-image:
+            required-contexts:
+            - ci/pipeline-gate
+          ironic-image:
+            required-contexts:
+            - ci/pipeline-gate
+          ironic-rhcos-downloader:
+            required-contexts:
+            - ci/pipeline-gate
+          ironic-static-ip-manager:
+            required-contexts:
+            - ci/pipeline-gate
           jenkins:
             optional-regex-contexts:
             - Red\ Hat\ Konflux.*
+            required-contexts:
+            - ci/pipeline-gate
+          jenkins-client-plugin:
+            required-contexts:
+            - ci/pipeline-gate
+          jenkins-openshift-login-plugin:
+            required-contexts:
+            - ci/pipeline-gate
+          jenkins-sync-plugin:
+            required-contexts:
+            - ci/pipeline-gate
+          jobset-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          k8s-prometheus-adapter:
+            required-contexts:
+            - ci/pipeline-gate
+          karpenter-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          kedacore-keda:
+            required-contexts:
+            - ci/pipeline-gate
+          konflux-tasks:
+            required-contexts:
+            - ci/pipeline-gate
+          kube-rbac-proxy:
+            required-contexts:
+            - ci/pipeline-gate
+          kube-state-metrics:
+            required-contexts:
+            - ci/pipeline-gate
+          kubecsr:
+            required-contexts:
+            - ci/pipeline-gate
+          kubefed-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          kubernetes:
+            required-contexts:
+            - ci/pipeline-gate
+          kubernetes-autoscaler:
+            required-contexts:
+            - ci/pipeline-gate
+          kubernetes-kube-storage-version-migrator:
+            required-contexts:
+            - ci/pipeline-gate
+          kubernetes-metrics-server:
+            required-contexts:
+            - ci/pipeline-gate
+          kubernetes-nmstate:
+            required-contexts:
+            - ci/pipeline-gate
+          kubernetes-sigs-karpenter:
+            required-contexts:
+            - ci/pipeline-gate
+          kubernetes-sigs-resource-state-metrics:
+            required-contexts:
+            - ci/pipeline-gate
+          kubevirt-csi-driver:
+            required-contexts:
+            - ci/pipeline-gate
+          kueue-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          library-go:
+            required-contexts:
+            - ci/pipeline-gate
           lightspeed-service:
             skip-unknown-contexts: true
+          local-storage-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          lvm-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          lws-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          machine-api-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          machine-api-provider-aws:
+            required-contexts:
+            - ci/pipeline-gate
+          machine-api-provider-azure:
+            required-contexts:
+            - ci/pipeline-gate
+          machine-api-provider-gcp:
+            required-contexts:
+            - ci/pipeline-gate
+          machine-api-provider-ibmcloud:
+            required-contexts:
+            - ci/pipeline-gate
+          machine-api-provider-nutanix:
+            required-contexts:
+            - ci/pipeline-gate
+          machine-api-provider-openstack:
+            required-contexts:
+            - ci/pipeline-gate
+          machine-api-provider-powervs:
+            required-contexts:
+            - ci/pipeline-gate
+          machine-config-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          machine-os-images:
+            required-contexts:
+            - ci/pipeline-gate
           managed-node-metadata-operator:
             skip-unknown-contexts: true
           managed-upgrade-operator:
             skip-unknown-contexts: true
           managed-velero-operator:
             skip-unknown-contexts: true
+          metallb-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          microshift:
+            required-contexts:
+            - ci/pipeline-gate
+          monitoring-plugin:
+            required-contexts:
+            - ci/pipeline-gate
+          multiarch:
+            required-contexts:
+            - ci/pipeline-gate
+          multiarch-tuning-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          multus-admission-controller:
+            required-contexts:
+            - ci/pipeline-gate
+          multus-cni:
+            required-contexts:
+            - ci/pipeline-gate
+          multus-networkpolicy:
+            required-contexts:
+            - ci/pipeline-gate
+          must-gather:
+            required-contexts:
+            - ci/pipeline-gate
+          must-gather-operator:
+            branches:
+              master:
+                required-contexts:
+                - ci/pipeline-gate
+          network-metrics-daemon:
+            required-contexts:
+            - ci/pipeline-gate
+          network-tools:
+            required-contexts:
+            - ci/pipeline-gate
+          network.offline_migration_sdn_to_ovnk:
+            required-contexts:
+            - ci/pipeline-gate
+          networking-console-plugin:
+            required-contexts:
+            - ci/pipeline-gate
+          nmstate-console-plugin:
+            required-contexts:
+            - ci/pipeline-gate
+          node-observability-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          node_exporter:
+            required-contexts:
+            - ci/pipeline-gate
+          oadp-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          oauth-apiserver:
+            required-contexts:
+            - ci/pipeline-gate
+          oauth-proxy:
+            required-contexts:
+            - ci/pipeline-gate
+          oauth-server:
+            required-contexts:
+            - ci/pipeline-gate
+          oc:
+            required-contexts:
+            - ci/pipeline-gate
+          oc-compliance:
+            required-contexts:
+            - ci/pipeline-gate
+          oc-mirror:
+            required-contexts:
+            - ci/pipeline-gate
           ocm-agent:
             skip-unknown-contexts: true
           ocm-agent-operator:
             skip-unknown-contexts: true
-          osd-cluster-ready:
-            skip-unknown-contexts: true
+          ocp-release-operator-sdk:
+            required-contexts:
+            - ci/pipeline-gate
+          okd-machine-os:
+            required-contexts:
+            - ci/pipeline-gate
+          openshift-ansible:
+            required-contexts:
+            - ci/pipeline-gate
+          openshift-apiserver:
+            required-contexts:
+            - ci/pipeline-gate
+          openshift-controller-manager:
+            required-contexts:
+            - ci/pipeline-gate
+          openshift-mcp-server:
+            required-contexts:
+            - ci/pipeline-gate
+          openshift-restclient-python:
+            required-contexts:
+            - ci/pipeline-gate
+          openshift-state-metrics:
+            required-contexts:
+            - ci/pipeline-gate
+          openshift-tests-private:
+            required-contexts:
+            - ci/pipeline-gate
+          openstack-resource-controller:
+            required-contexts:
+            - ci/pipeline-gate
+          operator-framework-catalogd:
+            required-contexts:
+            - ci/pipeline-gate
+          operator-framework-olm:
+            required-contexts:
+            - ci/pipeline-gate
+          operator-framework-operator-controller:
+            required-contexts:
+            - ci/pipeline-gate
+          operator-framework-rukpak:
+            required-contexts:
+            - ci/pipeline-gate
+          origin:
+            branches:
+              main:
+                required-contexts:
+                - ci/pipeline-gate
+              release-4.12:
+                required-contexts:
+                - ci/pipeline-gate
+              release-4.13:
+                required-contexts:
+                - ci/pipeline-gate
+              release-4.14:
+                required-contexts:
+                - ci/pipeline-gate
+              release-4.15:
+                required-contexts:
+                - ci/pipeline-gate
+              release-4.16:
+                required-contexts:
+                - ci/pipeline-gate
+              release-4.17:
+                required-contexts:
+                - ci/pipeline-gate
+              release-4.18:
+                required-contexts:
+                - ci/pipeline-gate
+              release-4.19:
+                required-contexts:
+                - ci/pipeline-gate
+              release-4.20:
+                required-contexts:
+                - ci/pipeline-gate
+              release-4.21:
+                required-contexts:
+                - ci/pipeline-gate
+              release-4.22:
+                required-contexts:
+                - ci/pipeline-gate
+              release-4.23:
+                required-contexts:
+                - ci/pipeline-gate
+              release-5.0:
+                required-contexts:
+                - ci/pipeline-gate
+              release-5.1:
+                required-contexts:
+                - ci/pipeline-gate
+              release-5.2:
+                required-contexts:
+                - ci/pipeline-gate
+          origin-aggregated-logging:
+            required-contexts:
+            - ci/pipeline-gate
+          origin-branding:
+            required-contexts:
+            - ci/pipeline-gate
+          os:
+            required-contexts:
+            - ci/pipeline-gate
+          osde2e:
+            branches:
+              main:
+                required-contexts:
+                - ci/pipeline-gate
+          ovirt-csi-driver:
+            required-contexts:
+            - ci/pipeline-gate
+          ovirt-csi-driver-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          ovn-kubernetes:
+            required-contexts:
+            - ci/pipeline-gate
           pagerduty-operator:
             skip-unknown-contexts: true
+          pf-status-relay-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          platform-operators:
+            required-contexts:
+            - ci/pipeline-gate
+          project-request-limit:
+            required-contexts:
+            - ci/pipeline-gate
+          prom-label-proxy:
+            required-contexts:
+            - ci/pipeline-gate
+          prometheus:
+            required-contexts:
+            - ci/pipeline-gate
+          prometheus-alertmanager:
+            required-contexts:
+            - ci/pipeline-gate
+          prometheus-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          ptp-operator:
+            required-contexts:
+            - ci/pipeline-gate
           rbac-permissions-operator:
             branches:
               master:
@@ -873,11 +1688,114 @@ tide:
                 - ci/prow/commits
                 - ci/prow/lint
                 - ci/prow/test
+          route-controller-manager:
+            required-contexts:
+            - ci/pipeline-gate
           route-monitor-operator:
             branches:
               master:
                 required-if-present-contexts:
                 - ci/prow/e2e-binary-build-success
+          route-override-cni:
+            required-contexts:
+            - ci/pipeline-gate
+          router:
+            required-contexts:
+            - ci/pipeline-gate
+          run-once-duration-override:
+            required-contexts:
+            - ci/pipeline-gate
+          run-once-duration-override-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          sandboxed-containers-operator:
+            branches:
+              devel:
+                required-if-present-contexts:
+                - Red Hat Konflux / build-test-images / osc-operator
+                - Red Hat Konflux / make-test / osc-operator
+            required-contexts:
+            - ci/pipeline-gate
+          sdn:
+            required-contexts:
+            - ci/pipeline-gate
+          secondary-scheduler-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          secrets-store-csi-driver:
+            required-contexts:
+            - ci/pipeline-gate
+          secrets-store-csi-driver-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          security-profiles-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          service-ca-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          service-catalog:
+            required-contexts:
+            - ci/pipeline-gate
+          sippy:
+            required-contexts:
+            - ci/pipeline-gate
+          sriov-cni:
+            required-contexts:
+            - ci/pipeline-gate
+          sriov-dp-admission-controller:
+            required-contexts:
+            - ci/pipeline-gate
+          sriov-network-device-plugin:
+            required-contexts:
+            - ci/pipeline-gate
+          sriov-network-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          telemeter:
+            required-contexts:
+            - ci/pipeline-gate
+          template-service-broker:
+            required-contexts:
+            - ci/pipeline-gate
+          thanos:
+            required-contexts:
+            - ci/pipeline-gate
+          tls-scanner:
+            required-contexts:
+            - ci/pipeline-gate
+          topolvm:
+            required-contexts:
+            - ci/pipeline-gate
+          vertical-pod-autoscaler-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          vmware-vsphere-csi-driver:
+            required-contexts:
+            - ci/pipeline-gate
+          vmware-vsphere-csi-driver-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          volume-data-source-validator:
+            required-contexts:
+            - ci/pipeline-gate
+          vsphere-problem-detector:
+            required-contexts:
+            - ci/pipeline-gate
+          whereabouts-cni:
+            required-contexts:
+            - ci/pipeline-gate
+          windows-machine-config-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          windows-machine-config-operator-fbc:
+            required-contexts:
+            - ci/pipeline-gate
+          zero-trust-workload-identity-manager:
+            branches:
+              main:
+                required-contexts:
+                - ci/pipeline-gate
       openshift-eng:
         repos:
           coderabbit:
@@ -894,24 +1812,897 @@ tide:
             branches:
               main:
                 required-if-present-contexts:
+                - ci/prow/argocd-controller-permissions
                 - ci/prow/terraform-plan
-          rosa-hyperfleet-api:
+                - ci/prow/terraform-test
+                - ci/prow/terraform-validate
+          rosa-boundary:
+            branches:
+              main:
+                optional-contexts:
+                - Provenance report
+                required-if-present-contexts:
+                - Verify pinned image
+                - Smoke-test pinned image
+          rosa-seaplane-api:
             skip-unknown-contexts: true
-          rosa-hyperfleet-kube-applier:
+          rosa-seaplane-ecr-creds-sync:
+            skip-unknown-contexts: true
+          rosa-seaplane-kube-applier:
+            skip-unknown-contexts: true
+          rosa-seaplane-zoa:
+            from-branch-protection: true
+            required-if-present-contexts:
+            - Konflux kflux-prd-rh02 / zoa-boundary-on-pull-request
+            - Konflux kflux-prd-rh02 / zoa-lambda-on-pull-request
+            - Konflux kflux-prd-rh02 / zoa-runner-on-pull-request
             skip-unknown-contexts: true
       openshift-priv:
         repos:
+          agent-installer-utils:
+            required-contexts:
+            - ci/pipeline-gate
+          ansible-operator-plugins:
+            required-contexts:
+            - ci/pipeline-gate
+          ansible-service-broker:
+            required-contexts:
+            - ci/pipeline-gate
+          api:
+            required-contexts:
+            - ci/pipeline-gate
+          apiserver-network-proxy:
+            required-contexts:
+            - ci/pipeline-gate
+          app-netutil:
+            required-contexts:
+            - ci/pipeline-gate
           assisted-installer:
+            required-contexts:
+            - ci/pipeline-gate
             skip-unknown-contexts: true
+          assisted-installer-agent:
+            required-contexts:
+            - ci/pipeline-gate
+          assisted-service:
+            required-contexts:
+            - ci/pipeline-gate
+          autoscale-tests:
+            required-contexts:
+            - ci/pipeline-gate
+          aws-ebs-csi-driver:
+            required-contexts:
+            - ci/pipeline-gate
+          aws-ebs-csi-driver-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          aws-efs-csi-driver-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          aws-encryption-provider:
+            required-contexts:
+            - ci/pipeline-gate
+          aws-karpenter-provider-aws:
+            required-contexts:
+            - ci/pipeline-gate
+          aws-node-termination-handler:
+            required-contexts:
+            - ci/pipeline-gate
+          aws-pod-identity-webhook:
+            required-contexts:
+            - ci/pipeline-gate
+          azure-disk-csi-driver:
+            required-contexts:
+            - ci/pipeline-gate
+          azure-disk-csi-driver-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          azure-file-csi-driver:
+            required-contexts:
+            - ci/pipeline-gate
+          azure-file-csi-driver-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          azure-kubernetes-kms:
+            required-contexts:
+            - ci/pipeline-gate
+          azure-service-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          azure-storage-azcopy:
+            required-contexts:
+            - ci/pipeline-gate
+          azure-workload-identity:
+            required-contexts:
+            - ci/pipeline-gate
+          baremetal-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          baremetal-runtimecfg:
+            required-contexts:
+            - ci/pipeline-gate
+          bond-cni:
+            required-contexts:
+            - ci/pipeline-gate
+          build-test-images:
+            required-contexts:
+            - ci/pipeline-gate
+          builder:
+            required-contexts:
+            - ci/pipeline-gate
+          cert-manager-operator:
+            branches:
+              master:
+                required-contexts:
+                - ci/pipeline-gate
+          cincinnati:
+            required-contexts:
+            - ci/pipeline-gate
+          cincinnati-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cli-manager:
+            required-contexts:
+            - ci/pipeline-gate
+          cli-manager-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cloud-credential-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cloud-network-config-controller:
+            required-contexts:
+            - ci/pipeline-gate
+          cloud-provider-aws:
+            required-contexts:
+            - ci/pipeline-gate
+          cloud-provider-azure:
+            required-contexts:
+            - ci/pipeline-gate
+          cloud-provider-gcp:
+            required-contexts:
+            - ci/pipeline-gate
+          cloud-provider-ibm:
+            required-contexts:
+            - ci/pipeline-gate
+          cloud-provider-kubevirt:
+            required-contexts:
+            - ci/pipeline-gate
+          cloud-provider-nutanix:
+            required-contexts:
+            - ci/pipeline-gate
+          cloud-provider-openstack:
+            required-contexts:
+            - ci/pipeline-gate
+          cloud-provider-powervs:
+            required-contexts:
+            - ci/pipeline-gate
+          cloud-provider-vsphere:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-api:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-api-actuator-pkg:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-api-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-api-provider-alibaba:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-api-provider-aws:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-api-provider-azure:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-api-provider-baremetal:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-api-provider-gcp:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-api-provider-ibmcloud:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-api-provider-kubevirt:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-api-provider-libvirt:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-api-provider-metal3:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-api-provider-openstack:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-api-provider-ovirt:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-api-provider-vsphere:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-authentication-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-autoscaler-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-baremetal-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-bootstrap:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-capi-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-cloud-controller-manager-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-config-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-control-plane-machine-set-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-csi-snapshot-controller-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-dns-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-etcd-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-image-registry-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-ingress-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-kube-apiserver-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-kube-controller-manager-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-kube-descheduler-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-kube-scheduler-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-kube-storage-version-migrator-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-machine-approver:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-monitoring-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-network-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-nfd-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-node-tuning-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-olm-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-openshift-apiserver-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-openshift-controller-manager-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-policy-controller:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-resource-override-admission:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-resource-override-admission-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-samples-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-storage-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-update-console-plugin:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-update-keys:
+            required-contexts:
+            - ci/pipeline-gate
+          cluster-version-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          configmap-reload:
+            required-contexts:
+            - ci/pipeline-gate
+          console:
+            required-contexts:
+            - ci/pipeline-gate
+          console-crontab-plugin:
+            required-contexts:
+            - ci/pipeline-gate
+          console-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          console-plugin-template:
+            required-contexts:
+            - ci/pipeline-gate
+          containernetworking-plugins:
+            required-contexts:
+            - ci/pipeline-gate
+          coredns:
+            required-contexts:
+            - ci/pipeline-gate
+          cri-o:
+            required-contexts:
+            - ci/pipeline-gate
+          csi-driver-nfs:
+            required-contexts:
+            - ci/pipeline-gate
+          csi-driver-shared-resource:
+            required-contexts:
+            - ci/pipeline-gate
+          csi-driver-shared-resource-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          csi-external-attacher:
+            required-contexts:
+            - ci/pipeline-gate
+          csi-external-provisioner:
+            required-contexts:
+            - ci/pipeline-gate
+          csi-external-resizer:
+            required-contexts:
+            - ci/pipeline-gate
+          csi-external-snapshot-metadata:
+            required-contexts:
+            - ci/pipeline-gate
+          csi-external-snapshotter:
+            required-contexts:
+            - ci/pipeline-gate
+          csi-livenessprobe:
+            required-contexts:
+            - ci/pipeline-gate
+          csi-node-driver-registrar:
+            required-contexts:
+            - ci/pipeline-gate
+          csi-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          custom-metrics-autoscaler-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          driver-toolkit:
+            required-contexts:
+            - ci/pipeline-gate
+          egress-router-cni:
+            required-contexts:
+            - ci/pipeline-gate
+          etcd:
+            required-contexts:
+            - ci/pipeline-gate
+          external-secrets-operator:
+            branches:
+              main:
+                required-contexts:
+                - ci/pipeline-gate
+          file-integrity-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          frr:
+            required-contexts:
+            - ci/pipeline-gate
+          gcp-filestore-csi-driver-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          gcp-pd-csi-driver:
+            required-contexts:
+            - ci/pipeline-gate
+          gcp-pd-csi-driver-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          gcp-workload-identity-federation-webhook:
+            required-contexts:
+            - ci/pipeline-gate
+          hive:
+            required-contexts:
+            - ci/pipeline-gate
+          hypershift:
+            required-contexts:
+            - ci/pipeline-gate
+          ib-sriov-cni:
+            required-contexts:
+            - ci/pipeline-gate
+          ibm-powervs-block-csi-driver:
+            required-contexts:
+            - ci/pipeline-gate
+          ibm-powervs-block-csi-driver-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          ibm-vpc-block-csi-driver:
+            required-contexts:
+            - ci/pipeline-gate
+          ibm-vpc-block-csi-driver-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          image-customization-controller:
+            required-contexts:
+            - ci/pipeline-gate
+          image-registry:
+            required-contexts:
+            - ci/pipeline-gate
+          images:
+            required-contexts:
+            - ci/pipeline-gate
+          insights-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          insights-runtime-extractor:
+            required-contexts:
+            - ci/pipeline-gate
+          installer:
+            required-contexts:
+            - ci/pipeline-gate
+          ironic-agent-image:
+            required-contexts:
+            - ci/pipeline-gate
+          ironic-image:
+            required-contexts:
+            - ci/pipeline-gate
+          ironic-rhcos-downloader:
+            required-contexts:
+            - ci/pipeline-gate
+          ironic-static-ip-manager:
+            required-contexts:
+            - ci/pipeline-gate
           jenkins:
             optional-regex-contexts:
             - Red\ Hat\ Konflux.*
+            required-contexts:
+            - ci/pipeline-gate
+          jenkins-client-plugin:
+            required-contexts:
+            - ci/pipeline-gate
+          jenkins-openshift-login-plugin:
+            required-contexts:
+            - ci/pipeline-gate
+          jenkins-sync-plugin:
+            required-contexts:
+            - ci/pipeline-gate
+          jobset-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          k8s-prometheus-adapter:
+            required-contexts:
+            - ci/pipeline-gate
+          karpenter-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          kedacore-keda:
+            required-contexts:
+            - ci/pipeline-gate
+          kube-rbac-proxy:
+            required-contexts:
+            - ci/pipeline-gate
+          kube-state-metrics:
+            required-contexts:
+            - ci/pipeline-gate
+          kubecsr:
+            required-contexts:
+            - ci/pipeline-gate
+          kubefed-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          kubernetes:
+            required-contexts:
+            - ci/pipeline-gate
+          kubernetes-autoscaler:
+            required-contexts:
+            - ci/pipeline-gate
+          kubernetes-kube-storage-version-migrator:
+            required-contexts:
+            - ci/pipeline-gate
+          kubernetes-metrics-server:
+            required-contexts:
+            - ci/pipeline-gate
+          kubernetes-nmstate:
+            required-contexts:
+            - ci/pipeline-gate
+          kubernetes-sigs-karpenter:
+            required-contexts:
+            - ci/pipeline-gate
+          kubernetes-sigs-resource-state-metrics:
+            required-contexts:
+            - ci/pipeline-gate
+          kubevirt-csi-driver:
+            required-contexts:
+            - ci/pipeline-gate
+          kueue-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          library-go:
+            required-contexts:
+            - ci/pipeline-gate
+          local-storage-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          lvm-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          lws-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          machine-api-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          machine-api-provider-aws:
+            required-contexts:
+            - ci/pipeline-gate
+          machine-api-provider-azure:
+            required-contexts:
+            - ci/pipeline-gate
+          machine-api-provider-gcp:
+            required-contexts:
+            - ci/pipeline-gate
+          machine-api-provider-ibmcloud:
+            required-contexts:
+            - ci/pipeline-gate
+          machine-api-provider-nutanix:
+            required-contexts:
+            - ci/pipeline-gate
+          machine-api-provider-openstack:
+            required-contexts:
+            - ci/pipeline-gate
+          machine-api-provider-powervs:
+            required-contexts:
+            - ci/pipeline-gate
+          machine-config-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          machine-os-images:
+            required-contexts:
+            - ci/pipeline-gate
+          metallb-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          microshift:
+            required-contexts:
+            - ci/pipeline-gate
+          monitoring-plugin:
+            required-contexts:
+            - ci/pipeline-gate
+          multiarch-tuning-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          multus-admission-controller:
+            required-contexts:
+            - ci/pipeline-gate
+          multus-cni:
+            required-contexts:
+            - ci/pipeline-gate
+          multus-networkpolicy:
+            required-contexts:
+            - ci/pipeline-gate
+          must-gather:
+            required-contexts:
+            - ci/pipeline-gate
+          must-gather-operator:
+            branches:
+              master:
+                required-contexts:
+                - ci/pipeline-gate
+          network-metrics-daemon:
+            required-contexts:
+            - ci/pipeline-gate
+          network-tools:
+            required-contexts:
+            - ci/pipeline-gate
+          network.offline_migration_sdn_to_ovnk:
+            required-contexts:
+            - ci/pipeline-gate
+          networking-console-plugin:
+            required-contexts:
+            - ci/pipeline-gate
+          nmstate-console-plugin:
+            required-contexts:
+            - ci/pipeline-gate
+          node-observability-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          node_exporter:
+            required-contexts:
+            - ci/pipeline-gate
+          oadp-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          oauth-apiserver:
+            required-contexts:
+            - ci/pipeline-gate
+          oauth-proxy:
+            required-contexts:
+            - ci/pipeline-gate
+          oauth-server:
+            required-contexts:
+            - ci/pipeline-gate
+          oc:
+            required-contexts:
+            - ci/pipeline-gate
+          oc-mirror:
+            required-contexts:
+            - ci/pipeline-gate
+          ocp-release-operator-sdk:
+            required-contexts:
+            - ci/pipeline-gate
+          openshift-ansible:
+            required-contexts:
+            - ci/pipeline-gate
+          openshift-apiserver:
+            required-contexts:
+            - ci/pipeline-gate
+          openshift-controller-manager:
+            required-contexts:
+            - ci/pipeline-gate
+          openshift-state-metrics:
+            required-contexts:
+            - ci/pipeline-gate
+          openshift-tests-private:
+            required-contexts:
+            - ci/pipeline-gate
+          openstack-resource-controller:
+            required-contexts:
+            - ci/pipeline-gate
+          operator-framework-catalogd:
+            required-contexts:
+            - ci/pipeline-gate
+          operator-framework-olm:
+            required-contexts:
+            - ci/pipeline-gate
+          operator-framework-operator-controller:
+            required-contexts:
+            - ci/pipeline-gate
+          operator-framework-rukpak:
+            required-contexts:
+            - ci/pipeline-gate
           operator-marketplace:
             branches:
               master:
                 skip-unknown-contexts: true
+            required-contexts:
+            - ci/pipeline-gate
+          origin:
+            branches:
+              main:
+                required-contexts:
+                - ci/pipeline-gate
+              release-4.12:
+                required-contexts:
+                - ci/pipeline-gate
+              release-4.13:
+                required-contexts:
+                - ci/pipeline-gate
+              release-4.14:
+                required-contexts:
+                - ci/pipeline-gate
+              release-4.15:
+                required-contexts:
+                - ci/pipeline-gate
+              release-4.16:
+                required-contexts:
+                - ci/pipeline-gate
+              release-4.17:
+                required-contexts:
+                - ci/pipeline-gate
+              release-4.18:
+                required-contexts:
+                - ci/pipeline-gate
+              release-4.19:
+                required-contexts:
+                - ci/pipeline-gate
+              release-4.20:
+                required-contexts:
+                - ci/pipeline-gate
+              release-4.21:
+                required-contexts:
+                - ci/pipeline-gate
+              release-4.22:
+                required-contexts:
+                - ci/pipeline-gate
+              release-4.23:
+                required-contexts:
+                - ci/pipeline-gate
+              release-5.0:
+                required-contexts:
+                - ci/pipeline-gate
+              release-5.1:
+                required-contexts:
+                - ci/pipeline-gate
+              release-5.2:
+                required-contexts:
+                - ci/pipeline-gate
+          os:
+            required-contexts:
+            - ci/pipeline-gate
+          ovirt-csi-driver:
+            required-contexts:
+            - ci/pipeline-gate
+          ovirt-csi-driver-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          ovn-kubernetes:
+            required-contexts:
+            - ci/pipeline-gate
+          pf-status-relay-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          platform-operators:
+            required-contexts:
+            - ci/pipeline-gate
+          project-request-limit:
+            required-contexts:
+            - ci/pipeline-gate
+          prom-label-proxy:
+            required-contexts:
+            - ci/pipeline-gate
+          prometheus:
+            required-contexts:
+            - ci/pipeline-gate
+          prometheus-alertmanager:
+            required-contexts:
+            - ci/pipeline-gate
+          prometheus-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          ptp-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          route-controller-manager:
+            required-contexts:
+            - ci/pipeline-gate
+          route-override-cni:
+            required-contexts:
+            - ci/pipeline-gate
+          router:
+            required-contexts:
+            - ci/pipeline-gate
+          run-once-duration-override:
+            required-contexts:
+            - ci/pipeline-gate
+          run-once-duration-override-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          sdn:
+            required-contexts:
+            - ci/pipeline-gate
+          secondary-scheduler-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          secrets-store-csi-driver:
+            required-contexts:
+            - ci/pipeline-gate
+          secrets-store-csi-driver-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          service-ca-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          service-catalog:
+            required-contexts:
+            - ci/pipeline-gate
+          sriov-cni:
+            required-contexts:
+            - ci/pipeline-gate
+          sriov-dp-admission-controller:
+            required-contexts:
+            - ci/pipeline-gate
+          sriov-network-device-plugin:
+            required-contexts:
+            - ci/pipeline-gate
+          sriov-network-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          telemeter:
+            required-contexts:
+            - ci/pipeline-gate
+          template-service-broker:
+            required-contexts:
+            - ci/pipeline-gate
+          thanos:
+            required-contexts:
+            - ci/pipeline-gate
+          tls-scanner:
+            required-contexts:
+            - ci/pipeline-gate
           vector:
             skip-unknown-contexts: true
+          vertical-pod-autoscaler-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          vmware-vsphere-csi-driver:
+            required-contexts:
+            - ci/pipeline-gate
+          vmware-vsphere-csi-driver-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          volume-data-source-validator:
+            required-contexts:
+            - ci/pipeline-gate
+          vsphere-problem-detector:
+            required-contexts:
+            - ci/pipeline-gate
+          whereabouts-cni:
+            required-contexts:
+            - ci/pipeline-gate
+          windows-machine-config-operator:
+            required-contexts:
+            - ci/pipeline-gate
+          zero-trust-workload-identity-manager:
+            branches:
+              main:
+                required-contexts:
+                - ci/pipeline-gate
+      openshift-service-mesh:
+        repos:
+          istio:
+            branches:
+              master:
+                required-contexts:
+                - ci/pipeline-gate
+              release-1.24:
+                required-contexts:
+                - ci/pipeline-gate
+              release-1.26:
+                required-contexts:
+                - ci/pipeline-gate
+              release-1.27:
+                required-contexts:
+                - ci/pipeline-gate
+              release-1.28:
+                required-contexts:
+                - ci/pipeline-gate
+              release-1.30:
+                required-contexts:
+                - ci/pipeline-gate
+              release-1.31:
+                required-contexts:
+                - ci/pipeline-gate
+          sail-operator:
+            branches:
+              main:
+                required-contexts:
+                - ci/pipeline-gate
+              release-3.0:
+                required-contexts:
+                - ci/pipeline-gate
+              release-3.1:
+                required-contexts:
+                - ci/pipeline-gate
+              release-3.2:
+                required-contexts:
+                - ci/pipeline-gate
+              release-3.3:
+                required-contexts:
+                - ci/pipeline-gate
+              release-3.4:
+                required-contexts:
+                - ci/pipeline-gate
+              release-3.5:
+                required-contexts:
+                - ci/pipeline-gate
       operator-framework:
         repos:
           api:
@@ -926,6 +2717,8 @@ tide:
             branches:
               master:
                 skip-unknown-contexts: true
+            required-contexts:
+            - ci/pipeline-gate
           operator-registry:
             branches:
               master:
@@ -938,11 +2731,10 @@ tide:
         repos:
           build:
             skip-unknown-contexts: true
+          rhdh:
+            optional-regex-contexts:
+            - codecov/.*
           service-binding-operator:
-            skip-unknown-contexts: true
-      redhat-openshift-ecosystem:
-        repos:
-          release:
             skip-unknown-contexts: true
       rh-ecosystem-edge:
         repos:
@@ -998,19 +2790,27 @@ tide:
     openshift/velero-plugin-for-gcp: block
     openshift/velero-plugin-for-legacy-aws: block
     openshift/velero-plugin-for-microsoft-azure: block
+    redhat-developer/red-hat-developer-hub-software-templates: block
+    redhat-developer/rhdh: block
+    redhat-developer/rhdh-chart: block
+    redhat-developer/rhdh-operator: block
+    redhat-developer/rhdh-plugin-certification: block
+    redhat-developer/rhdh-test-instance: block
   max_goroutines: 100
   max_query_concurrency: 25
   merge_label: tide/merge-method-merge
   pr_status_base_urls:
     '*': https://prow.ci.openshift.org/pr
     openshift-eng/agent-qe-infra: https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/pr
+    openshift-eng/nhe-sriov-prow: https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/pr
     openshift-eng/olm-team-ai-helpers: https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/pr
-    openshift-eng/ship-help-bot: https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/pr
     openshift-hyperfleet/hyperfleet-adapter: https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/pr
     openshift-hyperfleet/hyperfleet-api: https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/pr
     openshift-hyperfleet/hyperfleet-broker: https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/pr
     openshift-hyperfleet/hyperfleet-sentinel: https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/pr
     openshift-kni/eco-ci-cd-private: https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/pr
+    openshift-online/gcp-hcp-infra: https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/pr
+    openshift-online/socketcd: https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/pr
     openshift-priv: https://deck-internal-ci.apps.ci.l2s4.p1.openshiftapps.com/pr
     openshift-priv/open-telemetry-opentelemetry-operator: https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/pr
     openshift-priv/openshift-tests-private: https://qe-private-deck-ci.apps.ci.l2s4.p1.openshiftapps.com/pr
@@ -1044,6 +2844,124 @@ tide:
     - jira/severity-informational
   - labels:
     - bugzilla/severity-unspecified
+  query_presets:
+  - labels:
+    - approved
+    - lgtm
+    missingLabels:
+    - backports/unvalidated-commits
+    - do-not-merge/hold
+    - do-not-merge/invalid-owners-file
+    - do-not-merge/work-in-progress
+    - jira/invalid-bug
+    name: all-branches-lgtm-approved
+  - includedBranches:
+    - release-4.12
+    - release-4.13
+    - release-4.14
+    - release-4.15
+    - release-4.16
+    - release-4.17
+    - release-4.18
+    - release-4.19
+    - release-4.20
+    - release-4.21
+    - release-4.22
+    - release-4.23
+    - release-5.0
+    labels:
+    - approved
+    - backport-risk-assessed
+    - jira/valid-bug
+    - jira/valid-reference
+    - lgtm
+    - verified
+    missingLabels:
+    - backports/unvalidated-commits
+    - do-not-merge/hold
+    - do-not-merge/invalid-owners-file
+    - do-not-merge/work-in-progress
+    - jira/invalid-bug
+    name: ocp-branch-backports
+  - excludedBranches:
+    - main
+    - master
+    - release-3.11
+    - release-4.0
+    - release-4.1
+    - release-4.10
+    - release-4.11
+    - release-4.12
+    - release-4.13
+    - release-4.14
+    - release-4.15
+    - release-4.16
+    - release-4.17
+    - release-4.18
+    - release-4.19
+    - release-4.2
+    - release-4.20
+    - release-4.21
+    - release-4.22
+    - release-4.23
+    - release-4.3
+    - release-4.4
+    - release-4.5
+    - release-4.6
+    - release-4.7
+    - release-4.8
+    - release-4.9
+    - release-5.0
+    - release-5.1
+    - release-5.2
+    labels:
+    - approved
+    - lgtm
+    missingLabels:
+    - backports/unvalidated-commits
+    - do-not-merge/hold
+    - do-not-merge/invalid-owners-file
+    - do-not-merge/work-in-progress
+    - jira/invalid-bug
+    name: ocp-branch-complement
+  - includedBranches:
+    - main
+    - master
+    labels:
+    - approved
+    - jira/valid-reference
+    - lgtm
+    - verified
+    missingLabels:
+    - backports/unvalidated-commits
+    - do-not-merge/hold
+    - do-not-merge/invalid-owners-file
+    - do-not-merge/work-in-progress
+    - jira/invalid-bug
+    name: ocp-branch-development
+  - includedBranches:
+    - release-5.1
+    labels:
+    - approved
+    - backport-risk-assessed
+    - jira/valid-bug
+    - jira/valid-reference
+    - lgtm
+    - verified
+    missingLabels:
+    - backports/unvalidated-commits
+    - do-not-merge/hold
+    - do-not-merge/invalid-owners-file
+    - do-not-merge/work-in-progress
+    - jira/invalid-bug
+    name: ocp-branch-incoming-ga
+  - missingLabels:
+    - backports/unvalidated-commits
+    - do-not-merge/hold
+    - do-not-merge/invalid-owners-file
+    - do-not-merge/work-in-progress
+    - jira/invalid-bug
+    name: standard-blocking-labels
   rebase_label: tide/merge-method-rebase
   squash_label: tide/merge-method-squash
   status_update_period: 2m30s

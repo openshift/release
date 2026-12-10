@@ -1,6 +1,8 @@
 kind: BuildConfig
 apiVersion: build.openshift.io/v1
 metadata:
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
   namespace: ci
   name: tp-envoyproxy
 spec:
@@ -53,6 +55,13 @@ spec:
                     "@type": type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua \n\
                     inline_code: | \n\
                       local json = require("cjson") \n\
+                      local private_payload_repository = "quay%.io/openshift%-release%-dev/dev%-release%-priv%f[^%w_./%-]" \n\
+                      local private_ci_payload_repository = "registry%.ci%.openshift%.org/ocp%-priv/release%-[^:/@]+%-priv%f[^%w_./%-]" \n\
+                      local function is_private_job(name) \n\
+                          return name:match("^periodic%-ci%-openshift%-priv%-") \n\
+                              or name:match("^pull%-ci%-openshift%-priv%-") \n\
+                              or name:match("^branch%-ci%-openshift%-priv%-") \n\
+                      end \n\
                       function envoy_on_request(request_handle) \n\
                           request_handle:headers():add("x-endpoint-api-consumer-type", "PROJECT") \n\
                           request_handle:headers():add("x-endpoint-api-consumer-number", "1") \n\
@@ -60,18 +69,46 @@ spec:
                           local user = request_handle:headers():get("x-forwarded-user") \n\
                           local path = request_handle:headers():get(":path") \n\
                           request_handle:streamInfo():dynamicMetadata():set("envoy.filters.http.lua", "path", path) \n\
-                          local job_name = string.match(path, "/v1/executions/([^/]+)$") \n\
+                          if headers:get(":method") ~= "POST" or not path:match("^/v1/executions") then \n\
+                            return \n\
+                          end \n\
+                          local execution_path = path:match("^[^?]*") \n\
+                          local path_job_name = execution_path:match("^/v1/executions/([^/]+)$") \n\
+                          if execution_path ~= "/v1/executions" and not path_job_name then \n\
+                            request_handle:respond({[":status"] = "400"}, "Invalid job execution path") \n\
+                            return \n\
+                          end \n\
                           local body = request_handle:body() \n\
-                          local jsonString = tostring(body:getBytes(0, body:length())) \n\
-                          local bodyTable = json.decode(jsonString) \n\
-                          local podSpecOptions = bodyTable.pod_spec_options or {} \n\
+                          local decoded, bodyTable = pcall(json.decode, body and body:getBytes(0, body:length()) or "") \n\
+                          if not decoded or type(bodyTable) ~= "table" then \n\
+                            request_handle:respond({[":status"] = "400"}, "Invalid job execution request") \n\
+                            return \n\
+                          end \n\
+                          -- Check and forward the same job name and options for both protobuf JSON spellings. \n\
+                          local job_name = path_job_name or bodyTable.job_name or bodyTable.jobName \n\
+                          local podSpecOptions = bodyTable.pod_spec_options or bodyTable.podSpecOptions or {} \n\
+                          if type(job_name) ~= "string" or type(podSpecOptions) ~= "table" \n\
+                              or (podSpecOptions.envs ~= nil and type(podSpecOptions.envs) ~= "table") then \n\
+                            request_handle:respond({[":status"] = "400"}, "Invalid job execution request") \n\
+                            return \n\
+                          end \n\
+                          if not is_private_job(job_name) then \n\
+                            for _, value in pairs(podSpecOptions.envs or {}) do \n\
+                              if type(value) == "string" and (value:lower():find(private_payload_repository) or value:lower():find(private_ci_payload_repository)) then \n\
+                                request_handle:respond({[":status"] = "403"}, "Private release payloads require a private job") \n\
+                                return \n\
+                              end \n\
+                            end \n\
+                          end \n\
                           podSpecOptions.annotations = podSpecOptions.annotations or {} \n\
                           podSpecOptions.annotations["ci.openshift.io/executor"] = "gangway" \n\
                           podSpecOptions.annotations["ci.openshift.io/user"] = user \n\
                           bodyTable.pod_spec_options = podSpecOptions \n\
-                          if job_name then \n\
+                          bodyTable.podSpecOptions = nil \n\
+                          bodyTable.job_name = job_name \n\
+                          bodyTable.jobName = nil \n\
+                          if path_job_name then \n\
                             request_handle:headers():replace(":path", "/v1/executions") \n\
-                            bodyTable.job_name = job_name \n\
                           end \n\
                           local newBody = json.encode(bodyTable) \n\
                           request_handle:body():setBytes(newBody) \n\

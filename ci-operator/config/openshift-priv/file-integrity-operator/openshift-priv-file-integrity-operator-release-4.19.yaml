@@ -36,7 +36,6 @@ promotion:
   - name: "4.19"
     namespace: ocp-priv
 prowgen:
-  enable_secrets_store_csi_driver: true
   private: true
 releases:
   initial:
@@ -82,32 +81,6 @@ tests:
         requests:
           cpu: 100m
     workflow: ipi-aws
-- always_run: false
-  as: e2e-rosa
-  optional: true
-  steps:
-    cluster_profile: quay-aws
-    env:
-      BYO_OIDC: "true"
-      CHANNEL_GROUP: stable
-      ENABLE_BILLING_ACCOUNT: "yes"
-      OCM_LOGIN_ENV: integration
-      OPENSHIFT_VERSION: "4.15"
-      REGION: us-east-2
-    test:
-    - ref: ipi-install-rbac
-    - as: test-rosa
-      cli: latest
-      commands: oc adm wait-for-stable-cluster --minimum-stable-period 5m --timeout
-        30m; make e2e-rosa
-      dependencies:
-      - env: IMAGE_FROM_CI
-        name: file-integrity-operator
-      from: src
-      resources:
-        requests:
-          cpu: 100m
-    workflow: rosa-aws-sts-hcp
 - always_run: false
   as: e2e-bundle-aws
   optional: true

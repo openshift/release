@@ -1,0 +1,36 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
+  annotations:
+    cert-manager.io/cluster-issuer: cert-issuer
+    haproxy.router.openshift.io/timeout: "90s"
+  name: prow
+  namespace: ci
+spec:
+  ingressClassName: openshift-default
+  tls:
+    - secretName: prow-tls
+      hosts:
+        - prow.ci.openshift.org
+        - hook.ci.openshift.org
+  rules:
+  - host: prow.ci.openshift.org
+    http:
+      paths:
+      - backend:
+          service:
+            name: deck
+            port:
+              number: 80
+        pathType: ImplementationSpecific
+  - host: hook.ci.openshift.org
+    http:
+      paths:
+      - backend:
+          service:
+            name: hook
+            port:
+              number: 8888
+        pathType: ImplementationSpecific

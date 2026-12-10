@@ -22,6 +22,7 @@ images:
       FROM origin-devcontainer
       USER root
       RUN dnf install -y podman fuse-overlayfs shadow-utils openssl python3-pip && dnf clean all
+      COPY --from=ai-helpers /usr/bin/claude /usr/bin/claude
       COPY --from=podman /entrypoint.sh /entrypoint.sh
       RUN setcap cap_setuid+ep /usr/bin/newuidmap && \
           setcap cap_setgid+ep /usr/bin/newgidmap && \
@@ -34,7 +35,7 @@ images:
       RUN mkdir -p /home/vscode/.claude/plugins
       COPY --from=ai-helpers /home/claude/.claude/plugins/known_marketplaces.json /home/vscode/.claude/plugins/known_marketplaces.json
       RUN chgrp -R 0 /opt/ai-helpers /home/vscode/.claude && chmod -R g=u /opt/ai-helpers /home/vscode/.claude
-      RUN python3 -m pip install --no-cache-dir agentic-ci==0.3.48
+      RUN python3 -m pip install --no-cache-dir agentic-ci==0.5.15
       ENV BUILDAH_ISOLATION=chroot
       USER vscode
       WORKDIR /workspace
@@ -52,15 +53,32 @@ images:
         as:
         - src
     to: agentic-dev
-prowgen:
-  enable_secrets_store_csi_driver: true
 resources:
   '*':
     requests:
       cpu: 100m
       memory: 200Mi
 tests:
+- as: periodic-origin-devcontainer-dependency-report
+  cron: 43 9 * * 1
+  steps:
+    env:
+      DEVCONTAINER_DEPENDENCY_REPOSITORY: openshift/origin
+    workflow: openshift-devcontainer-dependency-report
 - as: periodic-origin-jira-agent
+  capabilities:
+  - nested-podman
+  cron: '@yearly'
+  disable_rehearsal: true
+  steps:
+    env:
+      ALLOWED_TOOLS: Bash Read Write Edit Grep Glob WebFetch WebSearch Agent LSP Skill
+        TaskCreate TaskGet TaskList TaskOutput TaskStop TaskUpdate TodoWrite ToolSearch
+      FORK_REPO: openshift-trt/origin
+      SETUP_SCRIPT: hack/agentic_setup.sh
+      UPSTREAM_REPO: openshift/origin
+    workflow: openshift-agentic-trt-jira-solver
+- as: periodic-origin-jira-planner
   capabilities:
   - nested-podman
   cron: '@yearly'
@@ -71,11 +89,12 @@ tests:
       FORK_REPO: openshift-trt/origin
       SETUP_SCRIPT: hack/agentic_setup.sh
       UPSTREAM_REPO: openshift/origin
-    workflow: openshift-agentic-trt-jira-solver
+    workflow: openshift-agentic-trt-jira-planner
 - as: periodic-origin-pr-followup-agent
   capabilities:
   - nested-podman
   cron: '@yearly'
+  disable_rehearsal: true
   steps:
     env:
       ALLOWED_TOOLS: Bash Read Write Edit Grep Glob WebFetch WebSearch Agent LSP Skill

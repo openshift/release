@@ -27,7 +27,6 @@ images:
     dockerfile_path: tests/Dockerfile
     to: obs-tests-runner
 prowgen:
-  enable_secrets_store_csi_driver: true
   private: true
 releases:
   latest:
@@ -58,10 +57,12 @@ tests:
     cluster_profile: gcp-observability
     env:
       AGENT_SKILL: tracing-ui
+      CONTROL_PLANE_NODE_TYPE: e2-standard-8
       CYPRESS_SKIP_TESTS: -Lightspeed
       JIRA_PROJECT: COO
     post:
     - ref: openshift-observability-qe-agent
+    - chain: cucushift-installer-rehearse-gcp-ipi-deprovision
     test:
     - ref: distributed-tracing-tests-tracing-ui-upstream
     workflow: cucushift-installer-rehearse-gcp-ipi

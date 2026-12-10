@@ -3,14 +3,6 @@ base_images:
     name: golangci-lint
     namespace: ci
     tag: v2.10.1
-  hypershift-operator:
-    name: hypershift-operator
-    namespace: hypershift
-    tag: latest
-  hypershift-tests:
-    name: hypershift-tests
-    namespace: hypershift
-    tag: latest
   tests-private:
     name: tests-private
     namespace: ci
@@ -29,8 +21,6 @@ promotion:
   to:
   - name: "4.22"
     namespace: ocp
-prowgen:
-  enable_secrets_store_csi_driver: true
 releases:
   initial:
     integration:
@@ -123,18 +113,6 @@ tests:
       OPENSHIFT_UPGRADE_RELEASE_IMAGE_OVERRIDE: release:initial
     workflow: openshift-upgrade-azure
 - always_run: false
-  as: e2e-hypershift-conformance
-  pipeline_skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$
-  steps:
-    cluster_profile: hypershift-aws
-    workflow: hypershift-aws-conformance
-- always_run: false
-  as: e2e-hypershift
-  pipeline_skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$
-  steps:
-    cluster_profile: hypershift-aws
-    workflow: hypershift-aws-e2e-external
-- always_run: false
   as: e2e-aws-ovn-techpreview
   pipeline_skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$
   steps:
@@ -196,6 +174,7 @@ tests:
 - as: verify-deps
   steps:
     env:
+      CHECK_GOPROXY_AVAILABILITY: "true"
       CHECK_MOD_LIST: "false"
     test:
     - ref: go-verify-deps

@@ -2,7 +2,7 @@ ref:
   as: p2p-mtv-execute-live-migration
   from: cli
   commands: p2p-mtv-execute-live-migration-commands.sh
-  timeout: 6h0m0s
+  timeout: 30m0s
   grace_period: 15m0s
   resources:
     requests:
@@ -11,11 +11,15 @@ ref:
   documentation: |-
     Execute MTV cross-cluster live migration (CCLM) from source spoke to destination spoke.
 
+    Recent two-spoke runs finish this step in 3–6 minutes. The 30m step timeout
+    covers preflight plus the 15m migration deadline.
+
     Runs on the ACM hub (KUBECONFIG). Creates Plan and Migration CRs, waits for Succeeded,
-    and verifies the VM is Running on the destination spoke. Requires p2p-mtv-mig-config
-    (providers + maps Ready), p2p-create-migration-test-vm (source VM Running),
-    p2p-acm-cnv-install-policy (DecentralizedLiveMigration + sync controller on spokes),
-    and acm-interop-p2p-submariner-install (no Globalnet).
+    and verifies the VM is Running on the destination spoke. Requires p2p-mtv-wait-acm-providers
+    (ACM-created providers Ready) + p2p-mtv-create-migration-maps (maps Ready),
+    p2p-create-migration-test-vm (source VM Running), p2p-acm-cnv-addon-install
+    (DecentralizedLiveMigration + sync controller on spokes), and
+    acm-interop-p2p-submariner-install (no Globalnet).
 
     Live preflight: sync-controller ready, no submariner-globalnet. During migration wait,
     fails early if Synchronization stays stuck (source Synchronizing / dest WaitingForSync).
@@ -50,13 +54,29 @@ ref:
       success (best-effort connectivity check).
   - name: MTV_NAMESPACE
     default: "openshift-mtv"
-    documentation: Namespace where MTV Plan and Migration CRs live.
+    documentation: |-
+      Namespace where the MTV operator/ForkliftController is installed. Only used for the
+      CCLM feature-gate preflight (forkliftcontroller + forklift-controller Deployment
+      lookup). Does NOT need to equal MTV_PROVIDER_NAMESPACE — do not repoint this at the
+      provider namespace; Provider/Map/Plan/Migration CRs use MTV_PROVIDER_NAMESPACE below.
+  - name: MTV_PROVIDER_NAMESPACE
+    default: "mtv-integrations"
+    documentation: |-
+      Namespace where Provider, NetworkMap, StorageMap, Plan, and Migration CRs live. This
+      is ACM's mtv-integrations namespace (where ACM creates "<cluster>-mtv" Provider
+      objects), kept separate from MTV_NAMESPACE (the operator install namespace).
   - name: MTV_SOURCE_PROVIDER
-    default: "spoke-1"
-    documentation: MTV source Provider CR name (migration origin).
+    default: ""
+    documentation: |-
+      MTV source Provider CR name (migration origin). Empty resolves to
+      ${SHARED_DIR}/mtv-acm-provider-name-<MTV_SOURCE_SPOKE_INDEX> (written by
+      p2p-mtv-wait-acm-providers). Set explicitly to pin a provider name instead.
   - name: MTV_DESTINATION_PROVIDER
-    default: "spoke-2"
-    documentation: MTV destination Provider CR name (migration target).
+    default: ""
+    documentation: |-
+      MTV destination Provider CR name (migration target). Empty resolves to
+      ${SHARED_DIR}/mtv-acm-provider-name-<MTV_DEST_SPOKE_INDEX> (written by
+      p2p-mtv-wait-acm-providers). Set explicitly to pin a provider name instead.
   - name: MTV_TEST_VM_NAME
     default: "test-vm-1"
     documentation: VirtualMachine name to migrate (must match p2p-create-migration-test-vm).
@@ -78,6 +98,35 @@ ref:
   - name: MTV_STORAGE_MAP_NAME
     default: "spoke-storage-map"
     documentation: StorageMap referenced by the Plan.
+  - name: MTV_PLAN_KUBECONFIG
+    default: ""
+    documentation: |-
+      Optional hub kubeconfig for Plan/Migration create. Empty uses the step KUBECONFIG.
+      ACM-52415 is hard-failed when installer system:admin is denied by validate.mtv.plan;
+      there is no automatic kube:admin workaround.
+  - name: MTV_PLAN_USE_KUBEADMIN_OAUTH
+    default: "false"
+    documentation: |-
+      Legacy optional mint of kube:admin OAuth kubeconfig. Default false: ACM-52415 hard-fails
+      on system:admin Plan deny instead of switching identity. Keep false for product signal.
+  - name: MTV_PLAN_WEBHOOK_IDENTITY_TEST
+    default: "true"
+    documentation: |-
+      When true: probe Plan create as installer system:admin (dry-run=server). If denied by
+      validate.mtv.plan / Authorization check for cluster access failed (ACM-52415), the step
+      hard-fails immediately. If allowed, ApplyPlan continues as that identity. Artifacts under
+      ARTIFACT_DIR/plan-webhook-identity/.
+  - name: MTV_PLAN_REQUIRE_SYSTEM_ADMIN_DENY
+    default: "false"
+    documentation: |-
+      When true, fail if hub whoami is not system:admin (CI must use installer kubeconfig for
+      the ACM-52415 probe). Default false skips the probe when identity is already non-admin.
+  - name: MTV_PLAN_WEBHOOK_CONFIG_NAME
+    default: "mtv-plan-webhook-validating-configuration"
+    documentation: ValidatingWebhookConfiguration that must remain present (anti-bypass).
+  - name: MTV_INTEGRATIONS_MANAGER_CLUSTERROLE
+    default: "mtv-integrations-manager-role"
+    documentation: ClusterRole patched with impersonate-on verbs for UserPermission GETs when missing.
   - name: MTV_PLAN_TYPE
     default: "live"
     documentation: Plan spec.type — live for CCLM, cold for powered-off migration.
@@ -85,8 +134,8 @@ ref:
     default: "15m"
     documentation: Timeout for Provider/Map/Plan Ready waits.
   - name: MTV_MIGRATION_TIMEOUT
-    default: "2h"
-    documentation: Max duration to wait for Migration Succeeded.
+    default: "15m"
+    documentation: Max duration to wait for Migration Succeeded. Successful two-spoke runs finish in 3–6 minutes; 15m leaves headroom inside the 30m step timeout.
   - name: MTV_MIGRATION_POLL_INTERVAL_SECONDS
     default: "30"
     documentation: Sleep between Migration status polls.
@@ -141,3 +190,10 @@ ref:
     documentation: |-
       When true, log failures and exit 0 so downstream debug steps (e.g. acm-interop-p2p-test-poc)
       can run. Set P2P_CCLM_DEBUG_MODE=true in the job env during CCLM investigation.
+  - name: LP_QE__CR__TS_NAME__PFX__ACM
+    default: ""
+    documentation: |-
+      Set by the job config to match ci-test-mapping (e.g. lp-interop--ACM--ACM+Virt).
+      When set, the JUnit suite and classname are prefixed as
+      "<LP_QE__CR__TS_NAME__PFX__ACM>--<original suite>". Empty leaves the
+      original suite name unchanged for other callers.

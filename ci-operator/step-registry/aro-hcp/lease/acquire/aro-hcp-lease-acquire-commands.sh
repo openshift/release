@@ -19,8 +19,9 @@ if [[ -n "${effective_allowed_subscriptions}" ]]; then
     slot_manager_args+=(--allowed-subscriptions "${effective_allowed_subscriptions}")
 fi
 
-if [[ -n "${ALLOWED_LOCATIONS:-}" ]]; then
-    slot_manager_args+=(--allowed-locations "${ALLOWED_LOCATIONS}")
+effective_pool_selector="${MULTISTAGE_PARAM_OVERRIDE_POOL_SELECTOR:-${POOL_SELECTOR:-}}"
+if [[ -n "${effective_pool_selector}" ]]; then
+    slot_manager_args+=(--pool-selector "${effective_pool_selector}")
 fi
 
 if [[ -n "${ARO_HCP_SLOT_MANAGER_MAX_WAIT_FOR_LEASE:-}" ]]; then
@@ -32,3 +33,5 @@ if [[ -n "${ARO_HCP_SLOT_MANAGER_LEASE_WAIT_INTERVAL:-}" ]]; then
 fi
 
 ./test/aro-hcp-tests slot-manager acquire "${slot_manager_args[@]}"
+
+cp "${SHARED_DIR}/aro-hcp-slot-state.yaml" "${ARTIFACT_DIR}/aro-hcp-slot-state.yaml"

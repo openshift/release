@@ -32,6 +32,7 @@ WORK_DIR=${WORK_DIR:-$(mktemp -d -t shiftstack-ci-XXXXXXXXXX)}
 CLUSTER_NAME=$(<"${SHARED_DIR}"/CLUSTER_NAME)
 MACHINES_NET_ID=$(<"${SHARED_DIR}"/MACHINES_NET_ID)
 MACHINES_SUBNET_ID=$(<"${SHARED_DIR}"/MACHINES_SUBNET_ID)
+MACHINES_SUBNET_RANGE=$(<"${SHARED_DIR}"/MACHINES_SUBNET_RANGE)
 OPENSTACK_EXTERNAL_NETWORK="${OPENSTACK_EXTERNAL_NETWORK:-$(<"${SHARED_DIR}/OPENSTACK_EXTERNAL_NETWORK")}"
 BASTION_FLAVOR="${BASTION_FLAVOR:-$(<"${SHARED_DIR}/BASTION_FLAVOR")}"
 BASTION_USER=${BASTION_USER:-cloud-user}
@@ -65,6 +66,7 @@ sg_id="$(openstack security group create -f value -c id bastionproxy-${CLUSTER_N
 >&2 echo "Created bastion security group for ${CLUSTER_NAME}: ${sg_id}"
 openstack security group rule create --ingress --protocol tcp --dst-port 22 --description "${CLUSTER_NAME} SSH" "$sg_id" >/dev/null
 openstack security group rule create --ingress --protocol udp --dst-port 53 --description "${CLUSTER_NAME} DNS" "$sg_id" >/dev/null
+openstack security group rule create --ingress --protocol udp --dst-port 123 --description "${CLUSTER_NAME} NTP" "$sg_id" >/dev/null
 openstack security group rule create --ingress --protocol tcp --dst-port 3128 --remote-ip 0.0.0.0/0 --description "${CLUSTER_NAME} squid" "$sg_id" >/dev/null
 openstack security group rule create --ingress --protocol tcp --dst-port 3130 --remote-ip 0.0.0.0/0 --description "${CLUSTER_NAME} squid" "$sg_id" >/dev/null
 if [[ "$CONFIG_TYPE" == *"externallb"* ]]; then
@@ -155,10 +157,15 @@ fi
 echo "Deploying squid on $SQUID_IP"
 
 >&2 cat << EOF > $WORK_DIR/deploy_squid.sh
-sudo dnf install -y squid dnsmasq
+#!/usr/bin/env bash
+set -e
+sudo dnf install -y squid dnsmasq chrony
 
 sudo bash -c "cat << EOF >> /etc/dnsmasq.conf
 listen-address=${SQUID_IP}
+# The nodes cannot reach a public NTP server: point the pool name their stock
+# chrony.conf already uses at this host, which serves NTP on udp/123.
+address=/2.rhel.pool.ntp.org/${SQUID_IP}
 EOF"
 
 sudo bash -c "cat << EOF > /etc/squid/squid.conf
@@ -192,6 +199,11 @@ sudo htpasswd -bBc /etc/squid/htpasswd $CLUSTER_NAME $PASSWORD
 
 sudo systemctl start squid
 sudo systemctl start dnsmasq
+
+# Serve NTP to the cluster nodes: their only route out is this host, which does
+# not forward, so they cannot reach a public NTP server themselves.
+echo "allow ${MACHINES_SUBNET_RANGE}" | sudo tee -a /etc/chrony.conf >/dev/null
+sudo systemctl restart chronyd
 EOF
 
 if [[ $MACHINES_GATEWAY_IP != "" ]]; then
@@ -213,3 +225,66 @@ if [[ -f "${SHARED_DIR}/osp-ca.crt" ]]; then
 fi
 
 echo "Bastion proxy is ready!"
+
+# Extra UserManaged LB VM/FIP when EXTERNAL_LB_COUNT>=2. Squid stays on primary only.
+if [[ "${CONFIG_TYPE}" == *"externallb"* && "${EXTERNAL_LB_COUNT:-1}" -ge 2 ]]; then
+  if [[ "${EXTERNAL_LB_COUNT}" -gt 2 ]]; then
+    echo "ERROR: EXTERNAL_LB_COUNT=${EXTERNAL_LB_COUNT} is not supported yet (max 2)"
+    exit 1
+  fi
+
+  ADDITIONAL_LB_INTERFACE="${ADDITIONAL_LB_INTERFACE:-172.16.0.6}"
+  LB2_NAME="bastionproxy-${CLUSTER_NAME}-${CONFIG_TYPE}-2"
+  LB2_PORT_NAME="${CLUSTER_NAME}-proxy-2"
+
+  echo "Provisioning additional LB endpoint ${LB2_NAME} (EXTERNAL_LB_COUNT=${EXTERNAL_LB_COUNT})"
+
+  lb2_port_id="$(openstack port create --security-group $sg_id \
+    --fixed-ip subnet=$MACHINES_SUBNET_ID,ip-address=$ADDITIONAL_LB_INTERFACE \
+    --network $MACHINES_NET_ID $LB2_PORT_NAME -f value -c id)"
+  >&2 echo "Created port ${LB2_PORT_NAME}: ${lb2_port_id}"
+  echo "${lb2_port_id}" > "${SHARED_DIR}/PROXY_PORT_ID_2"
+
+  lb2_server_params=" --image $BASTION_IMAGE --flavor $BASTION_FLAVOR \
+    --security-group $sg_id --key-name bastionproxy-${CLUSTER_NAME}-${CONFIG_TYPE}"
+  if [[ -f ${SHARED_DIR}"/BASTION_NET_ID" ]]; then
+    lb2_server_params+=" --network $BASTION_NET_ID"
+  fi
+  lb2_server_params+=" --port $lb2_port_id"
+
+  lb2_server_id="$(openstack server create -f value -c id $lb2_server_params "${LB2_NAME}")"
+  >&2 echo "Created nova server ${LB2_NAME}: ${lb2_server_id}"
+  echo "${LB2_NAME}" > "${SHARED_DIR}/BASTION_SERVER_2"
+
+  lb2_fip="$(openstack floating ip create -f value -c floating_ip_address \
+    --description "bastionproxy $CLUSTER_NAME LB2 FIP" \
+    --tag bastionproxy-$CLUSTER_NAME \
+    "$OPENSTACK_EXTERNAL_NETWORK")"
+  >&2 echo "Created floating IP ${lb2_fip} for ${LB2_NAME}"
+  # Record before attach so cleanup works if attach fails.
+  echo "${lb2_fip}" >> "${SHARED_DIR}/DELETE_FIPS"
+  printf '%s\n%s\n' "$(<"${SHARED_DIR}/BASTION_FIP")" "${lb2_fip}" > "${SHARED_DIR}/LB_HOSTS"
+  printf '%s\n%s\n' "${PROXY_INTERFACE}" "${ADDITIONAL_LB_INTERFACE}" > "${SHARED_DIR}/LB_PRIVATE_IPS"
+  cp "${SHARED_DIR}/DELETE_FIPS" "${ARTIFACT_DIR}"
+  cp "${SHARED_DIR}/LB_HOSTS" "${ARTIFACT_DIR}"
+  cp "${SHARED_DIR}/LB_PRIVATE_IPS" "${ARTIFACT_DIR}"
+  >&2 openstack server add floating ip "$lb2_server_id" "$lb2_fip"
+
+  LB2_MAC_ADDRESS="$(openstack port show -f value -c mac_address $lb2_port_id)"
+  echo "Configuring port $lb2_port_id with allowed addresses $API_IP and $INGRESS_IP"
+  openstack port set --no-allowed-address \
+    --allowed-address ip-address=$API_IP,mac-address=$LB2_MAC_ADDRESS \
+    --allowed-address ip-address=$INGRESS_IP,mac-address=$LB2_MAC_ADDRESS \
+    $lb2_port_id
+
+  SSH_CMD_LB2="ssh $SSH_ARGS $BASTION_USER@$lb2_fip"
+  if ! retry 60 5 $SSH_CMD_LB2 uname -a; then
+    echo "ERROR: Additional LB is not reachable via $lb2_fip - check logs:"
+    openstack console log show "${lb2_server_id}"
+    exit 1
+  fi
+
+  echo "Additional LB endpoint is ready: ${lb2_fip}"
+  echo "LB_HOSTS:"
+  cat "${SHARED_DIR}/LB_HOSTS"
+fi

@@ -1,4 +1,12 @@
 #!/bin/bash
+if [[ -n "${HYPERSHIFT_CLUSTER_ROLE:-}" ]]; then
+  if [[ ! "${HYPERSHIFT_CLUSTER_ROLE}" =~ ^[a-z0-9-]+$ ]]; then
+    echo "HYPERSHIFT_CLUSTER_ROLE must contain only lowercase letters, digits, or hyphens" >&2
+    exit 1
+  fi
+  export KUBECONFIG="${SHARED_DIR}/management_cluster_kubeconfig_${HYPERSHIFT_CLUSTER_ROLE}"
+fi
+
 function queue() {
   local TARGET="${1}"
   shift
@@ -38,8 +46,9 @@ mkdir -p ${ARTIFACT_DIR}/pods ${ARTIFACT_DIR}/nodes ${ARTIFACT_DIR}/metrics ${AR
 
 prometheus="$( oc --insecure-skip-tls-verify --request-timeout=20s get pods -n openshift-monitoring -l app.kubernetes.io/name=prometheus --ignore-not-found -o name )"
 if [[ -n "${prometheus}" ]]; then
-	echo "${prometheus}" | while read prompod; do
-	  prompod=${prompod#"pod/"}
+	while IFS= read -r prompod; do
+		[[ -z "${prompod}" ]] && continue
+		prompod=${prompod#"pod/"}
 		FILE_NAME="${prompod}"
 		# for backwards compatibility with promecious we keep the first files beginning with "prometheus"
 		if [[ "$prompod" == *-0 ]]; then
@@ -47,14 +56,34 @@ if [[ -n "${prometheus}" ]]; then
 		fi
 
 		echo "Snapshotting prometheus from ${prompod} as ${FILE_NAME} (may take 15s) ..."
-		queue "${ARTIFACT_DIR}/metrics/${FILE_NAME}.tar.gz" oc --insecure-skip-tls-verify exec -n openshift-monitoring "${prompod}" -- tar cvzf - -C /prometheus .
+		queue "${ARTIFACT_DIR}/metrics/${FILE_NAME}.tar.gz" timeout --kill-after=10s 10m oc --insecure-skip-tls-verify exec -n openshift-monitoring "${prompod}" -- tar cvzf - -C /prometheus .
 
-		FILTER=gzip queue ${ARTIFACT_DIR}/metrics/${FILE_NAME}-target-metadata.json.gz oc --insecure-skip-tls-verify exec -n openshift-monitoring "${prompod}" -- /bin/bash -c "curl -G http://localhost:9090/api/v1/targets/metadata --data-urlencode 'match_target={instance!=\"\"}'"
-		FILTER=gzip queue ${ARTIFACT_DIR}/metrics/${FILE_NAME}-config.json.gz oc --insecure-skip-tls-verify exec -n openshift-monitoring "${prompod}" -- /bin/bash -c "curl -G http://localhost:9090/api/v1/status/config"
-		queue ${ARTIFACT_DIR}/metrics/${FILE_NAME}-tsdb-status.json oc --insecure-skip-tls-verify exec -n openshift-monitoring "${prompod}" -- /bin/bash -c "curl -G http://localhost:9090/api/v1/status/tsdb"
-		queue ${ARTIFACT_DIR}/metrics/${FILE_NAME}-runtimeinfo.json oc --insecure-skip-tls-verify exec -n openshift-monitoring "${prompod}" -- /bin/bash -c "curl -G http://localhost:9090/api/v1/status/runtimeinfo"
-		queue ${ARTIFACT_DIR}/metrics/${FILE_NAME}-targets.json oc --insecure-skip-tls-verify exec -n openshift-monitoring "${prompod}" -- /bin/bash -c "curl -G http://localhost:9090/api/v1/targets"
-	done
+		FILTER=gzip queue "${ARTIFACT_DIR}/metrics/${FILE_NAME}-target-metadata.json.gz" timeout --kill-after=10s 90s oc --insecure-skip-tls-verify exec -n openshift-monitoring "${prompod}" -- /bin/bash -c "curl -G --max-time 60 http://localhost:9090/api/v1/targets/metadata --data-urlencode 'match_target={instance!=\"\"}'"
+		FILTER=gzip queue "${ARTIFACT_DIR}/metrics/${FILE_NAME}-config.json.gz" timeout --kill-after=10s 90s oc --insecure-skip-tls-verify exec -n openshift-monitoring "${prompod}" -- /bin/bash -c "curl -G --max-time 60 http://localhost:9090/api/v1/status/config"
+		queue "${ARTIFACT_DIR}/metrics/${FILE_NAME}-tsdb-status.json" timeout --kill-after=10s 90s oc --insecure-skip-tls-verify exec -n openshift-monitoring "${prompod}" -- /bin/bash -c "curl -G --max-time 60 http://localhost:9090/api/v1/status/tsdb"
+		queue "${ARTIFACT_DIR}/metrics/${FILE_NAME}-runtimeinfo.json" timeout --kill-after=10s 90s oc --insecure-skip-tls-verify exec -n openshift-monitoring "${prompod}" -- /bin/bash -c "curl -G --max-time 60 http://localhost:9090/api/v1/status/runtimeinfo"
+		queue "${ARTIFACT_DIR}/metrics/${FILE_NAME}-targets.json" timeout --kill-after=10s 90s oc --insecure-skip-tls-verify exec -n openshift-monitoring "${prompod}" -- /bin/bash -c "curl -G --max-time 60 http://localhost:9090/api/v1/targets"
+
+		if [[ "${FILE_NAME}" == "prometheus" ]]; then
+			echo "Exporting hypershift Prometheus metrics from ${prompod} ..."
+			metrics_file="${ARTIFACT_DIR}/metrics/hypershift-metrics.json.gz"
+			end=$(date -u +%s)
+			start=$((end - 14400))
+			if ! (
+				set -o pipefail
+				timeout --kill-after=10s 90s oc --insecure-skip-tls-verify exec -n openshift-monitoring "${prompod}" -- \
+					curl -sS -f -G --max-time 60 http://localhost:9090/api/v1/query_range \
+						--data-urlencode 'query={__name__=~"hypershift_.*"}' \
+						--data-urlencode "start=${start}" \
+						--data-urlencode "end=${end}" \
+						--data-urlencode "step=30s" \
+					| gzip > "${metrics_file}"
+			); then
+				echo "WARNING: Failed to export hypershift Prometheus metrics from ${prompod}" >&2
+				rm -f "${metrics_file}"
+			fi
+		fi
+	done <<< "${prometheus}"
 
 	cat >> ${SHARED_DIR}/custom-links.txt <<-EOF
 	<script>
@@ -112,3 +141,5 @@ cat >> ${REPORT} << EOF
 </body>
 </html>
 EOF
+
+wait

@@ -16,10 +16,9 @@ images:
     to: gcp-machine-controllers
 promotion:
   to:
-  - name: "5.2"
+  - disabled: true
+    name: "5.2"
     namespace: ocp
-prowgen:
-  enable_secrets_store_csi_driver: true
 releases:
   initial:
     integration:
@@ -64,6 +63,21 @@ tests:
       timeout: 3h0m0s
     workflow: ipi-gcp
 - always_run: false
+  as: e2e-gcp-operator-periodic-pre
+  optional: true
+  steps:
+    cluster_profile: openshift-org-gcp
+    test:
+    - as: test
+      cli: latest
+      commands: JUNIT_DIR=${ARTIFACT_DIR} make test-e2e-periodic
+      from: stable:cluster-api-actuator-pkg
+      resources:
+        requests:
+          cpu: 100m
+      timeout: 3h0m0s
+    workflow: ipi-gcp
+- always_run: false
   as: e2e-gcp-ovn
   pipeline_skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$|_test\.go$
   steps:
@@ -84,6 +98,7 @@ tests:
 - as: verify-deps
   steps:
     env:
+      CHECK_GOPROXY_AVAILABILITY: "true"
       CHECK_MOD_LIST: "false"
     test:
     - ref: go-verify-deps

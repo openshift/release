@@ -1,0 +1,36 @@
+ref:
+  as: rosa-marketplace-release-publish
+  from: bin
+  grace_period: 1m
+  commands: rosa-marketplace-release-publish-commands.sh
+  resources:
+    requests:
+      cpu: 100m
+      memory: 512Mi
+  env:
+  - name: MARKETPLACE_ENVIRONMENT
+    default: staging
+    documentation: Marketplace environment. This step intentionally permits staging only.
+  - name: MARKETPLACE_DRY_RUN
+    default: "true"
+    documentation: True rehearses the generator without AWS writes. False publishes the detector-approved release to staging.
+  credentials:
+  - collection: rosa-marketplace-release-generator
+    group: rosa-marketplace-stage
+    mount_path: /etc/rosa-marketplace-stage
+  documentation: |-
+    Reads the OCP version and RHCOS AMI candidate produced by the detector.
+    Invokes the generator first in dry-run and checks the selected AMI.
+    With MARKETPLACE_DRY_RUN=false, publishes the same candidate to staging.
+    Uses the generator's default Marketplace publication timeout.
+    Timing out does not cancel the AWS change set; check its status before retrying.
+    Logs elapsed time, submission acceptance, Marketplace processing states,
+    polling failures, and allowlisted failure codes without raw AWS responses.
+    Detector wait states are no-ops.
+    The mounted GSM group rosa-marketplace-stage supplies aws_access_key_id,
+    aws_secret_access_key, aws_account_id, marketplace_account_id, and marketplace_product_code.
+    Both account IDs must match. The marketplace-ami-ingestion role ARN is
+    constructed from marketplace_account_id, not a separate secret field.
+    The product and ingestion role are passed
+    explicitly to the generator; there is no fallback to its built-in defaults.
+    Missing or invalid fields fail closed; their values are not logged.

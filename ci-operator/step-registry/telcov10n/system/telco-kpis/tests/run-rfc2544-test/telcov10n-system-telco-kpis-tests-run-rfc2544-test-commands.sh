@@ -10,10 +10,11 @@ source "${SHARED_DIR}/telco-kpis-common-functions.sh"
 
 export_env_vars_from_json 'rfc2544' "${TEST_SETTINGS:-}" "${TEST_SETTINGS_DEFAULTS:-}"
 apply_gangway_overrides
-setup_continue_on_fail
-setup_debug_on_fail
 
 main() {
+    # Install unified exit handler (handles CONTINUE_ON_FAIL and DEBUG_ON_FAIL)
+    setup_telco_kpis_exit_handler
+
     echo "Running RFC2544 test for spoke: ${SPOKE_CLUSTER}"
 
     setup_ansible_inventory "${SPOKE_CLUSTER}" "${HUB_CLUSTER}"
@@ -28,7 +29,7 @@ main() {
         DEBUG_FLAG="-vvv"
     fi
 
-    echo "Running RFC2544 test (duration: ${DURATION}, frame_size: ${FRAME_SIZE}, lat_rate: ${LAT_RATE})"
+    echo "Running RFC2544 test (duration: ${DURATION}, frame_size: ${FRAME_SIZE}, lat_rate: ${LAT_RATE}, test_options: ${TEST_OPTIONS})"
     local rc=0
     ansible-playbook ./playbooks/telco-kpis/run-test.yml \
         -i ./inventories/ocp-deployment/build-inventory.py \
@@ -39,6 +40,7 @@ main() {
         -e duration="${DURATION}" \
         -e frame_size="${FRAME_SIZE}" \
         -e lat_rate="${LAT_RATE}" \
+        -e test_options="${TEST_OPTIONS}" \
         -e ran_integration_repo="${RAN_INTEGRATION_REPO}" \
         -e ran_integration_branch="${RAN_INTEGRATION_BRANCH}" \
         -e spirent_config_file="${SPIRENT_CONFIG_FILE}" \
