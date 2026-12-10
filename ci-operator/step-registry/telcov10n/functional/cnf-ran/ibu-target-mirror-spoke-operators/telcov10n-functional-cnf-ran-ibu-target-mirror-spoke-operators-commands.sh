@@ -32,11 +32,23 @@ KUBECONFIG_PATH="/home/telcov10n/project/generated/${CLUSTER_NAME}/auth/kubeconf
 
 cd /eco-ci-cd
 
-# Mirror seed operators first so the target mirror runs last,
+# Reuse the catalog digest selected during seed mirroring.
+seed_catalog_args=()
+if [[ "${SPOKE_OPERATORS}" == *'"oadp-fbc"'* ]]; then
+  seed_catalog_file="${SHARED_DIR}/seed-oadp-catalog.json"
+  if [[ ! -s "${seed_catalog_file}" ]]; then
+    echo "Missing seed OADP catalog digest: ${seed_catalog_file}" >&2
+    exit 1
+  fi
+  seed_catalog_args=(--extra-vars "@${seed_catalog_file}")
+fi
+
+# Mirror seed operators first so the target mirror runs last.
 echo "Mirroring seed spoke operators (VERSION=${VERSION})"
 ansible-playbook ./playbooks/deploy-ocp-operators.yml \
   -i ./inventories/ocp-deployment/build-inventory.py \
-  --extra-vars "kubeconfig=${KUBECONFIG_PATH} version=${VERSION} disconnected=true mirror_only=true operators='$SPOKE_OPERATORS' ocp_operator_mirror_skip_internal_registry_cleanup=true"
+  --extra-vars "kubeconfig=${KUBECONFIG_PATH} version=${VERSION} disconnected=true mirror_only=true operators='$SPOKE_OPERATORS' ocp_operator_mirror_skip_internal_registry_cleanup=true" \
+  "${seed_catalog_args[@]}"
 
 echo "Mirroring target spoke operators (VERSION=${TARGET_SPOKE_VERSION})"
 ansible-playbook ./playbooks/deploy-ocp-operators.yml \
