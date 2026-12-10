@@ -1115,8 +1115,8 @@ function relabel_worker_zones_background() (
 				if [[ ${#worker_arr[@]} -ge 2 ]]; then
 					local target_worker="${worker_arr[1]}"
 					log_info "Found workers: ${worker_arr[*]}. Relabeling ${target_worker}..."
-					if oc --kubeconfig "${kubeconfig}" --request-timeout=20s label node "${target_worker}" topology.kubernetes.io/zone=s1022-1 --overwrite; then
-						log_info "Successfully relabeled ${target_worker} to topology.kubernetes.io/zone=s1022-1"
+					if oc --kubeconfig "${kubeconfig}" --request-timeout=20s label node "${target_worker}" topology.kubernetes.io/zone=s1022-1 failure-domain.beta.kubernetes.io/zone=s1022-1 --overwrite; then
+						log_info "Successfully relabeled ${target_worker} zone labels to s1022-1"
 						break
 					fi
 				fi
