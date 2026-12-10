@@ -1105,18 +1105,97 @@ while :; do
   sleep "${_po_poll_interval}"
 done
 _prop "bucketclass_placement" "$(printf '%s' "${_bc_full}" | tr '\n' ' ')"
-# Membership, not sole placement: whole-word per line, so a longer store
+# Convergence decision (2026-12-10): attempt the operator default first.
+# Membership of the pv-pool store is whole-word per line, so a longer store
 # name containing the target, or a substring of it, cannot pass.
-if ! grep -qx 'noobaa-pv-backing-store' <<<"${_bc_full}"; then
-  _classify "odf-bucketclass-placement-error" "BucketClass noobaa-default-bucket-class placement must include noobaa-pv-backing-store (placement found: $(printf '%s' "${_bc_stores% }"))"
-  echo "ERROR: ${_class_detail}"
-  _dump_diagnostics
-  exit 1
+_bc_pv_required=0
+if grep -qx 'noobaa-pv-backing-store' <<<"${_bc_full}"; then
+  _prop "bucketclass_owner" "step-or-merged"
+  _prop "bucketclass_backingstore" "noobaa-pv-backing-store"
+  _bc_pv_required=1
+else
+  # The operator default governs the placement. Accept it only if its
+  # backing stores become Ready (on AWS that is the cloud-credential s3
+  # path; a missing credential keeps the store off Ready). If they do
+  # not, fall back to patching the pv-pool store in as tier 1 and verify
+  # the patched placement persists against the operator's reconcile.
+  echo ">>> NOTE: BucketClass placement governed by the operator default; requiring its backing stores Ready (fallback: patch tier 1 to noobaa-pv-backing-store)"
+  _def_deadline=$(( $(date +%s) + 600 ))
+  _def_ok=0
+  _def_detail=""
+  while :; do
+    _def_ok=1
+    _def_detail=""
+    while IFS= read -r _st; do
+      [[ -z "${_st}" ]] && continue
+      _st_phase=$(oc get backingstores.noobaa.io "${_st}" -n "${INTEROP__OPP__ODF__NAMESPACE}" -o jsonpath='{.status.phase}' 2>/dev/null) || _st_phase="absent"
+      _def_detail="${_def_detail}${_st}=${_st_phase:-absent} "
+      if [[ "${_st_phase}" != "Ready" ]]; then
+        _def_ok=0
+      fi
+    done <<< "${_bc_full}"
+    if (( _def_ok )); then
+      break
+    fi
+    if (( $(date +%s) >= _def_deadline )); then
+      break
+    fi
+    sleep "${_po_poll_interval}"
+  done
+  if (( _def_ok )); then
+    _prop "bucketclass_owner" "operator-default"
+    _prop "bucketclass_backingstore" "$(printf '%s' "${_bc_full}" | sort -u | tr '\n' ' ')"
+    echo ">>> BucketClass placement accepted on the operator default (backing stores Ready)"
+  else
+    echo ">>> NOTE: operator default backing stores not Ready after 600s (cloud-credential s3 path missing?); patching noobaa-default-bucket-class tier 1 to noobaa-pv-backing-store"
+    _bc_cur=$(oc get bucketclasses.noobaa.io noobaa-default-bucket-class -n "${INTEROP__OPP__ODF__NAMESPACE}" -o jsonpath='{.spec.placementPolicy.tiers}') || _bc_cur=""
+    _bc_rest="${_bc_cur#[}"
+    if [[ -z "${_bc_rest}" ]]; then
+      _bc_payload='{"spec":{"placementPolicy":{"tiers":[{"backingStores":["noobaa-pv-backing-store"]}]}}}'
+    else
+      _bc_payload='{"spec":{"placementPolicy":{"tiers":[{"backingStores":["noobaa-pv-backing-store"]},'"${_bc_rest}"'}}}'
+    fi
+    if ! oc patch bucketclasses.noobaa.io noobaa-default-bucket-class -n "${INTEROP__OPP__ODF__NAMESPACE}" --type=merge -p "${_bc_payload}" 2>&1; then
+      _classify "odf-bucketclass-placement-error" "fallback patch of BucketClass noobaa-default-bucket-class failed (operator default stores not Ready: ${_def_detail% })"
+      echo "ERROR: ${_class_detail}"
+      _dump_diagnostics
+      exit 1
+    fi
+    _pt_deadline=$(( $(date +%s) + 300 ))
+    _pt_good=0
+    while :; do
+      _pt_full=$(oc get bucketclasses.noobaa.io noobaa-default-bucket-class -n "${INTEROP__OPP__ODF__NAMESPACE}" \
+        -o jsonpath='{range .spec.placementPolicy.tiers[*]}{.backingStores[*]}{"\n"}{end}') || _pt_full=""
+      if grep -qx 'noobaa-pv-backing-store' <<<"${_pt_full}"; then
+        if (( _pt_good )); then
+          break
+        fi
+        _pt_good=1
+        sleep 60
+        continue
+      fi
+      _pt_good=0
+      if (( $(date +%s) >= _pt_deadline )); then
+        _classify "odf-bucketclass-placement-error" "patched BucketClass noobaa-default-bucket-class placement did not persist with noobaa-pv-backing-store (last: $(printf '%s' "${_pt_full}" | tr '\n' ' '))"
+        echo "ERROR: ${_class_detail}"
+        _dump_diagnostics
+        exit 1
+      fi
+      sleep "${_po_poll_interval}"
+    done
+    _prop "bucketclass_owner" "patched-fallback"
+    _prop "bucketclass_backingstore" "noobaa-pv-backing-store"
+    _prop "bucketclass_placement" "$(printf '%s' "${_pt_full}" | tr '\n' ' ')"
+    _bc_pv_required=1
+  fi
 fi
-_prop "bucketclass_backingstore" "noobaa-pv-backing-store"
 
-# --- Wait for BackingStore Ready (bounded: the pv-pool provisions 3 x 100Gi
-#     RBD volumes after Ceph and NooBaa are up) ---
+# --- Wait for BackingStore Ready, when the placement requires the pv
+#     pool (the pv store is in the placement or the fallback patched it
+#     in; under an accepted operator default it is not load-bearing). It
+#     is bounded: the pv-pool provisions 3 x 100Gi RBD volumes after Ceph
+#     and NooBaa are up) ---
+if (( _bc_pv_required )); then
 echo ">>> PHASE: waiting for BackingStore noobaa-pv-backing-store Ready (timeout: ${INTEROP__OPP__ODF__NOOBAA_BACKINGSTORE_TIMEOUT}s)"
 _bs_want=$(( $(date +%s) + INTEROP__OPP__ODF__NOOBAA_BACKINGSTORE_TIMEOUT ))
 _poll_deadline=$(_clamp_deadline "${_bs_want}")
@@ -1139,6 +1218,9 @@ else
   exit 1
 fi
 echo ">>> BackingStore noobaa-pv-backing-store Ready"
+else
+  echo ">>> NOTE: BackingStore noobaa-pv-backing-store wait skipped (placement accepted on the operator default; the pv store is not load-bearing this run)"
+fi
 
 _prop "odf_deployed" "true"
 echo ">>> PHASE: ODF deployed (operator + StorageCluster + NooBaa backing store and bucket class)"
