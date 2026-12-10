@@ -132,6 +132,12 @@ if [[ -s "${META}" ]]; then
     BASTION_PUBLIC_ADDRESS=$(< "${SHARED_DIR}/bastion_public_address")
     export BASTION_PUBLIC_ADDRESS
   fi
+  # Additional trust bundle fingerprint (rosa-conf-proxy-trust-bundle): the
+  # proxy trust-bundle spec compares it against the delivered bundle.
+  if [[ -s "${SHARED_DIR}/proxy_trust_bundle_fingerprint" ]]; then
+    PROXY_TRUST_BUNDLE_FINGERPRINT=$(< "${SHARED_DIR}/proxy_trust_bundle_fingerprint")
+    export PROXY_TRUST_BUNDLE_FINGERPRINT
+  fi
   log "Loaded feature flags from cluster-metadata.json (topology=${CLUSTER_TOPOLOGY:-unset})"
 else
   log "WARNING: ${META} not found; running without contract-driven feature selection"

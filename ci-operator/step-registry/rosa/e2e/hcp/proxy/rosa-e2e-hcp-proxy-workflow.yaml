@@ -21,6 +21,12 @@ workflow:
     # bastion_public_address (exported by the validation tail as
     # BASTION_PUBLIC_ADDRESS for the egress-routing spec).
     - chain: aws-provision-bastionhost
+    # Dummy self-signed CA into ${SHARED_DIR}/bundle_file: rosa-cluster-provision
+    # passes it to `rosa create cluster --additional-trust-bundle-file` and the
+    # Feature:Proxy specs assert the bundle's in-cluster delivery (OCM
+    # AdditionalTrustBundle -> proxy.config trustedCA -> user-ca-bundle
+    # ConfigMap). Must run before rosa-cluster-provision.
+    - ref: rosa-conf-proxy-trust-bundle
     - chain: rosa-sts-oidc-config-create
     # The chain includes rosa-cluster-wait-ready-cluster, -notify-error,
     # rosa-conf-idp-htpasswd and rosa-cluster-wait-ready-operators.
