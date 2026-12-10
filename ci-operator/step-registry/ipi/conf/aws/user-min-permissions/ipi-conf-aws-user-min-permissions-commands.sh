@@ -79,14 +79,22 @@ EXTRA_INSTALLER_ACTIONS=()
 # Wildcards are rejected so the installer user stays least-privilege.
 function parse_extra_installer_actions()
 {
-	local action
+	local action i prefix
 	local action_re='^[a-z0-9]+(-[a-z0-9]+)*:[A-Za-z0-9]+$'
 	local -a entries=() invalid=()
 
 	EXTRA_INSTALLER_ACTIONS=()
 	mapfile -t entries < <(printf '%s' "${AWS_INSTALL_MINIMAL_PERMISSIONS_EXTRA_ACTIONS:-}" | tr ',[:space:]' '\n' | sed '/^$/d')
-	for action in "${entries[@]}"; do
-		if [[ ! "${action}" =~ ${action_re} ]]; then
+	for i in "${!entries[@]}"; do
+		action="${entries[i]}"
+		# IAM service prefixes are case-insensitive: normalize them to lowercase
+		# (EC2:CreatePlacementGroup becomes ec2:CreatePlacementGroup) so they
+		# validate and de-duplicate like their lowercase form.
+		if [[ "${action}" == *:* ]]; then
+			prefix="${action%%:*}"
+			entries[i]="${prefix,,}:${action#*:}"
+		fi
+		if [[ ! "${entries[i]}" =~ ${action_re} ]]; then
 			invalid+=("${action}")
 		fi
 	done
