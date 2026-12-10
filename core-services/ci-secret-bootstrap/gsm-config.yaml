@@ -12658,6 +12658,45 @@ bundles:
       - cluster: hosted-mgmt
         namespace: quay-qe-cluster-pool
 
+  # Pull secret for the quay-qe pool namespace so the ClusterPools'
+  # pullSecretRef (pull-secret) is satisfiable from checked-in config.
+  # Mirrors the ci-cluster-pool bundle below. Hive's clusterpool controller
+  # errors on a referenced-but-missing pull secret; it does not fall back to
+  # HiveConfig globalPullSecretRef for the pool-level reference.
+  - name: pull-secret
+    dockerconfig:
+      registries:
+        - auth_field: token_image-puller_app--dot--ci_reg_auth_value--dot--txt
+          group: build_farm
+          registry_url: registry.ci.openshift.org
+        - auth_field: auth
+          email_field: email
+          group: cloud--dot--openshift--dot--com-pull-secret
+          registry_url: cloud.openshift.com
+        - auth_field: auth
+          email_field: email
+          group: quay--dot--io-pull-secret
+          registry_url: quay.io
+        - auth_field: auth
+          group: quayio-ci-read-only-robot
+          registry_url: quay-proxy.ci.openshift.org
+        - auth_field: auth
+          group: quayio-ci-read-only-robot
+          registry_url: quay.io/openshift/ci
+        - auth_field: auth
+          email_field: email
+          group: registry--dot--connect--dot--redhat--dot--com-pull-secret
+          registry_url: registry.connect.redhat.com
+        - auth_field: auth
+          email_field: email
+          group: registry--dot--redhat--dot--io-pull-secret
+          registry_url: registry.redhat.io
+    sync_to_cluster: true
+    targets:
+      - cluster: hosted-mgmt
+        namespace: quay-qe-cluster-pool
+        type: kubernetes.io/dockerconfigjson
+
   - name: cvp-aws-credentials
     gsm_secrets:
       - collection: cvp

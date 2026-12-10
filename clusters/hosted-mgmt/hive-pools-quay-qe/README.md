@@ -17,7 +17,8 @@ ClusterImageSets; jobs pin only the minor (`cluster_claim.version`).
   synced from the `quay-tests` GSM collection via
   `core-services/ci-secret-bootstrap/gsm-config.yaml`.
 - Claims select these pools by labels `owner: quay-qe`, `product: ocp`,
-  `cloud`, `version: "4.22"`, `architecture: amd64`.
+  `cloud`, `architecture: amd64` and `version` — `"5.0"` for the master
+  presubmits, `"4.22"` for the future periodic/release-branch migration.
 - Usage is restricted to the quay/quay repository via the `quay-qe` entry in
   `core-services/cluster-pools/_config.yaml`.
 - Regions follow the quay-qe Boskos quota: AWS us-east-1, GCP us-central1
@@ -27,8 +28,10 @@ ClusterImageSets; jobs pin only the minor (`cluster_claim.version`).
   `quayqe.azure.devcluster.openshift.com` (Azure DNS), all verified delegated
   via dig on 2026-12-09. Workers use current-generation families at the proven
   job capacity: m6i.4xlarge / n2-standard-16 / Standard_D8as_v7.
-- Sizing rationale and migration plan:
-  `.claude/research/quay-presubmit-cluster-claim-migration.md`.
+- Sizing rationale: workers use current-generation machine families at the
+  capacity the storage presubmits provision with today (details in the
+  comments of the per-cloud install-config template secrets). The job-config
+  switch to cluster claims is a separate follow-up PR.
 - Before merging the GCP/Azure pools, confirm the remaining `QE-CONFIRM`
   items in the install-config template secrets and pool specs (GCP project ID,
   N2-series vCPU quota in us-central1, Dasv7 quota in westus2).
