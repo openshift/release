@@ -240,7 +240,8 @@ python3 "${PLUGIN_DIR}/scripts/run-doctor.py" \
     --model "${CI_DOCTOR_MODEL}" \
     --parallel "${CI_DOCTOR_PARALLELISM}" \
     --pull-requests \
-    --repo openshift/microshift
+    --repo openshift/microshift \
+    --no-predecessor-reuse
 echo "CI doctor pipeline completed"
 
 # Now attempt to restart failed rebase PRs tests. If the restarted tests

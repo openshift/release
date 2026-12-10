@@ -221,5 +221,6 @@ python3 "${PLUGIN_DIR}/scripts/run-doctor.py" \
     --harness "${CI_DOCTOR_HARNESS}" \
     --model "${CI_DOCTOR_MODEL}" \
     --parallel "${CI_DOCTOR_PARALLELISM}" \
-    --pull-requests
+    --pull-requests \
+    --no-predecessor-reuse
 echo "CI doctor pipeline completed"
