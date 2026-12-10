@@ -501,8 +501,17 @@ function set_cluster_auth_disconnected {
 	# Get mirror registry credential
 	registry_cred=$(head -n 1 "$MIRROR_REGISTRY_CREDS" | base64 -w 0)
 
-	# Add mirror registry auth to cluster pull secret
-	jq --argjson a "{\"${MIRROR_PROXY_REGISTRY_QUAY}\": {\"auth\": \"$registry_cred\"}, \"${MIRROR_REGISTRY_HOST}\": {\"auth\": \"$registry_cred\"}}" '.auths |= . + $a' "/tmp/.dockerconfigjson" > /tmp/new-dockerconfigjson
+	# Add mirror registry auth to cluster pull secret. In proxy mode LVMS pulls via the
+	# 6001 proxy and nothing is pushed to the :5000 mirror, so do NOT write a :5000 entry:
+	# overwriting dev-scripts' working :5000 credentials breaks all :5000 pulls on bare
+	# metal (jq "|= . + $a" lets the right-hand side win). On non-proxy lanes (e.g. AWS)
+	# :5000 IS the QE mirror, so keep writing it.
+	if [[ "${LVMS_MIRROR_VIA_PROXY}" == "true" ]]; then
+		auths="{\"${MIRROR_PROXY_REGISTRY_QUAY}\": {\"auth\": \"$registry_cred\"}}"
+	else
+		auths="{\"${MIRROR_PROXY_REGISTRY_QUAY}\": {\"auth\": \"$registry_cred\"}, \"${MIRROR_REGISTRY_HOST}\": {\"auth\": \"$registry_cred\"}}"
+	fi
+	jq --argjson a "$auths" '.auths |= . + $a' "/tmp/.dockerconfigjson" > /tmp/new-dockerconfigjson
 
 	run "oc set data secret/pull-secret -n openshift-config --from-file=.dockerconfigjson=/tmp/new-dockerconfigjson"
 	ret=$?
