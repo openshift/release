@@ -4386,6 +4386,41 @@ tests:
     test:
     - ref: baremetal-lab-test-cbo-extension
     workflow: baremetal-lab-ipi-virtual-media
+- as: metal-ipi-ovn-vmedia-idrac-fast-inspect-ocpbugs-148010
+  capabilities:
+  - intranet
+  cron: 0 0 31 2 *
+  steps:
+    cluster_profile: equinix-ocp-metal-qe
+    env:
+      ADDITIONAL_WORKER_ARCHITECTURE: x86_64
+      ADDITIONAL_WORKERS: "1"
+      ADDITIONAL_WORKERS_DAY2: "true"
+      ADDITIONAL_WORKERS_VENDOR: dell
+      AUX_HOST: openshift-qe-metal-ci.ocp.eng.rdu2.dc.redhat.com
+      RESERVE_BOOTSTRAP: "false"
+      VENDOR: dell
+      architecture: amd64
+      masters: "3"
+      workers: "2"
+    test:
+    - as: baremetal-lab-hold-for-idrac-fast-inspection
+      cli: latest
+      commands: |
+        cluster_name="$(cat "${SHARED_DIR}/cluster_name")"
+        echo "Cluster ${cluster_name} is held for the Dell fast-inspection check."
+        echo "Kubeconfig on the bastion: /var/builds/${cluster_name}/kubeconfig"
+        echo "The spare Dell is the reserved host whose name contains -a-. It is not installed into the cluster."
+        echo "Read its BMC address from /var/builds/${cluster_name}/hosts.yaml on the bastion. Do not print that file."
+        sleep 10800
+      from: cli
+      resources:
+        requests:
+          cpu: 100m
+          memory: 100Mi
+      timeout: 3h15m0s
+    workflow: baremetal-lab-ipi-virtual-media
+  timeout: 12h0m0s
 - as: vsphere-ipi-disconnected-ovn-winc-f7
   cron: 9 3 6,13,20,27 * *
   steps:
