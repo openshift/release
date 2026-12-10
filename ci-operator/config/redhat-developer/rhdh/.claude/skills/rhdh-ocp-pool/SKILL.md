@@ -2,21 +2,23 @@
 name: rhdh-ocp-pool
 description: >-
   List existing RHDH OCP Hive ClusterPool configurations and generate new pool
-  YAML for a target OCP version, with imageSetRef aligned from other pools in
-  the openshift/release repository. Covers OCP pools only, not K8s platforms
-allowed-tools: Read, Bash(bash *list-cluster-pools.sh*), Bash(bash *generate-cluster-pool.sh*), Bash(rm clusters/hosted-mgmt/hive-pools-rhdh/*_clusterpool.yaml)
+  YAML for a target OCP version and architecture, with imageSetRef aligned from
+  other pools in the openshift/release repository. Covers OCP Hive pools only.
+allowed-tools: Read, Bash(bash *list-cluster-pools.sh*), Bash(bash *generate-cluster-pool.sh*)
 ---
 # RHDH OCP Cluster Pool Management
 
 List and manage OCP Hive ClusterPool configurations for RHDH in the `openshift/release` repository. This skill covers OCP cluster pools only — K8s platform clusters (AKS, EKS, GKE) are provisioned via MAPT and OSD-GCP via a separate claim workflow.
 
+An OCP minor version can have several pools, distinguished by architecture, region, or a variant such as FIPS.
+
 ## When to Use
 
 Use this skill when you need to:
-- List current RHDH cluster pools and their OCP versions
-- Generate a new cluster pool YAML for a new OCP version
+- List current RHDH cluster pools, their OCP versions and architectures
+- Generate a new cluster pool YAML for a new OCP version or architecture
 - Review cluster pool capacity (size, maxSize, runningCount)
-- Remove a cluster pool for an end-of-life OCP version
+- Remove a specific cluster pool for an end-of-life OCP version
 
 ## Prerequisites
 
@@ -39,6 +41,7 @@ The script outputs a table with columns:
 | Column | Description |
 |--------|-------------|
 | VERSION | OCP minor version (e.g., `4.18`) |
+| ARCH | `metadata.labels.architecture` (`unknown` if the label is missing) |
 | POOL_NAME | Hive ClusterPool resource name |
 | SIZE | Desired pool size |
 | MAX | Maximum pool size |
@@ -51,79 +54,73 @@ The script outputs a table with columns:
 Use the bundled generation script:
 
 ```bash
-bash "${CLAUDE_SKILL_DIR}/scripts/generate-cluster-pool.sh" --version 4.22
+bash "${CLAUDE_SKILL_DIR}/scripts/generate-cluster-pool.sh" --version 4.23
 ```
+
+This generates a standard `amd64` pool in `us-east-2`.
 
 ### With a specific reference pool
 
 ```bash
-bash "${CLAUDE_SKILL_DIR}/scripts/generate-cluster-pool.sh" --version 4.22 --reference 4.21
+bash "${CLAUDE_SKILL_DIR}/scripts/generate-cluster-pool.sh" --version 4.23 --reference 4.22
 ```
 
-### For a non-amd64 architecture
+### For an ARM64 pool
 
 ```bash
-bash "${CLAUDE_SKILL_DIR}/scripts/generate-cluster-pool.sh" --version 4.22 --architecture arm64
+bash "${CLAUDE_SKILL_DIR}/scripts/generate-cluster-pool.sh" --version 4.23 --architecture arm64 --size 0
 ```
 
-`--architecture` defaults to `amd64`. For `arm64` the script names the pool `rhdh-arm64-<major>-<minor>-us-east-2`, sets the `architecture: arm64` label, and points `installConfigSecretTemplateRef` at `rhdh-aws-arm64-us-east-2`. That install-config secret must exist (see `rhdh-aws-arm64-us-east-2.yaml`); the script does not create it.
+`--architecture` accepts `amd64` (default) or `arm64`. ARM64 uses a `-multi-for-` image set and the existing `rhdh-aws-arm64-us-east-2` install-config secret.
+
+`--size` accepts `0`, `1`, or `2` (default `1`); the generator sets `maxSize: 2` and removes `runningCount`. Use `--size 0` for on-demand installation on the first claim, as in the checked-in ARM64 4.22 pool.
 
 ### Preview without writing (dry-run)
 
 ```bash
-bash "${CLAUDE_SKILL_DIR}/scripts/generate-cluster-pool.sh" --version 4.22 --dry-run
+bash "${CLAUDE_SKILL_DIR}/scripts/generate-cluster-pool.sh" --version 4.23 --dry-run
 ```
 
 With `--dry-run`, the script outputs the generated YAML to stdout but does not write the file to disk. Use this to review the output before committing to the change.
 
 ### What the script does
 
-1. **Looks up the `imageSetRef`** by scanning ALL cluster pools across the entire `clusters/hosted-mgmt/` directory, i.e. every `hive-pools-*` directory (not just RHDH pools). This ensures alignment with other teams' pools for the same OCP version.
-2. **Copies an existing RHDH pool** as a structural template (defaults to the latest, or use `--reference` to pick one).
-3. **Updates version-specific fields**: `version`, `version_lower`, `version_upper`, `version_stream` (`<major>-stable`), `architecture`, pool `name`, `imageSetRef`, and `installConfigSecretTemplateRef`.
-4. **Sets conservative sizing**: `size: 1`, `maxSize: 2`, no `runningCount`.
-5. **Writes the file** directly to `clusters/hosted-mgmt/hive-pools-rhdh/`.
-6. **Prints the generated YAML** to stdout for review.
+1. **Selects `imageSetRef`** from pools across `clusters/hosted-mgmt/`, using the highest compatible reference for the target version. For ARM64, it considers only references containing `-multi-for-`.
+2. **Sets `version_stream`** from the selected ClusterImageSet's `metadata.annotations.version_stream`, or from a pool using the same `imageSetRef` if the annotation is unavailable. For example, a 4.23 preview image set uses `4-dev-preview`.
+3. **Uses an existing RHDH pool as a template.** It selects the latest standard `us-east-2` pool of the requested architecture unless `--reference` specifies a version. If no such ARM64 template exists, it uses the corresponding AMD64 template.
+4. **Updates the pool's version, architecture, `imageSetRef`, install-config secret reference, and size**, then writes it to `clusters/hosted-mgmt/hive-pools-rhdh/` and prints it to stdout.
 
 ### Error cases
 
-- If no existing pool in the repo uses the target OCP version, the script **errors out** rather than guessing a patch version. This means the OCP version hasn't been released yet or image sets haven't been added to the repo.
-- If an RHDH pool for the target version already exists, the script errors out.
-
-### imageSetRef alignment
-
-The `imageSetRef.name` follows the pattern:
-```
-ocp-release-<major>.<minor>.<patch>-multi-for-<major>.<minor>.0-0-to-<next_major>.<next_minor>.0-0
-```
-
-The patch version (e.g., `4.14.63`) is determined by what other pools in the repo already use, not by guessing. All pools for a given OCP version across all teams use the same imageSetRef.
+- No existing pool references a compatible image set for the requested version and architecture, or the selected image set has no resolvable `version_stream`.
+- No suitable RHDH template pool exists.
+- The standard `us-east-2` file for the requested version and architecture already exists and this is not a `--dry-run`. A pool for the other architecture does not block generation.
 
 ## Removing a Cluster Pool
 
-To remove a cluster pool for an end-of-life OCP version:
-
-1. Delete the `*_clusterpool.yaml` file
-2. Verify no CI jobs still reference this pool's version via `cluster_claim.version`
-3. Use the `rhdh-ocp-tests` skill to check for and remove any remaining OCP test entries
+1. Identify the exact pool file by version, architecture, region, and variant.
+2. Check `cluster_claim` in the RHDH CI configs for jobs that select this pool: compare `version`, `architecture`, `cloud`, `owner`, `product`, and any selectors under `labels` (such as `region` and `variant`). Use `rhdh-ocp-tests` to update or remove the affected entries before deleting the pool.
+3. Delete only the selected `*_clusterpool.yaml` file. Keep any install-config secret used by other pools.
 
 ## File Layout
 
 All cluster pool files live in:
 ```
 clusters/hosted-mgmt/hive-pools-rhdh/
-├── OWNERS                                                    # Approvers/reviewers
-├── admins_rhdh-cluster-pool_rbac.yaml                        # RBAC for pool admins
-├── rhdh-aws-us-east-2.yaml                                   # Install config secret template
-├── rhdh-aws-arm64-us-east-2.yaml                             # ARM64 install config secret template
-└── rhdh-ocp-<major>-<minor>-0-amd64-aws-us-east-2_clusterpool.yaml  # One per OCP version
+├── OWNERS
+├── admins_rhdh-cluster-pool_rbac.yaml
+├── rhdh-aws-us-east-2.yaml
+├── rhdh-aws-arm64-us-east-2.yaml
+└── rhdh-ocp-<major>-<minor>-0-<architecture>-aws-us-east-2_clusterpool.yaml
 ```
+
+Regional and FIPS pools have separate files in the same directory.
 
 ## Key Details
 
-- **Region**: All RHDH pools use `us-east-2`
-- **Architecture**: `amd64` for most pools; `arm64` pools use `rhdh-aws-arm64-us-east-2` and `-architecture arm64`
+- **Region**: All RHDH pools use `us-east-2`, except the amd64 4.22 `us-east-1` pool
+- **Architecture**: `amd64` for most pools; use `--architecture arm64` for ARM64
 - **Base domain**: `rhdh-qe.devcluster.openshift.com`
-- **Worker nodes**: `m6i.2xlarge` (configured in `rhdh-aws-us-east-2` install config)
+- **Worker nodes**: `m6i.2xlarge` (amd64, configured in `rhdh-aws-us-east-2` install config) and `m6g.2xlarge` (arm64, configured in `rhdh-aws-arm64-us-east-2`); the ARM64 control plane uses `m6g.xlarge`
 - **Credentials**: `rhdh-aws-credentials` secret
 - **Namespace**: `rhdh-cluster-pool`

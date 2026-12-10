@@ -15,6 +15,11 @@ POOL_DIR="clusters/hosted-mgmt/hive-pools-rhdh"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --pool-dir|-d)
+      if [[ $# -lt 2 || -z "$2" ]]; then
+        echo "ERROR: $1 requires a value" >&2
+        echo "Usage: $0 [--pool-dir <path>]" >&2
+        exit 1
+      fi
       POOL_DIR="$2"
       shift 2
       ;;
@@ -49,10 +54,10 @@ if [[ ${#POOL_FILES[@]} -eq 0 ]]; then
 fi
 
 # Print table header
-printf "%-10s %-25s %-6s %-6s %-8s %-65s %s\n" \
-  "VERSION" "POOL_NAME" "SIZE" "MAX" "RUNNING" "IMAGE_SET" "FILENAME"
-printf "%-10s %-25s %-6s %-6s %-8s %-65s %s\n" \
-  "-------" "---------" "----" "---" "-------" "---------" "--------"
+printf "%-10s %-6s %-28s %-6s %-6s %-8s %-65s %s\n" \
+  "VERSION" "ARCH" "POOL_NAME" "SIZE" "MAX" "RUNNING" "IMAGE_SET" "FILENAME"
+printf "%-10s %-6s %-28s %-6s %-6s %-8s %-65s %s\n" \
+  "-------" "----" "---------" "----" "---" "-------" "---------" "--------"
 
 # Parse each pool file and output a row
 # Collect output into an array for sorting
@@ -62,14 +67,15 @@ for pool_file in "${POOL_FILES[@]}"; do
   filename=$(basename "$pool_file")
 
   version=$(yq '.metadata.labels.version' "$pool_file" 2>/dev/null || echo "unknown")
+  arch=$(yq '.metadata.labels.architecture // "unknown"' "$pool_file" 2>/dev/null || echo "unknown")
   pool_name=$(yq '.metadata.name' "$pool_file" 2>/dev/null || echo "unknown")
   size=$(yq '.spec.size // 0' "$pool_file" 2>/dev/null || echo "0")
   max_size=$(yq '.spec.maxSize // 0' "$pool_file" 2>/dev/null || echo "0")
   running=$(yq '.spec.runningCount // 0' "$pool_file" 2>/dev/null || echo "0")
   image_set=$(yq '.spec.imageSetRef.name // "N/A"' "$pool_file" 2>/dev/null || echo "N/A")
 
-  ROWS+=("$(printf "%-10s %-25s %-6s %-6s %-8s %-65s %s" \
-    "$version" "$pool_name" "$size" "$max_size" "$running" "$image_set" "$filename")")
+  ROWS+=("$(printf "%-10s %-6s %-28s %-6s %-6s %-8s %-65s %s" \
+    "$version" "$arch" "$pool_name" "$size" "$max_size" "$running" "$image_set" "$filename")")
 done
 
 # Sort by version and print
