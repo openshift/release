@@ -1,26 +1,10 @@
 #!/usr/bin/env bash
 # Generate a new RHDH Hive ClusterPool YAML for a target OCP version.
 #
-# The imageSetRef is looked up from existing cluster pools across the entire
-# openshift/release repository (not just RHDH pools) to ensure alignment.
-# If no pool for the target version exists anywhere in the repo, the script
-# errors out rather than guessing a patch version.
-#
-# The version_stream label comes from the ClusterImageSet the imageSetRef points
-# at, or from a pool that already uses exactly that imageSetRef, so the new pool
-# always follows the stream of its payload (e.g. 4-stable, 4-dev-preview).
-#
 # Usage:
 #   generate-cluster-pool.sh --version 4.23
-#   generate-cluster-pool.sh --version 4.23 --reference 4.22
-#   generate-cluster-pool.sh --version 4.23 --architecture arm64
-#   generate-cluster-pool.sh --version 4.23 --size 1
-#   generate-cluster-pool.sh --version 4.23 --size 6 --max-size 25
+#   generate-cluster-pool.sh --version 4.23 --architecture arm64 --size 1
 #   generate-cluster-pool.sh --version 4.23 --pool-dir <path> --all-pools-dir <path>
-#
-# Defaults: --architecture amd64 and --size 0 (cold, so the first claim installs
-# a cluster on demand). --max-size defaults to 2, or to --size when the requested
-# size is larger; an explicit --max-size must be at least --size.
 #
 # Must be run from the root of the openshift/release repository.
 # Requires: yq (v4+)
@@ -129,8 +113,6 @@ if (( ${#POOL_SIZE} > 9 )); then
   exit 1
 fi
 
-# --max-size is optional: without it the ceiling is 2, raised to --size when the
-# requested size is larger, so a bare "--size 6" still produces a valid pool.
 if [[ -z "$POOL_MAX_SIZE" ]]; then
   POOL_MAX_SIZE=2
   if (( POOL_SIZE > POOL_MAX_SIZE )); then
@@ -176,15 +158,15 @@ TARGET_FILE="${POOL_DIR}/rhdh-ocp-${DASH_VER}-0-${ARCHITECTURE}-aws-us-east-2_cl
 # architectures get a dedicated secret and an architecture token in the name
 # (e.g. rhdh-arm64-4-22-us-east-2 with rhdh-aws-arm64-us-east-2)
 if [[ "$ARCHITECTURE" == "amd64" ]]; then
-  INSTALL_CONFIG_SECRET="rhdh-aws-us-east-2"
+  INSTALL_CONFIG_SECRET_REF="rhdh-aws-us-east-2"
   POOL_NAME="rhdh-${DASH_VER}-us-east-2"
 else
-  INSTALL_CONFIG_SECRET="rhdh-aws-${ARCHITECTURE}-us-east-2"
+  INSTALL_CONFIG_SECRET_REF="rhdh-aws-${ARCHITECTURE}-us-east-2"
   POOL_NAME="rhdh-${ARCHITECTURE}-${DASH_VER}-us-east-2"
 fi
 
-# Check if target already exists. A dry run never writes, so it may be used to
-# preview an existing pool (e.g. to verify the checked-in file is reproducible).
+# A dry run never writes, so it may preview an existing pool (e.g. to verify
+# that the checked-in file is reproducible).
 if [[ -f "$TARGET_FILE" ]] && ! $DRY_RUN; then
   echo "ERROR: Cluster pool already exists: ${TARGET_FILE}" >&2
   exit 1
@@ -245,13 +227,11 @@ IMAGE_SET_REF=$(printf '%s\n' "$COMPATIBLE_REFS" | sort -V | tail -1)
 echo "Found imageSetRef: ${IMAGE_SET_REF}" >&2
 
 # ---------------------------------------------------------------
-# 1b. Resolve version_stream from the matching ClusterImageSet,
-#     falling back to a pool that uses the same imageSetRef
+# 1b. Resolve version_stream for the selected imageSetRef
 # ---------------------------------------------------------------
-# version_stream is a property of the payload: it must come from the
-# ClusterImageSet the ref points at, or from a pool already using exactly this
-# ref. It must never come from the template pool (which may target another
-# stream) or from a hard-coded "<major>-stable".
+# version_stream is a property of the payload: it must never come from the
+# template pool (which may target another stream) or from a hard-coded
+# "<major>-stable".
 VERSION_STREAM=""
 if [[ -d "$ALL_POOLS_DIR" ]]; then
   while IFS= read -r cis_file; do
@@ -309,9 +289,8 @@ if [[ -n "$REFERENCE_VERSION" ]]; then
     exit 1
   fi
 else
-  # Use the latest standard us-east-2 pool as template. Anchor on us-east-2 so
-  # regional (us-east-1) and fips pools are never used, and prefer the requested
-  # architecture, falling back to amd64 when it has no pool yet.
+  # Anchor on us-east-2 so regional (us-east-1) and fips pools are never used
+  # as the template.
   REF_FILE=""
   if [[ "$ARCHITECTURE" != "amd64" ]]; then
     REF_FILE=$(latest_us_east_2_pool "rhdh-ocp-*-0-${ARCHITECTURE}-aws-us-east-2_clusterpool.yaml")
@@ -353,7 +332,7 @@ VERSION_STREAM="$VERSION_STREAM" \
 ARCHITECTURE="$ARCHITECTURE" \
 POOL_NAME="$POOL_NAME" \
 IMAGE_SET_REF="$IMAGE_SET_REF" \
-INSTALL_CONFIG_SECRET="$INSTALL_CONFIG_SECRET" \
+INSTALL_CONFIG_SECRET_REF="$INSTALL_CONFIG_SECRET_REF" \
 POOL_SIZE="$POOL_SIZE" \
 POOL_MAX_SIZE="$POOL_MAX_SIZE" \
 yq -i '
@@ -364,7 +343,7 @@ yq -i '
   .metadata.labels.architecture = strenv(ARCHITECTURE) |
   .metadata.name = strenv(POOL_NAME) |
   .spec.imageSetRef.name = strenv(IMAGE_SET_REF) |
-  .spec.installConfigSecretTemplateRef.name = strenv(INSTALL_CONFIG_SECRET) |
+  .spec.installConfigSecretTemplateRef.name = strenv(INSTALL_CONFIG_SECRET_REF) |
   .spec.size = env(POOL_SIZE) |
   .spec.maxSize = env(POOL_MAX_SIZE) |
   del(.spec.runningCount)
@@ -391,7 +370,7 @@ echo "  metadata.labels.version_stream: ${VERSION_STREAM}" >&2
 echo "  metadata.labels.architecture: ${ARCHITECTURE}" >&2
 echo "  metadata.name:                ${POOL_NAME}" >&2
 echo "  spec.imageSetRef.name:        ${IMAGE_SET_REF}" >&2
-echo "  spec.installConfigSecretTemplateRef.name: ${INSTALL_CONFIG_SECRET}" >&2
+echo "  spec.installConfigSecretTemplateRef.name: ${INSTALL_CONFIG_SECRET_REF}" >&2
 echo "  spec.size:                    ${POOL_SIZE}" >&2
 echo "  spec.maxSize:                 ${POOL_MAX_SIZE}" >&2
 echo "  spec.runningCount:            (removed — lean start)" >&2

@@ -57,53 +57,50 @@ Use the bundled generation script:
 bash "${CLAUDE_SKILL_DIR}/scripts/generate-cluster-pool.sh" --version 4.23
 ```
 
-This generates a standard `amd64` pool in `us-east-2` with `size: 0` (cold: the first claim installs a cluster). `amd64`, `0`, and a `maxSize` of `2` are the defaults.
+The default output is a cold pool: nothing is kept warm, and the first claim installs a cluster on demand.
 
-### With a specific reference pool
+### Options
+
+| Option | Default | Notes |
+|--------|---------|-------|
+| `--version X.Y` | required | OCP minor version |
+| `--architecture` | `amd64` | `amd64` or `arm64`; `arm64` needs a `-multi-for-` image set and uses the `rhdh-aws-arm64-us-east-2` install-config secret |
+| `--reference X.Y` | latest standard `us-east-2` pool | Pool used as the structural template |
+| `--size N` | `0` | Non-negative integer without leading zeros, at most 9 digits |
+| `--max-size N` | `2`, or `--size` when that is larger | Positive integer and never below `--size` |
+| `--dry-run` | off | Print the YAML to stdout instead of writing the file |
+
+### Examples
 
 ```bash
+# reuse a specific pool as the template
 bash "${CLAUDE_SKILL_DIR}/scripts/generate-cluster-pool.sh" --version 4.23 --reference 4.22
-```
 
-### For an ARM64 pool
-
-```bash
+# an ARM64 pool
 bash "${CLAUDE_SKILL_DIR}/scripts/generate-cluster-pool.sh" --version 4.23 --architecture arm64
-```
 
-`--architecture` accepts `amd64` (default) or `arm64`. ARM64 uses a `-multi-for-` image set and the existing `rhdh-aws-arm64-us-east-2` install-config secret.
+# a warm pool that can serve concurrent claims
+bash "${CLAUDE_SKILL_DIR}/scripts/generate-cluster-pool.sh" --version 4.23 --size 6 --max-size 25
 
-### Choosing the pool size
-
-`--size` (default `0`) must be a non-negative integer and `--max-size` a positive integer; `runningCount` is removed. `--max-size` defaults to `2`, raised to `--size` when the requested size is larger, so `--size 6` is valid on its own; an explicit `--max-size` must be at least `--size`.
-
-- `--size 0` — cold (default): no cluster is kept warm, and the first claim installs one on demand.
-- `--size 1` — one warm cluster.
-- `--size 6` — six clusters with `maxSize: 6`; add `--max-size 25` to match the amd64 4.22 `us-east-2` pool.
-
-For a pool that serves concurrent claims, pass `--max-size` above `--size`: a claim against a full pool leaves no room for Hive to create warm replacements until it is released, which is why the amd64 4.22 `us-east-2` pool runs `size: 6` with `maxSize: 25`.
-
-### Preview without writing (dry-run)
-
-```bash
+# preview without writing
 bash "${CLAUDE_SKILL_DIR}/scripts/generate-cluster-pool.sh" --version 4.23 --dry-run
 ```
 
-With `--dry-run`, the script outputs the generated YAML to stdout but does not write the file to disk. Use this to review the output before committing to the change.
+A claim against a full pool leaves no room for Hive to create warm replacements until it is released, so a pool serving concurrent claims needs `maxSize` above `size` — which is why the amd64 4.22 `us-east-2` pool runs `size: 6` with `maxSize: 25`.
 
 ### What the script does
 
-1. **Selects `imageSetRef`** from pools across `clusters/hosted-mgmt/`, using the highest compatible reference for the target version. For ARM64, it considers only references containing `-multi-for-`.
+1. **Selects `imageSetRef`** from pools across `clusters/hosted-mgmt/`, using the highest compatible reference for the target version and architecture.
 2. **Sets `version_stream`** from the selected ClusterImageSet's `metadata.annotations.version_stream`, or from a pool using the same `imageSetRef` if the annotation is unavailable. For example, a 4.23 preview image set uses `4-dev-preview`.
 3. **Uses an existing RHDH pool as a template.** It selects the latest standard `us-east-2` pool of the requested architecture unless `--reference` specifies a version. If no such ARM64 template exists, it uses the corresponding AMD64 template.
-4. **Updates the pool's version, architecture, `imageSetRef`, install-config secret reference, and capacity**, then writes it to `clusters/hosted-mgmt/hive-pools-rhdh/` and prints it to stdout. Capacity comes from `--size` (default `0`) and `--max-size` (default `2`, raised to `--size` when larger).
+4. **Writes the pool** to `clusters/hosted-mgmt/hive-pools-rhdh/` with the version labels, architecture, image set, install-config secret, and capacity from the options above, then prints it to stdout.
 
 ### Error cases
 
 - No existing pool references a compatible image set for the requested version and architecture, or the selected image set has no resolvable `version_stream`.
 - No suitable RHDH template pool exists.
 - The standard `us-east-2` file for the requested version and architecture already exists and this is not a `--dry-run`. A pool for the other architecture does not block generation.
-- `--size` is not a non-negative integer, `--max-size` is not a positive integer, or an explicit `--max-size` is smaller than `--size`.
+- An option value violates the constraints in the Options table above.
 
 ## Removing a Cluster Pool
 
@@ -130,7 +127,7 @@ Regional and FIPS pools have their own install-config and pool files in the same
 ## Key Details
 
 - **Region**: All RHDH pools use `us-east-2`, except the amd64 4.22 `us-east-1` pool
-- **Architecture**: `amd64` for most pools; use `--architecture arm64` for ARM64
+- **Architecture**: `amd64` for most pools, plus one `arm64` pool for 4.22
 - **Base domain**: `rhdh-qe.devcluster.openshift.com`
 - **Worker nodes**: `m6i.2xlarge` (amd64, configured in `rhdh-aws-us-east-2` install config) and `m6g.2xlarge` (arm64, configured in `rhdh-aws-arm64-us-east-2`); the ARM64 control plane uses `m6g.xlarge`
 - **Credentials**: `rhdh-aws-credentials` secret
