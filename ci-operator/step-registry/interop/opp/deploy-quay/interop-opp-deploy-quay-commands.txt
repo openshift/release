@@ -403,7 +403,9 @@ _dump_diagnostics() {
       continue
     fi
     echo ">>> DIAG: pod ${_d_pod} (phase ${_d_phase}, ready ${_d_ready:-unknown}) describe:"
-    oc describe pod "${_d_pod}" -n "${INTEROP__OPP__QUAY__NAMESPACE}" 2>&1 | tail -40 || true
+    echo ">>> DIAG: pod ${_d_pod} effective requests (sum over containers):"
+    oc get pod "${_d_pod}" -n "${INTEROP__OPP__QUAY__NAMESPACE}" -o jsonpath='{.spec.initContainers[*].resources.requests}{"\n"}{.spec.containers[*].resources.requests}{"\n"}' 2>&1 | tr ' ' '\n' | grep -E 'cpu|memory' | tr '\n' ' '; echo
+    oc describe pod "${_d_pod}" -n "${INTEROP__OPP__QUAY__NAMESPACE}" 2>&1 | head -120 || true
     _d_cns=$(oc get pod "${_d_pod}" -n "${INTEROP__OPP__QUAY__NAMESPACE}" -o jsonpath='{.spec.initContainers[*].name} {.spec.containers[*].name}' 2>/dev/null) || _d_cns=""
     for _d_cn in ${_d_cns}; do
       echo ">>> DIAG: pod ${_d_pod} container ${_d_cn} logs (last 60 lines):"
@@ -1171,7 +1173,14 @@ else
 fi
 
 # --- QuayRegistry registry (components objectstorage+tls managed, config
-#     bundle wired) ---
+#     bundle wired, component footprint sized for the 3-worker interop
+#     cluster: quay-operator 5.x defaults request ~11 CPU across components
+#     (quay-app 2000m x HPA min 2, clair 2000m x 2, mirror 500m x 2, three
+#     500m datastores), which cannot schedule beside the ODF/ACM/compliance
+#     stack already on the workers. Overrides are the supported QuayRegistry
+#     API: bounded requests per component, single replicas for the
+#     non-HA services, no horizontalpodautoscaler (an interop lane does not
+#     autoscale; without it the pinned quay replica is authoritative) ---
 if oc get quayregistries.quay.redhat.com registry -n "${INTEROP__OPP__QUAY__NAMESPACE}" >/dev/null 2>&1; then
   _prop "quay_registry" "adopted"
 else
@@ -1188,6 +1197,49 @@ spec:
       managed: true
     - managed: true
       kind: tls
+    - kind: quay
+      managed: true
+      overrides:
+        replicas: 1
+        resources:
+          requests:
+            cpu: 1000m
+            memory: 2Gi
+    - kind: postgres
+      managed: true
+      overrides:
+        resources:
+          requests:
+            cpu: 250m
+            memory: 1Gi
+    - kind: clair
+      managed: true
+      overrides:
+        replicas: 1
+        resources:
+          requests:
+            cpu: 500m
+            memory: 1Gi
+    - kind: clairpostgres
+      managed: true
+      overrides:
+        resources:
+          requests:
+            cpu: 250m
+            memory: 1Gi
+    - kind: redis
+      managed: true
+      overrides:
+        resources:
+          requests:
+            cpu: 200m
+            memory: 512Mi
+    - kind: cache
+      managed: true
+    - kind: horizontalpodautoscaler
+      managed: false
+    - kind: route
+      managed: true
 EOF
   then
     if oc get quayregistries.quay.redhat.com registry -n "${INTEROP__OPP__QUAY__NAMESPACE}" >/dev/null 2>&1; then
