@@ -1,4 +1,8 @@
 base_images:
+  claude-ai-helpers:
+    name: claude-ai-helpers
+    namespace: ci
+    tag: latest
   operator-base:
     name: ubi
     namespace: ocp
@@ -51,6 +55,11 @@ tests:
     env:
       BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
       INSTALL_NAMESPACE: mdr-install
+      TEST_NAME: openshift-e2e
+      TEST_STEPS: e2e-test
+    post:
+    - ref: medik8s-analyze-e2e-failure
+    - chain: ipi-aws-post
     test:
     - as: e2e-install
       cli: latest
