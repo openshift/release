@@ -11,7 +11,6 @@ import unittest
 # All identities, URLs and credentials below are deliberately fake fixture data.
 ROOT = Path(__file__).resolve().parents[2]
 STEPS = ROOT / 'ci-operator/step-registry/kubevirt/ssp/cluster'
-SLOT = 'libvirt-s390x-virt-0-0'
 VERSION = '4.19.12'
 RELEASE = 'example.test/release@sha256:' + 'a' * 64
 CLUSTER_ID = '00000000-0000-0000-0000-000000000001'
@@ -34,12 +33,15 @@ if pathlib.Path(sys.argv[0]).name == 'curl':
     method = value('--request')
     assert value('--proto') == '=https' and '--tlsv1.2' in a
     assert a[0] == '-q' and not {'--location','--retry'}.intersection(a)
-    if os.environ['CLUSTER_API_ACTION'] == 'status':
-        assert method == 'GET' and '--insecure' in a and '--cacert' not in a
-    else:
-        assert not {'--insecure', '-k'}.intersection(a)
-        assert pathlib.Path(value('--cacert')).read_text() == 'fixture CA'
+    assert '--insecure' in a and '--cacert' not in a
     headers = [a[i+1] for i, arg in enumerate(a) if arg in ('--header', '-H')]
+    if a[-1] == 'https://192.0.2.10:8000/kubeconfig':
+        assert method == 'GET' and headers == ['Accept: text/plain']
+        assert (p/'posted').exists() and (p/'observed').exists()
+        (p/'downloaded').touch()
+        pathlib.Path(value('--output')).write_bytes(b'' if scenario == 'empty-config' else (p/'kubeconfig').read_bytes())
+        print('404' if scenario == 'missing-config' else '200', end='')
+        sys.exit(0)
     assert headers == ['Accept: application/json']
     assert all('TEST-SECRET' not in arg for arg in a)
     assert not any(arg.startswith('--data') for arg in a)
@@ -47,18 +49,18 @@ if pathlib.Path(sys.argv[0]).name == 'curl':
     new = '2026-12-02T15:15:58+00:00'
     code = '200'
     if method == 'POST':
-        assert a[-1] == 'https://private-api.example.test/rebuild'
+        assert a[-1] == 'https://192.0.2.10:8000/rebuild'
         (p/'posted').touch()
         if scenario == 'lost-response': sys.exit(28)
         body, code = {'state':'STARTED'}, '202'
         if scenario == 'conflict': body, code = {'state':'RUNNING'}, '409'
     else:
-        host = '192.0.2.10:8000' if os.environ['CLUSTER_API_ACTION'] == 'status' else 'private-api.example.test'
-        assert method == 'GET' and a[-1] == f'https://{host}/status'
+        assert method == 'GET' and a[-1] == 'https://192.0.2.10:8000/status'
         state, start, phase = 'READY', old, 'complete'
         if (p/'posted').exists():
             if not (p/'observed').exists():
                 state, start, phase = 'REBUILDING', new, 'finalize'
+                if scenario == 'defer': state, start, phase = 'DEFER', '', ''
                 (p/'observed').touch()
             else:
                 state, start, phase = 'READY', new, 'complete'
@@ -69,6 +71,8 @@ if pathlib.Path(sys.argv[0]).name == 'curl':
             if scenario == 'invalid-phase' and state == 'READY': phase = 'bootstrap'
             if scenario == 'changed' and state == 'READY': start = '2026-12-03T00:00:00+00:00'
             if scenario == 'failed': state = 'ERROR'
+            if scenario == 'aborted': state = 'ABORTED'
+            if scenario == 'handoff-race' and (p/'downloaded').exists(): start = '2026-12-03T00:00:00+00:00'
         elif scenario == 'first': state, start, phase = 'NONE', '', ''
         elif scenario == 'busy': state, phase = 'REBUILDING', 'bootstrap'
         elif scenario == 'needs-recovery': state = 'ERROR'
@@ -89,6 +93,8 @@ else:
         path = next(v.split('=',1)[1] for v in a if v.startswith('--kubeconfig='))
         print(pathlib.Path(path).read_text())
     elif 'clusterversion' in a:
+        assert pathlib.Path(os.environ['KUBECONFIG']) == p/'shared/kubeconfig'
+        if scenario == 'unreachable': sys.exit(1)
         emit({'spec':{'clusterID':'wrong' if scenario=='wrong-cluster' else cid},'status':{'desired':{'version':version,'image':release},'history':[{'state':'Completed'}],'conditions':[{'type':k,'status':v} for k,v in [('Available','True'),('Progressing','False'),('Failing','False')]]}})
     elif 'nodes' in a:
         emit({'items':[{'metadata':{'labels':{'node-role.kubernetes.io/master' if n<3 else 'node-role.kubernetes.io/worker':''}},'status':{'nodeInfo':{'architecture':'amd64' if scenario=='wrong-arch' else 's390x'},'conditions':[{'type':'Ready','status':'True'}]}} for n in range(5)]})
@@ -106,15 +112,13 @@ class ProvisioningTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        for name in ('bin', 'shared', 'artifacts', 'credentials'):
+        for name in ('bin', 'shared', 'artifacts'):
             (self.root/name).mkdir()
         (self.root/'internal_ip').write_text('192.0.2.10\n')
         for name in ('curl', 'oc'):
             p = self.root/'bin'/name
             p.write_text(SHIM)
             p.chmod(0o755)
-        for name, val in dict(url='https://private-api.example.test', slot=SLOT, **{'ca.crt':'fixture CA'}).items():
-            (self.root/'credentials'/name).write_text(val)
         config = {'apiVersion':'v1','kind':'Config','current-context':'test',
                   'clusters':[{'name':'cluster','cluster':{'server':'https://private-cluster.example.test','certificate-authority-data':'Y2E='}}],
                   'contexts':[{'name':'test','context':{'cluster':'cluster','user':'user'}}],
@@ -122,8 +126,8 @@ class ProvisioningTests(unittest.TestCase):
         (self.root/'kubeconfig').write_text(json.dumps(config))
         self.env = dict(os.environ, PATH=str(self.root/'bin')+os.pathsep+os.environ['PATH'], FIXTURE=str(self.root),
                         SHARED_DIR=str(self.root/'shared'), ARTIFACT_DIR=str(self.root/'artifacts'),
-                        CLUSTER_PROFILE_DIR=str(self.root), CLUSTER_API_CREDENTIALS_DIR=str(self.root/'credentials'),
-                        CLUSTER_TYPE='libvirt-s390x-vpn-virt', LEASED_RESOURCE=SLOT, PROW_JOB_ID='test-job-1',
+                        CLUSTER_PROFILE_DIR=str(self.root),
+                        CLUSTER_TYPE='libvirt-s390x-vpn-virt', PROW_JOB_ID='test-job-1',
                         CLUSTER_API_ACTION='rebuild', CLUSTER_API_POLL_SECONDS='1',
                         CLUSTER_API_TIMEOUT_SECONDS='9000', CLUSTER_API_VERIFY_SECONDS='10')
 
@@ -145,8 +149,7 @@ class ProvisioningTests(unittest.TestCase):
         return sum('POST' in call for call in self.calls())
 
     def test_read_only_rehearsal_without_token(self):
-        result = self.run_step('provision', CLUSTER_API_ACTION='status', LEASED_RESOURCE='',
-                               CLUSTER_API_CREDENTIALS_DIR=str(self.root/'absent'))
+        result = self.run_step('provision', CLUSTER_API_ACTION='status')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Sending GET /status (attempt 1)", result.stdout)
         self.assertIn("GET /status returned HTTP 200", result.stdout)
@@ -163,43 +166,58 @@ class ProvisioningTests(unittest.TestCase):
                 for attempt in (1, 2, 3):
                     self.assertIn(f'GET /status attempt {attempt}: {diagnostic}', result.stderr)
 
-    def test_lease_is_bound_to_one_endpoint(self):
-        result = self.run_step('provision', LEASED_RESOURCE='other')
-        self.assertNotEqual(result.returncode, 0)
+    def test_disabled_target_and_wrong_profile_never_call_api(self):
+        self.assertNotEqual(self.run_step('provision', CLUSTER_API_ACTION='disabled').returncode, 0)
+        self.assertNotEqual(self.run_step('provision', CLUSTER_TYPE='other').returncode, 0)
         self.assertEqual(self.calls(), [])
 
-    def test_disabled_target_and_invalid_transport_never_call_api(self):
-        self.assertNotEqual(self.run_step('provision', CLUSTER_API_ACTION='disabled').returncode, 0)
-        (self.root/'credentials/url').write_text('http://private-api.example.test')
+    def test_rebuild_requires_a_valid_profile_ip(self):
+        ip_file = self.root/'internal_ip'
+        ip_file.unlink()
         self.assertNotEqual(self.run_step('provision').returncode, 0)
+        for address in ('', '192.0.2.256', '192.0.2.010', 'private-api.example.test'):
+            with self.subTest(address=address):
+                ip_file.write_text(address)
+                self.assertNotEqual(self.run_step('provision').returncode, 0)
         self.assertEqual(self.calls(), [])
 
     def test_installer_lifecycle(self):
-        for scenario in ('normal', 'first', 'transient', 'early-ready'):
+        for scenario in ('normal', 'first', 'transient', 'early-ready', 'defer'):
             with self.subTest(scenario=scenario):
                 self.setUp()
                 result = self.run_step('provision', SCENARIO=scenario)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(self.post_count(), 1)
                 self.assertEqual(json.loads((self.root/'artifacts/provisioning-summary.json').read_text())['outcome'], 'installer_complete')
-                self.assertFalse((self.root/'shared/kubeconfig').exists())
+                saved = self.root/'shared/kubeconfig'
+                self.assertEqual(saved.read_bytes(), (self.root/'kubeconfig').read_bytes())
+                self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+                verify = self.run_step('verify', CLUSTER_API_VERIFY_MODE='connectivity')
+                self.assertEqual(verify.returncode, 0, verify.stderr)
+                self.assertIn('Cluster API connection verified', verify.stdout)
 
     def test_failures_do_not_rebuild_twice(self):
         for scenario, posts in [('unauthorized',0), ('redirect',0), ('busy',0), ('needs-recovery',0),
-                                ('conflict',1), ('lost-response',1), ('stale',1), ('failed',1),
+                                ('missing-config',1), ('empty-config',1), ('handoff-race',1), ('aborted',1), ('conflict',1), ('lost-response',1), ('stale',1), ('failed',1),
                                 ('changed',1), ('invalid-phase',1)]:
             with self.subTest(scenario=scenario):
                 self.setUp()
                 result = self.run_step('provision', SCENARIO=scenario)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(self.post_count(), posts)
+                self.assertFalse((self.root/'shared/kubeconfig').exists())
 
     def prepare_verification_handoff(self):
-        # The delivered API cannot supply cluster access yet. Exercise the
-        # live verification script independently with a synthetic private handoff.
+        # Full verification also consumes independently supplied identity metadata.
         (self.root/'shared/kubeconfig').write_bytes((self.root/'kubeconfig').read_bytes())
         expected = dict(cluster_id=CLUSTER_ID, openshift_version=VERSION, release_image=RELEASE)
         (self.root/'shared/cluster-api-expected.json').write_text(json.dumps(expected))
+
+    def test_connection_check_fails_if_api_unreachable(self):
+        (self.root/'shared/kubeconfig').write_bytes((self.root/'kubeconfig').read_bytes())
+        result = self.run_step('verify', CLUSTER_API_VERIFY_MODE='connectivity', SCENARIO='unreachable')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Cluster API is not reachable', result.stderr)
 
     def test_embedded_client_certificate_is_accepted_without_token(self):
         # Certificate authentication is an alternative to a token, not an extra

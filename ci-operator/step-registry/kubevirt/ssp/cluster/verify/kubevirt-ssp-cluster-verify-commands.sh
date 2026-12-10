@@ -6,12 +6,16 @@ umask 077
 
 fail() { echo "$1" >&2; exit 1; }
 : "${SHARED_DIR:?}" "${ARTIFACT_DIR:?}"
-# 1. Read the cluster access handoff when available. The installer status API
-# alone cannot supply either this file or the expected cluster identity.
-# All oc calls below now contact the target cluster, not the build-farm cluster.
+# Use only the private kubeconfig passed from the installer step.
 export KUBECONFIG="${SHARED_DIR}/kubeconfig"
+[[ -s $KUBECONFIG ]] || fail 'Missing kubeconfig for verification'
+mode=${CLUSTER_API_VERIFY_MODE:-full}
 expected="${SHARED_DIR}/cluster-api-expected.json"
-[[ -s $KUBECONFIG && -s $expected ]] || fail "Missing kubeconfig or expected cluster identity for verification"
+case "$mode" in
+  connectivity) ;;
+  full) [[ -s $expected ]] || fail 'Missing expected cluster identity for full verification' ;;
+  *) fail 'Unknown cluster verification mode' ;;
+esac
 budget=${CLUSTER_API_VERIFY_SECONDS:-900}
 if [[ ! $budget =~ ^[1-9][0-9]*$ ]] || (( budget > 900 )); then
   fail "Invalid verification budget"
@@ -124,6 +128,12 @@ operators_ready() {
 # checks may settle over time, so they keep polling within the same deadline.
 while (( SECONDS - started < budget )); do
   if oc --request-timeout=30s get clusterversion version -o json > "$tmp/version" 2>/dev/null; then
+    if [[ $mode == connectivity ]]; then
+      jq -e '.spec.clusterID | strings | length > 0' "$tmp/version" >/dev/null 2>&1 || fail 'Invalid ClusterVersion response'
+      outcome=connected
+      echo 'Cluster API connection verified: read ClusterVersion using the downloaded kubeconfig.'
+      exit 0
+    fi
     # Wrong-cluster access is terminal, not something to poll until it looks ready.
     jq -e --slurpfile expected "$expected" '.spec.clusterID == $expected[0].cluster_id' \
       "$tmp/version" >/dev/null 2>&1 || fail "Kubeconfig points to a different cluster identity"

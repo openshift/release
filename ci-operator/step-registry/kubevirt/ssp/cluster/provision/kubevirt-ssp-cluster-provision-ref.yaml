@@ -7,18 +7,18 @@ ref:
   env:
   - name: CLUSTER_API_ACTION
     default: "disabled"
-    documentation: Select status for a read-only HTTPS request or rebuild for one installation on the confirmed leased target. Keep the full functional target disabled until cluster access is available.
+    documentation: Select status for a read-only HTTPS request or rebuild for one installation at the profile internal_ip. Keep the full functional target disabled until cluster access is available.
   - name: CLUSTER_API_TIMEOUT_SECONDS
     default: "9000"
     documentation: Maximum client time for API requests and installer polling.
   - name: CLUSTER_API_POLL_SECONDS
-    default: "30"
+    default: "120"
     documentation: Interval between build status requests.
   resources:
     requests:
       cpu: 100m
       memory: 200Mi
   documentation: |-
-    The read-only status rehearsal temporarily skips server certificate verification.
-    Rebuild mode requires a mounted endpoint, lease binding and CA before it submits one request to the API bound to this lease and waits for
-    a new installation to finish. Cluster credentials require a separate handoff.
+    The rehearsal uses HTTPS on port 8000 at the cluster profile's internal_ip
+    and temporarily skips certificate verification. Rebuild submits one POST
+    and polls status until the new installation completes, then saves its kubeconfig.
