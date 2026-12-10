@@ -18,7 +18,15 @@ ssh -F "${SHARED_DIR}/ssh_config" "root@ci_machine" "find \${KUBECONFIG} -type f
 # Use --insecure-skip-tls-verify on oc commands in this step only; do not
 # mutate the shared kubeconfig used by later steps.
 if [ -f "${SHARED_DIR}/external_lb" ]; then
-  echo "$(date -u --rfc-3339=seconds) - External LB detected; using --insecure-skip-tls-verify for this step"
+  echo "$(date -u --rfc-3339=seconds) - External LB detected. Checking cert SANs..."
+  lb_ip=$(head -1 "${SHARED_DIR}/vips.txt" 2>/dev/null || echo "unknown")
+  api_server_name="api.${CLUSTER_NAME:-unknown}.${BASE_DOMAIN:-vmc-ci.devcluster.openshift.com}"
+  echo "  LB IP: ${lb_ip}"
+  echo "  Expected API servername: ${api_server_name}"
+  echo | openssl s_client -connect "${lb_ip}:6443" -servername "${api_server_name}" 2>/dev/null \
+    | openssl x509 -noout -text 2>/dev/null \
+    | grep -A1 "Subject Alternative Name" || echo "  Could not extract cert SANs"
+  echo "$(date -u --rfc-3339=seconds) - Using --insecure-skip-tls-verify for this step"
   oc() {
     command oc --insecure-skip-tls-verify "$@"
   }
@@ -87,31 +95,38 @@ if [[ $(echo -e "4.13\n$version" | sort -V | tail -n 1) == "$version" ]]; then
     for NODE in $nodes; do
       oc adm taint node "$NODE" node.cloudprovider.kubernetes.io/uninitialized=true:NoSchedule
     done
-      # Fetch the named object (not a List) so identity-field stripping below
-      # matches the Infrastructure metadata indentation.
-      oc get infrastructures.config.openshift.io cluster -o yaml > infrastructures.config.openshift.io.yaml
-      sed -i -e "s/vcenterplaceholder/${VSPHERE_VCENTER}/g" \
-       -e "s/datacenterplaceholder/${bn_vsphere_datacenter}/g" \
-       -e "s/clusterplaceholder\/\/Resources/${bn_vsphere_cluster}\/Resources/g" \
-       -e "s/clusterplaceholder/${bn_vsphere_cluster}/g" \
-       -e "s/defaultdatastoreplaceholder/${bn_vsphere_datastore}/g" \
-       -e "s/networkplaceholder/${bn_vsphere_network}/g" \
-       -e "s/folderplaceholder/${bn_vsphere_folder}/g" infrastructures.config.openshift.io.yaml
-      # OCP 5.1+ rejects add+remove of vCenters in a single apply
-      # ("Cannot add and remove vCenters at the same time"). Clear
-      # placeholders first, then apply the real values. OCP 4.x accepts
-      # the single apply, so keep that path for backward compatibility.
+      # OCP 5.1+ VSphereMultiVCenterDay2 validation rejects add+remove of
+      # vCenters in one update, and rejects emptying the list (MinItems=1).
+      # Replace placeholder values in place so the vCenters list is never
+      # resized. OCP 4.x keeps the historical sed+apply path.
+      # See OCPBUGS-156039 / MGMT-25667.
       ocp_major="${version%%.*}"
       if [[ "${ocp_major}" -ge 5 ]]; then
-        echo "OCP ${version}: clearing placeholder vCenters before applying real values"
-        oc patch infrastructure cluster --type=json \
-          -p='[{"op": "replace", "path": "/spec/platformSpec/vsphere/vcenters", "value": []}]'
-        # Drop identity/status so apply is not blocked by the clear patch's
-        # newer resourceVersion. Match fields regardless of indentation.
-        sed -i -E '/^[[:space:]]*(resourceVersion|uid|generation):/d;/^status:/,$d' \
-          infrastructures.config.openshift.io.yaml
-        oc apply -f infrastructures.config.openshift.io.yaml --overwrite=true
+        echo "OCP ${version}: patching placeholder vCenter/failureDomain values in place"
+        desired=$(oc get infrastructure cluster -o json | \
+          sed -e "s/vcenterplaceholder/${VSPHERE_VCENTER}/g" \
+              -e "s/datacenterplaceholder/${bn_vsphere_datacenter}/g" \
+              -e "s/clusterplaceholder\/\/Resources/${bn_vsphere_cluster}\/Resources/g" \
+              -e "s/clusterplaceholder/${bn_vsphere_cluster}/g" \
+              -e "s/defaultdatastoreplaceholder/${bn_vsphere_datastore}/g" \
+              -e "s/networkplaceholder/${bn_vsphere_network}/g" \
+              -e "s/folderplaceholder/${bn_vsphere_folder}/g")
+        vcenter_json=$(jq -c '.spec.platformSpec.vsphere.vcenters[0]' <<<"${desired}")
+        fd_json=$(jq -c '.spec.platformSpec.vsphere.failureDomains[0]' <<<"${desired}")
+        oc patch infrastructure cluster --type=json -p "[
+          {\"op\":\"replace\",\"path\":\"/spec/platformSpec/vsphere/vcenters/0\",\"value\":${vcenter_json}},
+          {\"op\":\"replace\",\"path\":\"/spec/platformSpec/vsphere/failureDomains/0\",\"value\":${fd_json}}
+        ]"
+        echo "Infrastructure vCenter after patch: $(oc get infrastructure cluster -o jsonpath='{.spec.platformSpec.vsphere.vcenters[0].server}')"
       else
+        oc get infrastructures.config.openshift.io cluster -o yaml > infrastructures.config.openshift.io.yaml
+        sed -i -e "s/vcenterplaceholder/${VSPHERE_VCENTER}/g" \
+         -e "s/datacenterplaceholder/${bn_vsphere_datacenter}/g" \
+         -e "s/clusterplaceholder\/\/Resources/${bn_vsphere_cluster}\/Resources/g" \
+         -e "s/clusterplaceholder/${bn_vsphere_cluster}/g" \
+         -e "s/defaultdatastoreplaceholder/${bn_vsphere_datastore}/g" \
+         -e "s/networkplaceholder/${bn_vsphere_network}/g" \
+         -e "s/folderplaceholder/${bn_vsphere_folder}/g" infrastructures.config.openshift.io.yaml
         oc apply -f infrastructures.config.openshift.io.yaml --overwrite=true
       fi
 fi

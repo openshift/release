@@ -1,9 +1,10 @@
 #!/bin/bash
 
+# ci-operator's step wrapper enables errexit; clear it so a single failed
+# probe cannot abort the rest of the diagnostics collection.
+set +o errexit
 set -o nounset
 set -o pipefail
-# NOTE: do NOT set -o errexit - we want to collect as much as possible
-# even if individual commands fail
 
 echo "************ vSphere UMLB VM diagnostics gather ************"
 
@@ -17,6 +18,8 @@ DIAG_DIR="${ARTIFACT_DIR}/vsphere-vm-diagnostics"
 mkdir -p "${DIAG_DIR}"
 
 cluster_name="${NAMESPACE}-${UNIQUE_HASH}"
+base_domain="${BASE_DOMAIN:-vmc-ci.devcluster.openshift.com}"
+api_server_name="api.${cluster_name}.${base_domain}"
 
 # Load vSphere credentials (same pattern as ipi-deprovision-vsphere-lb-external)
 # shellcheck source=/dev/null
@@ -36,8 +39,12 @@ echo "${VM_LIST}" | tee -a "${DIAG_DIR}/vm-inventory.txt"
 echo "=== VM Power State Summary ===" | tee "${DIAG_DIR}/vm-power-state.txt"
 for vm in ${VM_LIST}; do
     power_state=$(govc vm.info -json "${vm}" 2>/dev/null \
-        | python3 -c "import json,sys; d=json.load(sys.stdin); print(d.get('virtualMachines',d.get('VirtualMachines',[]))[0].get('runtime',{}).get('powerState','unknown'))" 2>/dev/null \
-        || echo "query-failed")
+        | python3 -c "
+import json,sys
+d=json.load(sys.stdin)
+vms=d.get('virtualMachines',d.get('VirtualMachines')) or []
+print(vms[0].get('runtime',{}).get('powerState','unknown') if vms else 'not-found')
+" 2>/dev/null || echo "query-failed")
     echo "  ${vm##*/}: ${power_state}" | tee -a "${DIAG_DIR}/vm-power-state.txt"
 done
 
@@ -89,7 +96,7 @@ fi
 
 # 7. LB VM specific diagnostics
 echo "=== LB VM Diagnostics ===" | tee "${DIAG_DIR}/lb-vm-info.txt"
-lb_vm=$(govc find . -type m -name "${cluster_name}-lb" 2>/dev/null | head -1)
+lb_vm=$(govc find . -type m -name "${cluster_name}-lb" 2>/dev/null | head -1) || true
 if [ -n "${lb_vm}" ]; then
     echo "LB VM path: ${lb_vm}" | tee -a "${DIAG_DIR}/lb-vm-info.txt"
     govc vm.info -e "${lb_vm}" 2>&1 | tee -a "${DIAG_DIR}/lb-vm-info.txt" || true
@@ -114,12 +121,12 @@ if [ -f "${SHARED_DIR}/vips.txt" ]; then
         && echo "  Port 22623: OPEN" || echo "  Port 22623: CLOSED/TIMEOUT"
     ) | tee -a "${DIAG_DIR}/vip-connectivity.txt"
 
-    echo "--- TLS cert on port 6443 ---" | tee -a "${DIAG_DIR}/vip-connectivity.txt"
-    timeout 5 bash -c "echo | openssl s_client -connect ${lb_ip}:6443 2>&1" \
+    echo "--- TLS cert on port 6443 (SNI: ${api_server_name}) ---" | tee -a "${DIAG_DIR}/vip-connectivity.txt"
+    timeout 5 bash -c "echo | openssl s_client -connect ${lb_ip}:6443 -servername ${api_server_name} 2>&1" \
         | tee -a "${DIAG_DIR}/vip-connectivity.txt" || true
 
     echo "--- API healthz endpoint ---" | tee -a "${DIAG_DIR}/vip-connectivity.txt"
-    curl -sk --connect-timeout 5 "https://${lb_ip}:6443/healthz" 2>&1 \
+    curl -sk --connect-timeout 5 --max-time 10 "https://${lb_ip}:6443/healthz" 2>&1 \
         | tee -a "${DIAG_DIR}/vip-connectivity.txt" || true
 fi
 
@@ -145,8 +152,8 @@ fi
 echo "=== API Server Certificate SANs ===" | tee "${DIAG_DIR}/cert-sans.txt"
 if [ -f "${SHARED_DIR}/vips.txt" ]; then
     lb_ip=$(head -1 "${SHARED_DIR}/vips.txt")
-    echo "Extracting cert SANs from ${lb_ip}:6443..." | tee -a "${DIAG_DIR}/cert-sans.txt"
-    timeout 5 bash -c "echo | openssl s_client -connect ${lb_ip}:6443 2>/dev/null" \
+    echo "Extracting cert SANs from ${lb_ip}:6443 (SNI: ${api_server_name})..." | tee -a "${DIAG_DIR}/cert-sans.txt"
+    timeout 5 bash -c "echo | openssl s_client -connect ${lb_ip}:6443 -servername ${api_server_name} 2>/dev/null" \
         | openssl x509 -noout -text 2>/dev/null \
         | grep -A1 "Subject Alternative Name" \
         | tee -a "${DIAG_DIR}/cert-sans.txt" || echo "  Could not extract cert SANs" | tee -a "${DIAG_DIR}/cert-sans.txt"
@@ -161,10 +168,11 @@ fi
 
 # 11. Direct master node reachability
 echo "=== Master Node Reachability ===" | tee "${DIAG_DIR}/master-reachability.txt"
-# Try to get master IPs from govc
+# Guard govc find — unguarded failure previously aborted the step under inherited errexit
 master_ips=""
-for vm in $(govc find . -type m -name "${cluster_name}-master*" 2>/dev/null); do
-    ip=$(govc vm.ip -wait=0s "${vm}" 2>/dev/null)
+master_vms=$(govc find . -type m -name "${cluster_name}-master*" 2>/dev/null) || true
+for vm in ${master_vms}; do
+    ip=$(govc vm.ip -wait=0s "${vm}" 2>/dev/null || true)
     if [ -n "${ip}" ]; then
         master_ips="${master_ips} ${ip}"
         echo "  ${vm##*/}: ${ip}" | tee -a "${DIAG_DIR}/master-reachability.txt"
@@ -180,6 +188,11 @@ for ip in ${master_ips}; do
     (timeout 3 bash -c "echo > /dev/tcp/${ip}/6443" 2>&1 \
         && echo "  API (6443): OPEN" || echo "  API (6443): CLOSED/TIMEOUT"
     ) | tee -a "${DIAG_DIR}/master-reachability.txt"
+    echo "--- TLS cert via master ${ip} (SNI: ${api_server_name}) ---" | tee -a "${DIAG_DIR}/master-reachability.txt"
+    timeout 5 bash -c "echo | openssl s_client -connect ${ip}:6443 -servername ${api_server_name} 2>/dev/null" \
+        | openssl x509 -noout -text 2>/dev/null \
+        | grep -A1 "Subject Alternative Name" \
+        | tee -a "${DIAG_DIR}/master-reachability.txt" || echo "  Could not extract cert SANs" | tee -a "${DIAG_DIR}/master-reachability.txt"
 done
 
 # 12. Infrastructure CR (placeholder vs real vCenter values)
@@ -195,23 +208,24 @@ echo "=== Controller Log Key Events ===" | tee "${DIAG_DIR}/controller-events.tx
 if [ -f "${SHARED_DIR}/kubeconfig" ]; then
     KUBECONFIG="${SHARED_DIR}/kubeconfig" oc --insecure-skip-tls-verify \
         -n assisted-installer logs deploy/assisted-installer-controller 2>/dev/null \
-        | grep -E "ready event|error|fatal|waiting for" \
+        | grep -E "ready event|error|fatal|waiting for|Hosts status|Sending ready event|Checking if cluster nodes are ready" \
         | tail -50 \
         | tee -a "${DIAG_DIR}/controller-events.txt" || true
 fi
 
-# 14. HAProxy state on LB VM
+# 14. HAProxy reachability via LB VIP port probes
+# (govc guest.run needs guest credentials we do not have on the Butane FCOS LB VM)
 echo "=== HAProxy State ===" | tee "${DIAG_DIR}/haproxy-state.txt"
-lb_vm=$(govc find . -type m -name "${cluster_name}-lb" 2>/dev/null | head -1)
-if [ -n "${lb_vm}" ]; then
-    # Try to get haproxy config via guest operations if VMware Tools is running
-    # LB butane config writes /etc/haproxy/haproxy.conf (not .cfg)
-    govc guest.run -vm "${lb_vm}" cat /etc/haproxy/haproxy.conf 2>&1 \
-        | tee -a "${DIAG_DIR}/haproxy-state.txt" || \
-    echo "  Could not read haproxy config (VMware Tools may not be running)" \
-        | tee -a "${DIAG_DIR}/haproxy-state.txt"
+if [ -f "${SHARED_DIR}/vips.txt" ]; then
+    lb_ip=$(head -1 "${SHARED_DIR}/vips.txt")
+    echo "Checking HAProxy backends via port probes on ${lb_ip}:" | tee -a "${DIAG_DIR}/haproxy-state.txt"
+    for port in 6443 22623 80 443; do
+        (timeout 3 bash -c "echo > /dev/tcp/${lb_ip}/${port}" 2>&1 \
+            && echo "  Port ${port}: OPEN" || echo "  Port ${port}: CLOSED/TIMEOUT"
+        ) | tee -a "${DIAG_DIR}/haproxy-state.txt"
+    done
 else
-    echo "  LB VM not found" | tee -a "${DIAG_DIR}/haproxy-state.txt"
+    echo "  vips.txt not found" | tee -a "${DIAG_DIR}/haproxy-state.txt"
 fi
 
 echo "$(date -u --rfc-3339=seconds) - vSphere diagnostics collection complete"
