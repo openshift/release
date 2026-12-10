@@ -388,6 +388,31 @@ _dump_diagnostics() {
   echo ">>> DIAG: QuayRegistry registry status:"
   oc get quayregistries.quay.redhat.com registry -n "${INTEROP__OPP__QUAY__NAMESPACE}" -o yaml 2>&1 | head -c 262144 || true
   echo
+  echo ">>> DIAG: deployments in ${INTEROP__OPP__QUAY__NAMESPACE}:"
+  oc get deployments.apps -n "${INTEROP__OPP__QUAY__NAMESPACE}" 2>&1 | head -30 || true
+  echo ">>> DIAG: pods in ${INTEROP__OPP__QUAY__NAMESPACE} (status and restarts):"
+  oc get pods -n "${INTEROP__OPP__QUAY__NAMESPACE}" -o wide 2>&1 | head -40 || true
+  echo ">>> DIAG: ObjectBucketClaims and buckets feeding the registry:"
+  oc get objectbucketclaims.objectbucket.io,objectbuckets.objectbucket.io -n "${INTEROP__OPP__QUAY__NAMESPACE}" -o wide 2>&1 | head -20 || true
+  oc get backingstores.noobaa.io,bucketclasses.noobaa.io -n openshift-storage 2>&1 | head -20 || true
+  echo ">>> DIAG: failing pod detail (describe plus current and previous container logs; operator-managed pod output, no credential-bearing secrets):"
+  _d_pods=$(oc get pods -n "${INTEROP__OPP__QUAY__NAMESPACE}" -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.phase}{"\t"}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' 2>/dev/null) || _d_pods=""
+  while IFS=$'\t' read -r _d_pod _d_phase _d_ready; do
+    [[ -z "${_d_pod}" ]] && continue
+    if [[ "${_d_phase}" == "Running" && "${_d_ready}" == "True" ]]; then
+      continue
+    fi
+    echo ">>> DIAG: pod ${_d_pod} (phase ${_d_phase}, ready ${_d_ready:-unknown}) describe:"
+    oc describe pod "${_d_pod}" -n "${INTEROP__OPP__QUAY__NAMESPACE}" 2>&1 | tail -40 || true
+    _d_cns=$(oc get pod "${_d_pod}" -n "${INTEROP__OPP__QUAY__NAMESPACE}" -o jsonpath='{.spec.initContainers[*].name} {.spec.containers[*].name}' 2>/dev/null) || _d_cns=""
+    for _d_cn in ${_d_cns}; do
+      echo ">>> DIAG: pod ${_d_pod} container ${_d_cn} logs (last 60 lines):"
+      oc logs "${_d_pod}" -c "${_d_cn}" -n "${INTEROP__OPP__QUAY__NAMESPACE}" --tail=60 2>&1 | _scrub_job_log || true
+      echo ">>> DIAG: pod ${_d_pod} container ${_d_cn} previous-instance logs (last 40 lines):"
+      oc logs "${_d_pod}" -c "${_d_cn}" -n "${INTEROP__OPP__QUAY__NAMESPACE}" --previous --tail=40 2>&1 | _scrub_job_log || true
+    done
+  done <<< "${_d_pods}"
+  echo
 }
 
 # Backstop for the create-admin-user Job log. The Job prints method and path
