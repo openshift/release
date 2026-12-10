@@ -44,23 +44,9 @@ random_password() {
 }
 
 require_tools() {
-  for tool in aws curl jq oc sha256sum tar; do
+  for tool in aws jq oc; do
     command -v "${tool}" >/dev/null || die "${tool} is required"
   done
-}
-
-install_helm() {
-  if command -v helm >/dev/null; then
-    return
-  fi
-
-  local archive="helm-v${HELM_VERSION}-linux-amd64.tar.gz"
-  curl --fail --location --silent --show-error "https://get.helm.sh/${archive}" -o "/tmp/${archive}"
-  curl --fail --location --silent --show-error "https://get.helm.sh/${archive}.sha256sum" -o "/tmp/${archive}.sha256sum"
-  (cd /tmp && sha256sum --check --status "${archive}.sha256sum")
-  tar -xzf "/tmp/${archive}" -C /tmp
-  install -m 0755 /tmp/linux-amd64/helm /tmp/helm
-  export PATH="/tmp:${PATH}"
 }
 
 discover_cluster_network() {
@@ -210,10 +196,51 @@ create_svm() {
   set -x
 }
 
+trident_csv_succeeded() {
+  local csv
+  csv="$(oc get subscription "${TRIDENT_OPERATOR_PACKAGE}" -n "${TRIDENT_NAMESPACE}" -o jsonpath='{.status.installedCSV}')"
+  [[ -n "${csv}" ]] || return 1
+  [[ "$(oc get csv "${csv}" -n "${TRIDENT_NAMESPACE}" -o jsonpath='{.status.phase}')" == Succeeded ]]
+}
+
 install_trident() {
-  install_helm
-  helm repo add netapp-trident https://netapp.github.io/trident-helm-chart --force-update
-  helm upgrade --install trident netapp-trident/trident-operator --version "${TRIDENT_CHART_VERSION}" --create-namespace --namespace "${TRIDENT_NAMESPACE}" --wait --timeout 15m
+  oc apply -f - <<EOF
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ${TRIDENT_NAMESPACE}
+---
+apiVersion: operators.coreos.com/v1
+kind: OperatorGroup
+metadata:
+  name: trident-operator-group
+  namespace: ${TRIDENT_NAMESPACE}
+spec: {}
+---
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: ${TRIDENT_OPERATOR_PACKAGE}
+  namespace: ${TRIDENT_NAMESPACE}
+spec:
+  channel: ${TRIDENT_OPERATOR_CHANNEL}
+  installPlanApproval: Automatic
+  name: ${TRIDENT_OPERATOR_PACKAGE}
+  source: ${TRIDENT_CATALOG_SOURCE}
+  sourceNamespace: ${TRIDENT_CATALOG_SOURCE_NAMESPACE}
+EOF
+
+  wait_for 900 15 "Trident operator CSV" trident_csv_succeeded
+
+  oc apply -f - <<EOF
+apiVersion: trident.netapp.io/v1
+kind: TridentOrchestrator
+metadata:
+  name: trident
+spec:
+  namespace: ${TRIDENT_NAMESPACE}
+EOF
+
   wait_for 900 15 "Trident installation" bash -c "[[ \$(oc get tridentorchestrator trident -o jsonpath='{.status.status}') == Installed ]]"
   oc rollout status daemonset/trident-node-linux --namespace "${TRIDENT_NAMESPACE}" --timeout=10m
 }
