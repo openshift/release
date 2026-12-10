@@ -321,6 +321,8 @@ typeset _triageDir="${ARTIFACT_DIR}/reports"
 typeset -i _published_cases=0
 typeset -i _published_junit=0
 typeset -A _seenContent=()
+typeset -A _seenDest=()
+typeset -i _seq=0
 mkdir -p "${_junitDir}" "${_triageDir}"
 _relname() {
     typeset _r="${1#"${_reportsDir}"/}"
@@ -338,7 +340,26 @@ if [[ -d "${_reportsDir}" ]]; then
         _root="$(_xml_root "$_f")"
         case "${_root}" in
             (testsuite|testsuites)
-                _out="${_junitDir}/$(_relname "$_f")"
+                _base="$(_relname "$_f")"
+                _out="${_junitDir}/${_base}"
+                if [[ -n "${_seenDest[${_out}]:-}" ]]; then
+                    _suffix="${_sum:0:7}"
+                    _seq=1
+                    if [[ "${_base}" == *.* ]]; then
+                        _out="${_junitDir}/${_base%.*}-${_suffix}.${_base##*.}"
+                    else
+                        _out="${_junitDir}/${_base}-${_suffix}"
+                    fi
+                    while [[ -n "${_seenDest[${_out}]:-}" ]]; do
+                        if [[ "${_base}" == *.* ]]; then
+                            _out="${_junitDir}/${_base%.*}-${_suffix}-${_seq}.${_base##*.}"
+                        else
+                            _out="${_junitDir}/${_base}-${_suffix}-${_seq}"
+                        fi
+                        _seq+=1
+                    done
+                fi
+                _seenDest["${_out}"]=1
                 if ! cp -f -- "$_f" "${_out}"; then
                     reportStatus=1
                     continue
@@ -350,7 +371,26 @@ if [[ -d "${_reportsDir}" ]]; then
                 _published_junit+=1
                 ;;
             (*)
-                _out="${_triageDir}/$(_relname "$_f")"
+                _base="$(_relname "$_f")"
+                _out="${_triageDir}/${_base}"
+                if [[ -n "${_seenDest[${_out}]:-}" ]]; then
+                    _suffix="${_sum:0:7}"
+                    _seq=1
+                    if [[ "${_base}" == *.* ]]; then
+                        _out="${_triageDir}/${_base%.*}-${_suffix}.${_base##*.}"
+                    else
+                        _out="${_triageDir}/${_base}-${_suffix}"
+                    fi
+                    while [[ -n "${_seenDest[${_out}]:-}" ]]; do
+                        if [[ "${_base}" == *.* ]]; then
+                            _out="${_triageDir}/${_base%.*}-${_suffix}-${_seq}.${_base##*.}"
+                        else
+                            _out="${_triageDir}/${_base}-${_suffix}-${_seq}"
+                        fi
+                        _seq+=1
+                    done
+                fi
+                _seenDest["${_out}"]=1
                 mkdir -p -- "$(dirname -- "${_out}")"
                 if ! cp -f -- "$_f" "${_out}"; then
                     reportStatus=1
