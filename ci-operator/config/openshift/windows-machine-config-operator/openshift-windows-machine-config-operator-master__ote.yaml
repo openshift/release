@@ -858,6 +858,317 @@ tests:
       timeout: 2h15m0s
     - ref: openshift-tests-extension-setup-out-of-payload
     - ref: openshift-e2e-test
+- as: aws-e2e-ote-periodic
+  interval: 720h
+  steps:
+    cluster_profile: openshift-org-aws
+    dependencies:
+      EXTENSION_IMAGE: windows-machine-config-operator-test
+    env:
+      COMPUTE_NODE_REPLICAS: "1"
+      CONTROL_PLANE_REPLICAS: "1"
+      EXTENSION_BINARY_OVERRIDE_EXCLUDE_TAGS: ovn-kubernetes
+      EXTENSION_BINARY_PATH: /usr/bin/wmco-tests-ext.gz
+      EXTENSION_COMPONENT_NAME: windows-machine-config-operator
+      SETUP_ONLY_GINKGO_RUN: TestWMCO/create/Creation/Machine_controller
+      TEST_ARGS: --monitor=e2e-test-analyzer
+      TEST_SKIPS: \[node-proxy\]\|\[tls-adherence\]
+      TEST_SUITE: windows-machine-config-operator/disruptive
+    test:
+    - as: wmco-setup-and-test
+      cli: latest
+      commands: |
+        export AWS_SHARED_CREDENTIALS_FILE=${CLUSTER_PROFILE_DIR}/.awscred
+        export KUBE_SSH_KEY_PATH=${CLUSTER_PROFILE_DIR}/ssh-privatekey
+        # Two Windows Machine nodes up front, so the serial scale-up cases
+        # start from a two-node baseline instead of provisioning during the test.
+        hack/run-ci-e2e-test.sh -t setup-only -s -m 2
+      dependencies:
+      - env: OPERATOR_IMAGE
+        name: windows-machine-config-operator-test
+      env:
+      - default: TestWMCO/create/Creation
+        documentation: Ginkgo run filter for the setup-only creation path. OTE jobs
+          narrow it to the Machine controller so the BYOH ConfigMap subtest, which
+          disables the cluster machine approver, does not run during setup.
+        name: SETUP_ONLY_GINKGO_RUN
+      from: windows-machine-config-operator-test
+      resources:
+        requests:
+          cpu: 1000m
+          memory: 400Mi
+      timeout: 2h15m0s
+    - ref: openshift-tests-extension-setup-out-of-payload
+    - ref: openshift-e2e-test
+    workflow: ipi-aws-ovn-hybrid
+- as: aws-upi-e2e-byoh-ote-periodic
+  interval: 336h
+  steps:
+    cluster_profile: openshift-org-aws
+    dependencies:
+      EXTENSION_IMAGE: windows-machine-config-operator-test
+    env:
+      EXTENSION_BINARY_OVERRIDE_EXCLUDE_TAGS: ovn-kubernetes
+      EXTENSION_BINARY_PATH: /usr/bin/wmco-tests-ext.gz
+      EXTENSION_COMPONENT_NAME: windows-machine-config-operator
+      TEST_ARGS: --monitor=e2e-test-analyzer --timeout=40m
+      TEST_SUITE: windows-machine-config-operator/byoh-pool
+    test:
+    - ref: openshift-tests-extension-setup-out-of-payload
+    - as: set-wmco-byoh-ote-environment
+      commands: |
+        printf '%s\n' 'export WMCO_BYOH_NODE_POOL_REQUIRED=true' >> "${SHARED_DIR}/cluster-debug-tools.env"
+      from: upi-installer
+      resources:
+        requests:
+          cpu: 100m
+          memory: 100Mi
+    - ref: openshift-e2e-test
+    workflow: windows-e2e-ote-byoh-pool-aws-upi
+- as: vsphere-proxy-e2e-ote-periodic
+  interval: 720h
+  steps:
+    cluster_profile: vsphere-elastic
+    dependencies:
+      EXTENSION_IMAGE: windows-machine-config-operator-test
+    env:
+      EXTENSION_BINARY_OVERRIDE_EXCLUDE_TAGS: ovn-kubernetes
+      EXTENSION_BINARY_PATH: /usr/bin/wmco-tests-ext.gz
+      EXTENSION_COMPONENT_NAME: windows-machine-config-operator
+      SETUP_ONLY_GINKGO_RUN: TestWMCO/create/Creation/Machine_controller
+      TEST_ARGS: --monitor=e2e-test-analyzer
+      TEST_SUITE: windows-machine-config-operator/proxy
+    test:
+    - as: wmco-setup
+      cli: latest
+      commands: |
+        export KUBE_SSH_KEY_PATH=${CLUSTER_PROFILE_DIR}/ssh-privatekey
+        hack/run-ci-e2e-test.sh -t setup-only -s
+      dependencies:
+      - env: OPERATOR_IMAGE
+        name: windows-machine-config-operator-test
+      env:
+      - default: TestWMCO/create/Creation
+        documentation: Ginkgo run filter for the setup-only creation path. OTE jobs
+          narrow it to the Machine controller so the BYOH ConfigMap subtest, which
+          disables the cluster machine approver, does not run during setup.
+        name: SETUP_ONLY_GINKGO_RUN
+      from: windows-machine-config-operator-test
+      resources:
+        requests:
+          cpu: 1000m
+          memory: 400Mi
+      timeout: 2h15m0s
+    - ref: openshift-tests-extension-setup-out-of-payload
+    - ref: openshift-e2e-test
+    workflow: ipi-vsphere-ovn-hybrid-custom-vxlan-port-proxy
+- as: gcp-ipi-ote-periodic
+  interval: 336h
+  steps:
+    cluster_profile: openshift-org-gcp
+    dependencies:
+      EXTENSION_IMAGE: windows-machine-config-operator-test
+    env:
+      COMPUTE_NODE_REPLICAS: "1"
+      CONTROL_PLANE_REPLICAS: "1"
+      EXTENSION_BINARY_OVERRIDE_EXCLUDE_TAGS: ovn-kubernetes
+      EXTENSION_BINARY_PATH: /usr/bin/wmco-tests-ext.gz
+      EXTENSION_COMPONENT_NAME: windows-machine-config-operator
+      SETUP_ONLY_GINKGO_RUN: TestWMCO/create/Creation/Machine_controller
+      TEST_ARGS: --monitor=e2e-test-analyzer
+      TEST_SKIPS: \[node-proxy\]\|\[tls-adherence\]
+      TEST_SUITE: windows-machine-config-operator/non-disruptive
+    test:
+    - as: wmco-setup
+      cli: latest
+      commands: |
+        export KUBE_SSH_KEY_PATH=${CLUSTER_PROFILE_DIR}/ssh-privatekey
+        # Two Windows Machine nodes up front, so the serial scale-up cases
+        # start from a two-node baseline instead of provisioning during the test.
+        hack/run-ci-e2e-test.sh -t setup-only -s -m 2
+      dependencies:
+      - env: OPERATOR_IMAGE
+        name: windows-machine-config-operator-test
+      env:
+      - default: TestWMCO/create/Creation
+        documentation: Ginkgo run filter for the setup-only creation path. OTE jobs
+          narrow it to the Machine controller so the BYOH ConfigMap subtest, which
+          disables the cluster machine approver, does not run during setup.
+        name: SETUP_ONLY_GINKGO_RUN
+      from: windows-machine-config-operator-test
+      resources:
+        requests:
+          cpu: 1000m
+          memory: 400Mi
+      timeout: 2h15m0s
+    - ref: openshift-tests-extension-setup-out-of-payload
+    - ref: openshift-e2e-test
+    workflow: ipi-gcp-ovn-hybrid
+- as: azure-ipi-ote-periodic
+  interval: 336h
+  steps:
+    cluster_profile: openshift-org-azure
+    dependencies:
+      EXTENSION_IMAGE: windows-machine-config-operator-test
+    env:
+      COMPUTE_NODE_REPLICAS: "1"
+      CONTROL_PLANE_REPLICAS: "1"
+      EXTENSION_BINARY_OVERRIDE_EXCLUDE_TAGS: ovn-kubernetes
+      EXTENSION_BINARY_PATH: /usr/bin/wmco-tests-ext.gz
+      EXTENSION_COMPONENT_NAME: windows-machine-config-operator
+      SETUP_ONLY_GINKGO_RUN: TestWMCO/create/Creation/Machine_controller
+      TEST_ARGS: --monitor=e2e-test-analyzer
+      TEST_SKIPS: \[node-proxy\]\|\[tls-adherence\]
+      TEST_SUITE: windows-machine-config-operator/non-disruptive
+    test:
+    - as: wmco-setup
+      cli: latest
+      commands: |
+        export KUBE_SSH_KEY_PATH=${CLUSTER_PROFILE_DIR}/ssh-privatekey
+        # The Azure profile already configures azure storage on the registry, so
+        # only the management state is patched here. Adding emptyDir on top of the
+        # existing azure stanza leaves two storage types configured and the
+        # image-registry operator refuses to reconcile.
+        oc patch configs.imageregistry.operator.openshift.io cluster --type merge --patch '{"spec":{"managementState":"Managed"}}'
+        # Two Windows Machine nodes up front, so the serial scale-up cases
+        # start from a two-node baseline instead of provisioning during the test.
+        hack/run-ci-e2e-test.sh -t setup-only -s
+      dependencies:
+      - env: OPERATOR_IMAGE
+        name: windows-machine-config-operator-test
+      env:
+      - default: TestWMCO/create/Creation
+        documentation: Ginkgo run filter for the setup-only creation path. OTE jobs
+          narrow it to the Machine controller so the BYOH ConfigMap subtest, which
+          disables the cluster machine approver, does not run during setup.
+        name: SETUP_ONLY_GINKGO_RUN
+      from: windows-machine-config-operator-test
+      resources:
+        requests:
+          cpu: 1000m
+          memory: 400Mi
+      timeout: 2h15m0s
+    - ref: openshift-tests-extension-setup-out-of-payload
+    - ref: openshift-e2e-test
+    workflow: ipi-azure-ovn-hybrid
+- as: vsphere-ipi-ote-periodic
+  interval: 336h
+  steps:
+    cluster_profile: vsphere-elastic
+    dependencies:
+      EXTENSION_IMAGE: windows-machine-config-operator-test
+    env:
+      COMPUTE_NODE_REPLICAS: "1"
+      CONTROL_PLANE_REPLICAS: "3"
+      EXTENSION_BINARY_OVERRIDE_EXCLUDE_TAGS: ovn-kubernetes
+      EXTENSION_BINARY_PATH: /usr/bin/wmco-tests-ext.gz
+      EXTENSION_COMPONENT_NAME: windows-machine-config-operator
+      SETUP_ONLY_GINKGO_RUN: TestWMCO/create/Creation/Machine_controller
+      TEST_ARGS: --monitor=e2e-test-analyzer
+      TEST_SKIPS: \[node-proxy\]\|\[tls-adherence\]
+      TEST_SUITE: windows-machine-config-operator/non-disruptive
+    test:
+    - as: wmco-setup
+      cli: latest
+      commands: |
+        export KUBE_SSH_KEY_PATH=${CLUSTER_PROFILE_DIR}/ssh-privatekey
+        # Two Windows Machine nodes up front, so the serial scale-up cases
+        # start from a two-node baseline instead of provisioning during the test.
+        hack/run-ci-e2e-test.sh -t setup-only -s -m 2
+      dependencies:
+      - env: OPERATOR_IMAGE
+        name: windows-machine-config-operator-test
+      env:
+      - default: TestWMCO/create/Creation
+        documentation: Ginkgo run filter for the setup-only creation path. OTE jobs
+          narrow it to the Machine controller so the BYOH ConfigMap subtest, which
+          disables the cluster machine approver, does not run during setup.
+        name: SETUP_ONLY_GINKGO_RUN
+      from: windows-machine-config-operator-test
+      resources:
+        requests:
+          cpu: 1000m
+          memory: 400Mi
+      timeout: 2h15m0s
+    - ref: openshift-tests-extension-setup-out-of-payload
+    - ref: openshift-e2e-test
+    workflow: ipi-vsphere-ovn-hybrid-custom-vxlan-port
+- as: aws-upi-ote-periodic
+  interval: 336h
+  steps:
+    cluster_profile: openshift-org-aws
+    dependencies:
+      EXTENSION_IMAGE: windows-machine-config-operator-test
+    env:
+      EXTENSION_BINARY_OVERRIDE_EXCLUDE_TAGS: ovn-kubernetes
+      EXTENSION_BINARY_PATH: /usr/bin/wmco-tests-ext.gz
+      EXTENSION_COMPONENT_NAME: windows-machine-config-operator
+      TEST_ARGS: --monitor=e2e-test-analyzer
+      TEST_SKIPS: \[node-proxy\]\|\[tls-adherence\]
+      TEST_SUITE: windows-machine-config-operator/non-disruptive
+    test:
+    - ref: openshift-tests-extension-setup-out-of-payload
+    - ref: openshift-e2e-test
+    workflow: windows-e2e-ote-byoh-pool-aws-upi
+- as: aws-e2e-ote-tls-periodic
+  interval: 720h
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      COMPUTE_NODE_REPLICAS: "1"
+      CONTROL_PLANE_REPLICAS: "3"
+      EXTENSION_BINARY_OVERRIDE_EXCLUDE_TAGS: ovn-kubernetes
+      SETUP_ONLY_GINKGO_RUN: TestWMCO/create/Creation/Machine_controller
+    test:
+    - ref: tls-adherence
+    - as: wmco-setup-and-test
+      cli: latest
+      commands: |
+        export AWS_SHARED_CREDENTIALS_FILE=${CLUSTER_PROFILE_DIR}/.awscred
+        export KUBE_SSH_KEY_PATH=${CLUSTER_PROFILE_DIR}/ssh-privatekey
+        hack/run-ci-e2e-test.sh -t setup-only -s
+      dependencies:
+      - env: OPERATOR_IMAGE
+        name: windows-machine-config-operator-test
+      env:
+      - default: TestWMCO/create/Creation
+        documentation: Ginkgo run filter for the setup-only creation path. OTE jobs
+          narrow it to the Machine controller so the BYOH ConfigMap subtest, which
+          disables the cluster machine approver, does not run during setup.
+        name: SETUP_ONLY_GINKGO_RUN
+      from: windows-machine-config-operator-test
+      resources:
+        requests:
+          cpu: 1000m
+          memory: 400Mi
+      timeout: 2h15m0s
+    - as: wmco-tls-adherence-tests
+      cli: latest
+      commands: |
+        set -euo pipefail
+
+        binary=/tmp/wmco-tests-ext
+        gunzip -c /usr/bin/wmco-tests-ext.gz > "${binary}"
+        chmod +x "${binary}"
+        tests=$("${binary}" list tests \
+          --suite windows-machine-config-operator/tls-adherence \
+          --output names)
+        printf '%s\n' "${tests}"
+        for test_id in 90117 90118 90119 90120; do
+          if ! grep -Fq -- "-${test_id}-" <<< "${tests}"; then
+            echo "ERROR: TLS adherence suite is missing OCP-${test_id}"
+            exit 1
+          fi
+        done
+        "${binary}" run-suite windows-machine-config-operator/tls-adherence \
+          --max-concurrency 1 \
+          --junit-path "${ARTIFACT_DIR}/junit_wmco_tls_adherence.xml"
+      from: windows-machine-config-operator-test
+      resources:
+        requests:
+          cpu: 1000m
+          memory: 400Mi
+      timeout: 4h30m0s
     workflow: ipi-aws-ovn-hybrid
 zz_generated_metadata:
   branch: master
