@@ -6,9 +6,10 @@ workflow:
       HOSTED_CP: "true"
       STS: "true"
       REPLICAS: "3"
-      # Proxy/firewall posture (ROSAENG-63352): all cluster egress — image
-      # pulls, builds, workload traffic — routes through the squid proxy on
-      # the bastion host. Recorded as feature_flags.proxy in
+      # Proxy/firewall posture (ROSAENG-63352): proxy-aware egress — image
+      # pulls, builds, and platform components; ordinary workload pods must
+      # opt in with the cluster's proxy config — routes through the squid
+      # proxy on the bastion host. Recorded as feature_flags.proxy in
       # cluster-metadata.json so the Feature:Proxy specs self-select via
       # FEATURE_PROXY.
       ENABLE_PROXY: "true"
@@ -59,8 +60,13 @@ workflow:
     cluster whose http_proxy/https_proxy point at the squid proxy on the
     bastion host (aws-provision-bastionhost + ENABLE_PROXY=true — the same
     provisioning the CLI suite's private-proxy job uses, on a public cluster
-    to isolate the proxy variable). All cluster egress — image pulls, builds,
-    workload traffic — routes through the proxy.
+    to isolate the proxy variable). Proxy-aware egress routes through the
+    proxy — image pulls, builds (which OpenShift injects with the cluster
+    proxy env) and platform components. Ordinary workload pods do NOT inherit
+    the cluster-wide proxy automatically (verified live: a plain pod's
+    external address is the cluster NAT's); the egress-routing spec sets the
+    proxy env from the cluster's own OCM proxy configuration, and a pod so
+    configured is seen externally as the bastion's address.
 
     The customer validation tail runs its default selection, proving normal
     cluster operation works through the proxy, plus the Feature:Proxy specs:
