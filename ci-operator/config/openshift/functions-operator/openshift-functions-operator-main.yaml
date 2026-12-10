@@ -133,13 +133,14 @@ tests:
     - as: functional
       cli: latest
       commands: |
-        # Build the downstream func CLI from openshift/functions: func cannot
-        # be built inside the operator module (the pinned func's pkg/operator
-        # needs func-operator API fields this repo's api/v1alpha1 lacks), and
-        # the downstream CLI carries the product patches (s2i templates).
-        git clone --depth 1 --branch "${PULL_BASE_REF:-main}" https://github.com/openshift/functions.git /tmp/functions
-        BUILDAH_IMG=$(grep '^ARG BUILDAH_IMG=' /tmp/functions/Dockerfile.func.rhel9 | cut -d= -f2)
-        make -C /tmp/functions build BUILDAH_IMG="${BUILDAH_IMG}"
+        # Use the func CLI binary from the Konflux CI build. This image is
+        # built from Dockerfile.func.rhel9.ci on every push to main, with
+        # all product image references baked in via -ldflags. The .ci variant
+        # uses quay.io/Konflux refs that resolve without an ImageDigestMirrorSet.
+        mkdir -p /tmp/functions
+        oc image extract quay.io/redhat-user-workloads/ocp-serverless-tenant/functions-func-ci:latest \
+          --path /usr/bin/func:/tmp/functions
+        chmod +x /tmp/functions/func
         # The suite runs kubectl; the step image has only oc, which acts as
         # kubectl when invoked under that name.
         ln -s "$(command -v oc)" "$(dirname "$(command -v oc)")/kubectl"
