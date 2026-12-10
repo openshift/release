@@ -146,16 +146,16 @@ echo "[INFO] UPGRADE_FORK_ORGANIZATION: $UPGRADE_FORK_ORGANIZATION"
 
 # Clone infra-deployments for DR test code
 INFRA_DIR="/tmp/infra-deployments"
-git clone --branch main "https://github.com/redhat-appstudio/infra-deployments.git" "$INFRA_DIR"
+git clone --branch main "https://${GITHUB_TOKEN}@github.com/redhat-appstudio/infra-deployments.git" "$INFRA_DIR"
 
 # The clone is from a fork — add upstream so performKonfluxUpgrade can merge
 # remotes/upstream/main during the upgrade phase.
-git -C "$INFRA_DIR" remote add upstream https://github.com/redhat-appstudio/infra-deployments.git
+git -C "$INFRA_DIR" remote add upstream "https://${GITHUB_TOKEN}@github.com/redhat-appstudio/infra-deployments.git"
 git -C "$INFRA_DIR" fetch upstream
 
 # Add the QE fork remote (same repo the install step pushed the preview branch to).
 # performKonfluxUpgrade pushes merged changes here so ArgoCD picks them up.
-git -C "$INFRA_DIR" remote add qe https://github.com/redhat-appstudio-qe/infra-deployments.git
+git -C "$INFRA_DIR" remote add qe "https://${GITHUB_TOKEN}@github.com/redhat-appstudio-qe/infra-deployments.git"
 git -C "$INFRA_DIR" fetch qe
 
 # Discover the preview branch ArgoCD is watching. The install step created a
