@@ -688,7 +688,9 @@ class PlanningFollowupWiringTests(unittest.TestCase):
     """Exercise the production shell entry points with synthetic CI inputs."""
 
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.temp = tempfile.TemporaryDirectory()  # pylint: disable=consider-using-with
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
         self.shared = self.root / "shared"
         self.shared.mkdir()
         self.bin = self.root / "bin"
