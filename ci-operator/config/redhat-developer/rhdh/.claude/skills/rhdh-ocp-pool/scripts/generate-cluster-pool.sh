@@ -15,11 +15,12 @@
 #   generate-cluster-pool.sh --version 4.23 --reference 4.22
 #   generate-cluster-pool.sh --version 4.23 --architecture arm64
 #   generate-cluster-pool.sh --version 4.23 --size 1
+#   generate-cluster-pool.sh --version 4.23 --size 6 --max-size 25
 #   generate-cluster-pool.sh --version 4.23 --pool-dir <path> --all-pools-dir <path>
 #
-# Defaults: --architecture amd64 and --size 0. A size 0 pool is cold, so the
-# first claim installs a cluster on demand; use --size 1 or 2 to keep warm
-# clusters.
+# Defaults: --architecture amd64 and --size 0 (cold, so the first claim installs
+# a cluster on demand). --max-size defaults to 2, or to --size when the requested
+# size is larger; an explicit --max-size must be at least --size.
 #
 # Must be run from the root of the openshift/release repository.
 # Requires: yq (v4+)
@@ -32,9 +33,10 @@ OCP_VERSION=""
 REFERENCE_VERSION=""
 ARCHITECTURE="amd64"
 POOL_SIZE=0
+POOL_MAX_SIZE=""
 DRY_RUN=false
 
-USAGE="Usage: $0 --version X.Y [--reference X.Y] [--architecture amd64|arm64] [--size 0|1|2] [--dry-run] [--pool-dir <path>] [--all-pools-dir <path>]"
+USAGE="Usage: $0 --version X.Y [--reference X.Y] [--architecture amd64|arm64] [--size N] [--max-size N] [--dry-run] [--pool-dir <path>] [--all-pools-dir <path>]"
 
 # Options that take a value must not be last on the command line, otherwise
 # ${2} would trip `set -u` with an unhelpful "unbound variable" message.
@@ -71,6 +73,11 @@ while [[ $# -gt 0 ]]; do
     --size|-s)
       need_value "$@"
       POOL_SIZE="$2"
+      shift 2
+      ;;
+    --max-size|-m)
+      need_value "$@"
+      POOL_MAX_SIZE="$2"
       shift 2
       ;;
     --pool-dir|-d)
@@ -112,13 +119,42 @@ case "$ARCHITECTURE" in
     ;;
 esac
 
-case "$POOL_SIZE" in
-  0|1|2) ;;
-  *)
-    echo "ERROR: Size must be 0, 1 or 2, got: ${POOL_SIZE}" >&2
+if [[ ! "$POOL_SIZE" =~ ^(0|[1-9][0-9]*)$ ]]; then
+  echo "ERROR: --size must be a non-negative integer, got: ${POOL_SIZE}" >&2
+  exit 1
+fi
+
+if (( ${#POOL_SIZE} > 9 )); then
+  echo "ERROR: --size is unreasonably large, got: ${POOL_SIZE}" >&2
+  exit 1
+fi
+
+# --max-size is optional: without it the ceiling is 2, raised to --size when the
+# requested size is larger, so a bare "--size 6" still produces a valid pool.
+if [[ -z "$POOL_MAX_SIZE" ]]; then
+  POOL_MAX_SIZE=2
+  if (( POOL_SIZE > POOL_MAX_SIZE )); then
+    echo "Note: --max-size not set; raising the ceiling from 2 to ${POOL_SIZE}" >&2
+    POOL_MAX_SIZE="$POOL_SIZE"
+  fi
+else
+  if [[ ! "$POOL_MAX_SIZE" =~ ^(0|[1-9][0-9]*)$ ]]; then
+    echo "ERROR: --max-size must be a positive integer, got: ${POOL_MAX_SIZE}" >&2
     exit 1
-    ;;
-esac
+  fi
+  if (( ${#POOL_MAX_SIZE} > 9 )); then
+    echo "ERROR: --max-size is unreasonably large, got: ${POOL_MAX_SIZE}" >&2
+    exit 1
+  fi
+  if (( POOL_MAX_SIZE < 1 )); then
+    echo "ERROR: --max-size must be a positive integer, got: ${POOL_MAX_SIZE}" >&2
+    exit 1
+  fi
+  if (( POOL_SIZE > POOL_MAX_SIZE )); then
+    echo "ERROR: --size (${POOL_SIZE}) cannot exceed --max-size (${POOL_MAX_SIZE})" >&2
+    exit 1
+  fi
+fi
 
 if ! command -v yq &>/dev/null; then
   echo "ERROR: yq (v4+) is required but not found" >&2
@@ -319,6 +355,7 @@ POOL_NAME="$POOL_NAME" \
 IMAGE_SET_REF="$IMAGE_SET_REF" \
 INSTALL_CONFIG_SECRET="$INSTALL_CONFIG_SECRET" \
 POOL_SIZE="$POOL_SIZE" \
+POOL_MAX_SIZE="$POOL_MAX_SIZE" \
 yq -i '
   .metadata.labels.version = strenv(OCP_VERSION) |
   .metadata.labels.version_lower = strenv(VERSION_LOWER) |
@@ -329,7 +366,7 @@ yq -i '
   .spec.imageSetRef.name = strenv(IMAGE_SET_REF) |
   .spec.installConfigSecretTemplateRef.name = strenv(INSTALL_CONFIG_SECRET) |
   .spec.size = env(POOL_SIZE) |
-  .spec.maxSize = 2 |
+  .spec.maxSize = env(POOL_MAX_SIZE) |
   del(.spec.runningCount)
 ' "$WORK_FILE"
 
@@ -356,7 +393,7 @@ echo "  metadata.name:                ${POOL_NAME}" >&2
 echo "  spec.imageSetRef.name:        ${IMAGE_SET_REF}" >&2
 echo "  spec.installConfigSecretTemplateRef.name: ${INSTALL_CONFIG_SECRET}" >&2
 echo "  spec.size:                    ${POOL_SIZE}" >&2
-echo "  spec.maxSize:                 2" >&2
+echo "  spec.maxSize:                 ${POOL_MAX_SIZE}" >&2
 echo "  spec.runningCount:            (removed — lean start)" >&2
 echo "" >&2
 echo "imageSetRef aligned with other pools in the repo." >&2
