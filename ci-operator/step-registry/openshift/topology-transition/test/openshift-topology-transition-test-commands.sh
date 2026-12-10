@@ -52,8 +52,14 @@ ssh "${SSHOPTS[@]}" "${remote}" "sudo bash -s -- ${remote_args}" <<'REMOTE'
 set -euo pipefail
 cd "$1"
 download_dir=''
+timing_pid=''
 restore_ownership() {
   local result=$?
+
+  if [[ -n "${timing_pid}" ]]; then
+    kill "${timing_pid}" 2>/dev/null || true
+    wait "${timing_pid}" 2>/dev/null || true
+  fi
 
   if [[ -n "${download_dir}" ]] && ! rm -rf -- "${download_dir}" 2>/dev/null; then
     echo 'Could not remove the temporary test binary download' >&2
@@ -142,6 +148,29 @@ monitor_collectors=(
 )
 printf -v monitor_names '%s,' "${monitor_collectors[@]}"
 monitor_names=${monitor_names%,}
+
+if [[ "${suite}" == openshift/topology-transitions ]]; then
+  # A final snapshot would only show True. Save the condition while the suite
+  # runs so False and True can be matched by request generation.
+  timeout --kill-after=5s "${suite_timeout}" bash -c '
+    set -o pipefail
+    printf "observedGeneration\tstatus\tlastTransitionTime\n"
+    previous=
+    while true; do
+      if sample=$(oc --request-timeout=10s get infrastructure cluster -o json |
+        jq -r "$1") && [[ -n "${sample}" && "${sample}" != "${previous}" ]]; then
+        printf "%s\n" "${sample}"
+        previous=${sample}
+      fi
+      sleep 5
+    done
+  ' bash '
+    .status.topologyTransitionStatus.conditions[]?
+    | select(.type == "TopologyTransitionCompleted")
+    | [.observedGeneration, .status, .lastTransitionTime] | @tsv
+  ' > "${artifacts}/topology-transition-timing.tsv" 2>/dev/null &
+  timing_pid=$!
+fi
 
 # Origin retains its 45/195-minute suite limits and five-minute CLI limit.
 timeout --signal=TERM --kill-after=2m "${suite_timeout}" openshift-tests run "${suite}" \

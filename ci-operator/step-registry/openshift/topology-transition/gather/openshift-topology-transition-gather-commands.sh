@@ -64,6 +64,79 @@ warn() {
 export PATH="${PWD}/bin:${PATH}"
 export KUBECONFIG="${PWD}/install/auth/kubeconfig"
 
+collect_operator_logs() {
+  local namespace=$1 operator=$2 pods pod log
+  local directory="results/cluster/operator-logs/${namespace}"
+
+  if ! mkdir -p "${directory}"; then
+    warn "could not create log directory for ${operator}"
+    return
+  fi
+
+  if ! pods=$(timeout 20s oc -n "${namespace}" get pods -o json 2>/dev/null |
+    jq -er --arg prefix "${operator}-" '.items[].metadata.name | select(startswith($prefix))' 2>/dev/null); then
+    warn "could not find pods for ${operator}"
+    return
+  fi
+
+  while IFS= read -r pod; do
+    log="${directory}/${pod}"
+    if ! timeout 20s oc -n "${namespace}" logs "${pod}" -c "${operator}" \
+      --timestamps --tail=5000 --limit-bytes=4194304 > "${log}.log" 2>/dev/null; then
+      warn "could not collect current logs for ${operator}"
+    fi
+
+    # No previous log is normal if the container never restarted.
+    timeout 20s oc -n "${namespace}" logs "${pod}" -c "${operator}" \
+      --previous --timestamps --tail=5000 --limit-bytes=4194304 > "${log}-previous.log" 2>/dev/null || true
+    if [[ ! -s "${log}-previous.log" ]]; then
+      rm -f -- "${log}-previous.log"
+    fi
+  done <<< "${pods}"
+}
+
+collect_node_operator_logs() {
+  local nodes node
+  local directory=results/cluster/operator-logs/openshift-config-operator
+
+  if ! mkdir -p "${directory}"; then
+    warn 'could not create node log directory'
+    return
+  fi
+
+  if ! nodes=$(timeout 20s oc get nodes -l node-role.kubernetes.io/master -o name 2>/dev/null); then
+    warn 'could not list control-plane nodes for config-operator logs'
+    return
+  fi
+
+  # The old pod may already be gone from the API. Check every control-plane
+  # node for config-operator container logs before kubelet removes them.
+  while IFS= read -r node; do
+    [[ -n "${node}" ]] || continue
+    if ! timeout --kill-after=10s 60s oc --request-timeout=30s debug "${node}" --quiet -T -- \
+      chroot /host bash -s > "${directory}/node-${node#node/}.log" 2>/dev/null <<'NODE_LOGS'
+shopt -s nullglob
+for log in /var/log/pods/openshift-config-operator_openshift-config-operator-*/openshift-config-operator/*.log; do
+  [[ -f "${log}" && ! -L "${log}" ]] || continue
+  printf '\n--- %s ---\n' "${log#/var/log/pods/}"
+  tail -c 4194304 -- "${log}"
+done | tail -c 8388608
+NODE_LOGS
+    then
+      warn 'could not collect node-local config-operator logs from a control-plane node'
+    fi
+  done <<< "${nodes}"
+}
+
+if [[ -s "${KUBECONFIG}" ]]; then
+  echo 'Collecting operator logs and cluster events'
+  collect_node_operator_logs
+  collect_operator_logs openshift-config-operator openshift-config-operator
+  collect_operator_logs openshift-machine-config-operator machine-config-operator
+  collect_operator_logs openshift-etcd-operator etcd-operator
+  timeout 2m oc get events -A -o yaml > results/cluster/events.yaml 2>/dev/null || warn 'could not collect cluster events'
+fi
+
 echo 'Collecting VM and host status'
 
 # Copy only known public files. Install assets and Ignition contain credentials.
@@ -207,7 +280,6 @@ if [[ -s "${KUBECONFIG}" ]]; then
   echo 'Collecting cluster state (up to 2 minutes per request)'
   timeout 2m oc get nodes,clusteroperators -o yaml > results/cluster/status.yaml 2>&1 || warn 'could not collect node and operator state'
   timeout 2m oc get infrastructure cluster -o yaml > results/cluster/infrastructure.yaml 2>&1 || warn 'could not collect infrastructure state'
-  timeout 2m oc get events -A -o yaml > results/cluster/events.yaml 2>&1 || warn 'could not collect cluster events'
   echo 'Starting must-gather (20 minute limit)'
   started=${SECONDS}
   deadline=$((started + 1200))
