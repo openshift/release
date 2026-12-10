@@ -194,8 +194,13 @@ echo ""
 # Clean up stale OIDC providers (global resource).
 # Each HCP cluster creation creates one OIDC provider; they are not removed when
 # the cluster is deleted, causing the account to hit the hard limit of 100
-# (OpenIdConnectProvidersPerAccount). This is a dedicated OCP5 test account so
-# every provider older than HOURS_OLD hours is guaranteed stale.
+# (OpenIdConnectProvidersPerAccount).
+#
+# Safety: before deleting any provider, we verify that no existing IAM role still
+# has a trust policy referencing it. A live HCP cluster (including deferred ones)
+# keeps IAM roles whose trust conditions name the OIDC URL; those roles are
+# removed only when the cluster is deleted. If any such role exists, the provider
+# is skipped so a running cluster is never disrupted.
 echo "=== OIDC provider cleanup (global) ==="
 echo "  Listing OIDC providers older than ${HOURS_OLD}h..."
 
@@ -217,6 +222,7 @@ for arn in ${oidc_arns}; do
     --open-id-connect-provider-arn "${arn}" \
     --query 'CreateDate' --output text 2>/dev/null); then
     echo "  WARNING: could not get CreateDate for ${arn}, skipping" >&2
+    overall_exit=1
     continue
   fi
 
@@ -226,6 +232,20 @@ for arn in ${oidc_arns}; do
   }
 
   if [[ "${create_epoch}" -ge "${cutoff_epoch}" ]]; then
+    oidc_skipped=$((oidc_skipped + 1))
+    continue
+  fi
+
+  # Skip providers still referenced by an IAM role trust policy: a live cluster
+  # (including deferred ones) owns IAM roles whose trust conditions contain the
+  # OIDC URL. Those roles are deleted with the cluster, so their absence is a
+  # reliable signal that no cluster depends on this provider.
+  oidc_host="${arn#*:oidc-provider/}"
+  in_use_role=$(aws iam list-roles \
+    --query "Roles[?contains(to_string(AssumeRolePolicyDocument),'${oidc_host}')].RoleName | [0]" \
+    --output text 2>/dev/null)
+  if [[ -n "${in_use_role}" && "${in_use_role}" != "None" ]]; then
+    echo "  Skipping ${arn} — still referenced by IAM role ${in_use_role} (cluster may be active)" >&2
     oidc_skipped=$((oidc_skipped + 1))
     continue
   fi
