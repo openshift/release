@@ -140,11 +140,14 @@ fi
 oc create namespace "${CLUSTER_NAMESPACE_PREFIX}" --dry-run=client -o yaml | oc apply -f -
 oc create ns "${CONTROL_PLANE_NAMESPACE}"
 if [[ -n "${ATTACH_DEFAULT_NETWORK}" ]]; then
+  # The longest namespace is 34 bytes (local-cluster- plus a 20-character hash).
+  # With the slash and this 19-byte name, the reference is at most 54 bytes (NodePool limit: 55).
+  ADDITIONAL_NETWORK_NAME=macvlan-whereabouts
   oc apply -f - <<EOF
 apiVersion: "k8s.cni.cncf.io/v1"
 kind: NetworkAttachmentDefinition
 metadata:
-  name: macvlan-bridge-whereabouts
+  name: ${ADDITIONAL_NETWORK_NAME}
   namespace: ${CONTROL_PLANE_NAMESPACE}
 spec:
   config: '{
@@ -160,10 +163,11 @@ spec:
   }'
 EOF
   if [[ "${ATTACH_DEFAULT_NETWORK}" == "true" ]]; then
-    EXTRA_ARGS="${EXTRA_ARGS} --attach-default-network=true --additional-network name:local-cluster-${CLUSTER_NAME}/macvlan-bridge-whereabouts"
+    EXTRA_ARGS="${EXTRA_ARGS} --attach-default-network=true"
   else
-    EXTRA_ARGS="${EXTRA_ARGS} --attach-default-network=false --additional-network name:local-cluster-${CLUSTER_NAME}/macvlan-bridge-whereabouts"
+    EXTRA_ARGS="${EXTRA_ARGS} --attach-default-network=false"
   fi
+  EXTRA_ARGS="${EXTRA_ARGS} --additional-network name:${CONTROL_PLANE_NAMESPACE}/${ADDITIONAL_NETWORK_NAME}"
 fi
 
 if [[ -f "${SHARED_DIR}/GPU_DEVICE_NAME" ]]; then
