@@ -5,67 +5,7 @@ presubmits:
     branches:
     - ^main$
     - ^main-
-    cluster: build06
-    context: ci/prow/downstream-images
-    decorate: true
-    decoration_config:
-      sparse_checkout_files:
-      - tests/e2e-openshift/Dockerfile
-    labels:
-      ci-operator.openshift.io/variant: downstream
-      ci.openshift.io/generator: prowgen
-      job-release: "4.22"
-      pj-rehearse.openshift.io/can-be-rehearsed: "true"
-    name: pull-ci-openshift-open-telemetry-opentelemetry-operator-main-downstream-images
-    path_alias: github.com/open-telemetry/opentelemetry-operator
-    rerun_command: /test downstream-images
-    spec:
-      containers:
-      - args:
-        - --gcs-upload-secret=/secrets/gcs/service-account.json
-        - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
-        - --report-credentials-file=/etc/report/credentials
-        - --target=[images]
-        - --variant=downstream
-        command:
-        - ci-operator
-        image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
-        imagePullPolicy: Always
-        name: ""
-        resources:
-          requests:
-            cpu: 10m
-        volumeMounts:
-        - mountPath: /secrets/gcs
-          name: gcs-credentials
-          readOnly: true
-        - mountPath: /secrets/manifest-tool
-          name: manifest-tool-local-pusher
-          readOnly: true
-        - mountPath: /etc/pull-secret
-          name: pull-secret
-          readOnly: true
-        - mountPath: /etc/report
-          name: result-aggregator
-          readOnly: true
-      serviceAccountName: ci-operator
-      volumes:
-      - name: manifest-tool-local-pusher
-        secret:
-          secretName: manifest-tool-local-pusher
-      - name: pull-secret
-        secret:
-          secretName: registry-pull-credentials
-      - name: result-aggregator
-        secret:
-          secretName: result-aggregator
-    trigger: (?m)^/test( | .* )downstream-images,?($|\s.*)
-  - agent: kubernetes
-    always_run: true
-    branches:
-    - ^main$
-    - ^main-
-    cluster: build06
+    cluster: build11
     context: ci/prow/upstream-ci-bundle-opentelemetry-bundle
     decorate: true
     decoration_config:
@@ -80,6 +20,7 @@ presubmits:
       - cmd/otel-allocator/Dockerfile
       - tests/e2e-openshift/Dockerfile
       - tests/test-e2e-apps/bridge-server/Dockerfile
+      - tests/test-e2e-apps/otlp-sink/Dockerfile
     labels:
       ci-operator.openshift.io/variant: upstream
       ci.openshift.io/generator: prowgen
@@ -134,7 +75,7 @@ presubmits:
     branches:
     - ^main$
     - ^main-
-    cluster: build06
+    cluster: build11
     context: ci/prow/upstream-e2e-ocp-4-22
     decorate: true
     decoration_config:
@@ -149,6 +90,7 @@ presubmits:
       - cmd/otel-allocator/Dockerfile
       - tests/e2e-openshift/Dockerfile
       - tests/test-e2e-apps/bridge-server/Dockerfile
+      - tests/test-e2e-apps/otlp-sink/Dockerfile
     labels:
       ci-operator.openshift.io/variant: upstream
       ci.openshift.io/generator: prowgen
@@ -255,7 +197,7 @@ presubmits:
     branches:
     - ^main$
     - ^main-
-    cluster: build06
+    cluster: build11
     context: ci/prow/upstream-e2e-ocp-4-23
     decorate: true
     decoration_config:
@@ -270,6 +212,7 @@ presubmits:
       - cmd/otel-allocator/Dockerfile
       - tests/e2e-openshift/Dockerfile
       - tests/test-e2e-apps/bridge-server/Dockerfile
+      - tests/test-e2e-apps/otlp-sink/Dockerfile
     labels:
       ci-operator.openshift.io/variant: upstream
       ci.openshift.io/generator: prowgen
@@ -376,7 +319,7 @@ presubmits:
     branches:
     - ^main$
     - ^main-
-    cluster: build06
+    cluster: build11
     context: ci/prow/upstream-e2e-ocp-5-0
     decorate: true
     decoration_config:
@@ -391,6 +334,7 @@ presubmits:
       - cmd/otel-allocator/Dockerfile
       - tests/e2e-openshift/Dockerfile
       - tests/test-e2e-apps/bridge-server/Dockerfile
+      - tests/test-e2e-apps/otlp-sink/Dockerfile
     labels:
       ci-operator.openshift.io/variant: upstream
       ci.openshift.io/generator: prowgen
@@ -497,7 +441,7 @@ presubmits:
     branches:
     - ^main$
     - ^main-
-    cluster: build06
+    cluster: build11
     context: ci/prow/upstream-e2e-pre-merge
     decorate: true
     decoration_config:
@@ -512,6 +456,7 @@ presubmits:
       - cmd/otel-allocator/Dockerfile
       - tests/e2e-openshift/Dockerfile
       - tests/test-e2e-apps/bridge-server/Dockerfile
+      - tests/test-e2e-apps/otlp-sink/Dockerfile
     labels:
       ci-operator.openshift.io/variant: upstream
       ci.openshift.io/generator: prowgen
@@ -617,7 +562,7 @@ presubmits:
     branches:
     - ^main$
     - ^main-
-    cluster: build06
+    cluster: build11
     context: ci/prow/upstream-e2e-ui-ocp-4-22
     decorate: true
     decoration_config:
@@ -632,6 +577,7 @@ presubmits:
       - cmd/otel-allocator/Dockerfile
       - tests/e2e-openshift/Dockerfile
       - tests/test-e2e-apps/bridge-server/Dockerfile
+      - tests/test-e2e-apps/otlp-sink/Dockerfile
     labels:
       ci-operator.openshift.io/variant: upstream
       ci.openshift.io/generator: prowgen
@@ -738,7 +684,7 @@ presubmits:
     branches:
     - ^main$
     - ^main-
-    cluster: build06
+    cluster: build11
     context: ci/prow/upstream-images
     decorate: true
     decoration_config:
@@ -753,6 +699,7 @@ presubmits:
       - cmd/otel-allocator/Dockerfile
       - tests/e2e-openshift/Dockerfile
       - tests/test-e2e-apps/bridge-server/Dockerfile
+      - tests/test-e2e-apps/otlp-sink/Dockerfile
     labels:
       ci-operator.openshift.io/variant: upstream
       ci.openshift.io/generator: prowgen

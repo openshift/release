@@ -2,7 +2,7 @@ ref:
   as: p2p-install-odf-spokes
   from: cli
   commands: p2p-install-odf-spokes-commands.sh
-  timeout: 3h0m0s
+  timeout: 1h30m0s
   grace_period: 30m0s
   resources:
     requests:
@@ -14,8 +14,15 @@ ref:
     Reads spoke cluster names and kubeconfigs from ${SHARED_DIR} (managed-cluster-names and
     managed-cluster-kubeconfig-N files from acm-interop-p2p-cluster-install). Installs ODF in
     parallel on each spoke: Subscription, StorageCluster (balanced profile with virtualization
-    StorageClass), waits for CephCluster and NooBaa Ready, then sets default StorageClass and
-    VolumeSnapshotClass for VM/CCLM workloads.
+    StorageClass), waits for StorageCluster and NooBaa Ready, waits for the virt StorageClass
+    when ODF_DEFAULT_STORAGE_CLASS ends in -ceph-rbd-virtualization (fails the step if missing),
+    then sets default StorageClass and VolumeSnapshotClass for VM/CCLM workloads.
+
+    DFBUGS-13020 (gp3-csi WaitForFirstConsumer mon PVC AZ collision): hard-fails after
+    ODF_MON_AZ_STUCK_SECONDS of duplicate AZ among Bound mon PVCs — no PVC delete /
+    StorageCluster recreate remediation. Emits junit_cclm_odf_spokes_install.xml (per-spoke
+    install + Mon AZ diversity / DFBUGS-13020; suite/classname prefixed with
+    LP_QE__CR__TS_NAME__PFX__ACM, e.g. lp-interop--ACM--ACM+Virt--cclm-odf-spokes-install).
 
     Requires ocs-storagecluster-ceph-rbd-virtualization on spokes before p2p-mtv-create-migration-maps.
     Hub kubeconfig is not used; each spoke is targeted via --kubeconfig.
@@ -70,5 +77,26 @@ ref:
       (used as --timeout for oc wait --for=create). 90s is a safe margin for image pulls and
       pod scheduling on a fresh spoke after OLM resolves the Subscription.
   - name: ODF_STORAGECLUSTER_POLL_TIMEOUT_SECONDS
-    default: "5400"
-    documentation: Max seconds to wait for StorageCluster and NooBaa Ready (90 min).
+    default: "2700"
+    documentation: Max seconds to wait for StorageCluster and NooBaa Ready (45 min). Spoke ODF installs finish in under 16 minutes; 45 min is the stuck-install cap. Spokes install in parallel.
+  - name: ODF_MON_AZ_STUCK_SECONDS
+    default: "600"
+    documentation: |-
+      Seconds that a mon PVC AZ collision (duplicate AZ among Bound mon PVCs, with or
+      without a Pending mon PVC) may persist before hard-fail (DFBUGS-13020). gp3-csi is
+      WaitForFirstConsumer; Rook mon canaries can bind two mons into one AZ. No remediation.
+  - name: ODF_MON_AZ_POLL_INTERVAL_SECONDS
+    default: "30"
+    documentation: Sleep between StorageCluster Ready / mon PVC AZ diversity polls.
+  - name: ODF_VIRT_STORAGE_CLASS_WAIT_TIMEOUT
+    default: "10m"
+    documentation: |-
+      Max time to wait for ODF_DEFAULT_STORAGE_CLASS (virt SC) after StorageCluster is Ready
+      when the name ends in -ceph-rbd-virtualization. ODF creates that SC only once Ceph is
+      Ready and virtualmachines.kubevirt.io exists. On timeout the step fails (no false PASS).
+  - name: LP_QE__CR__TS_NAME__PFX__ACM
+    default: ""
+    documentation: |-
+      Set by the job config to match ci-test-mapping (e.g. lp-interop--ACM--ACM+Virt).
+      When set, the JUnit suite and classname are prefixed as
+      "<LP_QE__CR__TS_NAME__PFX__ACM>--cclm-odf-spokes-install".

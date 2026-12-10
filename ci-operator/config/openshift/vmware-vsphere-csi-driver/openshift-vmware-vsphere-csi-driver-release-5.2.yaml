@@ -6,7 +6,7 @@ base_images:
   tests-private:
     name: tests-private
     namespace: ci
-    tag: "5.0"
+    tag: "5.1"
 build_root:
   from_repository: true
 canonical_go_repository: sigs.k8s.io/vsphere-csi-driver
@@ -18,7 +18,8 @@ images:
     to: vsphere-csi-driver-syncer
 promotion:
   to:
-  - name: "5.2"
+  - disabled: true
+    name: "5.2"
     namespace: ocp
 releases:
   initial:
@@ -75,6 +76,8 @@ tests:
     workflow: openshift-e2e-vsphere-csi
 - as: verify-deps
   steps:
+    env:
+      CHECK_GOPROXY_AVAILABILITY: "true"
     test:
     - ref: go-verify-deps
 - as: security

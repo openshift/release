@@ -32,6 +32,16 @@ promotion:
   to:
   - name: "5.1"
     namespace: stolostron
+releases:
+  initial:
+    integration:
+      name: "4.22"
+      namespace: ocp
+  latest:
+    integration:
+      include_built_images: true
+      name: "4.22"
+      namespace: ocp
 resources:
   '*':
     limits:
@@ -82,6 +92,56 @@ tests:
       SOURCE_IMAGE_REF: metrics-collector
     env:
       IMAGE_REPO: metrics-collector
+      REGISTRY_ORG: stolostron
+    workflow: ocm-ci-image-mirror
+- as: latest-image-mirror-multicluster-observability-operator
+  postsubmit: true
+  steps:
+    dependencies:
+      SOURCE_IMAGE_REF: multicluster-observability-operator
+    env:
+      IMAGE_REPO: multicluster-observability-operator
+      IMAGE_TAG: latest-5.1
+      REGISTRY_ORG: stolostron
+    workflow: ocm-ci-image-mirror
+- as: latest-image-mirror-rbac-query-proxy
+  postsubmit: true
+  steps:
+    dependencies:
+      SOURCE_IMAGE_REF: rbac-query-proxy
+    env:
+      IMAGE_REPO: rbac-query-proxy
+      IMAGE_TAG: latest-5.1
+      REGISTRY_ORG: stolostron
+    workflow: ocm-ci-image-mirror
+- as: latest-image-mirror-endpoint-monitoring-operator
+  postsubmit: true
+  steps:
+    dependencies:
+      SOURCE_IMAGE_REF: endpoint-monitoring-operator
+    env:
+      IMAGE_REPO: endpoint-monitoring-operator
+      IMAGE_TAG: latest-5.1
+      REGISTRY_ORG: stolostron
+    workflow: ocm-ci-image-mirror
+- as: latest-image-mirror-grafana-dashboard-loader
+  postsubmit: true
+  steps:
+    dependencies:
+      SOURCE_IMAGE_REF: grafana-dashboard-loader
+    env:
+      IMAGE_REPO: grafana-dashboard-loader
+      IMAGE_TAG: latest-5.1
+      REGISTRY_ORG: stolostron
+    workflow: ocm-ci-image-mirror
+- as: latest-image-mirror-metrics-collector
+  postsubmit: true
+  steps:
+    dependencies:
+      SOURCE_IMAGE_REF: metrics-collector
+    env:
+      IMAGE_REPO: metrics-collector
+      IMAGE_TAG: latest-5.1
       REGISTRY_ORG: stolostron
     workflow: ocm-ci-image-mirror
 - as: test-unit
@@ -137,15 +197,15 @@ tests:
     dependencies:
       COMPONENT_IMAGE_REF: multicluster-observability-operator
     env:
-      ACM_RELEASE_VERSION: release-2.17
+      ACM_RELEASE_VERSION: release-5.0
       CLUSTERPOOL_GROUP_NAME: Core-Services
       CLUSTERPOOL_HOST_NAMESPACE: acm-observability-usa
       CLUSTERPOOL_HOST_PROW_KUBE_SECRET: ocm-obs-usa-clusterpool
-      CLUSTERPOOL_HUB_FILTER: sno-4xlarge-422
+      CLUSTERPOOL_HUB_FILTER: sno-4xlarge-50
       CLUSTERPOOL_LIFETIME: 2h
-      CLUSTERPOOL_LIST_INCLUSION_FILTER: "422"
+      CLUSTERPOOL_LIST_INCLUSION_FILTER: "50"
       CLUSTERPOOL_MANAGED_COUNT: "1"
-      CLUSTERPOOL_MANAGED_FILTER: sno-422
+      CLUSTERPOOL_MANAGED_FILTER: sno-50
       COMPONENT_NAME: multicluster-observability-operator
       DEPLOY_HUB_ADDITIONAL_YAML: |
         LS0tCmFwaVZlcnNpb246IHJiYWMuYXV0aG9yaXphdGlvbi5rOHMuaW8vdjEKa2luZDogQ2x1c3Rl
@@ -177,9 +237,10 @@ tests:
     - as: obs-must-gather
       best_effort: true
       cli: latest
-      commands: oc adm must-gather --image=registry.redhat.io/rhacm2/acm-must-gather-rhel9:v2.12
-        /usr/bin/gather_observability_log --dest-dir=${ARTIFACT_DIR}/must-gather --insecure-skip-tls-verify
-      from: base-tests
+      commands: export KUBECONFIG=${SHARED_DIR}/hub-1.kc && oc adm must-gather --image=registry.redhat.io/rhacm2/acm-must-gather-rhel9:v2.12
+        /usr/bin/gather_observability_logs --dest-dir=${ARTIFACT_DIR}/must-gather
+        --insecure-skip-tls-verify
+      from: cli
       optional_on_success: true
       resources:
         requests:

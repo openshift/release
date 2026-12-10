@@ -1,4 +1,8 @@
 base_images:
+  commitchecker:
+    name: commitchecker
+    namespace: ci
+    tag: latest
   hypershift-operator:
     name: hypershift-operator
     namespace: hypershift
@@ -17,8 +21,7 @@ images:
     to: openstack-resource-controller
 promotion:
   to:
-  - disabled: true
-    name: "5.1"
+  - name: "5.1"
     namespace: ocp
 releases:
   initial:
@@ -48,6 +51,12 @@ tests:
   commands: make GOFLAGS= XDG_CACHE_HOME=/tmp/cache lint
   container:
     from: src
+- as: verify-commits
+  commands: |
+    commitchecker --start ${PULL_BASE_SHA:-release-5.1}
+  container:
+    from: commitchecker
+  optional: true
 - as: security
   steps:
     workflow: openshift-ci-security
@@ -88,6 +97,7 @@ tests:
 - as: verify-deps
   steps:
     env:
+      CHECK_GOPROXY_AVAILABILITY: "true"
       CHECK_MOD_LIST: "false"
     test:
     - ref: go-verify-deps

@@ -18,6 +18,7 @@ ETCD_ENCRYPTION=${ETCD_ENCRYPTION:-false}
 STORAGE_ENCRYPTION=${STORAGE_ENCRYPTION:-false}
 DISABLE_WORKLOAD_MONITORING=${DISABLE_WORKLOAD_MONITORING:-false}
 DISABLE_SCP_CHECKS=${DISABLE_SCP_CHECKS:-false}
+EXTERNAL_AUTH_PROVIDERS_ENABLED=${EXTERNAL_AUTH_PROVIDERS_ENABLED:-false}
 ENABLE_BYOVPC=${ENABLE_BYOVPC:-false}
 ENABLE_PROXY=${ENABLE_PROXY:-false}
 BYO_OIDC=${BYO_OIDC:-false}
@@ -26,6 +27,7 @@ FIPS=${FIPS:-false}
 POD_CIDR=${POD_CIDR:-""}
 PRIVATE=${PRIVATE:-false}
 PRIVATE_LINK=${PRIVATE_LINK:-false}
+PRIVATE_DEFAULT_INGRESS=${PRIVATE_DEFAULT_INGRESS:-false}
 PRIVATE_SUBNET_ONLY="false"
 ENABLE_SHARED_VPC=${ENABLE_SHARED_VPC:-"no"}
 CLUSTER_SECTOR=${CLUSTER_SECTOR:-}
@@ -155,8 +157,10 @@ fi
 CLUSTER_NAME=""
 DOMAIN_PREFIX_SWITCH=""
 if [[ ${ENABLE_SHARED_VPC} == "yes" ]] && [[ -e "${SHARED_DIR}/cluster-name" ]]; then
-  # For Shared VPC cluster, cluster name is determined in step aws-provision-route53-private-hosted-zone
-  #   as Private Hosted Zone needs to be ready before installing Shared VPC cluster
+  # For Shared VPC cluster, cluster name is determined in the shared VPC
+  #   provisioning steps (aws-provision-route53-private-hosted-zone or
+  #   rosa-e2e-hcp-shared-vpc-prepare), as the Private Hosted Zone needs to be
+  #   ready before installing a Shared VPC cluster
   CLUSTER_NAME=$(head -n 1 "${SHARED_DIR}/cluster-name")
 else
   CLUSTER_NAME=${CLUSTER_NAME:-$CLUSTER_PREFIX}
@@ -332,17 +336,17 @@ if [[ -z "$OPENSHIFT_VERSION" && -n "${VERSION_OFFSET_FROM_LATEST:-}" ]]; then
   log "Resolved version from offset ${offset}: ${OPENSHIFT_VERSION} (available Y-streams: ${y_streams[*]})"
 fi
 
-# If account-roles-create fell back to a different version, use it. This overrides
-# release:latest resolution so the cluster version matches the account roles.
+# Use the version resolved by account-roles-create so cluster provisioning uses
+# the same explicit, minimum-supported, default, or fallback version.
 if [[ -f "${SHARED_DIR}/openshift_version" ]]; then
-  FALLBACK_VERSION=$(cat "${SHARED_DIR}/openshift_version")
+  RESOLVED_VERSION=$(cat "${SHARED_DIR}/openshift_version")
   REQUESTED_MAJOR_MINOR=$(echo "${OPENSHIFT_VERSION}" | cut -d'.' -f1,2)
-  FALLBACK_MAJOR_MINOR=$(echo "${FALLBACK_VERSION}" | cut -d'.' -f1,2)
-  if [[ "${REQUESTED_MAJOR_MINOR}" =~ ^[0-9]+\.[0-9]+$ && "${REQUESTED_MAJOR_MINOR}" != "${FALLBACK_MAJOR_MINOR}" ]]; then
-    log "ERROR: Requested version ${OPENSHIFT_VERSION} but account-roles fell back to ${FALLBACK_VERSION}. Version ${OPENSHIFT_VERSION} may not be available for this cluster type."
+  RESOLVED_MAJOR_MINOR=$(echo "${RESOLVED_VERSION}" | cut -d'.' -f1,2)
+  if [[ "${REQUESTED_MAJOR_MINOR}" =~ ^[0-9]+\.[0-9]+$ && "${REQUESTED_MAJOR_MINOR}" != "${RESOLVED_MAJOR_MINOR}" ]]; then
+    log "ERROR: Requested version ${OPENSHIFT_VERSION} but account-roles resolved ${RESOLVED_VERSION}. Version ${OPENSHIFT_VERSION} may not be available for this cluster type."
     exit 1
   fi
-  OPENSHIFT_VERSION="${FALLBACK_VERSION}"
+  OPENSHIFT_VERSION="${RESOLVED_VERSION}"
   log "Using version ${OPENSHIFT_VERSION} from account-roles-create step"
 fi
 
@@ -409,6 +413,13 @@ fi
 # fi
 log "Choosing openshift version ${OPENSHIFT_VERSION}"
 
+# Record the OCP payload this run is testing (ROSAENG-76164).
+# For release:latest nightlies this is the nightly payload tag; for pinned
+# versions it is the resolved cluster version. Written before provisioning
+# starts so the artifacts survive a failed install.
+echo -n "${OPENSHIFT_VERSION}" > "${SHARED_DIR}/payload-tag"
+echo -n "${OPENSHIFT_VERSION}" > "${ARTIFACT_DIR}/payload-tag"
+
 # Add USER_TAGS to help with cloud cost and make sure to remove
 # invalid tags so that CLI usage doesn't fail later.
 # The [ and ] characters are considered invalid tags, which are
@@ -449,7 +460,8 @@ cat > ${cluster_config_file} << EOF
   "enable_customer_managed_key": ${STORAGE_ENCRYPTION},
   "fips": ${FIPS},
   "private": ${PRIVATE},
-  "private_link": ${PRIVATE_LINK}
+  "private_link": ${PRIVATE_LINK},
+  "default_ingress_private": ${PRIVATE_DEFAULT_INGRESS}
 }
 EOF
 
@@ -634,10 +646,25 @@ fi
 PRIVATE_LINK_SWITCH=""
 if [[ "$PRIVATE_LINK" == "true" ]]; then
   if [[ "$HOSTED_CP" == "true" ]]; then
+    # HCP has no PrivateLink concept (see `rosa create cluster --hosted-cp --help`):
+    # honor PRIVATE_LINK=true on HCP for backward compatibility by mapping it to
+    # the HCP ingress-privacy flag. New HCP jobs should use PRIVATE_DEFAULT_INGRESS.
     PRIVATE_LINK_SWITCH="--default-ingress-private"
   else
     PRIVATE_LINK_SWITCH="--private-link"
   fi
+
+  ENABLE_BYOVPC="true"
+  PRIVATE_SUBNET_ONLY="true"
+fi
+
+PRIVATE_DEFAULT_INGRESS_SWITCH=""
+if [[ "$PRIVATE_DEFAULT_INGRESS" == "true" ]]; then
+  # HCP-only: make the default apps ingress (router) listen internally
+  # (--default-ingress-private). Per the rosa CLI this is the HCP equivalent of
+  # classic PrivateLink ingress privacy: "For Hosted Control Plane clusters, use
+  # the '--private' and '--default-ingress-private' flags instead."
+  PRIVATE_DEFAULT_INGRESS_SWITCH="--default-ingress-private"
 
   ENABLE_BYOVPC="true"
   PRIVATE_SUBNET_ONLY="true"
@@ -755,11 +782,31 @@ if [[ ${ENABLE_SHARED_VPC} == "yes" ]]; then
   SHARED_VPC_HOSTED_ZONE_ID=$(head -n 1 "${SHARED_DIR}/hosted_zone_id")
   SHARED_VPC_ROLE_ARN=$(head -n 1 "${SHARED_DIR}/hosted_zone_role_arn")
   SHARED_VPC_BASE_DOMAIN=$(head -n 1 "${SHARED_DIR}/rosa_dns_domain")
-  SHARED_VPC_SWITCH="--base-domain ${SHARED_VPC_BASE_DOMAIN} --private-hosted-zone-id ${SHARED_VPC_HOSTED_ZONE_ID} --shared-vpc-role-arn ${SHARED_VPC_ROLE_ARN}"
+  # --ingress-private-hosted-zone-id and --route53-role-arn replace the
+  # deprecated --private-hosted-zone-id and --shared-vpc-role-arn flags.
+  SHARED_VPC_SWITCH="--base-domain ${SHARED_VPC_BASE_DOMAIN} --ingress-private-hosted-zone-id ${SHARED_VPC_HOSTED_ZONE_ID} --route53-role-arn ${SHARED_VPC_ROLE_ARN}"
 
   record_cluster "aws.sts" "private_hosted_zone_id" ${SHARED_VPC_HOSTED_ZONE_ID}
   record_cluster "aws.sts" "private_hosted_zone_role_arn" ${SHARED_VPC_ROLE_ARN}
   record_cluster "dns" "base_domain" ${SHARED_VPC_BASE_DOMAIN}
+
+  # Hosted Control Plane shared VPC clusters additionally require the VPC
+  # endpoint role and the internal communication hosted zone (rosa create
+  # cluster fails flag validation without them). Both are prepared in the
+  # shared account by rosa-e2e-hcp-shared-vpc-prepare, which publishes
+  # vpc_endpoint_role_arn and hcp_internal_communication_hosted_zone_id.
+  if [[ "${HOSTED_CP}" == "true" ]]; then
+    if [[ ! -s "${SHARED_DIR}/vpc_endpoint_role_arn" || ! -s "${SHARED_DIR}/hcp_internal_communication_hosted_zone_id" ]]; then
+      echo "Error: ENABLE_SHARED_VPC with HOSTED_CP requires ${SHARED_DIR}/vpc_endpoint_role_arn and ${SHARED_DIR}/hcp_internal_communication_hosted_zone_id (created by rosa-e2e-hcp-shared-vpc-prepare), exiting."
+      exit 1
+    fi
+    VPC_ENDPOINT_ROLE_ARN=$(head -n 1 "${SHARED_DIR}/vpc_endpoint_role_arn")
+    HCP_INTERNAL_COMMUNICATION_HOSTED_ZONE_ID=$(head -n 1 "${SHARED_DIR}/hcp_internal_communication_hosted_zone_id")
+    # OCM requires the shared route53 and VPC endpoint roles as additional
+    # allowed principals on the Hosted Control Plane's VPC Endpoint Service.
+    SHARED_VPC_SWITCH="${SHARED_VPC_SWITCH} --vpc-endpoint-role-arn ${VPC_ENDPOINT_ROLE_ARN} --hcp-internal-communication-hosted-zone-id ${HCP_INTERNAL_COMMUNICATION_HOSTED_ZONE_ID} --additional-allowed-principals ${SHARED_VPC_ROLE_ARN},${VPC_ENDPOINT_ROLE_ARN}"
+    record_cluster "aws.sts" "vpc_endpoint_role_arn" ${VPC_ENDPOINT_ROLE_ARN}
+  fi
 fi
 
 DRY_RUN_SWITCH=""
@@ -770,6 +817,17 @@ fi
 NO_CNI_SWITCH=""
 if [[ "$NO_CNI" == "true" ]]; then
   NO_CNI_SWITCH="--no-cni"
+fi
+
+# External authentication (external OIDC) is an HCP-only, day-1 immutable feature.
+EXTERNAL_AUTH_SWITCH=""
+if [[ "$EXTERNAL_AUTH_PROVIDERS_ENABLED" == "true" ]]; then
+  if [[ "$HOSTED_CP" != "true" ]]; then
+    echo -e "EXTERNAL_AUTH_PROVIDERS_ENABLED is only supported for HCP (HOSTED_CP=true) clusters."
+    exit 1
+  fi
+  EXTERNAL_AUTH_SWITCH="--external-auth-providers-enabled"
+  record_cluster "external_auth_config" "enabled" "true"
 fi
 
 # Save the cluster config to ARTIFACT_DIR
@@ -795,6 +853,7 @@ echo "  Enable ec2 metadata http tokens: ${EC2_METADATA_HTTP_TOKENS}"
 echo "  Enable etcd encryption: ${ETCD_ENCRYPTION}"
 echo "  Disable workload monitoring: ${DISABLE_WORKLOAD_MONITORING}"
 echo "  Enable Byovpc: ${ENABLE_BYOVPC}"
+echo "  Enable external auth providers: ${EXTERNAL_AUTH_PROVIDERS_ENABLED}"
 echo "  Enable audit log: ${ENABLE_AUDIT_LOG}"
 echo "  Cluster Tags: ${TAGS}"
 echo "  Additional Security groups: ${ADDITIONAL_SECURITY_GROUP}"
@@ -844,6 +903,7 @@ ${FIPS_SWITCH} \
 ${POD_CIDR_SWITCH} \
 ${PRIVATE_SWITCH} \
 ${PRIVATE_LINK_SWITCH} \
+${PRIVATE_DEFAULT_INGRESS_SWITCH} \
 ${PROXY_SWITCH} \
 ${DISABLE_SCP_CHECKS_SWITCH} \
 ${DEFAULT_MP_LABELS_SWITCH} \
@@ -854,6 +914,7 @@ ${COMPUTER_NODE_DISK_SIZE_SWITCH} \
 ${SHARED_VPC_SWITCH} \
 ${SECURITY_GROUP_ID_SWITCH} \
 ${NO_CNI_SWITCH} \
+${EXTERNAL_AUTH_SWITCH} \
 ${CONFIGURE_CLUSTER_AUTOSCALER_SWITCH} \
 ${BILLING_ACCOUNT_SWITCH} \
 ${DRY_RUN_SWITCH}
@@ -927,3 +988,16 @@ fi
 CLUSTER_ID=$(cat "${CLUSTER_INFO}" | grep '^ID:' | tr -d '[:space:]' | cut -d ':' -f 2)
 echo "Cluster ${CLUSTER_NAME} is being created with cluster-id: ${CLUSTER_ID}"
 echo -n "${CLUSTER_ID}" > "${SHARED_DIR}/cluster-id"
+
+# Capture cluster scope metadata for per-run analysis (ROSAENG-76176).
+# Consumed by rosa-eng-dashboard change observability (ROSAENG-76159).
+echo -n "${CLUSTER_ID}" > "${ARTIFACT_DIR}/cluster-id"
+[[ -n "${CLUSTER_SECTOR}" ]] && echo -n "${CLUSTER_SECTOR}" > "${ARTIFACT_DIR}/cluster-sector"
+echo -n "${OCM_LOGIN_ENV}" > "${ARTIFACT_DIR}/ocm-login-env"
+if [[ "${HOSTED_CP}" == "true" ]]; then
+  echo "hcp" > "${ARTIFACT_DIR}/topology"
+  ocm get "/api/clusters_mgmt/v1/clusters/${CLUSTER_ID}/hypershift" 2>/dev/null \
+    | jq -r '.management_cluster // empty' > "${ARTIFACT_DIR}/management-cluster" || true
+else
+  echo "classic" > "${ARTIFACT_DIR}/topology"
+fi

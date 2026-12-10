@@ -26,17 +26,14 @@ tests:
       region: us-east-2
     owner: rhdh
     product: ocp
-    timeout: 1h0m0s
-    version: "4.20"
+    timeout: 1h30m0s
+    version: "4.22"
   max_concurrency: 2
   optional: true
   steps:
     allow_skip_on_success: true
     env:
       INSTALLATION_METHOD: helm
-    post:
-    - ref: redhat-developer-rhdh-plugin-export-overlays-send-data-router
-    - chain: gather
     test:
     - ref: redhat-developer-rhdh-plugin-export-overlays-ocp-e2e
     workflow: generic-claim
@@ -49,17 +46,14 @@ tests:
       region: us-east-2
     owner: rhdh
     product: ocp
-    timeout: 1h0m0s
-    version: "4.20"
+    timeout: 1h30m0s
+    version: "4.22"
   max_concurrency: 2
   optional: true
   steps:
     allow_skip_on_success: true
     env:
       INSTALLATION_METHOD: helm
-    post:
-    - ref: redhat-developer-rhdh-plugin-export-overlays-send-data-router
-    - chain: gather
     test:
     - ref: redhat-developer-rhdh-plugin-export-overlays-ocp-e2e
     workflow: generic-claim
@@ -69,11 +63,11 @@ tests:
     architecture: amd64
     cloud: aws
     labels:
-      region: us-east-2
+      region: us-east-1
     owner: rhdh
     product: ocp
-    timeout: 1h0m0s
-    version: "4.20"
+    timeout: 1h30m0s
+    version: "4.22"
   cron: 30 3 * * MON,WED,FRI
   max_concurrency: 1
   optional: true
@@ -82,9 +76,28 @@ tests:
     allow_skip_on_success: true
     env:
       INSTALLATION_METHOD: helm
-    post:
-    - ref: redhat-developer-rhdh-plugin-export-overlays-send-data-router
-    - chain: gather
+    test:
+    - ref: redhat-developer-rhdh-plugin-export-overlays-ocp-e2e
+    workflow: generic-claim
+- as: e2e-ocp-helm-osl-rc
+  cluster_claim:
+    architecture: amd64
+    cloud: aws
+    labels:
+      region: us-east-2
+    owner: rhdh
+    product: ocp
+    timeout: 1h30m0s
+    version: "4.22"
+  cron: 0 0 31 2 *
+  max_concurrency: 1
+  steps:
+    env:
+      E2E_WORKSPACE: orchestrator
+    pre:
+    - ref: ipi-install-rbac
+    - ref: openshift-configure-cincinnati
+    - ref: redhat-developer-rhdh-plugin-export-overlays-ocp-helm-osl-rc
     test:
     - ref: redhat-developer-rhdh-plugin-export-overlays-ocp-e2e
     workflow: generic-claim
@@ -97,17 +110,14 @@ tests:
       region: us-east-2
     owner: rhdh
     product: ocp
-    timeout: 1h0m0s
-    version: "4.20"
+    timeout: 1h30m0s
+    version: "4.22"
   max_concurrency: 2
   optional: true
   steps:
     allow_skip_on_success: true
     env:
       INSTALLATION_METHOD: operator
-    post:
-    - ref: redhat-developer-rhdh-plugin-export-overlays-send-data-router
-    - chain: gather
     test:
     - ref: redhat-developer-rhdh-plugin-export-overlays-ocp-e2e
     workflow: generic-claim
@@ -120,17 +130,14 @@ tests:
       region: us-east-2
     owner: rhdh
     product: ocp
-    timeout: 1h0m0s
-    version: "4.20"
+    timeout: 1h30m0s
+    version: "4.22"
   max_concurrency: 2
   optional: true
   steps:
     allow_skip_on_success: true
     env:
       INSTALLATION_METHOD: operator
-    post:
-    - ref: redhat-developer-rhdh-plugin-export-overlays-send-data-router
-    - chain: gather
     test:
     - ref: redhat-developer-rhdh-plugin-export-overlays-ocp-e2e
     workflow: generic-claim
@@ -140,11 +147,11 @@ tests:
     architecture: amd64
     cloud: aws
     labels:
-      region: us-east-2
+      region: us-east-1
     owner: rhdh
     product: ocp
-    timeout: 1h0m0s
-    version: "4.20"
+    timeout: 1h30m0s
+    version: "4.22"
   cron: 30 3 * * TUE,THU
   max_concurrency: 1
   optional: true
@@ -153,9 +160,6 @@ tests:
     allow_skip_on_success: true
     env:
       INSTALLATION_METHOD: operator
-    post:
-    - ref: redhat-developer-rhdh-plugin-export-overlays-send-data-router
-    - chain: gather
     test:
     - ref: redhat-developer-rhdh-plugin-export-overlays-ocp-e2e
     workflow: generic-claim

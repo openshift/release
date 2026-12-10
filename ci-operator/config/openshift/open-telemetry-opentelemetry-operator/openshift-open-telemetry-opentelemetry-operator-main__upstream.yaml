@@ -41,6 +41,9 @@ images:
   - context_dir: ./tests/test-e2e-apps/bridge-server
     dockerfile_path: Dockerfile
     to: opamp-bridge-server
+  - context_dir: ./tests/test-e2e-apps/otlp-sink
+    dockerfile_path: Dockerfile
+    to: otlp-sink
   - context_dir: ./cmd/operator-opamp-bridge/
     dockerfile_path: Dockerfile
     from: src
@@ -115,9 +118,9 @@ tests:
         tests/e2e/operator-restart tests/e2e/operator-metrics tests/e2e/conversion-webhook-invalid-config
         tests/e2e/prometheus-config-validation tests/e2e-crd-validations tests/e2e-pdb
         tests/e2e-autoscale tests/e2e-targetallocator/targetallocator-features tests/e2e-targetallocator/targetallocator-kubernetessd
-        tests/e2e-instrumentation/instrumentation-python tests/e2e-instrumentation/instrumentation-java
-        tests/e2e-openshift/route tests/e2e-openshift/networkpolicy tests/e2e-openshift/monitoring
-        tests/e2e-openshift/scrape-in-cluster-monitoring tests/e2e-sidecar
+        tests/e2e-instrumentation-go tests/e2e-openshift/route tests/e2e-openshift/networkpolicy
+        tests/e2e-openshift/monitoring tests/e2e-openshift/scrape-in-cluster-monitoring
+        tests/e2e-sidecar
     post:
     - ref: openshift-observability-qe-agent
     test:
@@ -126,8 +129,19 @@ tests:
       commands: |
         oc create namespace opentelemetry-operator-system
         oc label namespace opentelemetry-operator-system openshift.io/cluster-monitoring="true"
-        cd /tmp && operator-sdk run bundle --timeout=10m --security-context-config restricted -n opentelemetry-operator-system "$OO_BUNDLE"
-        oc wait --for condition=Available --timeout=5m -n opentelemetry-operator-system deployment opentelemetry-operator-controller-manager
+        cd /tmp
+        if ! { operator-sdk run bundle --timeout=10m --security-context-config restricted -n opentelemetry-operator-system "$OO_BUNDLE" &&
+          oc wait --for condition=Available --timeout=5m -n opentelemetry-operator-system deployment opentelemetry-operator-controller-manager; }; then
+          echo "The installation of the operator bundle failed, the state of the operator namespace and the image mirrors follows."
+          oc get pods,jobs,catalogsources,subscriptions,installplans,clusterserviceversions -n opentelemetry-operator-system -o wide || true
+          oc describe pods -n opentelemetry-operator-system || true
+          oc get events -n opentelemetry-operator-system --sort-by=.lastTimestamp || true
+          oc get imagedigestmirrorsets -o yaml || true
+          oc get imagetagmirrorsets -o yaml || true
+          oc get imagecontentsourcepolicies -o yaml || true
+          oc get nodes || true
+          exit 1
+        fi
       dependencies:
       - env: OO_BUNDLE
         name: opentelemetry-bundle
@@ -157,10 +171,11 @@ tests:
       OPERATORS: |
         [
             {"name": "tempo-product", "source": "redhat-operators", "channel": "stable", "install_namespace": "openshift-tempo-operator", "target_namespaces": "", "operator_group": "openshift-tempo-operator"},
-            {"name": "amq-streams", "source": "redhat-operators", "channel": "stable", "install_namespace": "openshift-operators", "target_namespaces": ""}
+            {"name": "amq-streams", "source": "redhat-operators", "channel": "stable", "install_namespace": "openshift-operators", "target_namespaces": ""},
+            {"name": "openshift-cert-manager-operator", "source": "redhat-operators", "channel": "stable-v1", "install_namespace": "cert-manager-operator", "target_namespaces": "!install", "operator_group": "cert-manager-operator"}
         ]
-      SKIP_TESTS: tests/e2e/smoke-ip-families tests/e2e-otel/*aws* tests/e2e-otel/google*
-        tests/e2e-instrumentation/instrumentation-go tests/e2e-otel/azuremonitorlogs
+      SKIP_TESTS: tests/e2e/smoke-ip-families tests/e2e-otel/awscloudwatchlogs-rolearn*
+        tests/e2e-otel/google* tests/e2e-instrumentation/instrumentation-go tests/e2e-otel/azuremonitorlogs
         tests/e2e-openshift/export-to-cluster-logging-lokistack
     post:
     - ref: openshift-observability-qe-agent
@@ -170,8 +185,19 @@ tests:
       commands: |
         oc create namespace opentelemetry-operator-system
         oc label namespace opentelemetry-operator-system openshift.io/cluster-monitoring="true"
-        cd /tmp && operator-sdk run bundle --timeout=10m --security-context-config restricted -n opentelemetry-operator-system "$OO_BUNDLE"
-        oc wait --for condition=Available --timeout=5m -n opentelemetry-operator-system deployment opentelemetry-operator-controller-manager
+        cd /tmp
+        if ! { operator-sdk run bundle --timeout=10m --security-context-config restricted -n opentelemetry-operator-system "$OO_BUNDLE" &&
+          oc wait --for condition=Available --timeout=5m -n opentelemetry-operator-system deployment opentelemetry-operator-controller-manager; }; then
+          echo "The installation of the operator bundle failed, the state of the operator namespace and the image mirrors follows."
+          oc get pods,jobs,catalogsources,subscriptions,installplans,clusterserviceversions -n opentelemetry-operator-system -o wide || true
+          oc describe pods -n opentelemetry-operator-system || true
+          oc get events -n opentelemetry-operator-system --sort-by=.lastTimestamp || true
+          oc get imagedigestmirrorsets -o yaml || true
+          oc get imagetagmirrorsets -o yaml || true
+          oc get imagecontentsourcepolicies -o yaml || true
+          oc get nodes || true
+          exit 1
+        fi
       dependencies:
       - env: OO_BUNDLE
         name: opentelemetry-bundle
@@ -188,7 +214,9 @@ tests:
   cluster_claim:
     architecture: amd64
     cloud: aws
-    owner: openshift-ci
+    labels:
+      region: us-east-2
+    owner: obs
     product: ocp
     timeout: 2h30m0s
     version: "4.23"
@@ -200,10 +228,12 @@ tests:
       OPERATORS: |
         [
             {"name": "tempo-product", "source": "redhat-operators", "channel": "stable", "install_namespace": "openshift-tempo-operator", "target_namespaces": "", "operator_group": "openshift-tempo-operator"},
-            {"name": "amq-streams", "source": "redhat-operators", "channel": "stable", "install_namespace": "openshift-operators", "target_namespaces": ""}
+            {"name": "amq-streams", "source": "redhat-operators", "channel": "stable", "install_namespace": "openshift-operators", "target_namespaces": ""},
+            {"name": "openshift-cert-manager-operator", "source": "redhat-operators", "channel": "stable-v1", "install_namespace": "cert-manager-operator", "target_namespaces": "!install", "operator_group": "cert-manager-operator"}
         ]
-      SKIP_TESTS: tests/e2e/smoke-ip-families tests/e2e-otel/*aws* tests/e2e-otel/google*
-        tests/e2e-instrumentation/instrumentation-go tests/e2e-otel/azuremonitorlogs
+      SKIP_TESTS: tests/e2e/smoke-ip-families tests/e2e-otel/awscloudwatchlogs-rolearn*
+        tests/e2e-otel/google* tests/e2e-instrumentation/instrumentation-go tests/e2e-otel/azuremonitorlogs
+        tests/e2e-otel/prometheusremotewritereceiver-cluster-monitoring tests/e2e-otel/awsemfexporter-cluster-monitoring
         tests/e2e-openshift/export-to-cluster-logging-lokistack
     post:
     - ref: openshift-observability-qe-agent
@@ -213,8 +243,19 @@ tests:
       commands: |
         oc create namespace opentelemetry-operator-system
         oc label namespace opentelemetry-operator-system openshift.io/cluster-monitoring="true"
-        cd /tmp && operator-sdk run bundle --timeout=10m --security-context-config restricted -n opentelemetry-operator-system "$OO_BUNDLE"
-        oc wait --for condition=Available --timeout=5m -n opentelemetry-operator-system deployment opentelemetry-operator-controller-manager
+        cd /tmp
+        if ! { operator-sdk run bundle --timeout=10m --security-context-config restricted -n opentelemetry-operator-system "$OO_BUNDLE" &&
+          oc wait --for condition=Available --timeout=5m -n opentelemetry-operator-system deployment opentelemetry-operator-controller-manager; }; then
+          echo "The installation of the operator bundle failed, the state of the operator namespace and the image mirrors follows."
+          oc get pods,jobs,catalogsources,subscriptions,installplans,clusterserviceversions -n opentelemetry-operator-system -o wide || true
+          oc describe pods -n opentelemetry-operator-system || true
+          oc get events -n opentelemetry-operator-system --sort-by=.lastTimestamp || true
+          oc get imagedigestmirrorsets -o yaml || true
+          oc get imagetagmirrorsets -o yaml || true
+          oc get imagecontentsourcepolicies -o yaml || true
+          oc get nodes || true
+          exit 1
+        fi
       dependencies:
       - env: OO_BUNDLE
         name: opentelemetry-bundle
@@ -248,10 +289,12 @@ tests:
             {"name": "amq-streams", "source": "redhat-operators", "channel": "stable", "install_namespace": "openshift-operators", "target_namespaces": ""},
             {"name": "cluster-observability-operator", "source": "redhat-operators", "channel": "stable", "install_namespace": "openshift-operators", "target_namespaces": ""},
             {"name": "cluster-logging", "source": "redhat-operators", "channel": "stable-6.5", "install_namespace": "openshift-logging", "target_namespaces": "", "operator_group": "openshift-logging"},
-            {"name": "loki-operator", "source": "redhat-operators", "channel": "stable-6.5", "install_namespace": "openshift-operators-redhat", "target_namespaces": "", "operator_group": "openshift-operators-redhat"}
+            {"name": "loki-operator", "source": "redhat-operators", "channel": "stable-6.5", "install_namespace": "openshift-operators-redhat", "target_namespaces": "", "operator_group": "openshift-operators-redhat"},
+            {"name": "openshift-cert-manager-operator", "source": "redhat-operators", "channel": "stable-v1", "install_namespace": "cert-manager-operator", "target_namespaces": "!install", "operator_group": "cert-manager-operator"}
         ]
-      SKIP_TESTS: tests/e2e/smoke-ip-families tests/e2e-otel/*aws* tests/e2e-otel/google*
-        tests/e2e-instrumentation/instrumentation-go tests/e2e-otel/azuremonitorlogs
+      SKIP_TESTS: tests/e2e/smoke-ip-families tests/e2e-otel/awscloudwatchlogs-rolearn*
+        tests/e2e-otel/google* tests/e2e-instrumentation/instrumentation-go tests/e2e-otel/azuremonitorlogs
+        tests/e2e-otel/prometheusremotewritereceiver-cluster-monitoring tests/e2e-otel/awsemfexporter-cluster-monitoring
     post:
     - ref: openshift-observability-qe-agent
     test:
@@ -260,8 +303,19 @@ tests:
       commands: |
         oc create namespace opentelemetry-operator-system
         oc label namespace opentelemetry-operator-system openshift.io/cluster-monitoring="true"
-        cd /tmp && operator-sdk run bundle --timeout=10m --security-context-config restricted -n opentelemetry-operator-system "$OO_BUNDLE"
-        oc wait --for condition=Available --timeout=5m -n opentelemetry-operator-system deployment opentelemetry-operator-controller-manager
+        cd /tmp
+        if ! { operator-sdk run bundle --timeout=10m --security-context-config restricted -n opentelemetry-operator-system "$OO_BUNDLE" &&
+          oc wait --for condition=Available --timeout=5m -n opentelemetry-operator-system deployment opentelemetry-operator-controller-manager; }; then
+          echo "The installation of the operator bundle failed, the state of the operator namespace and the image mirrors follows."
+          oc get pods,jobs,catalogsources,subscriptions,installplans,clusterserviceversions -n opentelemetry-operator-system -o wide || true
+          oc describe pods -n opentelemetry-operator-system || true
+          oc get events -n opentelemetry-operator-system --sort-by=.lastTimestamp || true
+          oc get imagedigestmirrorsets -o yaml || true
+          oc get imagetagmirrorsets -o yaml || true
+          oc get imagecontentsourcepolicies -o yaml || true
+          oc get nodes || true
+          exit 1
+        fi
       dependencies:
       - env: OO_BUNDLE
         name: opentelemetry-bundle
@@ -297,8 +351,19 @@ tests:
       commands: |
         oc create namespace opentelemetry-operator-system
         oc label namespace opentelemetry-operator-system openshift.io/cluster-monitoring="true"
-        cd /tmp && operator-sdk run bundle --timeout=10m --security-context-config restricted -n opentelemetry-operator-system "$OO_BUNDLE"
-        oc wait --for condition=Available --timeout=5m -n opentelemetry-operator-system deployment opentelemetry-operator-controller-manager
+        cd /tmp
+        if ! { operator-sdk run bundle --timeout=10m --security-context-config restricted -n opentelemetry-operator-system "$OO_BUNDLE" &&
+          oc wait --for condition=Available --timeout=5m -n opentelemetry-operator-system deployment opentelemetry-operator-controller-manager; }; then
+          echo "The installation of the operator bundle failed, the state of the operator namespace and the image mirrors follows."
+          oc get pods,jobs,catalogsources,subscriptions,installplans,clusterserviceversions -n opentelemetry-operator-system -o wide || true
+          oc describe pods -n opentelemetry-operator-system || true
+          oc get events -n opentelemetry-operator-system --sort-by=.lastTimestamp || true
+          oc get imagedigestmirrorsets -o yaml || true
+          oc get imagetagmirrorsets -o yaml || true
+          oc get imagecontentsourcepolicies -o yaml || true
+          oc get nodes || true
+          exit 1
+        fi
       dependencies:
       - env: OO_BUNDLE
         name: opentelemetry-bundle

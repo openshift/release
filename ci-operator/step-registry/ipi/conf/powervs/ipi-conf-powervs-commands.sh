@@ -137,6 +137,12 @@ if [[ -n "${CLUSTER_NAME_MODIFIER}" ]]; then
     "mad02-powervs-5-quota-slice-3")
       CLUSTER_NAME="p-mad02-3-${CLUSTER_NAME_MODIFIER}"
     ;;
+    "lon06-powervs-ops-quota-slice-0")
+      CLUSTER_NAME="p-lon06-ops-0-${CLUSTER_NAME_MODIFIER}"
+    ;;
+    "lon06-powervs-ops-quota-slice-1")
+      CLUSTER_NAME="p-lon06-ops-1-${CLUSTER_NAME_MODIFIER}"
+    ;;
     *)
       CLUSTER_NAME="p-${LEASED_RESOURCE}-${CLUSTER_NAME_MODIFIER}"
     ;;
@@ -298,6 +304,18 @@ case "${LEASED_RESOURCE}" in
       PERSISTENT_TG="tg-lon06-powervs-7-3"
       PERSISTENT_VPC="vpc-lon06-powervs-7-3"
    ;;
+   "lon06-powervs-ops-quota-slice-0")
+      POWERVS_SERVICE_INSTANCE_ID=$(cat "/var/run/powervs-ipi-cicd-secrets/powervs-creds/POWERVS_OPS_SERVICE_INSTANCE_ID_LON06-0")
+      POWERVS_REGION=lon
+      POWERVS_ZONE=lon06
+      VPCREGION=eu-gb
+   ;;
+   "lon06-powervs-ops-quota-slice-1")
+      POWERVS_SERVICE_INSTANCE_ID=$(cat "/var/run/powervs-ipi-cicd-secrets/powervs-creds/POWERVS_OPS_SERVICE_INSTANCE_ID_LON06-1")
+      POWERVS_REGION=lon
+      POWERVS_ZONE=lon06
+      VPCREGION=eu-gb
+   ;;
    "mad02-powervs-5-quota-slice-0")
       POWERVS_SERVICE_INSTANCE_ID=$(cat "/var/run/powervs-ipi-cicd-secrets/powervs-creds/POWERVS_SERVICE_INSTANCE_ID_MAD02-0")
       POWERVS_REGION=mad
@@ -425,7 +443,7 @@ output = yaml.safe_dump(cfg, default_flow_style=False)
 print('  '.join(('\n'+output).splitlines(True))[1:].rstrip())
 ___EOF___
 
-pip3 install pyyaml==6.0 --user
+pip3 install pyyaml==6.0.2 --user
 echo "PLATFORM_ARGS_COMPUTE=${PLATFORM_ARGS_COMPUTE[*]}"
 echo "PLATFORM_ARGS_WORKER=${PLATFORM_ARGS_WORKER[*]}"
 CONFIG_PLATFORM_COMPUTE=$(python3 ${FILE} "${PLATFORM_ARGS_COMPUTE[@]}")

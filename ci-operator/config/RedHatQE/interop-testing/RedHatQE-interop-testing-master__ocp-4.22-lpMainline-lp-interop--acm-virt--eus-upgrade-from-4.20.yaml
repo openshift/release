@@ -76,7 +76,7 @@ resources:
       memory: 400Mi
 tests:
 - as: cr--n2-upgrade--cpou--aws
-  cron: 0 6 * * *
+  cron: 0 13 * * *
   steps:
     cluster_profile: aws-cspi-qe
     dependencies:
@@ -99,7 +99,6 @@ tests:
       CNV_TARGET_MAJOR_MINOR: "4.22"
       COMPUTE_NODE_TYPE: m6a.4xlarge
       CONTROL_PLANE_INSTANCE_TYPE: m6a.2xlarge
-      DR__RP__CR_COMP_NAME: lp-interop--ACM-Virt
       FIREWATCH_CONFIG: |
         {
           "failure_rules":
@@ -112,9 +111,9 @@ tests:
               {"step": "acm-interop-p2p-spoke-upgrade-prehealthcheck", "failure_type": "all"     , "classification": "Spoke Pre-Upgrade Health Check"                  , "group": { "name" : "cluster" , "priority" : 2}, "jira_additional_labels": ["!default"]                                           },
               {"step": "acm-interop-p2p-spoke-upgrade"         , "failure_type": "all"          , "classification": "Spoke OCP Upgrade"                               , "group": { "name" : "cluster" , "priority" : 2}, "jira_additional_labels": ["!default"]                                           },
               {"step": "acm-interop-p2p-spoke-upgrade-healthcheck", "failure_type": "all"        , "classification": "Spoke Post-Upgrade Health Check"                 , "group": { "name" : "cluster" , "priority" : 2}, "jira_additional_labels": ["!default"]                                           },
-              {"step": "*openshift-virtualization-upgrade-prep"  , "failure_type": "all"          , "classification": "CNV Upgrade Prep Failure"  , "group": { "name" : "lp-tests", "priority" : 2}, "jira_additional_labels": ["!default"]                                                                                    , "jira_component": ["CNV Virt-Cluster"]},
-              {"step": "*openshift-virtualization-upgrade-tests" , "failure_type": "test_failure" , "classification": "CNV Tests Failure"         , "group": { "name" : "lp-tests", "priority" : 3}, "jira_additional_labels": ["!default", "interop-tests"], "jira_assignee": "kbidarka@redhat.com", "jira_component": ["CNV Virt-Cluster"]},
-              {"step": "*openshift-virtualization-upgrade-tests" , "failure_type": "pod_failure" , "classification": "CNV Tests Failure"          , "group": { "name" : "lp-tests", "priority" : 3}, "jira_additional_labels": ["!default"]                 , "jira_assignee": "!default"           , "jira_component": ["CNV Virt-Cluster"]},
+              {"step": "*openshift-virtualization-upgrade-prep"  , "failure_type": "all"          , "classification": "CNV Upgrade Prep Failure"  , "group": { "name" : "lp-tests", "priority" : 2}, "jira_additional_labels": ["!default"]                                                                                    , "jira_project": "CNV", "jira_component": ["CNV Virt-Cluster"]},
+              {"step": "*openshift-virtualization-upgrade-tests" , "failure_type": "test_failure" , "classification": "CNV Tests Failure"         , "group": { "name" : "lp-tests", "priority" : 3}, "jira_additional_labels": ["!default", "interop-tests"], "jira_project": "CNV", "jira_assignee": "kbidarka@redhat.com", "jira_component": ["CNV Virt-Cluster"]},
+              {"step": "*openshift-virtualization-upgrade-tests" , "failure_type": "pod_failure" , "classification": "CNV Tests Failure"          , "group": { "name" : "lp-tests", "priority" : 3}, "jira_additional_labels": ["!default"]                 , "jira_project": "CNV", "jira_assignee": "!default"           , "jira_component": ["CNV Virt-Cluster"]},
               {"step": "acm-fetch-managed-clusters", "failure_type": "all", "classification": "ACM cluster failure", "jira_project": "!default", "group": {"name": "opp-tests", "priority": 4}, "jira_epic": "!default", "jira_assignee": "!default", "jira_additional_labels": ["!default"]},
               {"step": "acm-tests-observability", "failure_type": "all", "classification": "ACM OBS testcase failure", "jira_project": "!default", "group": {"name": "opp-tests", "priority": 5}, "jira_epic": "!default", "jira_assignee": "!default", "jira_additional_labels": ["!default","interop-tests"]},
               {"step": "acm-tests-grc", "failure_type": "all", "classification": "ACM GRC testcase failure", "jira_project": "!default", "group": {"name": "interop-p2p-tests", "priority": 5}, "jira_epic": "!default", "jira_assignee": "!default", "jira_additional_labels": ["!default","interop-tests"]},
@@ -130,6 +129,8 @@ tests:
       FIREWATCH_DEFAULT_JIRA_EPIC: INTEROP-9199
       FIREWATCH_DEFAULT_JIRA_PROJECT: LPINTEROP
       FIREWATCH_FAIL_WITH_TEST_FAILURES: "true"
+      LP_QE__CR__TS_NAME__PFX__ACM: lp-interop--ACM--ACM+Virt
+      LP_QE__CR__TS_NAME__PFX__CNV: lp-interop--CNV--ACM+Virt
       MAP_TESTS: "true"
       OCP_VERSION: "4.22"
       ODF_DEFAULT_STORAGE_CLASS: ocs-storagecluster-ceph-rbd-virtualization
@@ -158,7 +159,6 @@ tests:
     - ref: gather-aws-console
     - ref: acm-interop-p2p-cluster-uninstall
     - chain: ipi-deprovision
-    - ref: mpiit-data-router-reporter
     - ref: firewatch-report-issues
     pre:
     - ref: ipi-conf

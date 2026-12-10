@@ -7,12 +7,15 @@ workflow:
       DRY_RUN: "false"
     test:
     - ref: rosa-aws-cleanup-resources
-    post:
-    - ref: aws-deprovision-stacks
+    # Sweep dedicated external-OIDC configs leaked by failed runs of the
+    # rosa-e2e external-oidc row (S3 discovery buckets and OCM records the
+    # best-effort provider-delete could not remove).
+    - ref: rosa-e2e-hcp-external-oidc-config-sweep
   documentation: |-
     Cleans ROSA CI-owned AWS resources older than 24 hours from the account
-    supplied by the cluster profile. Dry runs can scan multiple AWS regions
-    through REGIONS; live cleanup accepts one region per run because the shared
-    stack-deprovision step has a single-region contract. The workflow also
-    cleans global IAM roles and policies that use the ROSA CI naming convention,
-    plus ROSA-managed OIDC providers.
+    supplied by the cluster profile. Stack deletion requests are asynchronous
+    and non-blocking; failures are logged and retried by a future run. The
+    workflow also cleans global IAM roles, policies, and ROSA-managed OIDC
+    providers that use the ROSA CI ownership conventions, and sweeps the
+    dedicated external-OIDC configs (ext-*-oidc-* S3 buckets plus their OCM
+    records) leaked by failed rosa-e2e external-oidc runs.

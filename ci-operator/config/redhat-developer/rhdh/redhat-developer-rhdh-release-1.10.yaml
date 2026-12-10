@@ -1,47 +1,8 @@
-base_images:
-  nested-podman:
-    name: nested-podman
-    namespace: ci
-    tag: latest
-  rhdh-e2e-runner:
-    name: rhdh-e2e-runner
-    namespace: ci
-    tag: main
 build_root:
   image_stream_tag:
     name: release
     namespace: openshift
     tag: rhel-9-release-golang-1.24-openshift-4.20
-images:
-  items:
-  - dockerfile_literal: |
-      FROM rhdh-e2e-runner
-      USER root
-      COPY --from=nested-podman /entrypoint.sh /entrypoint.sh
-      RUN apt-get update && \
-          apt-get install -y --no-install-recommends uidmap catatonit fuse-overlayfs && \
-          apt-get clean && rm -rf /var/lib/apt/lists/* && \
-          chmod +x /entrypoint.sh && \
-          setcap cap_setuid+ep /usr/bin/newuidmap && \
-          setcap cap_setgid+ep /usr/bin/newgidmap && \
-          touch /etc/subuid /etc/subgid && \
-          chmod 666 /etc/subuid /etc/subgid && \
-          chmod g=u /etc/passwd /etc/group && \
-          mkdir -p /home/user /projects && \
-          chgrp -R 0 /home/user && \
-          chmod -R g=u /home/user /projects
-      ENV HOME=/home/user
-      ENV BUILDAH_ISOLATION=chroot
-      USER 1000
-      WORKDIR /projects
-      ENTRYPOINT ["/usr/bin/catatonit","--","/entrypoint.sh"]
-    from: rhdh-e2e-runner
-    inputs:
-      nested-podman:
-        as:
-        - nested-podman
-    to: rhdh-e2e-runner-podman
-  run_if_changed: ^$
 releases:
   latest:
     release:
@@ -57,7 +18,8 @@ resources:
       cpu: "2"
       memory: 2Gi
 tests:
-- as: e2e-ocp-helm
+- always_run: false
+  as: e2e-ocp-helm
   cluster_claim:
     architecture: amd64
     cloud: aws
@@ -65,15 +27,12 @@ tests:
       region: us-east-2
     owner: rhdh
     product: ocp
-    timeout: 1h0m0s
-    version: "4.20"
+    timeout: 1h30m0s
+    version: "4.22"
   max_concurrency: 4
-  skip_if_only_changed: ^docs/|rpms\.lock\.yaml|showcase-docs/|^\.changeset/|CONTRIBUTING\.md|OWNERS|README\.md|USAGE_DATA\.md|^scripts/|^\.github/|\.threatmodel/|^ui/|\.md|\\.mdc|\\.toml$
+  pipeline_skip_if_only_changed: ^docs/|\.mdx?$|\.mdc$|^mkdocs\.yaml$|(^|/)OWNERS(_ALIASES)?$|^\.github/|^scripts/|\.toml$|^(renovate\.json|codecov\.yml|catalog-info\.yaml|\.sonarcloud\.properties|\.editorconfig|\.gitignore|\.prettierignore|\.shellcheckrc|\.lintstagedrc\.cjs|LICENSE|DCO|rpms\.lock\.yaml)$|^\.(claude|cursor|opencode|rulesync|agents|vscode|husky)/|^e2e-tests/(unit/|local-harness/|local-[^/]+$|playwright/cluster-free/|playwright\.(local|plugin-sanity)\.config\.ts$)|^\.ci/pipelines/(cluster/(aks|ibm|k8s|osd-gcp)/|cluster/eks/(eks-|manifest/)|cluster/gke/(auto-label/|gke-|manifest)|jobs/(aks|eks|gke|osd|ocp-disconnected|ocp-fips|ocp-localization|ocp-nightly|ocp-operator|auth-providers|upgrade)[^/]*\.sh$|lib/disconnected|resources/(disconnected|rhdh-operator)/|value_files/[^/]*(AKS|EKS|GKE|sanity|fips|disconnected)[^/]*$)
   steps:
     allow_skip_on_success: true
-    post:
-    - ref: redhat-developer-rhdh-send-data-router
-    - chain: gather
     test:
     - ref: redhat-developer-rhdh-ocp-helm
     workflow: generic-claim
@@ -86,8 +45,8 @@ tests:
       region: us-east-2
     owner: rhdh
     product: ocp
-    timeout: 1h0m0s
-    version: "4.20"
+    timeout: 1h30m0s
+    version: "4.22"
   cron: 0 5 * * MON,TUE,WED,THU,FRI
   max_concurrency: 1
   optional: true
@@ -101,7 +60,6 @@ tests:
   steps:
     allow_skip_on_success: true
     post:
-    - ref: redhat-developer-rhdh-send-data-router
     - ref: redhat-developer-rhdh-send-alert
     - chain: gather
     test:
@@ -116,8 +74,8 @@ tests:
       region: us-east-2
     owner: rhdh
     product: ocp
-    timeout: 1h0m0s
-    version: "4.20"
+    timeout: 1h30m0s
+    version: "4.22"
   cron: 0 3 * * WED
   max_concurrency: 1
   optional: true
@@ -131,7 +89,6 @@ tests:
   steps:
     allow_skip_on_success: true
     post:
-    - ref: redhat-developer-rhdh-send-data-router
     - ref: redhat-developer-rhdh-send-alert
     - chain: gather
     test:
@@ -146,7 +103,7 @@ tests:
       region: us-east-2
     owner: rhdh
     product: ocp
-    timeout: 2h0m0s
+    timeout: 1h30m0s
     version: "4.18"
   cron: 30 0 * * MON
   max_concurrency: 1
@@ -163,7 +120,6 @@ tests:
     env:
       OC_CLIENT_VERSION: stable-4.18
     post:
-    - ref: redhat-developer-rhdh-send-data-router
     - ref: redhat-developer-rhdh-send-alert
     - chain: gather
     test:
@@ -178,7 +134,7 @@ tests:
       region: us-east-2
     owner: rhdh
     product: ocp
-    timeout: 2h0m0s
+    timeout: 1h30m0s
     version: "4.19"
   cron: 30 0 * * TUE
   max_concurrency: 1
@@ -195,7 +151,37 @@ tests:
     env:
       OC_CLIENT_VERSION: stable-4.19
     post:
-    - ref: redhat-developer-rhdh-send-data-router
+    - ref: redhat-developer-rhdh-send-alert
+    - chain: gather
+    test:
+    - ref: redhat-developer-rhdh-ocp-helm-nightly
+    workflow: generic-claim
+- always_run: false
+  as: e2e-ocp-v5-0-helm-nightly
+  cluster_claim:
+    architecture: amd64
+    cloud: aws
+    labels:
+      region: us-east-2
+    owner: rhdh
+    product: ocp
+    timeout: 1h30m0s
+    version: "5.0"
+  cron: 0 12 * * WED
+  max_concurrency: 1
+  optional: true
+  presubmit: true
+  reporter_config:
+    channel: '#rhdh-e2e-alerts-1-10'
+    job_states_to_report:
+    - error
+    report_template: '<@U08UP0REWG1> :failed: `{{.Spec.Job}}` ended with *{{.Status.State}}*,
+      :scroll: <{{.Status.URL}}| logs>'
+  steps:
+    allow_skip_on_success: true
+    env:
+      OC_CLIENT_VERSION: stable-5.0
+    post:
     - ref: redhat-developer-rhdh-send-alert
     - chain: gather
     test:
@@ -210,7 +196,7 @@ tests:
       region: us-east-2
     owner: rhdh
     product: ocp
-    timeout: 2h0m0s
+    timeout: 1h30m0s
     version: "4.21"
   cron: 0 0 * * WED
   max_concurrency: 1
@@ -227,14 +213,13 @@ tests:
     env:
       OC_CLIENT_VERSION: stable-4.21
     post:
-    - ref: redhat-developer-rhdh-send-data-router
     - ref: redhat-developer-rhdh-send-alert
     - chain: gather
     test:
     - ref: redhat-developer-rhdh-ocp-helm-nightly
     workflow: generic-claim
 - always_run: false
-  as: e2e-ocp-v4-22-helm-nightly
+  as: e2e-ocp-v4-20-helm-nightly
   cluster_claim:
     architecture: amd64
     cloud: aws
@@ -242,8 +227,8 @@ tests:
       region: us-east-2
     owner: rhdh
     product: ocp
-    timeout: 2h0m0s
-    version: "4.22"
+    timeout: 1h30m0s
+    version: "4.20"
   cron: 0 1 * * THU
   max_concurrency: 1
   optional: true
@@ -257,9 +242,8 @@ tests:
   steps:
     allow_skip_on_success: true
     env:
-      OC_CLIENT_VERSION: stable-4.22
+      OC_CLIENT_VERSION: stable-4.20
     post:
-    - ref: redhat-developer-rhdh-send-data-router
     - ref: redhat-developer-rhdh-send-alert
     - chain: gather
     test:
@@ -282,7 +266,6 @@ tests:
     env:
       MAPT_KUBERNETES_VERSION: "1.35"
     post:
-    - ref: redhat-developer-rhdh-send-data-router
     - ref: redhat-developer-rhdh-send-alert
     - ref: redhat-developer-rhdh-aks-mapt-destroy
     test:
@@ -305,7 +288,6 @@ tests:
     env:
       MAPT_KUBERNETES_VERSION: "1.35"
     post:
-    - ref: redhat-developer-rhdh-send-data-router
     - ref: redhat-developer-rhdh-send-alert
     - ref: redhat-developer-rhdh-aks-mapt-destroy
     test:
@@ -328,7 +310,6 @@ tests:
     env:
       MAPT_KUBERNETES_VERSION: "1.35"
     post:
-    - ref: redhat-developer-rhdh-send-data-router
     - ref: redhat-developer-rhdh-send-alert
     - ref: redhat-developer-rhdh-eks-mapt-destroy
     test:
@@ -351,7 +332,6 @@ tests:
     env:
       MAPT_KUBERNETES_VERSION: "1.35"
     post:
-    - ref: redhat-developer-rhdh-send-data-router
     - ref: redhat-developer-rhdh-send-alert
     - ref: redhat-developer-rhdh-eks-mapt-destroy
     test:
@@ -359,7 +339,8 @@ tests:
     workflow: redhat-developer-rhdh-eks-mapt
 - always_run: false
   as: e2e-gke-helm-nightly
-  cron: 0 2 * * MON,WED,FRI
+  cron: 0 7 * * MON,WED,FRI
+  job_queue_name: rhdh-gke
   max_concurrency: 1
   optional: true
   presubmit: true
@@ -372,13 +353,13 @@ tests:
   steps:
     allow_skip_on_success: true
     post:
-    - ref: redhat-developer-rhdh-send-data-router
     - ref: redhat-developer-rhdh-send-alert
     test:
     - ref: redhat-developer-rhdh-gke-helm-nightly
 - always_run: false
   as: e2e-gke-operator-nightly
-  cron: 0 4 * * MON,WED,FRI
+  cron: 30 8 * * MON,WED,FRI
+  job_queue_name: rhdh-gke
   max_concurrency: 1
   optional: true
   presubmit: true
@@ -391,7 +372,6 @@ tests:
   steps:
     allow_skip_on_success: true
     post:
-    - ref: redhat-developer-rhdh-send-data-router
     - ref: redhat-developer-rhdh-send-alert
     test:
     - ref: redhat-developer-rhdh-gke-operator-nightly
@@ -404,8 +384,8 @@ tests:
       region: us-east-2
     owner: rhdh
     product: ocp
-    timeout: 1h0m0s
-    version: "4.20"
+    timeout: 1h30m0s
+    version: "4.22"
   cron: 0 3 * * MON,WED,FRI
   max_concurrency: 1
   optional: true
@@ -419,7 +399,6 @@ tests:
   steps:
     allow_skip_on_success: true
     post:
-    - ref: redhat-developer-rhdh-send-data-router
     - ref: redhat-developer-rhdh-send-alert
     - chain: gather
     test:
@@ -442,7 +421,6 @@ tests:
     env:
       OSD_VERSION: 4.20.17
     post:
-    - ref: redhat-developer-rhdh-send-data-router
     - ref: redhat-developer-rhdh-send-alert
     - ref: redhat-developer-rhdh-osd-gcp-claim-cluster-delete
     test:
@@ -465,7 +443,6 @@ tests:
     env:
       OSD_VERSION: 4.20.17
     post:
-    - ref: redhat-developer-rhdh-send-data-router
     - ref: redhat-developer-rhdh-send-alert
     - ref: redhat-developer-rhdh-osd-gcp-claim-cluster-delete
     test:
@@ -480,8 +457,8 @@ tests:
       region: us-east-2
     owner: rhdh
     product: ocp
-    timeout: 1h0m0s
-    version: "4.20"
+    timeout: 1h30m0s
+    version: "4.22"
   cron: 30 3 * * MON,WED,FRI
   max_concurrency: 1
   optional: true
@@ -499,9 +476,6 @@ tests:
       artifacts> | <{{.Status.URL}}|View logs>'
   steps:
     allow_skip_on_success: true
-    post:
-    - ref: redhat-developer-rhdh-send-data-router
-    - chain: gather
     test:
     - ref: redhat-developer-rhdh-ocp-operator-nightly
     workflow: generic-claim
@@ -514,8 +488,8 @@ tests:
       region: us-east-2
     owner: rhdh
     product: ocp
-    timeout: 1h0m0s
-    version: "4.20"
+    timeout: 1h30m0s
+    version: "4.22"
   cron: 30 4 * * MON,WED,FRI
   max_concurrency: 1
   optional: true
@@ -533,9 +507,6 @@ tests:
       artifacts> | <{{.Status.URL}}|View logs>'
   steps:
     allow_skip_on_success: true
-    post:
-    - ref: redhat-developer-rhdh-send-data-router
-    - chain: gather
     test:
     - ref: redhat-developer-rhdh-ocp-helm-upgrade-nightly
     workflow: generic-claim

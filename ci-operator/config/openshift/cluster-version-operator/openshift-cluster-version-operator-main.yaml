@@ -31,17 +31,17 @@ images:
     to: cluster-version-operator
 promotion:
   to:
-  - name: "5.1"
+  - name: "5.2"
     namespace: ocp
 releases:
   initial:
     integration:
-      name: "5.1"
+      name: "5.2"
       namespace: ocp
   latest:
     integration:
       include_built_images: true
-      name: "5.1"
+      name: "5.2"
       namespace: ocp
 resources:
   '*':
@@ -126,12 +126,16 @@ tests:
     workflow: openshift-upgrade-azure
 - always_run: false
   as: e2e-hypershift-conformance
+  capabilities:
+  - arm64
   pipeline_skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$
   steps:
     cluster_profile: hypershift-aws
     workflow: hypershift-aws-conformance
 - always_run: false
   as: e2e-hypershift
+  capabilities:
+  - arm64
   pipeline_skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$
   steps:
     cluster_profile: hypershift-aws
@@ -198,6 +202,7 @@ tests:
 - as: verify-deps
   steps:
     env:
+      CHECK_GOPROXY_AVAILABILITY: "true"
       CHECK_MOD_LIST: "false"
     test:
     - ref: go-verify-deps

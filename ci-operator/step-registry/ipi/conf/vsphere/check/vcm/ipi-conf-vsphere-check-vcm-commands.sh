@@ -18,7 +18,213 @@ set -o pipefail
 # RESERVE_EXTRA_NETWORK - Requests an additional network that won't be attached
 #      to cluster nodes. Reserved networks are saved to reserved_networks.json
 #      for later use (e.g., remote worker installation).
+# MIN_VCENTERS - Requires the lease's pools to span at least this many distinct
+#      vCenters (min-vcenters lease support, SPLAT-2993).  Only valid with the
+#      POOL_COUNT single-lease path; must not exceed POOL_COUNT or MAX_VCENTERS.
+# MAX_VCENTERS - Caps the number of distinct vCenters a lease may span.  It is
+#      reduced to 1 when the release being installed predates multi-vCenter
+#      install-config support (see below).
 ################################################################################
+
+################################################################################
+# Installer release capabilities
+#
+# install-config.yaml only accepts more than one platform.vsphere.vcenters
+# entry from OCP 4.18 on, where VSphereMultiVCenters is enabled by default.
+# Installers for 4.13 - 4.16 cap the list at one item outright.  OCP 4.17
+# allows a longer list only when the job enables the VSphereMultiVCenters
+# feature gate (through TechPreviewNoUpgrade or CustomNoUpgrade), which the
+# zonal workflows do not do.  A lease spanning several vCenters therefore makes
+# the initial installation fail before an upgrade can even be exercised.
+#
+# Upgrade jobs install the release referenced by release:initial before
+# upgrading, so the bound must follow the *initial* release rather than the
+# release being upgraded to.  The image resolution below mirrors what
+# ipi-conf-vsphere-vcm and ipi-install-install-stableinitial do.
+################################################################################
+
+MULTI_VCENTER_MIN_OCP_VERSION=418
+# OCP 4.17 is the first release with the VSphereMultiVCenters feature gate.
+MULTI_VCENTER_FEATURE_GATE_VERSION=417
+
+# A single vCenter exposes three failure-domain pools in the VMC fleet, so a
+# lease capped to one vCenter can only satisfy three pools.  This matches the
+# MAX_VCENTERS=1/POOL_COUNT=3 combination that the older-release zonal jobs use.
+SINGLE_VCENTER_MAX_POOLS=3
+
+# Echo the release image that the initial installation will use.
+function determine_install_release_image() {
+  local release_image_initial="${RELEASE_IMAGE_INITIAL:-}"
+
+  if [[ -z "${release_image_initial}" ]]; then
+    release_image_initial=$(oc get istag "release:initial" -n "${NAMESPACE}" \
+      -o jsonpath='{.tag.from.name}' 2>/dev/null || true)
+  fi
+
+  if [[ -z "${release_image_initial}" ]]; then
+    release_image_initial="${RELEASE_IMAGE_LATEST_FROM_BUILD_FARM:-}"
+  fi
+
+  printf '%s\n' "${release_image_initial}"
+}
+
+# Echo the payload version (.metadata.version) for a release image.  The
+# cluster profile pull secret is used directly; build-farm registry
+# credentials are merged in the same way ipi-conf-vsphere-vcm does it.
+function install_release_version() {
+  local release_image="${1:-}"
+  local work_dir=""
+  local version=""
+
+  if [[ -z "${release_image}" || ! -f "${CLUSTER_PROFILE_DIR:-}/pull-secret" ]]; then
+    return 0
+  fi
+
+  work_dir=$(mktemp -d)
+  cp "${CLUSTER_PROFILE_DIR}/pull-secret" "${work_dir}/pull-secret"
+  oc registry login --to "${work_dir}/pull-secret" &>/dev/null || true
+  # A failed lookup must not abort the step: the requested limits are kept when
+  # the version is unknown.
+  version=$(oc adm release info \
+    --registry-config "${work_dir}/pull-secret" \
+    "${release_image}" --output=json 2>/dev/null |
+    jq -r '.metadata.version // empty' 2>/dev/null || true)
+  rm -rf "${work_dir}"
+
+  printf '%s\n' "${version}"
+}
+
+# Echo the release version embedded in an image tag, e.g.
+# registry/repo:4.13.0-0.nightly -> 4.13.  Used when the payload metadata
+# cannot be read; digest references and non-version tags echo nothing.
+function release_version_from_image_reference() {
+  local release_image="${1:-}"
+  local tag=""
+
+  case "${release_image}" in
+    *@sha256:*)
+      return 0
+      ;;
+  esac
+
+  tag="${release_image##*:}"
+  if [[ "${tag}" =~ ^([0-9]+)\.([0-9]{1,2})(\.|-|$) ]]; then
+    printf '%s.%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+  fi
+}
+
+# Echo <major>*100+<minor> for a payload version, e.g. 4.13.0-0.nightly -> 413.
+# Echoes nothing when the version cannot be parsed.
+function ocp_version_number() {
+  local version="${1:-}"
+  local major_version=""
+  local minor_version=""
+
+  major_version=$(echo "${version}" | cut -d. -f1)
+  minor_version=$(echo "${version}" | cut -d. -f2)
+  if [[ ! "${major_version}" =~ ^[0-9]+$ || ! "${minor_version}" =~ ^[0-9]+$ ]]; then
+    return 0
+  fi
+
+  echo $((10#${major_version} * 100 + 10#${minor_version}))
+}
+
+# Returns success when the job enables the VSphereMultiVCenters feature gate,
+# which is how pre-4.18 releases opt into multi-vCenter install-config.
+function multi_vcenter_feature_gate_enabled() {
+  case "${FEATURE_SET:-}" in
+    TechPreviewNoUpgrade)
+      return 0
+      ;;
+    CustomNoUpgrade)
+      [[ "${FEATURE_GATES:-}" == *VSphereMultiVCenters* && "${FEATURE_GATES:-}" != *VSphereMultiVCenters=false* ]]
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+# Returns success when the release accepts multiple platform.vsphere.vcenters
+# entries.  An unknown version is treated as supported so a registry outage
+# does not force newer jobs onto the single-vCenter path.
+function multi_vcenter_install_supported() {
+  local ocp_version="${1:-}"
+
+  if [[ ! "${ocp_version}" =~ ^[0-9]+$ ]]; then
+    return 0
+  fi
+
+  if (( 10#${ocp_version} >= MULTI_VCENTER_MIN_OCP_VERSION )); then
+    return 0
+  fi
+
+  if (( 10#${ocp_version} >= MULTI_VCENTER_FEATURE_GATE_VERSION )); then
+    multi_vcenter_feature_gate_enabled
+    return
+  fi
+
+  return 1
+}
+
+# Echo "<max_vcenters> <pool_count>" with the lease limits adjusted to the
+# release's multi-vCenter capability.
+function apply_release_lease_limits() {
+  local ocp_version="${1:-}"
+  local max_vcenters="$2"
+  local pool_count="$3"
+  local pools="$4"
+
+  if multi_vcenter_install_supported "${ocp_version}"; then
+    printf '%s %s\n' "${max_vcenters}" "${pool_count}"
+    return 0
+  fi
+
+  if (( 10#${max_vcenters} > 1 )); then
+    max_vcenters=1
+  fi
+
+  # When POOLS lists explicit pools, each pool gets its own lease, so there is
+  # no single-lease pool count to trim.
+  if [[ -z "${pools}" ]] && (( 10#${pool_count} > SINGLE_VCENTER_MAX_POOLS )); then
+    pool_count=${SINGLE_VCENTER_MAX_POOLS}
+  fi
+
+  printf '%s %s\n' "${max_vcenters}" "${pool_count}"
+}
+
+# Echo the reason MIN_VCENTERS cannot be satisfied by the requested lease
+# shape, or nothing when it is valid.  MIN_VCENTERS=0 disables the request.
+# The vCenter comparison runs against the post-cap MAX_VCENTERS, so a minimum
+# of 1 is valid on a single-vCenter lease while 2 is rejected.
+function min_vcenters_error() {
+  local min_vcenters="$1"
+  local pool_count="$2"
+  local max_vcenters="$3"
+  local pools="$4"
+
+  if [[ "${min_vcenters}" == "0" ]]; then
+    return 0
+  fi
+
+  if [[ -n "${pools}" ]]; then
+    echo "MIN_VCENTERS cannot be used with POOLS; it requires the single-lease POOL_COUNT path"
+    return 0
+  fi
+
+  if (( 10#${min_vcenters} > 10#${pool_count} )); then
+    echo "MIN_VCENTERS (${min_vcenters}) must not exceed POOL_COUNT (${pool_count})"
+    return 0
+  fi
+
+  if (( 10#${min_vcenters} > 10#${max_vcenters} )); then
+    echo "MIN_VCENTERS (${min_vcenters}) must not exceed MAX_VCENTERS (${max_vcenters})"
+  fi
+}
+
+# Keep this marker directly above the first statement that has side effects so
+# helper-level tests can source just the pure functions above it.
+# END_RELEASE_CAPABILITY_HELPERS
 
 if [[ "${CLUSTER_PROFILE_NAME:-}" != "vsphere-elastic" ]]; then
   echo "using legacy sibling of this step"
@@ -38,10 +244,53 @@ fi
 log "POOLS: ${POOLS}"
 log "POOL_COUNT: ${POOL_COUNT}"
 log "MAX_VCENTERS: ${MAX_VCENTERS}"
+log "MIN_VCENTERS: ${MIN_VCENTERS}"
 
 # Make sure POOLS and POOL_COUNT are not both configured
 if [[ "${POOL_COUNT}" != "1" && "${POOLS}" != "" ]]; then
   echo "Cannot set both POOL_COUNT and POOLS"
+  exit 1
+fi
+
+# MIN_VCENTERS, POOL_COUNT and MAX_VCENTERS are compared arithmetically below
+# and written into the lease spec; reject anything but non-negative integers
+# here so a misconfigured value fails with a clear message instead of a cryptic
+# bash or API-server error.  0 keeps its "disabled" meaning for MIN_VCENTERS.
+for NUMERIC_VAR in MIN_VCENTERS POOL_COUNT MAX_VCENTERS; do
+  if ! [[ "${!NUMERIC_VAR}" =~ ^[0-9]+$ ]]; then
+    echo "${NUMERIC_VAR} must be a non-negative integer, got '${!NUMERIC_VAR}'"
+    exit 1
+  fi
+done
+
+# Apply the capability of the release that will actually be installed.  In an
+# upgrade job that is the initial release, not the release being upgraded to.
+install_release_image=$(determine_install_release_image)
+INSTALL_RELEASE_VERSION=$(install_release_version "${install_release_image}")
+if [[ -z "${INSTALL_RELEASE_VERSION}" ]]; then
+  INSTALL_RELEASE_VERSION=$(release_version_from_image_reference "${install_release_image}")
+fi
+INSTALL_RELEASE_OCP_VERSION=$(ocp_version_number "${INSTALL_RELEASE_VERSION}")
+
+requested_max_vcenters=${MAX_VCENTERS}
+requested_pool_count=${POOL_COUNT}
+read -r MAX_VCENTERS POOL_COUNT <<<"$(apply_release_lease_limits \
+  "${INSTALL_RELEASE_OCP_VERSION}" "${MAX_VCENTERS}" "${POOL_COUNT}" "${POOLS}")"
+
+if [[ -z "${INSTALL_RELEASE_OCP_VERSION}" ]]; then
+  log "WARNING: unable to determine the release being installed; keeping MAX_VCENTERS=${MAX_VCENTERS} and POOL_COUNT=${POOL_COUNT}"
+elif multi_vcenter_install_supported "${INSTALL_RELEASE_OCP_VERSION}"; then
+  log "release ${INSTALL_RELEASE_VERSION} supports multiple vCenters; keeping MAX_VCENTERS=${MAX_VCENTERS} and POOL_COUNT=${POOL_COUNT}"
+else
+  log "release ${INSTALL_RELEASE_VERSION} (OCP ${INSTALL_RELEASE_OCP_VERSION}) does not support multiple vCenters; using MAX_VCENTERS=${MAX_VCENTERS} and POOL_COUNT=${POOL_COUNT} (requested ${requested_max_vcenters} and ${requested_pool_count})"
+fi
+
+# MIN_VCENTERS requires the single-lease (POOL_COUNT) path and must respect the
+# same bounds VCM enforces on spec.min-vcenters: it cannot exceed the number of
+# pools requested or the (possibly capped) vCenters limit.
+min_vcenters_error_message=$(min_vcenters_error "${MIN_VCENTERS}" "${POOL_COUNT}" "${MAX_VCENTERS}" "${POOLS}")
+if [[ -n "${min_vcenters_error_message}" ]]; then
+  echo "${min_vcenters_error_message}"
   exit 1
 fi
 
@@ -387,7 +636,7 @@ for POOL in "${pools[@]}"; do
   fi
 
   # shellcheck disable=SC1078
-  LEASES+=("$(echo "apiVersion: vspherecapacitymanager.splat.io/v1
+  lease_json=$(echo "apiVersion: vspherecapacitymanager.splat.io/v1
 kind: Lease
 metadata:
   generateName: \"${LEASED_RESOURCE}-\"
@@ -405,10 +654,24 @@ spec:
   memory: ${OPENSHIFT_REQUIRED_MEMORY}
   network-type: \"${NETWORK_TYPE}\"
   pools: ${POOL_COUNT}
+  min-vcenters: ${MIN_VCENTERS}
   ${requiredPool}
   ${poolSelector}
   networks: $networks_number
-  vcenters: ${MAX_VCENTERS}" | oc create --kubeconfig "${SA_KUBECONFIG}" -o json -f - | jq -r '.metadata.name')")
+  vcenters: ${MAX_VCENTERS}" | oc create --kubeconfig "${SA_KUBECONFIG}" -o json -f -)
+
+  # An API server serving a VCM CRD that predates min-vcenters (SPLAT-2993)
+  # silently prunes the field instead of rejecting the lease.  Detect that here
+  # so a job requiring a multi-vCenter lease fails loudly instead of running on
+  # fewer vCenters than intended.
+  if [[ "${MIN_VCENTERS}" != "0" ]] && [[ "$(jq -r '.spec["min-vcenters"] // empty' <<<"${lease_json}")" == "" ]]; then
+    log "ERROR: lease was created without the requested min-vcenters (${MIN_VCENTERS})"
+    log "The VCM CRD in vsphere-infra-helpers does not support min-vcenters (SPLAT-2993)."
+    log "Deploy the updated vsphere-capacity-manager before running jobs that set MIN_VCENTERS."
+    exit 1
+  fi
+
+  LEASES+=("$(jq -r '.metadata.name' <<<"${lease_json}")")
 done
 
 log "waiting for lease $(printf '%s ' "${LEASES[@]}") to be fulfilled..."
@@ -565,12 +828,21 @@ for _leaseJSON in "${SHARED_DIR}"/LEASE*; do
 
   # Determine how many pools are in this lease.  When pools > 1, VCM returns all
   # pools in status.poolInfo[].  When pools == 1, fall back to status.name.
+  #
+  # This threshold must stay in sync with the "-gt 1" check used above when
+  # populating vcenter_portgroups: that loop only keys the map by pool name
+  # for leases spanning more than one pool, falling back to keying by the
+  # lease's vcenter (status.name) for a single-pool lease. If this branch
+  # used ">0" instead, a single-pool lease (poolInfo length 1) would look up
+  # vcenter_portgroups by pool name even though it was only ever keyed by
+  # vcenter, crashing with "unbound variable" under set -o nounset whenever
+  # the pool name doesn't happen to equal the vcenter name.
   lease_pool_count=$(jq '.status.poolInfo | length' < "${_leaseJSON}")
   if [[ "${lease_pool_count}" == "null" || "${lease_pool_count}" -eq 0 ]]; then
     lease_pool_count=0
   fi
 
-  if [[ ${lease_pool_count} -gt 0 ]]; then
+  if [[ ${lease_pool_count} -gt 1 ]]; then
     log "Multi-pool lease: processing ${lease_pool_count} pool(s) from poolInfo"
     pool_names=()
     for ((lpi = 0; lpi < lease_pool_count; lpi++)); do
@@ -623,8 +895,15 @@ for _leaseJSON in "${SHARED_DIR}"/LEASE*; do
     add_failure_domain=1
   fi
 
+  # poolName carries VCM's own status.poolInfo[].name verbatim (or status.name
+  # for a single-pool lease) so consumers can look up this failure domain's
+  # govc_<pool>.sh by the same string VCM used to create it. VCM lowercases
+  # the datacenter/cluster segments when composing that name (e.g. datacenter
+  # "wldn-120-DC" becomes "wldn-120-dc" in the pool name), but topology.datacenter
+  # below keeps the original case, so reconstructing the pool name from
+  # server+datacenter+cluster is not reliable.
   if [[ $add_failure_domain == 1 ]] ; then
-    platformSpec=$(echo "${platformSpec}" | jq -r '.failureDomains += [{"server": "'"${server}"'", "name": "'"${shortName}"'", "zone": "'"${zone}"'", "region": "'"${region}"'", "server": "'"${server}"'", "topology": {"resourcePool": "'"${resource_pool}"'", "computeCluster": "'"${cluster}"'", "datacenter": "'"${datacenter}"'", "datastore": "'"${datastore}"'", "networks": ["'"${network}"'"]}}]')
+    platformSpec=$(echo "${platformSpec}" | jq -r '.failureDomains += [{"server": "'"${server}"'", "name": "'"${shortName}"'", "poolName": "'"${RESOURCE_POOL}"'", "zone": "'"${zone}"'", "region": "'"${region}"'", "server": "'"${server}"'", "topology": {"resourcePool": "'"${resource_pool}"'", "computeCluster": "'"${cluster}"'", "datacenter": "'"${datacenter}"'", "datastore": "'"${datastore}"'", "networks": ["'"${network}"'"]}}]')
   fi
 
   # Add / Update vCenter list
@@ -667,7 +946,43 @@ fi
 IFS=' ' read -ra NETWORK_RESOURCE <<< "$(jq -r '.metadata.ownerReferences[] | select(.kind=="Network") | .name' < "${SHARED_DIR}"/LEASE_single.json)"
 cp "${SHARED_DIR}/NETWORK_${NETWORK_RESOURCE[0]}.json" "${SHARED_DIR}"/NETWORK_single.json
 
-jq -r '.status.envVars' "${SHARED_DIR}"/LEASE_single.json > /tmp/envvars
+# Seed govc.sh from the pool backing failureDomains[0].  status.envVars is VCM's
+# deprecated top-level field and holds the LAST pool's values, which can belong
+# to a different vCenter than failureDomains[0]; a consumer that keeps govc.sh's
+# credentials while targeting another failure domain's server would then fail
+# login.  Each pool's own values are in status.envVarsMap.
+primary_fd_server=$(echo "${platformSpec}" | jq -r '.failureDomains[0].server')
+primary_fd_cluster=$(echo "${platformSpec}" | jq -r '.failureDomains[0].topology.computeCluster')
+primary_pool_name=""
+for _leaseJSON in "${SHARED_DIR}"/LEASE*; do
+  if [[ ${_leaseJSON} =~ "single" ]]; then
+    continue
+  fi
+  _pool_count=$(jq -r '.status.poolInfo | length' < "${_leaseJSON}")
+  if [[ "${_pool_count}" == "null" || "${_pool_count}" -eq 0 ]]; then
+    continue
+  fi
+  for ((_pi = 0; _pi < _pool_count; _pi++)); do
+    _pool_server=$(jq -r ".status.poolInfo[${_pi}].server" < "${_leaseJSON}")
+    _pool_cluster=$(jq -r ".status.poolInfo[${_pi}].topology.computeCluster" < "${_leaseJSON}")
+    if [[ "${_pool_server}" == "${primary_fd_server}" && "${_pool_cluster}" == "${primary_fd_cluster}" ]]; then
+      primary_pool_name=$(jq -r ".status.poolInfo[${_pi}].name" < "${_leaseJSON}")
+      break 2
+    fi
+  done
+done
+
+if [[ -n "${primary_pool_name}" ]]; then
+  log "Seeding govc.sh from pool ${primary_pool_name} (failureDomains[0])"
+  jq -r ".status.envVarsMap.\"${primary_pool_name}\"" < "${_leaseJSON}" > /tmp/envvars
+  # failureDomains[0] already carries this pool's computed resource pool
+  resource_pool=$(echo "${platformSpec}" | jq -r '.failureDomains[0].topology.resourcePool')
+else
+  # Legacy single-pool leases have no poolInfo; their top-level status.envVars
+  # is the pool's own value and safe to seed from.
+  log "No poolInfo entry matches failureDomains[0], seeding govc.sh from status.envVars"
+  jq -r '.status.envVars' "${SHARED_DIR}"/LEASE_single.json > /tmp/envvars
+fi
 
 # shellcheck source=/dev/null
 source /tmp/envvars
@@ -675,6 +990,13 @@ source /tmp/envvars
 
 if [[ -z "${GOVC_URL}" ]]; then
   echo "$(date -u --rfc-3339=seconds) - vcm failed to provide environment variables, exiting"
+  exit 1
+fi
+
+# An empty credential lookup would otherwise surface later as an opaque govc
+# login failure in whichever step consumes govc.sh.
+if [[ -z "${pool_usernames[${GOVC_URL}]:-}" ]]; then
+  echo "$(date -u --rfc-3339=seconds) - no credentials found for vCenter ${GOVC_URL}, exiting"
   exit 1
 fi
 
@@ -796,22 +1118,47 @@ for LEASE in "${SHARED_DIR}"/LEASE*; do
     continue
   fi
 
-  jq -r .status.envVars "${LEASE}" > /tmp/envvars
+  # A lease can cover multiple pools (POOL_COUNT path) and each pool has its own
+  # portgroup, so DVS info must be gathered per pool from poolInfo/envVarsMap.
+  # Leases without poolInfo (legacy single-pool leases) fall back to the
+  # top-level status fields.
+  dvs_pool_count=$(jq -r '.status.poolInfo | length' "${LEASE}")
+  if [[ "${dvs_pool_count}" != "null" && "${dvs_pool_count}" -gt 0 ]]; then
+    for ((dvs_pool_idx = 0; dvs_pool_idx < dvs_pool_count; dvs_pool_idx++)); do
+      dvs_pool_name=$(jq -r ".status.poolInfo[${dvs_pool_idx}].name" "${LEASE}")
+      jq -r ".status.envVarsMap.\"${dvs_pool_name}\"" "${LEASE}" > /tmp/envvars
 
-  # shellcheck source=/dev/null
-  source /tmp/envvars
+      # shellcheck source=/dev/null
+      source /tmp/envvars
 
-  log "checking ${LEASE} and ${GOVC_NETWORK} for DVS UUID"
+      log "checking ${LEASE} pool ${dvs_pool_name} and ${GOVC_NETWORK} for DVS UUID"
 
-  export GOVC_USERNAME="${pool_usernames[$vsphere_url]}"
-  export GOVC_PASSWORD="${pool_passwords[$vsphere_url]}"
+      export GOVC_USERNAME="${pool_usernames[$vsphere_url]}"
+      export GOVC_PASSWORD="${pool_passwords[$vsphere_url]}"
 
-  getDVSInfo "/${GOVC_DATACENTER}/network/${GOVC_NETWORK}"
+      getDVSInfo "/${GOVC_DATACENTER}/network/${GOVC_NETWORK}"
+    done
+  else
+    jq -r .status.envVars "${LEASE}" > /tmp/envvars
+
+    # shellcheck source=/dev/null
+    source /tmp/envvars
+
+    log "checking ${LEASE} and ${GOVC_NETWORK} for DVS UUID"
+
+    export GOVC_USERNAME="${pool_usernames[$vsphere_url]}"
+    export GOVC_PASSWORD="${pool_passwords[$vsphere_url]}"
+
+    getDVSInfo "/${GOVC_DATACENTER}/network/${GOVC_NETWORK}"
+  fi
 done
 
 log "writing the platform spec"
 echo "$platformSpec" > "${SHARED_DIR}"/platform.json
-echo "$platformSpec" | jq -r yamlify2 | sed --expression='s/^/    /g' > "${SHARED_DIR}"/platform.yaml
+# poolName is internal bookkeeping (see failureDomains above) and is not part
+# of the installer's VSphereFailureDomain schema, so strip it before this gets
+# spliced into install-config.yaml's platform.vsphere section.
+echo "$platformSpec" | jq -r 'del(.failureDomains[]?.poolName)' | jq -r yamlify2 | sed --expression='s/^/    /g' > "${SHARED_DIR}"/platform.yaml
 
 # Save reserved networks for later use
 if [[ "${RESERVE_EXTRA_NETWORK:-}" == "true" ]]; then

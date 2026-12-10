@@ -8,7 +8,8 @@ images:
     to: multus-cni-microshift
 promotion:
   to:
-  - name: "5.2"
+  - disabled: true
+    name: "5.2"
     namespace: ocp
 releases:
   initial:
@@ -30,6 +31,14 @@ tests:
   as: e2e-aws
   steps:
     cluster_profile: openshift-org-aws
+    workflow: openshift-e2e-aws
+- always_run: false
+  as: e2e-aws-disruptive
+  optional: true
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      TEST_SUITE: openshift/multus-cni/disruptive
     workflow: openshift-e2e-aws
 - always_run: false
   as: e2e-aws-upgrade
@@ -137,6 +146,7 @@ tests:
 - as: verify-deps
   steps:
     env:
+      CHECK_GOPROXY_AVAILABILITY: "true"
       CHECK_MOD_LIST: "false"
     test:
     - ref: go-verify-deps

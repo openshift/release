@@ -123,10 +123,98 @@ function print_failing_pod_logs() {
   done < <(oc get pods -n "${ns}" --no-headers 2>/dev/null || true)
 }
 
-#Get the credentials and Email of new Quay User
-QUAY_USERNAME=$(cat /var/run/quay-qe-quay-secret/username)
-QUAY_PASSWORD=$(cat /var/run/quay-qe-quay-secret/password)
-QUAY_EMAIL=$(cat /var/run/quay-qe-quay-secret/email)
+# quay-prepare-ci-image writes this in quay/quay presubmits so the operator
+# migrates and deploys that quay-server digest from the first reconcile. Every
+# other caller leaves it absent and installs the catalog's Quay image.
+QUAY_CI_DIGEST=""
+SUB_CONFIG=""
+if [[ -s "${SHARED_DIR}/quay-ci-image" ]]; then
+  QUAY_CI_DIGEST="$(<"${SHARED_DIR}/quay-ci-image")"
+  SUB_CONFIG="  config:
+    env:
+    - name: RELATED_IMAGE_COMPONENT_QUAY
+      value: ${QUAY_CI_DIGEST}"
+  echo "Deploying CI quay image ${QUAY_CI_DIGEST} through the operator" >&2
+fi
+
+function ci_image_fail() {
+  QL_INSTALL_STATUS="failed"
+  QL_INSTALL_FAILURE="$1"
+  echo "ERROR: $1" >&2
+  oc -n "${QUAY_NS}" get deployments,jobs,pods -o wide >&2 || true
+  oc -n "${QUAY_NS}" describe deployments,jobs >"${ARTIFACT_DIR}/ci-image-describe.txt" 2>&1 || true
+  print_failing_pod_logs
+  oc -n "${QUAY_NS}" get events --sort-by='.lastTimestamp' >&2 || true
+  archive_pod_info
+  exit 1
+}
+
+# OLM merges Subscription config.env into the operator Deployment; the first
+# QuayRegistry reconcile must already see the CI image.
+function wait_operator_ci_image() {
+  [[ -n "${QUAY_CI_DIGEST}" ]] || return 0
+  local deploy value="" deadline=$((SECONDS + 600))
+  deploy=$(oc -n "${QUAY_NS}" get csv "${CSV}" -o jsonpath='{.spec.install.spec.deployments[0].name}' || true)
+  [[ -n "${deploy}" ]] || ci_image_fail "could not read the operator deployment name from CSV ${CSV}"
+  echo "Waiting for operator deployment ${deploy} to roll out with RELATED_IMAGE_COMPONENT_QUAY=${QUAY_CI_DIGEST}..." >&2
+  while (( SECONDS < deadline )); do
+    value=$(oc -n "${QUAY_NS}" get deployment "${deploy}" \
+      -o jsonpath='{.spec.template.spec.containers[*].env[?(@.name=="RELATED_IMAGE_COMPONENT_QUAY")].value}' 2>/dev/null || true)
+    if [[ "${value}" == "${QUAY_CI_DIGEST}" ]] && oc -n "${QUAY_NS}" rollout status "deployment/${deploy}" --timeout=10s >&2; then
+      echo "Operator deployment ${deploy} rolled out with the CI quay image" >&2
+      return 0
+    fi
+    sleep 10
+  done
+  ci_image_fail "operator deployment ${deploy} did not roll out with RELATED_IMAGE_COMPONENT_QUAY=${QUAY_CI_DIGEST} within 10m (has '${value}')"
+}
+
+# Fail closed unless the operator ran the CI image's migrations in its upgrade
+# Job and started the app pods on it without migrating again.
+function verify_ci_image_deploy() {
+  [[ -n "${QUAY_CI_DIGEST}" ]] || return 0
+  local pods job bad route ca code i
+  pods=$(oc -n "${QUAY_NS}" get pods -l quay-component=quay-app -o json) || ci_image_fail "could not list quay-app pods"
+  jq -r '.items[] | "quay-app pod \(.metadata.name) container-started=\(first(.status.containerStatuses[]? | select(.name == "quay-app") | .state.running.startedAt) // "none") ready=\(first(.status.conditions[]? | select(.type == "Ready") | "\(.status)@\(.lastTransitionTime)") // "none")"' <<<"${pods}" >&2
+  [[ "$(jq '.items | length' <<<"${pods}")" -gt 0 ]] || ci_image_fail "no quay-app pods found"
+  # quay-entrypoint.sh runs ${QUAYENTRY:-$1}, defaulting to registry.
+  bad=$(jq -r --arg img "${QUAY_CI_DIGEST}" '.items[] | .metadata.name as $pod | .spec.containers[] | select(.name == "quay-app")
+      | ((first(.env[]? | select(.name == "QUAYENTRY") | .value) // "") as $e
+         | if $e != "" then $e else ((.args // [])[0] // "registry") end) as $mode
+      | select(.image != $img or $mode != "registry-nomigrate")
+      | "\($pod): image=\(.image) entry=\($mode)"' <<<"${pods}")
+  [[ -z "${bad}" ]] || ci_image_fail "quay-app pods are not on ${QUAY_CI_DIGEST} with registry-nomigrate: ${bad//$'\n'/; }"
+
+  job=$(oc -n "${QUAY_NS}" get job quay-quay-app-upgrade -o json) || ci_image_fail "upgrade job quay-quay-app-upgrade not found"
+  jq -e --arg img "${QUAY_CI_DIGEST}" '(.status.succeeded // 0) >= 1
+      and ([.spec.template.spec.containers[] | select(.name == "quay-app-upgrade") | .image] == [$img])' <<<"${job}" >/dev/null \
+    || ci_image_fail "upgrade job quay-quay-app-upgrade did not succeed on ${QUAY_CI_DIGEST}"
+  echo "Upgrade job and quay-app pods run ${QUAY_CI_DIGEST}" >&2
+
+  route=$(<"${SHARED_DIR}/quayroute")
+  [[ -n "${route}" ]] || ci_image_fail "quayroute is empty"
+  ca=$(mktemp)
+  if [[ -s "${SHARED_DIR}/ssl.cert" ]]; then
+    # ENABLE_BUILD_SUPPORT sets TLS_MANAGED=false and installs this cert (leaf +
+    # self-signed rootCA appended, see provisioning-tls-commands.sh) on a
+    # passthrough route, which the default-ingress-cert CA cannot verify.
+    cp "${SHARED_DIR}/ssl.cert" "${ca}"
+  else
+    oc -n openshift-config-managed get configmap default-ingress-cert -o jsonpath='{.data.ca-bundle\.crt}' >"${ca}" || true
+  fi
+  [[ -s "${ca}" ]] || ci_image_fail "could not read the CA bundle for the Quay health check"
+  for i in $(seq 1 30); do
+    code=$(curl -sS --connect-timeout 10 --max-time 30 --cacert "${ca}" -o /dev/null -w '%{http_code}' "${route}/health/instance" || true)
+    if [[ "${code}" == "200" ]]; then
+      echo "Quay at ${route} is healthy on the CI image" >&2
+      rm -f "${ca}"
+      return 0
+    fi
+    echo "Attempt ${i}/30: ${route}/health/instance returned ${code}, retrying..." >&2
+    sleep 10
+  done
+  ci_image_fail "Quay health check at ${route}/health/instance failed"
+}
 
 QUAY_OPERATOR_CHANNEL="$QUAY_OPERATOR_CHANNEL"
 QUAY_OPERATOR_SOURCE="$QUAY_OPERATOR_SOURCE"
@@ -147,9 +235,16 @@ function new_gcs_bucket_name() {
   printf 'quayprowci-gcp-%s\n' "${suffix}"
 }
 
-#Copy GCP auth.json from mounted secret to the terraform working directory
+#Use the GCP service-account credential and project from the gcp-quay-qe cluster
+#profile (${CLUSTER_PROFILE_DIR}/gce.json + openshift_gcp_project) so the storage
+#bucket is created with the same credentials/project as the cluster. This replaces
+#the previously mounted quay-tests/gcp auth.json.
 mkdir -p /tmp/QUAY_GCP && cd /tmp/QUAY_GCP
-cp /var/run/quay-qe-gcp-secret/auth.json .
+cp "${CLUSTER_PROFILE_DIR}/gce.json" auth.json
+GCP_PROJECT="$(< "${CLUSTER_PROFILE_DIR}/openshift_gcp_project")"
+# Region comes from the Boskos lease (same value ipi-conf-gcp uses for the cluster),
+# so the storage bucket is created in the same region as the deployed cluster.
+GCP_REGION="${LEASED_RESOURCE}"
 
 cat >>variables.tf <<EOF
 variable "gcp_storage_bucket" {
@@ -161,14 +256,14 @@ cat >>create_gcp_storage_bucket.tf <<EOF
 provider "google" {
   credentials = file("auth.json")
 
-  project = "openshift-qe"
-  region  = "us-central1"
-  zone    = "us-central1-c"
+  project = "${GCP_PROJECT}"
+  region  = "${GCP_REGION}"
+  zone    = "${GCP_REGION}-c"
 }
 
 resource "google_storage_bucket" "quaygcp" {
   name          = var.gcp_storage_bucket
-  location      = "US"
+  location      = "${GCP_REGION}"
   force_destroy = true
 }
 EOF
@@ -232,6 +327,7 @@ spec:
   channel: $QUAY_OPERATOR_CHANNEL
   source: $QUAY_OPERATOR_SOURCE
   sourceNamespace: openshift-marketplace
+${SUB_CONFIG}
 EOF
 )
 
@@ -293,7 +389,6 @@ FEATURE_EXTENDED_REPOSITORY_NAMES: true
 FEATURE_QUOTA_MANAGEMENT: true
 FEATURE_AUTO_PRUNE: true
 FEATURE_PROXY_CACHE: true
-FEATURE_USER_INITIALIZE: true
 PERMANENTLY_DELETE_TAGS: true
 RESET_CHILD_MANIFEST_EXPIRATION: true
 FEATURE_PROXY_STORAGE: true
@@ -301,8 +396,6 @@ FEATURE_SUPERUSER_CONFIGDUMP: true
 FEATURE_UI_V2: true
 FEATURE_SUPERUSERS_FULL_ACCESS: true
 FEATURE_UI_MODELCARD: true
-SUPER_USERS:
-  - quay
 USERFILES_LOCATION: default
 USERFILES_PATH: userfiles/
 DISTRIBUTED_STORAGE_DEFAULT_LOCATIONS:
@@ -344,7 +437,7 @@ FEATURE_OTEL_TRACING: false
 EOF
 
 # Merge a config fragment into config.yaml with list-append semantics ('*+',
-# not '*': this is what keeps today's effective SUPER_USERS [quay, admin]).
+# not '*', so a fragment's lists extend the defaults instead of replacing them).
 # Validate first so a present-but-malformed fragment fails the step clearly
 # instead of corrupting config.yaml.
 function merge_config_fragment() {
@@ -369,6 +462,19 @@ if [[ -s "${SHARED_DIR}/quay-otel-config.yaml" ]]; then
 	merge_config_fragment "${SHARED_DIR}/quay-otel-config.yaml"
 fi
 
+# Unmanaged DB fragment from the quay-database-intg-gcp-sql step; absent in
+# the plain (in-cluster postgres) lanes.
+DATABASE_CONFIG_FRAGMENT=""
+if [[ -s "${SHARED_DIR}/quay-database-gcp-sql-config.yaml" ]]; then
+	DATABASE_CONFIG_FRAGMENT="${SHARED_DIR}/quay-database-gcp-sql-config.yaml"
+fi
+POSTGRES_MANAGED="true"
+if [[ -n "${DATABASE_CONFIG_FRAGMENT}" ]]; then
+	echo "Merging unmanaged database config fragment ${DATABASE_CONFIG_FRAGMENT} into defaults..."
+	merge_config_fragment "${DATABASE_CONFIG_FRAGMENT}"
+	POSTGRES_MANAGED="false"
+fi
+
 if [[ -n "${QUAY_EXTRA_CONFIG:-}" ]]; then
 	echo "Merging extra Quay config into defaults..."
 	echo "${QUAY_EXTRA_CONFIG}" >extra_config.yaml
@@ -377,8 +483,8 @@ fi
 
 # Strip field-group keys for components this CR keeps managed. The operator
 # injects those values; leaving them in configBundleSecret blocks rollout.
-# Runs unconditionally now: a no-op on the defaults block when no overlay
-# above added any of these keys.
+# Keep DB_URI / DB_CONNECTION_ARGS when an unmanaged database fragment was
+# merged above; otherwise strip them so the operator manages postgres.
 yq -i '
 	del(
 		.FEATURE_SECURITY_SCANNER,
@@ -394,13 +500,14 @@ yq -i '
 		.REPO_MIRROR_TLS_VERIFY,
 		.BUILDLOGS_REDIS,
 		.USER_EVENTS_REDIS,
-		.DB_URI,
-		.DB_CONNECTION_ARGS,
 		.SERVER_HOSTNAME,
 		.PREFERRED_URL_SCHEME,
 		.EXTERNAL_TLS_TERMINATION
 	)
 ' config.yaml
+if [[ "${POSTGRES_MANAGED}" == "true" ]]; then
+	yq -i 'del(.DB_URI, .DB_CONNECTION_ARGS)' config.yaml
+fi
 
 # Build support requires unmanaged TLS plus a virtual builder. When enabled, the
 # quay-provisioning-{tls,builder} steps have already written the
@@ -444,14 +551,38 @@ if [[ "${ENABLE_BUILD_SUPPORT:-false}" == "true" ]]; then
   echo "Builder image from CSV ${CSV}: ${builder_images[0]}" >&2
   sed -i -E "s|^( *BUILDER_CONTAINER_IMAGE:) from-csv$|\1 ${builder_images[0]}|" config.yaml
 
-  oc create secret generic -n quay-enterprise config-bundle-secret \
-    --from-file config.yaml=./config.yaml \
-    --from-file ssl.cert="${SHARED_DIR}/ssl.cert" \
-    --from-file ssl.key="${SHARED_DIR}/ssl.key" \
+  secret_args=(
+    --from-file config.yaml=./config.yaml
+    --from-file ssl.cert="${SHARED_DIR}/ssl.cert"
+    --from-file ssl.key="${SHARED_DIR}/ssl.key"
     --from-file extra_ca_cert_build_cluster.crt="${SHARED_DIR}/build_cluster.crt"
+  )
 else
-  oc create secret generic -n quay-enterprise --from-file config.yaml=./config.yaml config-bundle-secret
+  secret_args=(--from-file config.yaml=./config.yaml)
 fi
+
+# On redhat-3.17+ the Quay operator projects the config bundle secret into
+# /run/secrets/postgresql only when it is named postgresql-client-certs (see
+# the QE gsql deploy). When the GCP SQL client certificates are present,
+# include them in the bundle under that name so the Quay pods can verify the
+# Cloud SQL server and present the client certificate.
+CONFIG_BUNDLE_SECRET_NAME="config-bundle-secret"
+if [[ -s "${SHARED_DIR}/client-cert.pem" && -s "${SHARED_DIR}/client-key.pem" && -s "${SHARED_DIR}/server-ca.pem" ]]; then
+  echo "Including GCP SQL client certificates in postgresql-client-certs..." >&2
+  secret_args+=(
+    --from-file tls.crt="${SHARED_DIR}/client-cert.pem"
+    --from-file tls.key="${SHARED_DIR}/client-key.pem"
+    --from-file ca.crt="${SHARED_DIR}/server-ca.pem"
+  )
+  CONFIG_BUNDLE_SECRET_NAME="postgresql-client-certs"
+elif [[ -n "${DATABASE_CONFIG_FRAGMENT}" ]]; then
+  echo "ERROR: GCP SQL config fragment present but client certificates missing in SHARED_DIR" >&2
+  exit 1
+fi
+
+oc create secret generic -n quay-enterprise "${CONFIG_BUNDLE_SECRET_NAME}" "${secret_args[@]}"
+
+wait_operator_ci_image
 
 echo "Creating Quay registry..." >&2
 cat <<EOF | oc apply -f -
@@ -461,12 +592,14 @@ metadata:
   name: quay
   namespace: quay-enterprise
 spec:
-  configBundleSecret: config-bundle-secret
+  configBundleSecret: ${CONFIG_BUNDLE_SECRET_NAME}
   components:
   - kind: objectstorage
     managed: false
   - kind: monitoring
     managed: false
+  - kind: postgres
+    managed: ${POSTGRES_MANAGED}
   - kind: horizontalpodautoscaler
     managed: false
   - kind: quay
@@ -489,9 +622,7 @@ for i in $(seq 1 90); do
     QL_INSTALL_STATUS="passed"
     oc -n "${QUAY_NS}" get quayregistries -o yaml >"$ARTIFACT_DIR/quayregistries.yaml"
     oc get quayregistry quay -n "${QUAY_NS}" -o jsonpath='{.status.registryEndpoint}' > "$SHARED_DIR"/quayroute || true
-    quay_route=$(oc get quayregistry quay -n "${QUAY_NS}" -o jsonpath='{.status.registryEndpoint}') || true
-    curl -k -X POST $quay_route/api/v1/user/initialize --header 'Content-Type: application/json' \
-         --data '{ "username": "'$QUAY_USERNAME'", "password": "'$QUAY_PASSWORD'", "email": "'$QUAY_EMAIL'", "access_token": true }' | jq '.access_token' | tr -d '"' | tr -d '\n' > "$SHARED_DIR"/quay_oauth2_token || true
+    verify_ci_image_deploy
     archive_pod_info
     exit 0
   fi

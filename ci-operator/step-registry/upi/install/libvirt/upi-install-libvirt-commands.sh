@@ -27,6 +27,38 @@ if [[ -z "${HOSTNAME}" ]]; then
   exit 1
 fi
 
+# This function checks for the following machineconfig yamls in SHARED_DIR and saves them to the given install directory:
+#   - the node tuning yaml config
+#   - the chrony machineconfig for the worker nodes
+#   - the chrony machineconfig for the master nodes
+#   - the master mcp yaml config
+#   - the worker mcp yaml config
+#   - the etcd on ramdisk yaml config
+#   - the PSI karg yaml configs for the master and worker nodes
+#   - the static pod controller degraded yaml config
+#   - the kdump worker yaml config
+function apply_machineconfigs () {
+  local target_dir="${1}"
+  local files=(
+    "${SHARED_DIR}/99-sysctl-worker.yaml"
+    "${SHARED_DIR}/99-chrony-worker.yaml"
+    "${SHARED_DIR}/99-chrony-master.yaml"
+    "${SHARED_DIR}/manifest_master.machineconfigpool.yaml"
+    "${SHARED_DIR}/manifest_worker.machineconfigpool.yaml"
+    "${SHARED_DIR}/manifest_etcd-on-ramfs-mc.yml"
+    "${SHARED_DIR}/manifest_psi-karg-master-mc.yml"
+    "${SHARED_DIR}/manifest_psi-karg-worker-mc.yml"
+    "${SHARED_DIR}/manifest_static-pod-check-workaround-master-mc.yml"
+    "${SHARED_DIR}/manifest_99_worker_kdump.yml"
+  )
+  for f in "${files[@]}"; do
+    if [ -f "${f}" ]; then
+      echo "Copying $(basename "${f}") to ${target_dir}..."
+      cp "${f}" "${target_dir}/"
+    fi
+  done
+}
+
 function save_credentials () {
   # Save credentials for diagnostic steps going forward
   echo "Saving authentication files for next steps..."
@@ -78,6 +110,59 @@ OCPINSTALL="${INSTALL_DIR}/openshift-install"
 LIBVIRT_CONNECTION="qemu+tcp://${HOSTNAME}/system"
 # Simplify the virsh command
 VIRSH="mock-nss.sh virsh --connect ${LIBVIRT_CONNECTION}"
+
+# Heterogeneous VPN installs only (ENSURE_LIBVIRT_NETWORK=true from
+# upi-install-libvirt-heterogeneous). Homogeneous / other consumers keep prior behavior.
+ensure_libvirt_network() {
+  echo "Verifying libvirt network '${CLUSTER_NAME}' on ${LIBVIRT_CONNECTION}..."
+  ${VIRSH} net-list --all || true
+
+  if ! ${VIRSH} net-info "${CLUSTER_NAME}" >/dev/null 2>&1; then
+    if [[ ! -f "${SHARED_DIR}/network.xml" ]]; then
+      echo "ERROR: Libvirt network '${CLUSTER_NAME}' not found and ${SHARED_DIR}/network.xml is missing"
+      exit 1
+    fi
+    echo "WARNING: Libvirt network '${CLUSTER_NAME}' missing; re-defining from network.xml..."
+    local bridge_name
+    bridge_name=$(grep -oP "(?<=<bridge name=')[^']+" "${SHARED_DIR}/network.xml" || true)
+    if [[ -n "${bridge_name}" ]]; then
+      local net net_bridge
+      for net in $(${VIRSH} net-list --all --name 2>/dev/null); do
+        [[ -z "${net}" ]] && continue
+        net_bridge=$(${VIRSH} net-info "${net}" 2>/dev/null | awk '/^Bridge:/{print $2}' || true)
+        if [[ "${net_bridge}" == "${bridge_name}" ]]; then
+          # Only reclaim networks owned by this lease; never destroy a concurrent job's network.
+          if [[ "${net}" == "${LEASED_RESOURCE}" || "${net}" == "${LEASED_RESOURCE}-"* || "${net}" == "${LEASED_RESOURCE}."* ]]; then
+            echo "Removing stale lease network '${net}' holding bridge ${bridge_name}..."
+            ${VIRSH} net-destroy "${net}" 2>/dev/null || true
+            ${VIRSH} net-undefine "${net}" 2>/dev/null || true
+          else
+            echo "ERROR: bridge ${bridge_name} is held by foreign network '${net}'; refusing to reclaim" >&2
+            exit 1
+          fi
+        fi
+      done
+    fi
+    ${VIRSH} net-define "${SHARED_DIR}/network.xml"
+    ${VIRSH} net-autostart "${CLUSTER_NAME}" || true
+  fi
+
+  local active
+  active=$(${VIRSH} net-info "${CLUSTER_NAME}" 2>/dev/null | awk '/^Active:/{print $2}' || true)
+  if [[ "${active}" != "yes" ]]; then
+    echo "Starting libvirt network '${CLUSTER_NAME}'..."
+    ${VIRSH} net-start "${CLUSTER_NAME}"
+  fi
+
+  active=$(${VIRSH} net-info "${CLUSTER_NAME}" 2>/dev/null | awk '/^Active:/{print $2}' || true)
+  if [[ "${active}" != "yes" ]]; then
+    echo "ERROR: Libvirt network '${CLUSTER_NAME}' is not active"
+    ${VIRSH} net-list --all || true
+    ${VIRSH} net-info "${CLUSTER_NAME}" || true
+    exit 1
+  fi
+  echo "Libvirt network '${CLUSTER_NAME}' is active."
+}
 
 RHCOS_RESIZED_LOCALLY=true
 
@@ -177,6 +262,9 @@ cp ${SHARED_DIR}/install-config.yaml ${INSTALL_DIR}
 
 if [ "$INSTALLER_TYPE" == "agent" ]; then
   cp ${SHARED_DIR}/agent-config.yaml ${INSTALL_DIR}
+  # MachineConfigs must be injected before pxe-files so they are baked into the boot image
+  mkdir -p "${INSTALL_DIR}/openshift"
+  apply_machineconfigs "${INSTALL_DIR}/openshift"
   ${OCPINSTALL} --dir ${INSTALL_DIR} agent create pxe-files
   save_credentials
 
@@ -363,61 +451,7 @@ else
   # Generate manifests for cluster modifications
   echo "Generating manifests..."
   ${OCPINSTALL} --dir "${INSTALL_DIR}" create manifests
-fi
-
-# Check for the node tuning yaml config, and save it in the installation directory
-NODE_TUNING_YAML="${SHARED_DIR}/99-sysctl-worker.yaml"
-if [ -f "${NODE_TUNING_YAML}" ]; then
-  echo "Saving ${NODE_TUNING_YAML} to the install directory..."
-  cp ${NODE_TUNING_YAML} "${INSTALL_DIR}/manifests"
-fi
-
-# Sets up the chrony machineconfig for the worker nodes
-CHRONY_WORKER_YAML="${SHARED_DIR}/99-chrony-worker.yaml"
-if [ -f "${CHRONY_WORKER_YAML}" ]; then
-  echo "Saving ${CHRONY_WORKER_YAML} to the install directory..."
-  cp ${CHRONY_WORKER_YAML} "${INSTALL_DIR}/manifests"
-fi
-
-# Sets up the chrony machineconfig for the master nodes
-CHRONY_MASTER_YAML="${SHARED_DIR}/99-chrony-master.yaml"
-if [ -f "${CHRONY_MASTER_YAML}" ]; then
-  echo "Saving ${CHRONY_MASTER_YAML} to the install directory..."
-  cp ${CHRONY_MASTER_YAML} "${INSTALL_DIR}/manifests"
-fi
-
-# Check for the master mcp yaml config, and save it in the installation directory
-MCP_MASTER_YAML="${SHARED_DIR}/manifest_master.machineconfigpool.yaml"
-if [[ -f "${MCP_MASTER_YAML}" ]]; then
-  echo "Saving ${MCP_MASTER_YAML} to the install manifests directory..."
-  cp ${MCP_MASTER_YAML} "${INSTALL_DIR}/manifests/"
-fi
-
-# Check for the worker mcp yaml config, and save it in the installation directory
-MCP_WORKER_YAML="${SHARED_DIR}/manifest_worker.machineconfigpool.yaml"
-if [[ -f "${MCP_WORKER_YAML}" ]]; then
-  echo "Saving ${MCP_WORKER_YAML} to the install manifests directory..."
-  cp ${MCP_WORKER_YAML} "${INSTALL_DIR}/manifests/"
-fi
-# Check for the etcd on ramdisk yaml config, and save it in the installation directory
-ETCD_RAMDISK_YAML="${SHARED_DIR}/manifest_etcd-on-ramfs-mc.yml"
-if [ -f "${ETCD_RAMDISK_YAML}" ]; then
-  echo "Saving ${ETCD_RAMDISK_YAML} to the install directory..."
-  cp ${ETCD_RAMDISK_YAML} "${INSTALL_DIR}/manifests"
-fi
-
-# Check for static pod controller degraded yaml config, and save it in the installation directory
-STATIC_POD_DEGRADED_YAML="${SHARED_DIR}/manifest_static-pod-check-workaround-master-mc.yml"
-if [ -f "${STATIC_POD_DEGRADED_YAML}" ]; then
-  echo "Saving ${STATIC_POD_DEGRADED_YAML} to the install directory..."
-  cp ${STATIC_POD_DEGRADED_YAML} "${INSTALL_DIR}/manifests"
-fi
-
-# Check for kdump worker yaml config, and save it in the installation directory
-KDUMP_WORKER_YAML="${SHARED_DIR}/manifest_99_worker_kdump.yml"
-if [ -f "${KDUMP_WORKER_YAML}" ]; then
-  echo "Saving ${KDUMP_WORKER_YAML} to the install directory..."
-  cp ${KDUMP_WORKER_YAML} /tmp/manifests
+  apply_machineconfigs "${INSTALL_DIR}/manifests"
 fi
 
 if [ "${INSTALLER_TYPE}" == "default" ]; then
@@ -430,6 +464,9 @@ if [ "${INSTALLER_TYPE}" == "default" ]; then
     NAME=${LEASED_RESOURCE}-${IGNITION_TYPE}-ignition-volume
 
     echo "Creating ${IGNITION_TYPE} ignition volume..."
+    if [[ "${ENSURE_LIBVIRT_NETWORK:-false}" == "true" ]]; then
+      ${VIRSH} vol-delete --pool ${POOL_NAME} ${NAME} || true
+    fi
     ${VIRSH} vol-create-as \
       --name ${NAME} \
       --pool ${POOL_NAME} \
@@ -468,6 +505,11 @@ clone_volume () {
   if [ -z $1 ]; then
     echo "Must specify a name for the cloned volume..."
     exit 1
+  fi
+
+  if [[ "${ENSURE_LIBVIRT_NETWORK:-false}" == "true" ]]; then
+    # Delete stale clone volume left from a previous run before recreating.
+    ${VIRSH} vol-delete --pool ${POOL_NAME} ${1} 2>/dev/null || true
   fi
 
   echo "Cloning ${VOLUME_NAME} volume as ${1} volume..."
@@ -558,21 +600,42 @@ create_node () {
       ${VIRSH} start "${NAME}"
       ${VIRSH} autostart "${NAME}" || true
     else
-      virt-install \
-        --connect ${LIBVIRT_CONNECTION} \
-        --name ${NAME} \
-        --memory ${DOMAIN_MEMORY} \
-        --vcpus ${DOMAIN_VCPUS} \
-        --network network=${CLUSTER_NAME},mac=${MAC_ADDRESS} \
-        --disk="vol=${POOL_NAME}/${NAME}-volume" \
-        --osinfo ${VIRT_INSTALL_OSINFO} \
-        --graphics=none \
-        --import \
-        --noautoconsole \
-        --disk vol=${POOL_NAME}/${IGNITION_VOLUME},format=raw,readonly=on,serial=ignition,startup_policy=optional
+      # Hetero VPN: mock-nss so virt-install resolves the hypervisor like virsh.
+      if [[ "${ENSURE_LIBVIRT_NETWORK:-false}" == "true" ]]; then
+        mock-nss.sh virt-install \
+          --connect ${LIBVIRT_CONNECTION} \
+          --name ${NAME} \
+          --memory ${DOMAIN_MEMORY} \
+          --vcpus ${DOMAIN_VCPUS} \
+          --network network=${CLUSTER_NAME},mac=${MAC_ADDRESS} \
+          --disk="vol=${POOL_NAME}/${NAME}-volume" \
+          --osinfo ${VIRT_INSTALL_OSINFO} \
+          --graphics=none \
+          --import \
+          --noautoconsole \
+          --disk vol=${POOL_NAME}/${IGNITION_VOLUME},format=raw,readonly=on,serial=ignition,startup_policy=optional
+      else
+        virt-install \
+          --connect ${LIBVIRT_CONNECTION} \
+          --name ${NAME} \
+          --memory ${DOMAIN_MEMORY} \
+          --vcpus ${DOMAIN_VCPUS} \
+          --network network=${CLUSTER_NAME},mac=${MAC_ADDRESS} \
+          --disk="vol=${POOL_NAME}/${NAME}-volume" \
+          --osinfo ${VIRT_INSTALL_OSINFO} \
+          --graphics=none \
+          --import \
+          --noautoconsole \
+          --disk vol=${POOL_NAME}/${IGNITION_VOLUME},format=raw,readonly=on,serial=ignition,startup_policy=optional
+      fi
     fi
   fi
 }
+
+# Re-confirm the network before guest creation (Z hetero VPN bridge reclaim races only).
+if [[ "${ENSURE_LIBVIRT_NETWORK:-false}" == "true" ]]; then
+  ensure_libvirt_network
+fi
 
 if [ "$INSTALLER_TYPE" == "default" ]; then
   # Create the bootstrap node.

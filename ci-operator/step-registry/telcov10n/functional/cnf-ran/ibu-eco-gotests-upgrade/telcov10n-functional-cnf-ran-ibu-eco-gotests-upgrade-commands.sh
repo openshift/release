@@ -48,45 +48,46 @@ MOUNTED_SPOKE_INVENTORY="/var/host_variables/${TARGET_CLUSTER_NAME}/spoke-master
 
 echo "=== IBU Upgrade eco-gotests Configuration ==="
 echo "TARGET_CLUSTER_NAME=${TARGET_CLUSTER_NAME}"
-echo "TARGET_SPOKE_SNO=${TARGET_SPOKE_SNO}"
+echo "TARGET_SPOKE_CLUSTER=${TARGET_SPOKE_CLUSTER}"
 echo "ECO_GOTESTS_FEATURES=${ECO_GOTESTS_FEATURES}"
 echo "MIRROR_REGISTRY=${MIRROR_REGISTRY}"
 echo "VERSION=${VERSION}"
-if [[ ! -s "${SHARED_DIR}/cluster_version" ]]; then
-  echo "Error: seed hub cluster version file not found: '${SHARED_DIR}/cluster_version'" >&2
-  exit 1
+SEED_IMAGE="${MIRROR_REGISTRY}/ibu/seed:${VERSION}"
+inventory_prefix="target-"
+prepare_inventory="${OCP_DEPLOYMENT_INVENTORY_PATH}/build-inventory.py"
+if [[ "${IBU_ARM_IBX:-false}" == "true" ]]; then
+  inventory_prefix=""
+  prepare_inventory="${CNF_INVENTORY_PATH}/switch-config.yaml"
+  SEED_IMAGE=$(cat "${SHARED_DIR}/arm-ibx-seed-image")
+  SEED_IMAGE_VERSION=$(jq -er '.seed.version | strings | select(length > 0)' "${SHARED_DIR}/arm-ibx-releases.json")
+else
+  SEED_IMAGE_VERSION=$(cat "${SHARED_DIR}/cluster_version")
 fi
-SEED_IMAGE_VERSION="$(cat "${SHARED_DIR}/cluster_version")"
+: "${SEED_IMAGE:?Missing seed image}" "${SEED_IMAGE_VERSION:?Missing seed version}"
 echo "Seed image version=${SEED_IMAGE_VERSION}"
-echo ""
 
-# Copy target hub inventory from SHARED_DIR (target-* prefixed files saved by ibu-target-hub-deploy)
+# Copy target hub inventory from SHARED_DIR (the two-hub workflow uses target-* files)
 echo "=== Copying target hub inventory from SHARED_DIR ==="
-
-mkdir -p "${OCP_DEPLOYMENT_INVENTORY_PATH}/group_vars"
-mkdir -p "${OCP_DEPLOYMENT_INVENTORY_PATH}/host_vars"
-
-cp "${SHARED_DIR}/target-all"        "${OCP_DEPLOYMENT_INVENTORY_PATH}/group_vars/all"
-cp "${SHARED_DIR}/target-bastions"   "${OCP_DEPLOYMENT_INVENTORY_PATH}/group_vars/bastions"
-cp "${SHARED_DIR}/target-hypervisors" "${OCP_DEPLOYMENT_INVENTORY_PATH}/group_vars/hypervisors"
-cp "${SHARED_DIR}/target-nodes"      "${OCP_DEPLOYMENT_INVENTORY_PATH}/group_vars/nodes"
-cp "${SHARED_DIR}/target-masters"    "${OCP_DEPLOYMENT_INVENTORY_PATH}/group_vars/masters"
-cp "${SHARED_DIR}/target-bastion"    "${OCP_DEPLOYMENT_INVENTORY_PATH}/host_vars/bastion"
-cp "${SHARED_DIR}/target-hypervisor" "${OCP_DEPLOYMENT_INVENTORY_PATH}/host_vars/hypervisor"
-cp "${SHARED_DIR}/target-master0"    "${OCP_DEPLOYMENT_INVENTORY_PATH}/host_vars/master0"
 
 mkdir -p "${CNF_INVENTORY_PATH}/group_vars"
 mkdir -p "${CNF_INVENTORY_PATH}/host_vars"
 
-cp "${SHARED_DIR}/target-bastions"   "${CNF_INVENTORY_PATH}/group_vars/bastions.yaml"
-cp "${SHARED_DIR}/target-all"        "${CNF_INVENTORY_PATH}/group_vars/all.yaml"
-cp "${SHARED_DIR}/target-bastion"    "${CNF_INVENTORY_PATH}/host_vars/bastion.yaml"
+cp "${SHARED_DIR}/${inventory_prefix}bastions"   "${CNF_INVENTORY_PATH}/group_vars/bastions.yaml"
+cp "${SHARED_DIR}/${inventory_prefix}all"        "${CNF_INVENTORY_PATH}/group_vars/all.yaml"
+cp "${SHARED_DIR}/${inventory_prefix}bastion"    "${CNF_INVENTORY_PATH}/host_vars/bastion.yaml"
 
-echo "Processing target spoke SNO inventory with proper multi-line SSH key handling"
-process_inventory "${MOUNTED_SPOKE_INVENTORY}" "${CNF_INVENTORY_PATH}/host_vars/master-0.yaml"
-process_inventory "${MOUNTED_SPOKE_INVENTORY}" "${OCP_DEPLOYMENT_INVENTORY_PATH}/host_vars/master-0"
-
-echo "Target hub inventory copied from SHARED_DIR and spoke inventory processed"
+if [[ "${IBU_ARM_IBX:-false}" != "true" ]]; then
+  mkdir -p "${OCP_DEPLOYMENT_INVENTORY_PATH}"/{group_vars,host_vars}
+  for group in all bastions hypervisors nodes masters; do
+    cp "${SHARED_DIR}/target-${group}" "${OCP_DEPLOYMENT_INVENTORY_PATH}/group_vars/${group}"
+  done
+  for host in bastion hypervisor master0; do
+    cp "${SHARED_DIR}/target-${host}" "${OCP_DEPLOYMENT_INVENTORY_PATH}/host_vars/${host}"
+  done
+  echo "Processing target spoke SNO inventory with proper multi-line SSH key handling"
+  process_inventory "${MOUNTED_SPOKE_INVENTORY}" "${CNF_INVENTORY_PATH}/host_vars/master-0.yaml"
+  process_inventory "${MOUNTED_SPOKE_INVENTORY}" "${OCP_DEPLOYMENT_INVENTORY_PATH}/host_vars/master-0"
+fi
 
 # Host directory mounted into the eco-gotests container at /clusterconfigs.
 TARGET_HUB_CLUSTERCONFIGS_PATH="/home/telcov10n/project/generated/${TARGET_CLUSTER_NAME}"
@@ -97,17 +98,17 @@ echo "=== Step 1: Prepare IBU target SNO and retrieve kubeconfig ==="
 
 cd /eco-ci-cd
 ansible-playbook playbooks/ran/ibu-prepare-spoke-sno.yml \
-  -i "${OCP_DEPLOYMENT_INVENTORY_PATH}/build-inventory.py" \
+  -i "${prepare_inventory}" \
   --extra-vars "hub_cluster=${TARGET_CLUSTER_NAME}" \
-  --extra-vars "spoke_cluster=${TARGET_SPOKE_SNO}"
+  --extra-vars "spoke_cluster=${TARGET_SPOKE_CLUSTER}"
 
 echo ""
 echo "=== Step 2: Run eco-gotests IBU upgrade suite ==="
-TARGET_SPOKE_KUBECONFIG="/tmp/${TARGET_SPOKE_SNO}-kubeconfig"
+TARGET_SPOKE_KUBECONFIG="/tmp/${TARGET_SPOKE_CLUSTER}-kubeconfig"
 
 # Build eco-gotests environment variables
 ECO_GOTESTS_ENV_VARS="-e ECO_CNF_RAN_SKIP_TLS_VERIFY=true"
-ECO_GOTESTS_ENV_VARS+=" -e ECO_LCA_IBGU_SEED_IMAGE=${MIRROR_REGISTRY}/ibu/seed:${VERSION}"
+ECO_GOTESTS_ENV_VARS+=" -e ECO_LCA_IBGU_SEED_IMAGE=${SEED_IMAGE}"
 ECO_GOTESTS_ENV_VARS+=" -e ECO_LCA_IBGU_SEED_IMAGE_VERSION=${SEED_IMAGE_VERSION}"
 ECO_GOTESTS_ENV_VARS+=" -e ECO_LCA_IBGU_ODAP_CM_NAME=oadp-cm"
 ECO_GOTESTS_ENV_VARS+=" -e ECO_LCA_IBGU_ODAP_CM_NAMESPACE=ztp-group"
@@ -121,7 +122,7 @@ ansible-playbook playbooks/deploy-run-eco-gotests.yaml \
   -i "${CNF_INVENTORY_PATH}/switch-config.yaml" \
   --extra-vars "kubeconfig=${TARGET_SPOKE_KUBECONFIG}" \
   --extra-vars "features=${ECO_GOTESTS_FEATURES}" \
-  --extra-vars '{"labels": "\"!no-container&&(!ValidateSeedReferences)\""}' \
+  --extra-vars '{"labels": "\"!no-container\""}' \
   --extra-vars 'eco_worker_label=""' \
   --extra-vars 'eco_cnf_core_net_switch_user=""' \
   --extra-vars 'eco_cnf_core_net_switch_pass=""' \
@@ -137,11 +138,20 @@ chmod 600 "${PROJECT_DIR}/temp_ssh_key"
 BASTION_IP=$(grep -oP '(?<=ansible_host: ).*' "${CNF_INVENTORY_PATH}/host_vars/bastion.yaml" | sed "s/'//g")
 BASTION_USER=$(grep -oP '(?<=ansible_user: ).*' "${CNF_INVENTORY_PATH}/group_vars/all.yaml" | sed "s/'//g")
 
+# The two-hub workflow handles suite failures in its reporter step.
+upgrade_command="cd /tmp/eco_gotests && ./eco-gotests-run.sh"
+if [[ "${IBU_ARM_IBX:-false}" != "true" ]]; then
+  upgrade_command+=" || true"
+fi
+upgrade_rc=0
 echo "Run eco-gotests via SSH tunnel"
 ssh -o ServerAliveInterval=60 -o ServerAliveCountMax=3 \
   -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
   "${BASTION_USER}@${BASTION_IP}" -i "${PROJECT_DIR}/temp_ssh_key" \
-  "cd /tmp/eco_gotests && ./eco-gotests-run.sh || true"
+  "${upgrade_command}" || upgrade_rc=$?
+if [[ "${IBU_ARM_IBX:-false}" != "true" && "${upgrade_rc}" != 0 ]]; then
+  exit "${upgrade_rc}"
+fi
 
 echo "Gather artifacts from bastion"
 mkdir -p "${ARTIFACT_DIR}/junit_eco_gotests_upgrade"
@@ -149,19 +159,22 @@ scp -r -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
   -i "${PROJECT_DIR}/temp_ssh_key" \
   "${BASTION_USER}@${BASTION_IP}:/tmp/eco_gotests/report/*.xml" \
   "${ARTIFACT_DIR}/junit_eco_gotests_upgrade/" || echo "No XML artifacts in eco_gotests upgrade — skipping"
+# Package non-XML reports, including console.log and k8sreporter files, on the bastion.
+ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+  "${BASTION_USER}@${BASTION_IP}" -i "${PROJECT_DIR}/temp_ssh_key" \
+  "rm -f /tmp/k8sreporter_ibu_upgrade.zip && cd /tmp/eco_gotests/report && \
+   find . -mindepth 1 ! -name '*.xml' -type f \
+   | zip /tmp/k8sreporter_ibu_upgrade.zip -@ 2>/dev/null || true" \
+  2>/dev/null || echo "Unable to package IBU upgrade k8sreporter artifacts — skipping"
+scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+  -i "${PROJECT_DIR}/temp_ssh_key" \
+  "${BASTION_USER}@${BASTION_IP}:/tmp/k8sreporter_ibu_upgrade.zip" \
+  "${ARTIFACT_DIR}/junit_eco_gotests_upgrade/" \
+  2>/dev/null || echo "No k8sreporter artifacts in eco_gotests upgrade — skipping"
 rm -f "${PROJECT_DIR}/temp_ssh_key"
 
-# ibu-report sends polarion_* files to Report Portal (POLARION_REPORT_PATH)
-# and junit_* files to the Polarion converter (JUNIT_REPORT_PATH).
-echo "Store Polarion and junit reports for reporter step"
+echo "Store suite JUnit reports for reporter step"
 for f in "${ARTIFACT_DIR}/junit_eco_gotests_upgrade/"*suite_test_junit.xml; do
-  if [[ -f "$f" ]]; then
-    filename=$(basename "$f")
-    echo "Copying polarion report: ${filename} -> polarion_ibu_upgrade_${filename}"
-    cp "$f" "${SHARED_DIR}/polarion_ibu_upgrade_${filename}"
-  fi
-done
-for f in "${ARTIFACT_DIR}/junit_eco_gotests_upgrade/"*.xml; do
   if [[ -f "$f" ]]; then
     filename=$(basename "$f")
     echo "Copying junit report: ${filename} -> junit_ibu_upgrade_${filename}"
@@ -171,5 +184,6 @@ done
 
 echo ""
 echo "=== IBU Upgrade Eco-Gotests Complete ==="
-echo "Seed image: ${MIRROR_REGISTRY}/ibu/seed:${VERSION}"
+echo "Seed image: ${SEED_IMAGE}"
 echo "Seed image OCP version: ${SEED_IMAGE_VERSION}"
+exit "${upgrade_rc}"

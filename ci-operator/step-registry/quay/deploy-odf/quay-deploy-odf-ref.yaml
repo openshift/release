@@ -12,10 +12,6 @@ ref:
     requests:
       cpu: 10m
       memory: 100Mi
-  credentials:
-  - collection: quay-tests
-    group: quay
-    mount_path: /var/run/quay-qe-quay-secret
   documentation: |-
     Deploy Quay Operator and Quay with NooBaa-managed object storage
     (QuayRegistry objectstorage component managed: true). Requires
@@ -24,6 +20,8 @@ ref:
     ${SHARED_DIR}/quay-otel-config.yaml into the config bundle when present
     (written by the mailpit and jaeger deploy steps); absent when those steps
     did not run or produced no fragment.
+    When ${SHARED_DIR}/quay-ci-image is present (written by quay-prepare-ci-image),
+    the operator deploys that quay-server digest from the first reconcile.
   env:
   - name: DR__RP__CR_COMP_NAME
     default: "lp-ocp-compat--Quay"
@@ -31,13 +29,6 @@ ref:
   - name: MAP_TESTS
     default: "false"
     documentation: Specify whether to update the test suite name for reporting tools
-  - name: PLAYWRIGHT_GIT_REPO
-    default: "https://github.com/quay/quay.git"
-    documentation: |-
-      Upstream repository the Playwright suite is cloned from by the test-e2e
-      step. Read here only to resolve the deployed image's version label to a
-      vX.Y.Z tag when deriving ${SHARED_DIR}/playwright_git_ref; nothing is
-      cloned in this step.
   - name: QUAY_OPERATOR_CHANNEL
     documentation: The quay operator channel
     default: "stable-3.16"

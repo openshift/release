@@ -1,7 +1,7 @@
 base_images:
   kubernetes-sigs-lws:
-    name: "5.1"
-    namespace: ocp
+    name: 1.0.0
+    namespace: lws
     tag: kubernetes-sigs-lws
 build_root:
   from_repository: true
@@ -11,8 +11,7 @@ images:
     to: lws-operator
 promotion:
   to:
-  - disabled: true
-    name: "5.1"
+  - name: "5.1"
     namespace: ocp
 resources:
   '*':
@@ -53,25 +52,6 @@ tests:
   steps:
     workflow: openshift-ci-security
 - always_run: false
-  as: e2e-aws-operator
-  pipeline_skip_if_only_changed: ^\.tekton/|bundle.Dockerfile|\.md$|^(LICENSE|OWNERS)$
-  steps:
-    cluster_profile: openshift-org-aws
-    test:
-    - as: test
-      cli: latest
-      commands: make test-e2e
-      dependencies:
-      - env: RELATED_IMAGE_OPERAND_IMAGE
-        name: pipeline:kubernetes-sigs-lws
-      - env: OPERATOR_IMAGE
-        name: lws-operator
-      from: src
-      resources:
-        requests:
-          cpu: 100m
-    workflow: ipi-aws
-- always_run: false
   as: e2e-aws-operand
   pipeline_skip_if_only_changed: ^\.tekton/|bundle.Dockerfile|\.md$|^(LICENSE|OWNERS)$
   steps:
@@ -92,7 +72,6 @@ tests:
     workflow: ipi-aws
 - always_run: false
   as: e2e-aws-operator-serial-ote
-  optional: true
   pipeline_skip_if_only_changed: ^\.tekton/|bundle.Dockerfile|\.md$|^(LICENSE|OWNERS)$
   steps:
     cluster_profile: openshift-org-aws
@@ -108,6 +87,16 @@ tests:
     - ref: fips-check
     test:
     - ref: openshift-tests-extension-setup-out-of-payload
+    - as: resolve-images
+      commands: |
+        echo "$RELATED_IMAGE_OPERAND_IMAGE" > "${SHARED_DIR}/operand-image"
+      dependencies:
+      - env: RELATED_IMAGE_OPERAND_IMAGE
+        name: pipeline:kubernetes-sigs-lws
+      from: src
+      resources:
+        requests:
+          cpu: 100m
     - ref: openshift-e2e-test
     workflow: ipi-aws
 zz_generated_metadata:

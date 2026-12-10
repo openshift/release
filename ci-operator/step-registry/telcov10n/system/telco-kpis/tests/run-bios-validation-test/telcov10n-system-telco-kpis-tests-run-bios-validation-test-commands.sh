@@ -9,10 +9,12 @@ source "${SHARED_DIR}/telco-kpis-common-functions.sh"
 # fi
 
 export_env_vars_from_json 'bios_validation' "${TEST_SETTINGS:-}" "${TEST_SETTINGS_DEFAULTS:-}"
-setup_continue_on_fail
-setup_debug_on_fail
+apply_gangway_overrides
 
 main() {
+    # Install unified exit handler (handles CONTINUE_ON_FAIL and DEBUG_ON_FAIL)
+    setup_telco_kpis_exit_handler
+
     echo "Running BIOS validation test for spoke: ${SPOKE_CLUSTER}"
 
     setup_ansible_inventory "${SPOKE_CLUSTER}" "${HUB_CLUSTER}"

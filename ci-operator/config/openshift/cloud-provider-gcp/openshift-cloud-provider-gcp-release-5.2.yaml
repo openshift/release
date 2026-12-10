@@ -52,6 +52,7 @@ promotion:
   to:
   - additional_images:
       cloud-provider-gcp-rpms: rpms
+    disabled: true
     excluded_images:
     - rhel-coreos
     name: "5.2"
@@ -72,11 +73,17 @@ releases:
       namespace: ocp
 resources:
   '*':
-    limits:
-      memory: 4Gi
     requests:
       cpu: 100m
       memory: 200Mi
+  bin:
+    requests:
+      cpu: "3"
+      memory: 8Gi
+  gcp-cloud-controller-manager:
+    requests:
+      cpu: "3"
+      memory: 8Gi
 rpm_build_commands: openshift-hack/build-rpms.sh 4.20.0
 rpm_build_location: _output/RPMS/x86_64
 tests:
@@ -117,6 +124,7 @@ tests:
 - as: verify-deps
   steps:
     env:
+      CHECK_GOPROXY_AVAILABILITY: "true"
       CHECK_MOD_LIST: "false"
     test:
     - ref: go-verify-deps

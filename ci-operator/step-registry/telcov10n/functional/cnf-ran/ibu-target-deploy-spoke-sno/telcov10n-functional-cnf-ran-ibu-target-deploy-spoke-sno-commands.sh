@@ -1,4 +1,5 @@
 #!/bin/bash
+set +x
 set -e
 set -o pipefail
 
@@ -33,14 +34,18 @@ KUBECONFIG_PATH="/home/telcov10n/project/generated/${TARGET_CLUSTER_NAME}/auth/k
 
 cd /eco-ci-cd
 
-TARGET_SPOKE_NAME=$(echo "${TARGET_SPOKE_CLUSTER}" | tr -d "[]'\" ")
+# IBU Git paths use ibu-target even when the spoke is named after its hardware.
+ZTP_TARGET_NAME="ibu-target"
+if [[ "$(echo "${TARGET_SPOKE_CLUSTER}" | tr -d "[]'\" ")" == "ibi-target" ]]; then
+    ZTP_TARGET_NAME="ibi-target"
+fi
 
-ZTP_CLUSTERS_PATH="${VERSION}/${TARGET_SPOKE_NAME}/clusterinstance"
-ZTP_POLICIES_PATH="${VERSION}/${TARGET_SPOKE_NAME}/policygentemplate"
+ZTP_CLUSTERS_PATH="${VERSION}/${ZTP_TARGET_NAME}/clusterinstance"
+ZTP_POLICIES_PATH="${VERSION}/${ZTP_TARGET_NAME}/policygentemplate"
 
 # 4.16 predates the siteconfig operator: the clusters dir holds a SiteConfig CR
 if [[ ${VERSION} == "4.16" ]]; then
-    ZTP_CLUSTERS_PATH="${VERSION}/${TARGET_SPOKE_NAME}/siteconfig"
+    ZTP_CLUSTERS_PATH="${VERSION}/${ZTP_TARGET_NAME}/siteconfig"
 fi
 
 echo "Running ZTP deployment for target SNO spoke cluster: ${TARGET_SPOKE_CLUSTER}"
@@ -49,7 +54,7 @@ echo "ZTP policies path: ${ZTP_POLICIES_PATH}"
 ansible-playbook ./playbooks/ran/deploy-spoke-sno.yaml \
     -i ./inventories/ocp-deployment/build-inventory.py \
     --extra-vars "kubeconfig=${KUBECONFIG_PATH} \
-        spoke_clusters='${TARGET_SPOKE_CLUSTER}' \
+        spoke_clusters='[\"${TARGET_SPOKE_CLUSTER}\"]' \
         ztp_git_repo_url=${ZTP_GIT_REPO} \
         ztp_clusters_git_path=${ZTP_CLUSTERS_PATH} \
         ztp_policies_git_path=${ZTP_POLICIES_PATH} \

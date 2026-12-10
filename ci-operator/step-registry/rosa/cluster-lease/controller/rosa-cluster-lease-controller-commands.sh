@@ -1,5 +1,6 @@
 #!/bin/bash
 
+set +x
 set -o nounset
 set -o errexit
 set -o pipefail
@@ -7,6 +8,89 @@ set -o pipefail
 log(){
     echo -e "\033[1m$(date "+%d-%m-%YT%H:%M:%S") " "${*}\033[0m" >&2
 }
+
+ocm_login() {
+    local target_env="$1" attempt exit_code
+    local -a credentials
+    if [[ -n "${SSO_CLIENT_ID}" && -n "${SSO_CLIENT_SECRET}" ]]; then
+        credentials=(--client-id "${SSO_CLIENT_ID}" --client-secret "${SSO_CLIENT_SECRET}")
+    elif [[ -n "${OCM_TOKEN}" ]]; then
+        credentials=(--token "${OCM_TOKEN}")
+    else
+        return 1
+    fi
+
+    for attempt in 1 2 3; do
+        if ocm login --url "${target_env}" "${credentials[@]}" > /dev/null 2>&1; then
+            CURRENT_OCM_ENV="${target_env}"
+            return 0
+        else
+            exit_code=$?
+        fi
+        if [[ "${attempt}" -eq 3 ]]; then
+            return "${exit_code}"
+        fi
+        sleep 10
+    done
+}
+
+ocm_authenticate() {
+    SSO_CLIENT_ID=$(cat "${CLUSTER_PROFILE_DIR}/sso-client-id" 2>/dev/null || true)
+    SSO_CLIENT_SECRET=$(cat "${CLUSTER_PROFILE_DIR}/sso-client-secret" 2>/dev/null || true)
+    OCM_TOKEN=$(cat "${CLUSTER_PROFILE_DIR}/ocm-token" 2>/dev/null || true)
+    CURRENT_OCM_ENV=""
+    ocm_login "${OCM_LOGIN_ENV}"
+}
+
+ocm_ensure_env() {
+    local target_env="$1"
+    if [[ "${CURRENT_OCM_ENV}" == "${target_env}" ]]; then
+        return 0
+    fi
+    ocm_login "${target_env}"
+}
+
+# Seconds elapsed since an RFC3339 error-at stamp, measured against the clock at
+# call time. Health checking earlier in the same reconcile stamps error-at with
+# the clock at that moment, which on a long run is well after NOW_EPOCH was
+# captured. Ageing such a stamp against the reconciliation start time reports a
+# negative age ("in error for -93m, threshold is 60m") and leaves the comparison
+# below meaningless. An unparseable stamp keeps the established fall-through to
+# epoch 0, which ages the cluster out immediately.
+error_age_seconds() {
+    local error_at="$1" error_epoch
+    error_epoch=$(date -d "${error_at}" +%s 2>/dev/null || date -j -f "%Y-%m-%dT%H:%M:%SZ" "${error_at}" +%s 2>/dev/null || echo "0")
+    echo "$(( $(date +%s) - error_epoch ))"
+}
+
+if [[ "${BASH_SOURCE[0]:-$0}" != "$0" ]]; then
+    return 0
+fi
+
+PROVISION_STATE=unknown
+PROVISION_ATTEMPT=0
+PROVISION_LOOKUP=not_attempted
+PROVISION_STARTED=${SECONDS}
+
+record_provisioning_outcome() {
+    local outcome="$1"
+    if [[ -n "${ARTIFACT_DIR:-}" ]]; then
+        printf '{"outcome":"%s","state":"%s","attempts":%d,"elapsed_seconds":%d,"lookup":"%s"}\n' \
+            "${outcome}" "${PROVISION_STATE}" "${PROVISION_ATTEMPT}" \
+            "$((SECONDS - PROVISION_STARTED))" "${PROVISION_LOOKUP}" \
+            2>/dev/null >> "${ARTIFACT_DIR}/provisioning-outcomes.jsonl" || true
+    fi
+}
+
+cancel_provisioning() {
+    trap '' TERM INT
+    printf 'Controller cancelled; no further operations will be started.\n' >&2 || true
+    record_provisioning_outcome cancelled
+    exit "$1"
+}
+
+trap 'cancel_provisioning 143' TERM
+trap 'cancel_provisioning 130' INT
 
 LEASE_NAMESPACE="${LEASE_NAMESPACE:-rosa-cluster-lease}"
 LEASE_HOST_KUBECONFIG="/etc/rosa-cluster-lease-manager/kubeconfig"
@@ -38,7 +122,7 @@ dry_run_guard() {
 ocm_get_cluster() {
     local name="$1" response=""
     if ! response=$(ocm get /api/clusters_mgmt/v1/clusters --parameter search="name = '${name}'" 2>&1); then
-        log "ERROR: OCM lookup failed for ${name}: ${response}"
+        log "ERROR: OCM lookup failed"
         return 1
     fi
     echo "${response}" | jq '.items[0] // empty' 2>/dev/null
@@ -51,7 +135,7 @@ ocm_get_cluster() {
 ocm_check_cluster() {
     local cluster_id="$1" ocm_env="${2:-staging}"
     OCM_CHECK_RESULT="" OCM_CHECK_STATUS="" OCM_CHECK_RESPONSE=""
-    ocm_ensure_env "${ocm_env}"
+    ocm_ensure_env "${ocm_env}" || return $?
     local response rc
     if response=$(ocm get /api/clusters_mgmt/v1/clusters/"${cluster_id}" 2>&1); then
         rc=0
@@ -361,37 +445,12 @@ schedule_upgrade() {
     fi
 }
 
-# Log in to OCM
-SSO_CLIENT_ID=$(cat "${CLUSTER_PROFILE_DIR}/sso-client-id" 2>/dev/null || true)
-SSO_CLIENT_SECRET=$(cat "${CLUSTER_PROFILE_DIR}/sso-client-secret" 2>/dev/null || true)
-OCM_TOKEN=$(cat "${CLUSTER_PROFILE_DIR}/ocm-token" 2>/dev/null || true)
+ocm_authenticate || exit $?
 
-if [[ -n "${SSO_CLIENT_ID}" && -n "${SSO_CLIENT_SECRET}" ]]; then
-    log "Logging into OCM ${OCM_LOGIN_ENV} with SSO credentials"
-    ocm login --url "${OCM_LOGIN_ENV}" --client-id "${SSO_CLIENT_ID}" --client-secret "${SSO_CLIENT_SECRET}"
-elif [[ -n "${OCM_TOKEN}" ]]; then
-    log "Logging into OCM ${OCM_LOGIN_ENV} with offline token"
-    ocm login --url "${OCM_LOGIN_ENV}" --token "${OCM_TOKEN}"
-else
-    log "ERROR: No OCM credentials found in cluster profile"
-    exit 1
-fi
-
-CURRENT_OCM_ENV="${OCM_LOGIN_ENV}"
-
-ocm_ensure_env() {
-    local target_env="$1"
-    if [[ "${CURRENT_OCM_ENV}" == "${target_env}" ]]; then
-        return 0
-    fi
-    if [[ -n "${SSO_CLIENT_ID}" && -n "${SSO_CLIENT_SECRET}" ]]; then
-        ocm login --url "${target_env}" --client-id "${SSO_CLIENT_ID}" --client-secret "${SSO_CLIENT_SECRET}"
-    elif [[ -n "${OCM_TOKEN}" ]]; then
-        ocm login --url "${target_env}" --token "${OCM_TOKEN}"
-    fi
-    CURRENT_OCM_ENV="${target_env}"
-}
-
+# Reconciliation start time. Deliberately fixed for stamps written outside this
+# run (acquired-at, operators, registered-at), so every cluster in one pass is
+# judged against the same clock. Stamps this run may write itself, such as
+# error-at, must use error_age_seconds instead.
 NOW_EPOCH=$(date +%s)
 STALE_THRESHOLD=$((STALE_LEASE_HOURS * 3600))
 ERROR_THRESHOLD=$((ERROR_REPLACE_HOURS * 3600))
@@ -465,6 +524,11 @@ log "Phase 3: Checking for missing clusters"
 
 while IFS= read -r cluster_json; do
     [[ -z "${cluster_json}" ]] && continue
+
+    PROVISION_STATE=unknown
+    PROVISION_ATTEMPT=0
+    PROVISION_LOOKUP=not_attempted
+    PROVISION_STARTED=${SECONDS}
 
     NAME=$(echo "${cluster_json}" | jq -r '.name')
     ENV=$(echo "${cluster_json}" | jq -r '.env // "staging"')
@@ -563,8 +627,21 @@ while IFS= read -r cluster_json; do
 
     # Wait for cluster to be ready (up to 60 min)
     log "Waiting for ${NAME} to be ready..."
+    PROVISION_STARTED=${SECONDS}
     for attempt in $(seq 1 60); do
-        STATE=$(ocm_get_cluster "${NAME}" | jq -r '.status.state // "unknown"' 2>/dev/null || echo "unknown")
+        PROVISION_ATTEMPT=${attempt}
+        if POLL_CLUSTER_JSON=$(ocm_get_cluster "${NAME}"); then
+            PROVISION_LOOKUP=ok
+            STATE=$(echo "${POLL_CLUSTER_JSON}" | jq -r '.status.state // "unknown"' 2>/dev/null || echo "unknown")
+        else
+            PROVISION_LOOKUP=failed
+            STATE=unknown
+        fi
+        case "${STATE}" in
+            ready|error|installing|pending|waiting|uninstalling) ;;
+            *) STATE=unknown ;;
+        esac
+        PROVISION_STATE=${STATE}
         if [[ "${STATE}" == "ready" ]]; then
             break
         fi
@@ -577,6 +654,11 @@ while IFS= read -r cluster_json; do
     done
 
     if [[ "${STATE}" != "ready" ]]; then
+        if [[ "${STATE}" == "error" ]]; then
+            record_provisioning_outcome error
+        else
+            record_provisioning_outcome exhausted
+        fi
         log "WARNING: ${NAME} not ready after 60 min (state: ${STATE}). Will retry next reconcile."
         continue
     fi
@@ -622,9 +704,43 @@ log "Phase 4: Health checking existing clusters"
 ACTUAL_CMS=$(lease_oc get configmap -n "${LEASE_NAMESPACE}" -l "rosa-cluster-lease/managed=true" -o json 2>/dev/null || echo '{"items":[]}')
 ACTUAL_COUNT=$(echo "${ACTUAL_CMS}" | jq '.items | length')
 
+# Summary counters:
+#   HEALTHY       clusters the run leaves usable: available ones that passed
+#                 every check below, in-use ones OCM reports ready, clusters
+#                 that finished installing during the run, and clusters
+#                 restored from error. Also maintenance clusters (upgrading or
+#                 being refreshed), unconditionally: they are not leasable, but
+#                 folding them into HEALTHY is pre-existing behaviour this
+#                 change does not alter.
+#   PROVISIONING  clusters OCM is still building (pending/installing/waiting),
+#                 counted apart from HEALTHY so in-flight capacity is not
+#                 reported as usable.
+#   UNHEALTHY     clusters the run found or left unusable: the ones it marks
+#                 error, in-use ones with a bad OCM status (reported only, no
+#                 action while a job holds them), provisioning ones that are
+#                 gone from OCM, and clusters already in error whose restore
+#                 this run defers.
+#   RECOVERED     stale leases released back to the pool.
+# Clusters left for the next reconcile are counted in none of these -- OCM
+# unreachable, an unexpected OCM state, or a ready cluster whose data was
+# incomplete or whose patch failed -- so the totals may be lower than the
+# inventory.
 HEALTHY=0
+PROVISIONING=0
 UNHEALTHY=0
 RECOVERED=0
+# Retry sleeps the whole run may spend waiting for dedicated-admins RBAC to
+# propagate, shared by every cluster below. One propagation window is 12 probes
+# 15s apart, so 11 sleeps, and the run gets one window in total rather than one
+# per cluster -- that is what keeps the run inside its 15m cron period however
+# many clusters are lagging. Every sleep is charged here whatever the cluster
+# goes on to answer, so one that recovers on its last attempt costs the run as
+# much as one that stays broken. What is left over carries forward: a later
+# cluster retries only while the allowance holds out, getting a full window
+# while it is untouched, fewer attempts once an earlier cluster has partly
+# spent it, and a single probe once it is exhausted. A cluster that answers
+# "yes" on its first probe never sleeps and so never charges the budget.
+RBAC_RETRY_BUDGET_REMAINING=11
 
 for i in $(seq 0 $((ACTUAL_COUNT - 1))); do
     CM=$(echo "${ACTUAL_CMS}" | jq ".items[${i}]")
@@ -732,7 +848,7 @@ for i in $(seq 0 $((ACTUAL_COUNT - 1))); do
         continue
     fi
 
-    # Verify provisioning clusters still exist in OCM
+    # Reconcile provisioning clusters from their current OCM state
     if [[ "${STATUS}" == "provisioning" ]]; then
         ocm_check_cluster "${CLUSTER_ID}" "$(echo "${CM}" | jq -r '.data["ocm-env"] // "staging"')"
         if [[ "${OCM_CHECK_RESULT}" == "unreachable" ]]; then
@@ -749,8 +865,54 @@ for i in $(seq 0 $((ACTUAL_COUNT - 1))); do
                 echo "STALE PROVISIONING: ${CM_NAME} (delete failed)" >> "${REPORT}"
             fi
             UNHEALTHY=$((UNHEALTHY + 1))
-        else
+        elif [[ "${OCM_CHECK_STATUS}" == "ready" ]]; then
+            API_URL=$(echo "${OCM_CHECK_RESPONSE}" | jq -r '.api.url // empty')
+            ACTUAL_VERSION=$(echo "${OCM_CHECK_RESPONSE}" | jq -r '.openshift_version // empty')
+            VERSION_LABEL=$(echo "${ACTUAL_VERSION}" | cut -d. -f1,2)
+            if [[ -z "${API_URL}" || -z "${ACTUAL_VERSION}" ]]; then
+                log "WARNING: Incomplete cluster data for ${CM_NAME}, leaving provisioning for retry"
+                echo "SKIPPED: ${CM_NAME} (ready, incomplete cluster data)" >> "${REPORT}"
+                continue
+            fi
+            if dry_run_guard "Would mark ${CM_NAME} as available"; then
+                echo "DRY RUN: ${CM_NAME} (ready, would mark available)" >> "${REPORT}"
+            elif lease_oc patch configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}" --type merge -p "$(jq -n \
+                --arg api_url "${API_URL}" --arg version "${ACTUAL_VERSION}" --arg version_label "${VERSION_LABEL}" '{
+                    metadata: {labels: {"rosa-cluster-lease/status": "available", "rosa-cluster-lease/version": $version_label}},
+                    data: {"api-url": $api_url, version: $version}
+                }')"; then
+                log "PROVISIONED: ${CM_NAME} is ready, restored to available"
+                echo "PROVISIONED: ${CM_NAME} (available)" >> "${REPORT}"
+            else
+                log "WARNING: Failed to mark ${CM_NAME} as available"
+                echo "SKIPPED: ${CM_NAME} (ready, patch failed)" >> "${REPORT}"
+                continue
+            fi
             HEALTHY=$((HEALTHY + 1))
+        elif [[ "${OCM_CHECK_STATUS}" == "error" || "${OCM_CHECK_STATUS}" == "uninstalling" ]]; then
+            log "UNHEALTHY: ${CM_NAME} OCM status is ${OCM_CHECK_STATUS}"
+            if dry_run_guard "Would mark ${CM_NAME} as error"; then
+                echo "DRY RUN: ${CM_NAME} (OCM: ${OCM_CHECK_STATUS}, would mark error)" >> "${REPORT}"
+            elif lease_oc patch configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}" --type merge -p "$(jq -n \
+                --arg reason "OCM status: ${OCM_CHECK_STATUS}" --arg error_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '{
+                    metadata: {
+                        labels: {"rosa-cluster-lease/status": "error"},
+                        annotations: {"rosa-cluster-lease/error-reason": $reason, "rosa-cluster-lease/error-at": $error_at}
+                    }
+                }')"; then
+                echo "UNHEALTHY: ${CM_NAME} (OCM: ${OCM_CHECK_STATUS})" >> "${REPORT}"
+            else
+                log "WARNING: Failed to mark ${CM_NAME} as error"
+                echo "UNHEALTHY: ${CM_NAME} (OCM: ${OCM_CHECK_STATUS}, patch failed)" >> "${REPORT}"
+            fi
+            UNHEALTHY=$((UNHEALTHY + 1))
+        elif [[ "${OCM_CHECK_STATUS}" == "pending" || "${OCM_CHECK_STATUS}" == "installing" || "${OCM_CHECK_STATUS}" == "waiting" ]]; then
+            # Still building in OCM: not an error, but not usable capacity either.
+            echo "PROVISIONING: ${CM_NAME} (OCM: ${OCM_CHECK_STATUS})" >> "${REPORT}"
+            PROVISIONING=$((PROVISIONING + 1))
+        else
+            log "WARNING: ${CM_NAME} has unexpected OCM state ${OCM_CHECK_STATUS}, leaving provisioning for retry"
+            echo "SKIPPED: ${CM_NAME} (unexpected OCM state: ${OCM_CHECK_STATUS})" >> "${REPORT}"
         fi
         continue
     fi
@@ -839,23 +1001,54 @@ for i in $(seq 0 $((ACTUAL_COUNT - 1))); do
     # RBAC smoke test: verify dedicated-admins group permissions are propagated.
     # This catches broken rbac-permissions-operator before clusters are leased,
     # preventing e2e test timeouts waiting for permissions that never arrive.
+    #
+    # A freshly provisioned cluster can reach OCM "ready" before the SyncSet that
+    # carries the dedicated-admins RBAC has landed, so a single "no" does not
+    # prove the cluster is broken. Re-probe over the same propagation window the
+    # rosa-cluster-validate-rbac step uses (12 attempts, 15s apart) before
+    # classifying the cluster. A single probe is enough when the cluster is
+    # already labelled error -- it is classified, so waiting buys the run
+    # nothing, and one that recovered answers "yes" on the first probe.
+    # Otherwise the cluster retries for as long as the run's shared sleep
+    # allowance lasts, which is one more attempt than the sleeps still left in
+    # it, down to a single probe once it is exhausted.
+    RBAC_RETRY_INTERVAL=15
+    if [[ "${STATUS}" == "error" ]]; then
+        RBAC_MAX_ATTEMPTS=1
+    else
+        RBAC_MAX_ATTEMPTS=$((RBAC_RETRY_BUDGET_REMAINING + 1))
+    fi
     RBAC_KUBECONFIG=$(mktemp)
     trap 'rm -f "${RBAC_KUBECONFIG}"' EXIT
     RBAC_CHECK_FAILED=false
     if ocm get "/api/clusters_mgmt/v1/clusters/${CLUSTER_ID}/credentials" 2>/dev/null \
         | jq -r '.kubeconfig // empty' > "${RBAC_KUBECONFIG}" 2>/dev/null \
         && [[ -s "${RBAC_KUBECONFIG}" ]]; then
-        RBAC_RESULT=$(oc auth can-i create configmaps \
-            --as=dedicated-admin-check --as-group=dedicated-admins \
-            -n dedicated-admin \
-            --request-timeout=30s \
-            --kubeconfig="${RBAC_KUBECONFIG}" 2>&1) || true
-        if [[ "${RBAC_RESULT}" == "no" ]]; then
-            log "UNHEALTHY: ${CM_NAME} RBAC check failed - dedicated-admins cannot create configmaps"
-            RBAC_CHECK_FAILED=true
-        elif [[ "${RBAC_RESULT}" != "yes" ]]; then
-            log "WARNING: ${CM_NAME} RBAC check inconclusive (connectivity issue?), skipping"
-        fi
+        RBAC_ATTEMPT=0
+        RBAC_STARTED=${SECONDS}
+        while true; do
+            RBAC_ATTEMPT=$((RBAC_ATTEMPT + 1))
+            RBAC_RESULT=$(oc auth can-i create configmaps \
+                --as=dedicated-admin-check --as-group=dedicated-admins \
+                -n dedicated-admin \
+                --request-timeout=30s \
+                --kubeconfig="${RBAC_KUBECONFIG}" 2>&1) || true
+            if [[ "${RBAC_RESULT}" == "yes" ]]; then
+                break
+            fi
+            if [[ "${RBAC_RESULT}" != "no" ]]; then
+                log "WARNING: ${CM_NAME} RBAC check inconclusive (connectivity issue?), skipping"
+                break
+            fi
+            if [[ "${RBAC_ATTEMPT}" -ge "${RBAC_MAX_ATTEMPTS}" ]]; then
+                log "UNHEALTHY: ${CM_NAME} RBAC check failed - dedicated-admins cannot create configmaps after ${RBAC_ATTEMPT} attempt(s) over $((SECONDS - RBAC_STARTED))s"
+                RBAC_CHECK_FAILED=true
+                break
+            fi
+            log "${CM_NAME} RBAC check returned 'no' (attempt ${RBAC_ATTEMPT}/${RBAC_MAX_ATTEMPTS}), dedicated-admins RBAC may still be propagating, retrying in ${RBAC_RETRY_INTERVAL}s"
+            RBAC_RETRY_BUDGET_REMAINING=$((RBAC_RETRY_BUDGET_REMAINING - 1))
+            sleep "${RBAC_RETRY_INTERVAL}"
+        done
     else
         log "WARNING: ${CM_NAME} could not retrieve cluster kubeconfig for RBAC check, skipping"
     fi
@@ -968,6 +1161,8 @@ for i in $(seq 0 $((ACTUAL_COUNT - 1))); do
         if [[ "${ERROR_REASON}" == ClusterPackage:* ]]; then
             log "SKIPPING RESTORE: ${CM_NAME} has health-check ClusterPackage error-reason, deferring to health check for recovery"
             echo "SKIPPED RESTORE: ${CM_NAME} (error-reason: ${ERROR_REASON})" >> "${REPORT}"
+            UNHEALTHY=$((UNHEALTHY + 1))
+            continue
         else
             log "RESTORED: ${CM_NAME} is healthy again"
             if ! dry_run_guard "Would restore ${CM_NAME} to available"; then
@@ -1078,14 +1273,13 @@ for i in $(seq 0 $((ERROR_COUNT - 1))); do
     CM=$(echo "${ACTUAL_CMS}" | jq ".items[${i}]")
     CM_NAME=$(echo "${CM}" | jq -r '.metadata.name')
     CLUSTER_ID=$(echo "${CM}" | jq -r '.data["cluster-id"]')
-    ERROR_AT=$(echo "${CM}" | jq -r '.metadata.annotations["rosa-cluster-lease/error-at"] // ""')
+    ERROR_AT=$(echo "${CM}" | jq -r '(.metadata.annotations["rosa-cluster-lease/error-at"] | select(. != "")) // .metadata.creationTimestamp // ""')
 
     if [[ -z "${ERROR_AT}" ]]; then
         continue
     fi
 
-    ERROR_EPOCH=$(date -d "${ERROR_AT}" +%s 2>/dev/null || date -j -f "%Y-%m-%dT%H:%M:%SZ" "${ERROR_AT}" +%s 2>/dev/null || echo "0")
-    ERROR_AGE=$(( NOW_EPOCH - ERROR_EPOCH ))
+    ERROR_AGE=$(error_age_seconds "${ERROR_AT}")
 
     if [[ ${ERROR_AGE} -lt ${ERROR_THRESHOLD} ]]; then
         log "${CM_NAME}: in error for $((ERROR_AGE / 60))m, threshold is $((ERROR_THRESHOLD / 60))m. Waiting."
@@ -1251,7 +1445,7 @@ for i in $(seq 0 $((FINAL_COUNT - 1))); do
 done
 
 echo "" >> "${REPORT}"
-echo "Summary: ${HEALTHY} healthy, ${UNHEALTHY} unhealthy, ${RECOVERED} recovered" >> "${REPORT}"
+echo "Summary: ${HEALTHY} healthy, ${PROVISIONING} provisioning, ${UNHEALTHY} unhealthy, ${RECOVERED} recovered" >> "${REPORT}"
 
-log "Controller reconcile complete"
+log "Controller reconcile complete: ${HEALTHY} healthy, ${PROVISIONING} provisioning, ${UNHEALTHY} unhealthy, ${RECOVERED} recovered"
 cat "${REPORT}"

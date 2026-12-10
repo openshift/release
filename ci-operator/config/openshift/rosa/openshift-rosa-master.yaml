@@ -1,5 +1,6 @@
 build_root:
-  from_repository: true
+  project_image:
+    dockerfile_path: build/custom-ci-build-root.Dockerfile
 images:
   items:
   - dockerfile_path: Dockerfile.clients
@@ -70,6 +71,8 @@ tests:
     env:
       PROJECT_NAME: rosa
       SNYK_ENABLE_DEPS_SCAN: "true"
+      SNYK_PRE_EXECUTION_HOOK_CMD: unset GOFLAGS GOROOT && export GOTOOLCHAIN=auto
+        && go mod tidy && go mod vendor
     workflow: openshift-ci-security
 - as: govulncheck
   commands: |

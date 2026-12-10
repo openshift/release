@@ -1,6 +1,11 @@
 #!/bin/bash
 set -euo pipefail
 
+if [[ -f "${SHARED_DIR}/skip-work-steps" ]]; then
+  echo "Skipping work step: skip-work-steps marker is present."
+  exit 0
+fi
+
 export PATH="/cli:${PATH}"
 
 # A workflow can require an exact version handoff. Validate it before touching
@@ -25,6 +30,35 @@ elif [[ "${DPF_REQUIRE_SHARED_OPENSHIFT_VERSION:-false}" == "true" ]]; then
   exit 1
 fi
 
+# Signed jobs can hand off a release selected from the driver's kernel.
+# Check the pull spec and release metadata before connecting to the lab.
+REQUESTED_DPF_RELEASE_PAYLOAD=""
+if [[ -f "${SHARED_DIR}/dpf-release-payload" ]]; then
+  if [[ "${DPF_ALLOW_SHARED_RELEASE_PAYLOAD:-false}" != "true" ]]; then
+    echo "ERROR: workflow does not allow ${SHARED_DIR}/dpf-release-payload"
+    exit 1
+  fi
+  if [[ -z "${REQUESTED_DPF_OPENSHIFT_VERSION}" ]]; then
+    echo "ERROR: dpf-release-payload requires dpf-openshift-version"
+    exit 1
+  fi
+  REQUESTED_DPF_RELEASE_PAYLOAD="$(<"${SHARED_DIR}/dpf-release-payload")"
+  if [[ ! "${REQUESTED_DPF_RELEASE_PAYLOAD}" =~ ^quay\.io/openshift-release-dev/ocp-release@sha256:[0-9a-f]{64}$ ]]; then
+    echo "ERROR: dpf-release-payload must be an OpenShift release image on quay.io/openshift-release-dev/ocp-release pinned by digest"
+    exit 1
+  fi
+  if ! payload_metadata=$(oc adm release info "${REQUESTED_DPF_RELEASE_PAYLOAD}" \
+    --registry-config="${CLUSTER_PROFILE_DIR}/openshift-pull-secret" \
+    --filter-by-os=linux/amd64 -o 'jsonpath={.metadata.version}{" "}{.config.os}{"/"}{.config.architecture}'); then
+    echo "ERROR: failed to read the OpenShift release payload"
+    exit 1
+  fi
+  if [[ "${payload_metadata}" != "${REQUESTED_DPF_OPENSHIFT_VERSION} linux/amd64" ]]; then
+    echo "ERROR: release payload must match OpenShift ${REQUESTED_DPF_OPENSHIFT_VERSION} on linux/amd64"
+    exit 1
+  fi
+fi
+
 echo "Checking access to SHARED_DIR ..."
 echo "Testing SHARED_DIR" > ${SHARED_DIR}/testing.txt
 ls -ltra ${SHARED_DIR}
@@ -34,9 +68,8 @@ CLUSTER_NAME=$(cat "${CLUSTER_PROFILE_DIR}/cluster-name")
 
 # Configuration
 REMOTE_HOST=$(cat ${CLUSTER_PROFILE_DIR}/remote-host)
-echo "Remote host: ${REMOTE_HOST}"
 
-echo "Setting up SSH access to DPF hypervisor: ${REMOTE_HOST}"
+echo "Setting up SSH access to DPF hypervisor"
 
 # Prepare SSH key from Vault (add trailing newline if missing)
 echo "Configuring SSH private key..."
@@ -48,16 +81,11 @@ chmod 600 /tmp/id_rsa
 SSH_OPTS="-i /tmp/id_rsa -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=30 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -o BatchMode=yes"
 
 # Test SSH connection
-echo "Testing SSH connection to ${REMOTE_HOST}..."
+echo "Testing SSH connection to DPF hypervisor..."
 if ssh ${SSH_OPTS} root@${REMOTE_HOST} echo 'SSH connection successful'; then
   echo "SSH setup complete and tested successfully"
 else
-  echo "ERROR: Failed to connect to hypervisor ${REMOTE_HOST}"
-  echo "Debug information:"
-  echo "- Checking if SSH key exists:"
-  ls -la /tmp/id_rsa
-  echo "- Testing SSH connectivity with verbose output:"
-  ssh -v ${SSH_OPTS} root@${REMOTE_HOST} echo 'test' || true
+  echo "ERROR: Failed to connect to DPF hypervisor"
   exit 1
 fi
 
@@ -67,20 +95,21 @@ REMOTE_MAIN_WORK_DIR="/root/${CLUSTER_NAME}/ci"
 # Check if target bastion is in maintenance mode
 if ssh ${SSH_OPTS} root@${REMOTE_HOST} "test -f /root/${CLUSTER_NAME}/pause"; then
   echo "The cluster is in maintenance mode. Remove the file /root/${CLUSTER_NAME}/pause in the bastion host when the maintenance is over"
+  touch "${ARTIFACT_DIR}/pause"
   exit 1
 fi
 
 # store last openshift-dpf install dir on hypervisor
 REMOTE_LAST_OPENSHIFT_DPF_DIR_LOCATION="/root/${CLUSTER_NAME}/ci/last-openshift-dpf-dir.sh"
 
-echo "Deploying OpenShift cluster with DPF on host ${REMOTE_HOST}"
+echo "Deploying OpenShift cluster with DPF on hypervisor"
 echo "Remote Main Working directory on hypervisor: ${REMOTE_MAIN_WORK_DIR}"
 echo "Cluster name: ${CLUSTER_NAME}"
 
 # Verify remote work directory exists
 echo "Verifying remote work directory exists..."
 if ! ssh ${SSH_OPTS} root@${REMOTE_HOST} "test -d ${REMOTE_MAIN_WORK_DIR}"; then
-  echo "ERROR: Remote work directory ${REMOTE_MAIN_WORK_DIR} does not exist on ${REMOTE_HOST}"
+  echo "ERROR: Remote work directory ${REMOTE_MAIN_WORK_DIR} does not exist on hypervisor"
   exit 1
 fi
 echo "Remote work directory verified: ${REMOTE_MAIN_WORK_DIR}"
@@ -101,7 +130,6 @@ echo "Deploy make target: ${DPF_DEPLOY_MAKE_TARGET}"
 
 # Git clone the dpf-openshift repo on hypervisor
 if ssh ${SSH_OPTS} root@${REMOTE_HOST} "ls -ltr; \
-  env; \
   cd ${REMOTE_MAIN_WORK_DIR}; \
   mkdir -p openshift-dpf-${datetime_string}; \
   cd openshift-dpf-${datetime_string}; \
@@ -153,7 +181,6 @@ trap copy_kubeconfig EXIT
 
 echo "Checking if github repo branch was cloned successfully"
 if ssh ${SSH_OPTS} root@${REMOTE_HOST} "ls -ltr; \
-  env; \
   cd ${REMOTE_WORK_DIR}/openshift-dpf; \
   git status; \
   git log -1"; then
@@ -192,14 +219,20 @@ fi
 echo "File ${REMOTE_MAIN_WORK_DIR}/env/env.user_${CLUSTER_NAME} was found on hypervisor"
 
 echo "Copy the env.user file in ${REMOTE_MAIN_WORK_DIR}/env to ${REMOTE_WORK_DIR}/openshift-dpf, source the file, then generate .env file"
-# Pass the CI release payload (resolved by ci-operator from the releases.latest config)
-if [[ "${DPF_SKIP_CI_PAYLOAD:-false}" == "true" ]]; then
+if [[ -n "${REQUESTED_DPF_RELEASE_PAYLOAD}" ]]; then
+  PAYLOAD_URL="${REQUESTED_DPF_RELEASE_PAYLOAD}"
+  echo "Using the selected release payload for on-prem Assisted Installer"
+elif [[ "${DPF_SKIP_CI_PAYLOAD:-false}" == "true" ]]; then
   PAYLOAD_URL=""
   echo "DPF_SKIP_CI_PAYLOAD is set; skipping CI release payload injection"
 else
   PAYLOAD_URL="${RELEASE_IMAGE_LATEST:-}"
 fi
-echo "PAYLOAD_URL is ${PAYLOAD_URL:+set}${PAYLOAD_URL:-unset}"
+if [[ -n "${PAYLOAD_URL}" ]]; then
+  echo "PAYLOAD_URL is set"
+else
+  echo "PAYLOAD_URL is unset"
+fi
 
 # Merge CI registry credentials into the pull secret so the cluster can
 # access the Prow-internal registry (registry.buildXX.ci.openshift.org).
@@ -223,17 +256,15 @@ if ssh ${SSH_OPTS} root@${REMOTE_HOST} "export PAYLOAD_URL='${PAYLOAD_URL}'; \
   cp ${REMOTE_MAIN_WORK_DIR}/env/env.user_${CLUSTER_NAME} ${REMOTE_WORK_DIR}/openshift-dpf; \
   cd ${REMOTE_WORK_DIR}/openshift-dpf; \
   pwd; \
-  env; \
   set -a; \
   source env.user_${CLUSTER_NAME}; \
   if [[ -n '${REQUESTED_DPF_OPENSHIFT_VERSION}' ]]; then \
     export DPF_OPENSHIFT_VERSION='${REQUESTED_DPF_OPENSHIFT_VERSION}'; \
-    export PAYLOAD_URL=''; \
+    export PAYLOAD_URL='${REQUESTED_DPF_RELEASE_PAYLOAD}'; \
   fi; \
   if [[ -n \"\${DPF_OPENSHIFT_VERSION:-}\" ]]; then \
     export OPENSHIFT_VERSION=\"\${DPF_OPENSHIFT_VERSION}\"; \
   fi; \
-  env; \
   set +a; \
   make generate-env; \
   ls -ltra .env"; then
@@ -280,12 +311,71 @@ fi
 
 echo "Copying .env from hypervisor to artifacts..."
 if scp ${SSH_OPTS} root@${REMOTE_HOST}:${REMOTE_WORK_DIR}/openshift-dpf/.env /tmp/.env.full 2>/dev/null; then
-  sed -E '/^WORKER_[0-9]+_NAME=/!{ /^WORKER_[0-9]+_/d }' /tmp/.env.full > "${ARTIFACT_DIR}/.env"
+  if grep -q '^DPF_DEPLOYMENT_MODE=zero-trust$' /tmp/.env.full; then
+    sed -E '
+      /^WORKER_[0-9]+_NAME=/! { /^WORKER_[0-9]+_/d; }
+      /^ZT_/d
+      /^DPU[0-9]+_SERIAL=/d
+      /(^|_)(IP|IPS|VIP|PASSWORDS?|PASSWDS?|PASS)(_|=)/d
+      /=[^=]*([0-9]{1,3}\.){3}[0-9]{1,3}([^0-9]|$)/d
+    ' /tmp/.env.full > "${ARTIFACT_DIR}/.env"
+  else
+    sed -E '/^WORKER_[0-9]+_NAME=/!{ /^WORKER_[0-9]+_/d }' /tmp/.env.full > "${ARTIFACT_DIR}/.env"
+  fi
   rm -f /tmp/.env.full
 else
   echo "WARNING: Failed to copy .env to artifacts"
 fi
 
+
+# Deployment must survive a lost SSH session without starting make again.
+run_remote_deployment() {
+  local result_file="${DEPLOYMENT_LOG}.exit-status"
+  local result chunk offset=1 deadline=$((SECONDS + 10800))
+  chunk=$(mktemp) || return 1
+
+  if ssh ${SSH_OPTS} root@${REMOTE_HOST} bash -s -- "${REMOTE_WORK_DIR}/openshift-dpf" "${DPF_DEPLOY_MAKE_TARGET}" "${DEPLOYMENT_LOG}" "${result_file}" <<'REMOTE'
+nohup bash -c '
+  set -o pipefail
+  (cd "$1" && make "$2") > "$3" 2>&1
+  rc=$?
+  printf "%s\n" "$rc" > "$4.tmp"
+  mv "$4.tmp" "$4"
+' dpf-deploy "$1" "$2" "$3" "$4" </dev/null >/dev/null 2>&1 &
+REMOTE
+  then
+    echo "Deployment started on hypervisor"
+  else
+    echo "WARNING: Deployment launch SSH exited with status $?; checking the remote result without relaunching"
+  fi
+
+  while (( SECONDS < deadline )); do
+    if result=$(ssh ${SSH_OPTS} root@${REMOTE_HOST} "if test -f '${result_file}'; then cat '${result_file}'; else echo running; fi"); then
+      if ssh ${SSH_OPTS} root@${REMOTE_HOST} "tail -c +${offset} '${DEPLOYMENT_LOG}'" > "${chunk}"; then
+        cat "${chunk}"
+        offset=$((offset + $(wc -c < "${chunk}")))
+      else
+        echo "WARNING: Reading deployment log over SSH failed with status $?; will retry"
+      fi
+
+      if [[ "${result}" == "0" ]]; then
+        rm -f "${chunk}"
+        return 0
+      elif [[ "${result}" != "running" ]]; then
+        echo "ERROR: Remote deployment returned exit status '${result}'"
+        rm -f "${chunk}"
+        return 1
+      fi
+    else
+      echo "WARNING: Reading deployment status over SSH failed with status $?; will reconnect"
+    fi
+    sleep 30
+  done
+
+  echo "ERROR: No completed deployment result received within 3 hours; remote deployment may still be running"
+  rm -f "${chunk}"
+  return 1
+}
 
 # SSH session to hypervisor
 echo "Starting DPF deployment with 'make ${DPF_DEPLOY_MAKE_TARGET}'..."
@@ -295,7 +385,6 @@ echo "Logs will be saved to: ${DEPLOYMENT_LOG}"
 # Execute `make clean-all` on hypervisor with comprehensive logging
 if ssh ${SSH_OPTS} root@${REMOTE_HOST} "set -euo pipefail; \
   ls -ltr; \
-  env; \
   cd ${REMOTE_WORK_DIR}/openshift-dpf ; \
   mkdir -p ${REMOTE_LOGS_DIR} ; \
   make clean-all 2>&1 | tee ${CLEAN_ALL_LOG}"; then
@@ -309,15 +398,9 @@ if ssh ${SSH_OPTS} root@${REMOTE_HOST} "set -euo pipefail; \
   # Execute the configured make target on hypervisor with comprehensive logging
   echo "Execute make ${DPF_DEPLOY_MAKE_TARGET} on hypervisor with comprehensive logging"
 
-  if ssh ${SSH_OPTS} root@${REMOTE_HOST} "set -euo pipefail; \
-    cd ${REMOTE_WORK_DIR}/openshift-dpf ; \
-    mkdir -p ${REMOTE_LOGS_DIR} ; \
-    make ${DPF_DEPLOY_MAKE_TARGET} 2>&1 | tee ${DEPLOYMENT_LOG}"; then
+  if run_remote_deployment; then
 
     DEPLOYMENT_SUCCESS=true
-
-    # Note:  here we often get here but make failed, so we need to ssh again
-    # and run oc commands to confirm the deployment is success and we got the DPU workers ready
 
     echo "DPF deployment completed successfully, DEPLOYMENT_SUCCESS is set to: ${DEPLOYMENT_SUCCESS}"
 

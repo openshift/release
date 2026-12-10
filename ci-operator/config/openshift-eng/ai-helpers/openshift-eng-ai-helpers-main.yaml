@@ -2,7 +2,7 @@ build_root:
   image_stream_tag:
     name: release
     namespace: openshift
-    tag: rhel-9-release-golang-1.25-openshift-4.22
+    tag: rhel-9-release-golang-1.26-openshift-4.22
 images:
   items:
   - dockerfile_path: images/Dockerfile
@@ -126,33 +126,6 @@ tests:
       EVAL_MODEL: claude-opus-4-6
     workflow: openshift-claude-agent-eval
 - always_run: false
-  as: eval-classify-review-comment
-  optional: true
-  steps:
-    env:
-      EVAL_CONFIG: plugins/code-review/evals/eval-classify-review-comment.yaml
-      EVAL_MODEL: claude-opus-4-6
-      EVAL_PARALLELISM: "5"
-    workflow: openshift-claude-agent-eval
-- always_run: false
-  as: eval-address-reviews
-  optional: true
-  steps:
-    env:
-      EVAL_CONFIG: plugins/openshift-developer/evals/eval-address-reviews.yaml
-      EVAL_MODEL: claude-opus-4-6
-      EVAL_PARALLELISM: "5"
-    workflow: openshift-claude-agent-eval
-- always_run: false
-  as: eval-ready-to-solve
-  optional: true
-  steps:
-    env:
-      EVAL_CONFIG: plugins/jira/evals/eval-ready-to-solve.yaml
-      EVAL_MODEL: claude-opus-4-6
-      EVAL_PARALLELISM: "4"
-    workflow: openshift-claude-agent-eval
-- always_run: false
   as: eval-jira-solve
   optional: true
   steps:
@@ -160,8 +133,14 @@ tests:
       EVAL_CONFIG: plugins/openshift-developer/evals/eval-solve.yaml
       EVAL_MODEL: claude-opus-4-6
       EVAL_PARALLELISM: "4"
-      EVAL_SETUP_SCRIPT: plugins/openshift-developer/evals/scripts/setup-solve-eval.sh
     workflow: openshift-claude-agent-eval
+- as: eval-runner
+  optional: true
+  skip_if_only_changed: ^(?:.*/)?(?:\.gitignore|OWNERS|OWNERS_ALIASES|LICENSE)$|^(?:README|CONTRIBUTING|AGENTS|CLAUDE|PLUGINS)\.md$
+  steps:
+    env:
+      EVAL_WORKDIR: /opt/ai-helpers
+    workflow: openshift-claude-agent-eval-manifest
 zz_generated_metadata:
   branch: main
   org: openshift-eng

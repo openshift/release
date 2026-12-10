@@ -14,6 +14,12 @@ if [[ -z "${OCM_FVT_JOB_NAME:-}" ]]; then
   exit 1
 fi
 
+ocm_fvt_helpers="${SHARED_DIR}/ocm-fvt-artifacts.py"
+if [[ ! -f "${ocm_fvt_helpers}" || -L "${ocm_fvt_helpers}" ]]; then
+  echo "ERROR: ocm-fvt artifact helpers were not prepared" >&2
+  exit 1
+fi
+
 JOB_LINK="https://prow.ci.openshift.org/view/gs/test-platform-results-public/"
 if [[ -n "${PULL_NUMBER:-}" ]]; then
   JOB_LINK="${JOB_LINK}pr-logs/pull/openshift_release/${PULL_NUMBER}/${JOB_NAME}/${BUILD_ID}"
@@ -147,6 +153,12 @@ umask "${old_umask}"
   echo "AWS_SHARED_CREDENTIALS_FILE=/credentials/aws-cred"
   echo "SHARED_VPC_AWS_SHARED_CREDENTIALS_FILE=/credentials/aws-shared-vpc-credentials"
   echo "JOB_LINK=${JOB_LINK}"
+  if [[ -n "${JOB_NAME_SAFE:-}" ]]; then
+    echo "JOB_NAME_SAFE=${JOB_NAME_SAFE}"
+  fi
+  if [[ -n "${OCM_FVT_ARTIFACT_STEP_NAME:-}" ]]; then
+    echo "OCM_FVT_ARTIFACT_STEP_NAME=${OCM_FVT_ARTIFACT_STEP_NAME}"
+  fi
   echo "SLACK_WEBHOOK_URL=$(cat /usr/local/cs-qe-credentials/slack_webhook_url)"
   echo "CONSOLE_CLIENT_SECRET=$(cat /usr/local/cs-qe-credentials/console_client_secret)"
 } > "${podman_env_file}"
@@ -281,7 +293,12 @@ if [[ "${OCM_FVT_GCP_CREDS:-false}" == "true" ]]; then
   )
 fi
 
-ocm_fvt_output="${ARTIFACT_DIR}/ocm-fvt-results"
+if ! ocm_fvt_workdir="$(python3 "${ocm_fvt_helpers}" stage "${ARTIFACT_DIR}" 2>/dev/null
+)"; then
+  echo "ERROR: failed to prepare private ocm-fvt artifact staging" >&2
+  exit 1
+fi
+ocm_fvt_output="${ocm_fvt_workdir}/output"
 mkdir -p "${ocm_fvt_output}"
 chmod 1777 "${ocm_fvt_output}"
 podman_args+=("-v" "${ocm_fvt_output}:/ocm-backend-tests/output:z")
@@ -290,16 +307,13 @@ podman_args+=(--rm)
 ocmtest_args=(test --service "${OCM_FVT_SERVICE:-cms}" --job "${OCM_FVT_JOB_NAME}")
 
 # Defer CleanClusterByProfile to Prow post (rosa-e2e-ocm-fvt-clean) so guest
-# must-gather can run against a live API. GINKGO_SKIP works with current images;
-# OCM_FVT_DEFER_CLEAN is also honored in tear_down once the image picks it up.
-# See ROSAENG-67965.
+# must-gather can run against a live API. Do NOT set GINKGO_SKIP=CleanClusterByProfile:
+# that filters the cleaner to 0 specs and fails --fail-on-empty, marking green
+# test runs as failed. Instead rely on OCM_FVT_DEFER_CLEAN so ocmtest skips the
+# post phase (and tear_down Skip() if post still runs). See ROSAENG-67965.
 if [[ "${OCM_FVT_DEFER_CLEAN:-false}" == "true" ]]; then
-  echo "OCM_FVT_DEFER_CLEAN=true: skipping in-workflow CleanClusterByProfile (Prow post will justClean)"
+  echo "OCM_FVT_DEFER_CLEAN=true: in-workflow post-clean deferred to Prow rosa-e2e-ocm-fvt-clean"
   echo "OCM_FVT_DEFER_CLEAN=true" >> "${podman_env_file}"
-  # Skip the cleaner It even if the image lacks the tear_down Skip() yet.
-  if ! grep -q '^GINKGO_SKIP=' "${podman_env_file}" 2>/dev/null; then
-    echo "GINKGO_SKIP=CleanClusterByProfile" >> "${podman_env_file}"
-  fi
 fi
 
 # ROSAENG-67791: osdfm metrics/alerts query RHOBS (in-cluster prometheus-app-sre PF removed).
@@ -368,13 +382,103 @@ if [[ "${OCM_FVT_SERVICE:-}" == "osdfm" ]]; then
 fi
 
 echo "=== ocmci image digest ==="
-podman pull \
+[[ $- == *x* ]] && WAS_TRACING_DIGEST=true || WAS_TRACING_DIGEST=false
+set +x
+runner_repository=quay.io/redhat-services-prod/rosa-tenant/rosa-backend-tests/rosa-backend-tests
+runner_image_id="$(podman pull --quiet \
   --authfile /usr/local/cs-qe-credentials/.dockerconfigjson \
-  quay.io/redhat-services-prod/rosa-tenant/rosa-backend-tests/rosa-backend-tests:latest
-podman inspect \
-  --format '{{index .RepoDigests 0}}' \
-  quay.io/redhat-services-prod/rosa-tenant/rosa-backend-tests/rosa-backend-tests:latest \
-  || echo "WARNING: failed to get ocmci image digest"
+  "${runner_repository}:latest")"
+if [[ ! "${runner_image_id}" =~ ^(sha256:)?[0-9a-f]{64}$ ]]; then
+  echo "ERROR: pulled runner image ID is unavailable; refusing unbound execution"
+  exit 1
+fi
+runner_image_id="sha256:${runner_image_id#sha256:}"
+image_inspection="$(timeout 10s podman inspect --type image \
+  --format '{"image_id":{{json .ID}},"manifest_digest":{{json .Digest}},"repo_digests":{{json .RepoDigests}},"revision":{{json (index .Config.Labels "org.opencontainers.image.revision")}},"source":{{json (index .Config.Labels "org.opencontainers.image.source")}}}' \
+  "${runner_image_id}" 2>/dev/null | head -c 16385)" || image_inspection=""
+(
+  umask 022
+  timeout 10s python3 - "${ARTIFACT_DIR}" "${runner_image_id}" "${runner_repository}" 3<<<"${image_inspection}" <<'PY'
+import json
+import os
+import re
+import sys
+
+directory, image_id, repository = sys.argv[1:]
+report = {
+    "executed_image_id": image_id,
+    "inspection_status": "unknown_unavailable",
+    "digest": "unknown",
+    "digest_status": "unknown_unavailable",
+    "org.opencontainers.image.revision": "unknown",
+    "revision_status": "unknown_unavailable",
+    "org.opencontainers.image.source": "unknown",
+    "source_status": "unknown_unavailable",
+    "label_semantics": "image_metadata_not_executable_attestation",
+}
+try:
+    with os.fdopen(3, "rb") as inspection:
+        raw = inspection.read(16386)
+    if len(raw) > 16384:
+        report["inspection_status"] = "unknown_response_limit"
+    elif raw.strip():
+        data = json.loads(raw.decode("utf-8"))
+        inspected_id = data.get("image_id", "")
+        if isinstance(inspected_id, str) and re.fullmatch(r"(?:sha256:)?[0-9a-f]{64}", inspected_id):
+            inspected_id = "sha256:" + inspected_id[-64:]
+        if inspected_id != image_id:
+            report["inspection_status"] = "unknown_identity_mismatch"
+        else:
+            report["inspection_status"] = "observed"
+            digests = data.get("repo_digests")
+            matches = {value[len(repository) + 1:] for value in digests
+                       if isinstance(value, str) and re.fullmatch(
+                           re.escape(repository) + r"@sha256:[0-9a-f]{64}", value)} if isinstance(digests, list) else set()
+            manifest_digest = data.get("manifest_digest")
+            if isinstance(manifest_digest, str) and manifest_digest in matches:
+                matches = {manifest_digest}
+            report["digest_status"] = "observed" if len(matches) == 1 else "unknown_missing_invalid_or_ambiguous"
+            if len(matches) == 1:
+                report["digest"] = matches.pop()
+                report["immutable_ref"] = repository + "@" + report["digest"]
+            revision = data.get("revision")
+            report["revision_status"] = "unknown_missing_or_invalid"
+            if isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{40}", revision):
+                report["org.opencontainers.image.revision"] = revision
+                report["revision_status"] = "observed"
+            source = data.get("source")
+            report["source_status"] = "unknown_missing_or_unapproved"
+            if source in ("https://github.com/openshift-online/rosa-backend-tests",
+                          "https://github.com/openshift-online/rosa-backend-tests.git"):
+                report["org.opencontainers.image.source"] = source
+                report["source_status"] = "observed"
+except (ValueError, TypeError, AttributeError):
+    report["inspection_status"] = "unknown_invalid_response"
+
+
+def persist(name, contents):
+    try:
+        descriptor = os.open(os.path.join(directory, name),
+                             os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+        with os.fdopen(descriptor, "w") as artifact:
+            artifact.write(contents + "\n")
+    except OSError:
+        return False
+    return True
+
+
+if not persist("ocm-fvt-runner-provenance.json", json.dumps(report, sort_keys=True)):
+    print("WARNING: failed to persist ocm-fvt runner provenance")
+if report["digest_status"] == "observed":
+    print(report["digest"])
+    if not persist("ocm-fvt-image-digest.txt", report["digest"]):
+        print("WARNING: failed to persist ocmci image digest")
+else:
+    print("WARNING: failed to get ocmci image digest")
+PY
+) 2>/dev/null || echo "WARNING: failed to collect ocm-fvt runner provenance"
+unset image_inspection
+$WAS_TRACING_DIGEST && set -x
 echo "=========================="
 
 echo "Running ocmtest: ${ocmtest_args[*]}"
@@ -383,21 +487,41 @@ exit_code=0
 [[ $- == *x* ]] && WAS_TRACING_RUN=true || WAS_TRACING_RUN=false
 set +x
 podman run \
+  --pull=never \
   "${podman_args[@]}" \
   "${aao_kubeconfig_env[@]}" \
   "${dr_aws_creds_env[@]}" \
   "${zero_egress_env[@]}" \
-  quay.io/redhat-services-prod/rosa-tenant/rosa-backend-tests/rosa-backend-tests:latest \
+  "${runner_image_id}" \
   ocmtest "${ocmtest_args[@]}" || exit_code=$?
+trap 'cleanup_ocm_fvt || true; exit "${exit_code}"' EXIT
+(echo "${exit_code}" > "${SHARED_DIR}/ocm-fvt-exit-code") 2>/dev/null || true
+
+(
+  umask 022
+  python3 "${ocm_fvt_helpers}" metadata "${ocm_fvt_output}" "${ARTIFACT_DIR}/ocm-fvt-artifact-metadata.json"
+) 2>/dev/null || echo "WARNING: failed to collect ocm-fvt artifact metadata"
+
+# Safe failure summary, built from the private per-phase Ginkgo reports before
+# anything is published, so which cases failed survives the post-upload scanner
+# replacing a report with a notice. It reads only report metadata and emits
+# fixed categories and bounded numbers; best effort, never the step's status.
+(
+  umask 022
+  python3 "${ocm_fvt_helpers}" summary "${ocm_fvt_output}" "${ARTIFACT_DIR}/ocm-fvt-failure-summary.json"
+) 2>/dev/null || echo "WARNING: failed to summarize ocm-fvt failures"
 $WAS_TRACING_RUN && set -x
 
 # Copy merged report.xml (skip per-phase duplicates).
-find "${ocm_fvt_output}" -type f -name 'report.xml' -print0 | while IFS= read -r -d '' xml_file; do
-  cp "${xml_file}" "${ARTIFACT_DIR}/junit-ocm-fvt-report.xml"
-done
-
-# Exit code for post-steps (e.g. stage promotion).
-echo "${exit_code}" > "${SHARED_DIR}/ocm-fvt-exit-code" 2>/dev/null || true
+if ! {
+  find "${ocm_fvt_output}" -type f -name 'report.xml' -print0 | while IFS= read -r -d '' xml_file; do
+    if ! cp "${xml_file}" "${ARTIFACT_DIR}/junit-ocm-fvt-report.xml"; then
+      echo "WARNING: failed to copy ocm-fvt report"
+    fi
+  done
+} 2>/dev/null; then
+  echo "WARNING: failed to scan ocm-fvt reports"
+fi
 
 # Publish cluster id (+ best-effort guest kubeconfig) for post gather steps
 # (rosa-gather-hcp-guest-artifacts / gather-extra). OCM FVT keeps cluster state
@@ -438,6 +562,41 @@ if [[ ! -s "${SHARED_DIR}/kubeconfig" ]]; then
       break
     fi
   done < <(find "${ocm_fvt_output}" -type f \( -name 'kubeconfig' -o -name '*.kubeconfig' \) -print0 2>/dev/null)
+fi
+
+# Gate guest gather (must-gather / gather-extra) when deferred clean is enabled.
+# Write SHARED_DIR/ocm-fvt-gather-eligible=true only when the cluster reached ready
+# (and the guest API still answers if oc is available). When false, clear any
+# stale kubeconfig so post gather steps no-op instead of failing on dead DNS.
+# Jobs that do not provision a cluster omit this flag and do not use the
+# guest-artifacts chain; guest-kubeconfig treats a missing flag as "proceed".
+if [[ "${OCM_FVT_DEFER_CLEAN:-false}" == "true" ]]; then
+  gather_eligible=false
+  cluster_state=""
+  while IFS= read -r -d '' ini; do
+    cluster_state="$(awk -F'=[[:space:]]*' '/^State[[:space:]]*=/{print $2; exit}' "${ini}" | tr -d '[:space:]')"
+    [[ -n "${cluster_state}" ]] && break
+  done < <(find "${ocm_fvt_output}" -type f -name 'cluster.ini' -print0 2>/dev/null)
+
+  if [[ -s "${SHARED_DIR}/cluster-id" && "${cluster_state}" == "ready" ]]; then
+    gather_eligible=true
+    if [[ -s "${SHARED_DIR}/kubeconfig" ]] && command -v oc >/dev/null 2>&1; then
+      if ! oc --kubeconfig="${SHARED_DIR}/kubeconfig" --request-timeout=15s --insecure-skip-tls-verify \
+          get ns default >/dev/null 2>&1; then
+        echo "WARNING: cluster.ini State=ready but guest API unreachable; marking gather ineligible"
+        gather_eligible=false
+      fi
+    fi
+  fi
+
+  printf '%s' "${gather_eligible}" > "${SHARED_DIR}/ocm-fvt-gather-eligible"
+  cp -f "${SHARED_DIR}/ocm-fvt-gather-eligible" "${ARTIFACT_DIR}/ocm-fvt-gather-eligible" 2>/dev/null || true
+  echo "Wrote SHARED_DIR/ocm-fvt-gather-eligible=${gather_eligible} (cluster State=${cluster_state:-unknown})"
+
+  if [[ "${gather_eligible}" != "true" ]]; then
+    rm -f "${SHARED_DIR}/kubeconfig"
+    echo "Cleared SHARED_DIR/kubeconfig; rosa-gather-hcp-guest-artifacts will skip must-gather/extra"
+  fi
 fi
 
 # Persist profile recording (.datainfo + */cluster.ini) for rosa-e2e-ocm-fvt-clean.
@@ -483,6 +642,11 @@ if [[ "${OCM_FVT_DEFER_CLEAN:-false}" == "true" ]]; then
   else
     echo "WARNING: ocm-fvt output dir missing (${ocm_fvt_output}); deferred clean may no-op"
   fi
+fi
+
+if ! python3 "${ocm_fvt_helpers}" publish "${ocm_fvt_output}" "${ARTIFACT_DIR}" 2>/dev/null
+then
+  echo "WARNING: failed to publish ocm-fvt artifacts; raw output remains private"
 fi
 
 exit "${exit_code}"
