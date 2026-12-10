@@ -702,9 +702,14 @@ echo ">>> odf-operator CSV Succeeded"
 #     StorageCluster while rook-ceph-operator is not yet Succeeded makes
 #     the ocs-operator reconcile fail ("no rook-ceph-operator CSV found in
 #     Succeeded phase") and the StorageCluster enter phase Error. Wait
-#     until every CSV in the namespace reports Succeeded on two consecutive
-#     reads (a CSV that appears between reads restarts the stability
-#     check). ---
+#     until every CSV in the namespace reports Succeeded with a stable CSV
+#     set: the same CSV name-set, all Succeeded, on two reads at least 30s
+#     apart, AND with a rook-ceph-operator CSV present. The name is pinned
+#     deliberately (it is what the ocs-operator reconcile looks up, per its
+#     own error message); without it the check passes vacuously between
+#     OLM's dependent-CSV installs: the first CSV Succeeds, the next CSVs
+#     have not been created as objects yet, and "all CSVs that exist are
+#     Succeeded" is true before the storage operator exists. ---
 echo ">>> PHASE: waiting for every CSV in ${INTEROP__OPP__ODF__NAMESPACE} to be Succeeded (timeout: ${INTEROP__OPP__ODF__INSTALL_TIMEOUT}s)"
 _stack_want=$(( $(date +%s) + INTEROP__OPP__ODF__INSTALL_TIMEOUT ))
 _poll_deadline=$(_clamp_deadline "${_stack_want}")
@@ -712,18 +717,29 @@ if (( _poll_deadline < _stack_want )); then
   echo ">>> NOTE: CSV-stack wait clamped to $(( _poll_deadline - $(date +%s) ))s (requested ${INTEROP__OPP__ODF__INSTALL_TIMEOUT}s) to stay inside the shared ${_work_budget}s work budget"
 fi
 _stack_stable=0
+_stack_anchor=""
+_stack_anchor_t=0
+_stack_rook_ok=0
 _stack_fails=0
 _stack_n=0
 while :; do
   if _csvs=$(oc get clusterserviceversions.operators.coreos.com -n "${INTEROP__OPP__ODF__NAMESPACE}" -o jsonpath='{range .items[*]}{.metadata.name}={.status.phase}{"\n"}{end}' 2>&1); then
     _stack_fails=0
+    _names=$(printf '%s\n' "${_csvs}" | sed 's/=.*//' | sort | tr '\n' ' ')
     if [[ -z "${_csvs}" ]] || grep -qv '=Succeeded$' <<<"${_csvs}"; then
       _stack_stable=0
     else
-      if (( _stack_stable )); then
+      if [[ "${_names}" == *"rook-ceph-operator."* ]]; then
+        _stack_rook_ok=1
+      fi
+      if (( _stack_stable )) && [[ "${_names}" == "${_stack_anchor}" ]] && (( _stack_rook_ok )) && (( $(date +%s) - _stack_anchor_t >= 30 )); then
         break
       fi
-      _stack_stable=1
+      if (( _stack_stable == 0 )) || [[ "${_names}" != "${_stack_anchor}" ]]; then
+        _stack_stable=1
+        _stack_anchor="${_names}"
+        _stack_anchor_t=$(date +%s)
+      fi
     fi
   else
     (( _stack_fails += 1 )) || true
@@ -735,7 +751,7 @@ while :; do
     fi
   fi
   if (( $(date +%s) >= _poll_deadline )); then
-    _classify "odf-stack-csv-timeout" "not every CSV in ${INTEROP__OPP__ODF__NAMESPACE} is Succeeded after ${INTEROP__OPP__ODF__INSTALL_TIMEOUT}s (last: $(printf '%s' "${_csvs}" | tr '\n' ' '))"
+    _classify "odf-stack-csv-timeout" "not every CSV in ${INTEROP__OPP__ODF__NAMESPACE} is Succeeded (stable set with rook-ceph-operator CSV) after ${INTEROP__OPP__ODF__INSTALL_TIMEOUT}s (rook-ceph-operator CSV seen: $(( _stack_rook_ok ? 1 : 0 )), last: $(printf '%s' "${_csvs}" | tr '\n' ' '))"
     echo "ERROR: ${_class_detail}"
     _dump_diagnostics
     exit 1
@@ -908,28 +924,81 @@ EOF
   fi
 fi
 
-# --- Wait for StorageCluster Ready (phase, not a condition) ---
+# --- Wait for StorageCluster Ready (phase, not a condition). An Error
+#     phase is only fatal when it is not the known transient reconciler
+#     error: a StorageCluster instantiated before rook-ceph-operator
+#     Succeeded (by this step under a lost race, or by the live
+#     OperatorPolicy ahead of this step) enters phase Error with "no
+#     rook-ceph-operator CSV found in Succeeded ..." while the stack is
+#     still installing; the ocs-operator re-reconciles on CSV events and
+#     recovers once the CSV Succeeds, so that specific error is polled
+#     through, bounded to 600s past first sight. ---
 echo ">>> PHASE: waiting for StorageCluster ocs-storagecluster Ready (timeout: ${INTEROP__OPP__ODF__STORAGECLUSTER_TIMEOUT}s)"
 _sc_want=$(( $(date +%s) + INTEROP__OPP__ODF__STORAGECLUSTER_TIMEOUT ))
 _poll_deadline=$(_clamp_deadline "${_sc_want}")
 if (( _poll_deadline < _sc_want )); then
   echo ">>> NOTE: StorageCluster wait clamped to $(( _poll_deadline - $(date +%s) ))s (requested ${INTEROP__OPP__ODF__STORAGECLUSTER_TIMEOUT}s) to stay inside the shared ${_work_budget}s work budget"
 fi
-if _poll_jsonpath storageclusters.ocs.openshift.io ocs-storagecluster "${INTEROP__OPP__ODF__NAMESPACE}" '{.status.phase}' Ready Error "StorageCluster ocs-storagecluster phase"; then
-  _prop "storagecluster_phase" "Ready"
-else
-  _prc=$?
-  if (( _prc == 3 )); then
-    _classify "odf-storagecluster-failed" "StorageCluster ocs-storagecluster reached status.phase Error"
-  elif (( _prc == 2 )); then
-    _classify "odf-storagecluster-query-failed" "3 consecutive StorageCluster queries failed (API/RBAC error, not absence)"
+_sc_transient='no rook-ceph-operator CSV found in Succeeded'
+_sc_err_at=0
+_sc_fails=0
+_sc_n=0
+_sc_phase="absent"
+while :; do
+  if _sc_out=$(oc get storageclusters.ocs.openshift.io ocs-storagecluster -n "${INTEROP__OPP__ODF__NAMESPACE}" -o jsonpath='{.status.phase}' 2>&1); then
+    _sc_fails=0
+    _sc_phase="${_sc_out:-absent}"
+    if [[ "${_sc_phase}" == "Ready" ]]; then
+      _prop "storagecluster_phase" "Ready"
+      break
+    fi
+    if [[ "${_sc_phase}" == "Error" ]]; then
+      _sc_msg=$(oc get storageclusters.ocs.openshift.io ocs-storagecluster -n "${INTEROP__OPP__ODF__NAMESPACE}" -o jsonpath='{range .status.conditions[*]}{.message}{"\n"}{end}' 2>&1) || _sc_msg=""
+      if grep -qF "${_sc_transient}" <<<"${_sc_msg}"; then
+        if (( _sc_err_at == 0 )); then
+          _sc_err_at=$(date +%s)
+          _prop "storagecluster_transient_error_seen" "true"
+          echo ">>> NOTE: StorageCluster phase Error carries the known transient reconciler error (rook-ceph-operator CSV not Succeeded when the StorageCluster appeared); ocs-operator re-reconciles as the CSV stack lands, polling through (bounded to 600s)"
+        fi
+        if (( $(date +%s) - _sc_err_at >= 600 )); then
+          _classify "odf-storagecluster-error-persistent" "StorageCluster ocs-storagecluster still in status.phase Error with the known rook-ceph-operator reconciler error 600s after first sight"
+          echo "ERROR: ${_class_detail}"
+          _dump_diagnostics
+          exit 1
+        fi
+      else
+        _classify "odf-storagecluster-failed" "StorageCluster ocs-storagecluster reached status.phase Error (conditions: $(printf '%s' "${_sc_msg}" | tr '\n' ' ' | cut -c1-300))"
+        echo "ERROR: ${_class_detail}"
+        _dump_diagnostics
+        exit 1
+      fi
+    fi
   else
-    _classify "odf-storagecluster-timeout" "StorageCluster ocs-storagecluster not Ready after ${INTEROP__OPP__ODF__STORAGECLUSTER_TIMEOUT}s (phase: ${_poll_last:-unknown})"
+    if grep -qiE 'not ?found' <<<"${_sc_out}"; then
+      _sc_phase="absent"
+    else
+      (( _sc_fails += 1 )) || true
+      if (( _sc_fails >= 3 )); then
+        _classify "odf-storagecluster-query-failed" "3 consecutive StorageCluster queries failed (API/RBAC error, not absence)"
+        echo "ERROR: ${_class_detail}"
+        _dump_diagnostics
+        exit 1
+      fi
+    fi
   fi
-  echo "ERROR: ${_class_detail}"
-  _dump_diagnostics
-  exit 1
-fi
+  if (( $(date +%s) >= _poll_deadline )); then
+    _classify "odf-storagecluster-timeout" "StorageCluster ocs-storagecluster not Ready after ${INTEROP__OPP__ODF__STORAGECLUSTER_TIMEOUT}s (phase: ${_sc_phase})"
+    echo "ERROR: ${_class_detail}"
+    _dump_diagnostics
+    exit 1
+  fi
+  (( _sc_n += 1 )) || true
+  if (( _sc_n % 3 == 0 )); then
+    echo ">>> StorageCluster ocs-storagecluster phase poll: $(( _poll_deadline - $(date +%s) ))s left, observed '${_sc_phase}'"
+  fi
+  sleep "${_po_poll_interval}"
+done
+echo ">>> StorageCluster ocs-storagecluster Ready"
 echo ">>> StorageCluster ocs-storagecluster Ready"
 
 # --- NooBaa BackingStore noobaa-pv-backing-store + BucketClass
