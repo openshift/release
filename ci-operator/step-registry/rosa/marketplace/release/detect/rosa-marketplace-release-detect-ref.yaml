@@ -5,18 +5,36 @@ ref:
   commands: rosa-marketplace-release-detect-commands.sh
   resources:
     requests:
-      cpu: 10m
-      memory: 100Mi
+      cpu: 100m
+      memory: 512Mi
   env:
   - name: OCM_LOGIN_ENV
     default: production
-    documentation: OCM environment queried for each accepted OCP nightly X.Y release.
+    documentation: OCM environment used to detect ROSA readiness; production OCM is independent of the staging Marketplace AWS target.
+  - name: OCM_LOGIN_TIMEOUT_SECONDS
+    default: "30"
+    documentation: Maximum time allowed for OCM login before the detector fails.
   credentials:
   - namespace: ci
     bundle: cluster-secrets-rosa-e2e-01
     mount_path: /etc/rosa-credentials
+  - collection: rosa-marketplace-release-generator
+    group: rosa-marketplace-stage
+    mount_path: /etc/rosa-marketplace-stage
   documentation: |-
     Reads accepted OCP nightly streams and queries OCM for a ROSA-enabled
-    version of each X.Y. It reports every missing X.Y and hands off the newest
-    missing version. Invalid OCM responses fail closed; a missing version
-    writes ready and one X.Y to SHARED_DIR.
+    version of each X.Y, newest first. It stops at the first missing X.Y and
+    checks the staging AWS identity and whether the version is already present
+    in staging Marketplace. For a missing version, it extracts openshift-install
+    from the latest accepted payload using the pull-secret in the mounted
+    cluster-secrets-rosa-e2e-01 bundle, reads its RHCOS stream metadata for
+    x86_64 in us-east-1, and requires one available staging-owned AMI matching
+    that RHCOS release. No OCP-to-RHCOS version mapping is assumed.
+    A missing version writes ready, the OCP X.Y, and the AMI candidate to
+    SHARED_DIR. Invalid responses fail closed; an already published staging
+    version is a wait state.
+    The mounted GSM group rosa-marketplace-stage supplies aws_access_key_id,
+    aws_secret_access_key, aws_account_id, marketplace_account_id, and marketplace_product_code.
+    Both account IDs must match. The expected rosa-marketplace-release-generator-ci
+    user ARN is constructed from the GSM account ID, not a separate secret field.
+    Missing or invalid fields fail closed; their values are not logged.

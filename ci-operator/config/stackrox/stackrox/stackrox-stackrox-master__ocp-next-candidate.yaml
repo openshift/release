@@ -1,8 +1,8 @@
 base_images:
-  ocp-4:
+  ocp-ipi:
     name: automation-flavors
     namespace: stackrox
-    tag: openshift-4-stable
+    tag: openshift-ipi-stable
 build_root:
   image_stream_tag:
     name: apollo-ci
@@ -22,7 +22,7 @@ tests:
     env:
       OCP_VERSION: ocp/candidate
       TEST_SUITE: ocp-qa-e2e-tests
-    workflow: stackrox-automation-flavors-ocp-4-e2e
+    workflow: stackrox-automation-flavors-ocp-ipi-e2e
 - always_run: false
   as: scanner-v4-install-tests
   optional: true
@@ -31,7 +31,7 @@ tests:
     env:
       OCP_VERSION: ocp/candidate
       TEST_SUITE: ocp-scanner-v4-install-tests
-    workflow: stackrox-automation-flavors-ocp-4-e2e
+    workflow: stackrox-automation-flavors-ocp-ipi-e2e
 - as: operator-e2e-tests
   optional: true
   run_if_changed: ^((generated|image|operator|pkg|make|deploy|scripts)/.*|Makefile|status\.sh|[A-Z_]+_VERSION)
@@ -39,7 +39,16 @@ tests:
     env:
       OCP_VERSION: ocp/candidate
       TEST_SUITE: ocp-operator-e2e-tests
-    workflow: stackrox-automation-flavors-ocp-4-e2e
+    workflow: stackrox-automation-flavors-ocp-ipi-e2e
+- always_run: false
+  as: operator-e2e-tests-2ns
+  optional: true
+  steps:
+    env:
+      OCP_VERSION: ocp/candidate
+      OPERATOR_E2E_SC_NS: separate
+      TEST_SUITE: ocp-operator-e2e-tests
+    workflow: stackrox-automation-flavors-ocp-ipi-e2e
 - as: ui-e2e-tests
   optional: true
   run_if_changed: ^(ui|proto/(storage|api)|central/.+?/service|pkg/features/list.go|tests/e2e/lib.sh)
@@ -47,7 +56,7 @@ tests:
     env:
       OCP_VERSION: ocp/candidate
       TEST_SUITE: ocp-ui-e2e-tests
-    workflow: stackrox-automation-flavors-ocp-4-e2e
+    workflow: stackrox-automation-flavors-ocp-ipi-e2e
 - always_run: true
   as: nongroovy-e2e-tests
   optional: true
@@ -55,7 +64,7 @@ tests:
     env:
       OCP_VERSION: ocp/candidate
       TEST_SUITE: ocp-nongroovy-e2e-tests
-    workflow: stackrox-automation-flavors-ocp-4-e2e
+    workflow: stackrox-automation-flavors-ocp-ipi-e2e
 - always_run: false
   as: fips-qa-e2e-tests
   optional: true
@@ -64,7 +73,7 @@ tests:
       FIPS_ENABLED: "true"
       OCP_VERSION: ocp/candidate
       TEST_SUITE: ocp-qa-e2e-tests
-    workflow: stackrox-automation-flavors-ocp-4-e2e
+    workflow: stackrox-automation-flavors-ocp-ipi-e2e
 - as: compliance-e2e-tests
   optional: true
   run_if_changed: ^(compliance|central\/compliance.*)
@@ -72,7 +81,7 @@ tests:
     env:
       OCP_VERSION: ocp/candidate
       TEST_SUITE: ocp-compliance-e2e-tests
-    workflow: stackrox-automation-flavors-ocp-4-e2e
+    workflow: stackrox-automation-flavors-ocp-ipi-e2e
 - always_run: false
   as: vm-scanning-e2e-tests
   optional: true
@@ -80,7 +89,7 @@ tests:
     env:
       OCP_VERSION: ocp/candidate
       TEST_SUITE: ocp-vm-scanning-e2e-tests
-    workflow: stackrox-automation-flavors-ocp-4-e2e
+    workflow: stackrox-automation-flavors-ocp-ipi-e2e
   timeout: 7h0m0s
 zz_generated_metadata:
   branch: master

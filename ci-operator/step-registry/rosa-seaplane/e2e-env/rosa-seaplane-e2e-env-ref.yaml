@@ -32,10 +32,18 @@ ref:
       Git ref of openshift-online/rosa-seaplane used to resolve suite pins
       when the environment was not provisioned by this workflow (standing
       int/stage environments, which supply neither rosa-seaplane-source.env
-      nor rosa-seaplane-sha in SHARED_DIR). REQUIRED for standing
-      environments: set it to the deployed commit SHA. When unset and no
-      shared file exists, the step fails rather than resolving pins from
-      an arbitrary ref.
+      nor rosa-seaplane-sha in SHARED_DIR). When set for standing
+      environments it must be a full 40-char commit SHA and pins resolution
+      to that exact commit; when unset, the ROSA_SEAPLANE_GIT_REF branch
+      HEAD is resolved instead.
+  - name: ROSA_SEAPLANE_GIT_REF
+    default: "main"
+    documentation: |-
+      Branch of openshift-online/rosa-seaplane whose HEAD is resolved for
+      pin resolution on standing environments when no full-SHA
+      ROSA_REGIONAL_PLATFORM_REF is set. The resolved SHA is written to
+      SHARED_DIR/rosa-seaplane-sha so the runner clones the platform hooks
+      at the same commit.
   - name: E2E_ENVIRONMENT
     default: ""
     documentation: |-
@@ -56,7 +64,7 @@ ref:
       (SHARED_DIR/ocp-image) is used if present.
   documentation: |-
     Resolves the e2e environment into a plain KEY=value e2e.env written to
-    SHARED_DIR: the pinned commit of each suite repo (read from the pin
+    SHARED_DIR: each registered suite repo as E2E_SRC_<suite>=<url>@<sha> (read from the pin
     registry, ci/e2e-hooks/suite-repos.yaml, at the provisioned
     rosa-seaplane commit — before CI overrides pins with ci-tags) and the
     environment endpoints (BASE_URL, RHOBS and ZOA API URLs, cluster
@@ -67,7 +75,6 @@ ref:
     written by rosa-seaplane-provision) and standing int/stage
     environments (creds files in the mounted secret).
 
-    Includes an environment readiness check that replaces the old
-    per-suite gating: the platform API must answer and, when customer
-    credentials are mounted, they must work. The step fails with
-    "environment not ready" so no suite starts on a broken environment.
+    Includes an environment readiness check: when customer credentials are
+    mounted, they must work. The step fails with "environment not ready" so
+    no suite starts on a broken environment.

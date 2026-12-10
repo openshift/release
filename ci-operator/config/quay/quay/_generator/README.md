@@ -75,7 +75,7 @@ new file (`...__aws-ocp423-e2e-install.yaml`):
         ocp: ["4.22", "4.23"]
 ```
 
-**Add a cloud.** Extend `clouds` (`aws`, `aws-metal`, `gcp`, `azure`, `libvirt`). Each cloud
+**Add a cloud.** Extend `clouds` (`aws`, `aws-metal`, `gcp`, `azure`, `libvirt`, `powervs`). Each cloud
 gets its own file and its default storage (`STORAGE_BY_CLOUD` in `model.py`).
 
 **Add a stable-catalog job next to a nightly one.** `source` is not part of the
@@ -169,9 +169,9 @@ Per job, `quay[].jobs[]`:
 | `kind` | `periodic` (default) or `presubmit` (renders `templates/presubmit/` where present). |
 | `cron` | Periodic only, required: `daily` or `nightly` (both `@daily`), `weekly` (`@weekly`), or a raw 5-field cron used verbatim. Changes timing only, never the test name. |
 | `source` | Periodic only, required except for `standalone-ha`, which rejects it: `nightly` (ART FBC catalog, `QUAY_INDEX_IMAGE_REPO`; `e2e-install` and `upgrade` also set `PLAYWRIGHT_REF_MODE: strict`) or `stable` (`redhat-operators`). |
-| `clouds` | `aws`, `aws-metal`, `gcp`, `azure`, `libvirt`. |
+| `clouds` | `aws`, `aws-metal`, `gcp`, `azure`, `libvirt`, `powervs`. |
 | `ocp` | OCP versions, as strings (`"4.22"`). |
-| `arches` | `amd64`, `arm64`, `s390x`; defaults to `[global_defaults.arch]`. |
+| `arches` | `amd64`, `arm64`, `s390x`, `ppc64le`; defaults to `[global_defaults.arch]`. |
 | `variant` | `layout: variant` only: replaces the derived variant in the filename and job names (`aws-standalone-ha`). Lowercase words joined by `-`. |
 | `as` | Test name. Default `{cloud}-{storage}-{source}` (periodic), `{cloud}-{storage}` (presubmit), or `e2e` for `standalone-ha`. Two rows in one file with the same name fail with `duplicate as`; set `as` on one of them. |
 | `env` | Job env; overrides branch env key by key. |
@@ -179,7 +179,7 @@ Per job, `quay[].jobs[]`:
 | `fips` | Periodic only. FIPS cluster, `fips-check-fips-or-die` first, `FEATURE_FIPS: true`, Mailpit off (so `@feature:MAILING` specs skip). Adds `-fips` to the name. Not with `upgrade` or `e2e-chainsaw`. |
 | `sts` | Default `true`, `aws` and `aws-metal` cells only. Installs with CCO Manual mode and STS (`ipi-aws-pre-manual-oidc-sts` / `ipi-aws-post-manual-oidc-sts`). Quay's own S3 storage still uses static keys. |
 | `dualstack` | Periodic, `clouds: [aws]` only. IPv6-primary dual-stack cluster (`IP_FAMILY: DualStackIPv6Primary`), `FEATURE_LISTEN_IP_VERSION: dual-stack`, and `quay-check-dualstack` after the deploy to fail unless Quay answers over IPv6. Adds `-dualstack` to the name. Not with `upgrade`, `e2e-chainsaw` or `standalone-ha`. |
-| `database` | `true` provisions a managed Postgres (`DATABASE_BY_CLOUD` in `model.py`: AWS RDS, Azure Postgres) and removes it in `post`. Not on `aws-metal`, `gcp`, or `libvirt`. Adds the DB kind to the name (`aws-s3-rds-nightly`). |
+| `database` | `true` provisions a managed Postgres (`DATABASE_BY_CLOUD` in `model.py`: AWS RDS, GCP Cloud SQL, Azure Postgres) and removes it in `post`. Not on `aws-metal` or `libvirt`. Adds the DB kind to the name (`aws-s3-rds-nightly`, `gcp-gcs-sql-nightly`). |
 | `storage` | Override the cloud's default storage. Besides that default, only `odf`, only on `aws`. `e2e-chainsaw` always uses `odf`. |
 | `upgrade_from` | Required for `upgrade`, invalid elsewhere: the previous Quay `X.Y`. Derives both channels, both branches and the name `from-<XY>`. |
 | `ocp_channel` | `upgrade` only: `stable` (default) or `candidate`, for an OCP minor without a stable channel yet. |
@@ -240,6 +240,8 @@ fields (`test`, `source`, `arch`, `layout`, `storage`, `fips`, `sts`,
   `quay-deprovision` skips bucket teardown.
 - **`libvirt` / `s390x`**: S3 storage; the `s390x` cell installs through the
   IBM Z libvirt workflow (`quay-tests-libvirt-s390x`).
+- **`powervs` / `ppc64le`**: S3 storage; the `ppc64le` cell installs through the
+  `ipi-powervs` workflow on the `powervs-ops` cluster profile.
 - **`aws-metal`**: S3 storage and the standard AWS IPI workflow with physical
   `c5.metal` workers. Control-plane nodes remain regular virtual machines.
 - **`arches`**: `releases.latest` stays `amd64` for build tooling; the arch

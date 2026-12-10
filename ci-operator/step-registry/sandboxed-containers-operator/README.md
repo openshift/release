@@ -50,6 +50,23 @@ In the restricted-network workflow, the mirror step resolves and copies the
 same image before tests, then shares the mirror reference with must-gather.
 Local resolver tests: `make -C ci-operator/config/openshift/sandboxed-containers-operator test-must-gather`.
 
+### sandboxed-containers-operator-mirror-konflux
+
+The [sandboxed-containers-operator-mirror-konflux](./mirror-konflux/) step
+applies the Konflux image mirror sets published by the
+sandboxed-containers-operator and trustee-fbc repositories, waits for the
+MachineConfigPool rollout to finish, and then waits for the restarted
+catalog-operator, the catalog pods, and every CatalogSource in
+`openshift-marketplace` to be READY or IDLE and to stay so for a hold period.
+It runs first in the
+`sandboxed-containers-operator-pre` chain so the node reboots and OLM catalog
+restarts happen before any operator Subscription is created; a Subscription
+created during that window fails resolution and times out waiting for an
+InstallPlan. The step is a no-op unless `OSC_INSTALL=true` and a Pre-GA
+`CATALOG_SOURCE_IMAGE` is set, and it records completion in
+`${SHARED_DIR}/konflux-mirrors-applied`, which the install steps read to avoid
+repeating the rollout.
+
 ### sandboxed-containers-operator-install-trustee-operator
 
 The [sandboxed-containers-operator-install-trustee-operator](./install-trustee-operator/) step installs the Trustee operator for Confidential Containers (CoCo) workloads. This step is only needed for CoCo tests.
@@ -242,9 +259,10 @@ Here is the list of chains.
 ### sandboxed-containers-operator-pre
 
 The [sandboxed-containers-operator-pre](./pre/) chain runs after cluster
-provisioning in the `pre` phase. It creates configuration ConfigMaps, installs
-OSC and optionally Trustee, optionally updates the Kata RPM, and records job
-metadata.
+provisioning in the `pre` phase. It applies the Konflux image mirrors and waits
+for the resulting rollout and OLM catalog restart to settle, creates
+configuration ConfigMaps, installs OSC and optionally Trustee, optionally
+updates the Kata RPM, and records job metadata.
 
 ### sandboxed-containers-operator-ipi-azure-pre
 

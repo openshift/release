@@ -186,7 +186,7 @@ def test_presubmit_test_layer_inherits_periodic_defaults() -> None:
 
     presubmit_refs = [step["ref"] for step in presubmit_config["tests"][0]["steps"]["test"]]
     periodic_refs = [step["ref"] for step in periodic_config["tests"][0]["steps"]["test"]]
-    expected_refs = periodic_refs[:-1] + ["quay-deploy-custom-image"] + periodic_refs[-1:]
+    expected_refs = periodic_refs[:-2] + ["quay-prepare-ci-image"] + periodic_refs[-2:]
     assert presubmit_refs == expected_refs
 
 
@@ -386,6 +386,31 @@ def test_redhat_318_libvirt_s390x_cell() -> None:
     post_refs = [step.get("ref") or step.get("chain") for step in test["steps"]["post"]]
     assert post_refs[-1] == "upi-libvirt-cleanup-post"
     assert "ipi-aws-post" not in post_refs
+
+def test_redhat_318_powervs_ppc64le_cell() -> None:
+    results, _retired = generate_all()
+    by_name = {filename: config for _group, filename, config in results}
+    filename = "quay-quay-redhat-3.18__powervs-ppc64le-ocp422-e2e-install.yaml"
+    assert filename in by_name
+    config = by_name[filename]
+    test = config["tests"][0]
+    assert test["as"] == "powervs-s3-nightly"
+    assert test["cron"] == "0 8 * * 2"
+    assert test["steps"]["cluster_profile"] == "powervs-ops"
+    assert test["steps"]["workflow"] == "ipi-powervs"
+    assert test["steps"]["dependencies"] == {
+        "OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE": "release:ppc64le-latest"
+    }
+    assert test["steps"]["env"]["ARCH"] == "ppc64le"
+    assert test["steps"]["env"]["BRANCH"] == "4.22"
+    assert config["releases"]["ppc64le-latest"]["candidate"]["architecture"] == "ppc64le"
+    assert config["releases"]["latest"]["candidate"]["architecture"] == "amd64"
+    assert set(config["base_images"]) == {"upi-installer"}
+    test_refs = [step["ref"] for step in test["steps"]["test"] if "ref" in step]
+    assert "quay-deploy-aws-s3" in test_refs
+    post_refs = [step.get("ref") or step.get("chain") for step in test["steps"]["post"]]
+    assert post_refs[-1] == "ipi-powervs-post"
+    assert config["zz_generated_metadata"]["variant"] == "powervs-ppc64le-ocp422-e2e-install"
 
 
 def test_redhat_50_aws_metal_cell() -> None:
@@ -692,7 +717,7 @@ def test_master_presubmit_expands_all_clouds() -> None:
     by_name = {filename: config for _group, filename, config in results}
     tests = by_name[MASTER_NAME]["tests"]
     by_as = {test["as"]: test for test in tests}
-    assert set(by_as) == {"aws-s3", "gcp-gcs", "azure-blob", "aws-odf"}
+    assert set(by_as) == {"aws-s3", "gcp-gcs", "azure-blob", "aws-odf", "aws-dellecs"}
 
     gcp_test = by_as["gcp-gcs"]
     assert gcp_test["optional"] is True
@@ -710,12 +735,31 @@ def test_master_presubmit_expands_all_clouds() -> None:
         "quay-deploy-mailpit",
         "quay-deploy-jaeger",
         "quay-install-odf-operator",
+        "quay-prepare-ci-image",
         "quay-deploy-odf",
-        "quay-deploy-custom-image",
         "quay-test-e2e",
     ]
     assert odf_test["steps"]["env"]["SETUP_NOOBAA"] == "true"
     assert odf_test["steps"]["env"]["QUAY_STORAGE_PROVIDER"] == "odf"
+
+    dellecs_test = by_as["aws-dellecs"]
+    assert dellecs_test["optional"] is True
+    assert dellecs_test["always_run"] is False
+    assert "pipeline_run_if_changed" not in dellecs_test
+    dellecs_refs = [step["ref"] for step in dellecs_test["steps"]["test"]]
+    assert dellecs_refs == [
+        "merge-stage-registry-credentials",
+        "quay-enable-catalogsource-art",
+        "quay-provisioning-tls",
+        "quay-provisioning-builder",
+        "quay-deploy-mailpit",
+        "quay-deploy-jaeger",
+        "quay-prepare-ci-image",
+        "quay-deploy-dellecs",
+        "quay-test-e2e",
+    ]
+    assert dellecs_test["steps"]["env"]["QUAY_STORAGE_PROVIDER"] == "dellecs"
+    assert "SETUP_NOOBAA" not in dellecs_test["steps"]["env"]
 
 
 def test_mixed_golden_groups_periodic_and_presubmit_into_one_file() -> None:
@@ -1408,7 +1452,7 @@ def test_arches_rejects_unsupported_value() -> None:
             "clouds": ["aws"],
             "ocp": ["4.22"],
             "test": "e2e-install",
-            "arches": ["ppc64le"],
+            "arches": ["not-an-arch"],
         }
     )
     with pytest.raises(ValueError, match="unsupported values"):
@@ -1429,12 +1473,12 @@ def test_arches_rejects_duplicates() -> None:
     with pytest.raises(ValueError, match="must not contain duplicates"):
         expand_cells(matrix)
 
-
 def test_missing_arch_layer_raises() -> None:
-    cell = _phase0_cell(arch="ppc64le")
-    with pytest.raises(ValueError, match="failed to render template arches/ppc64le.yaml.j2"):
+    cell = _phase0_cell(arch="not-an-arch")
+    with pytest.raises(
+        ValueError, match=r"failed to render template arches/not-an-arch\.yaml\.j2"
+    ):
         build_config(cell, GENERATOR_DIR / "templates")
-
 
 def test_missing_cloud_arch_overlay_raises() -> None:
     cell = _phase0_cell(cloud="gcp", arch="arm64")
@@ -1449,7 +1493,7 @@ def test_list_includes_arch_header_and_values(capsys: object) -> None:
     lines = out.splitlines()
     arch_idx = lines[0].split().index("ARCH")
     arches = {line.split()[arch_idx] for line in lines[1:]}
-    assert arches == {"amd64", "arm64", "s390x"}
+    assert arches == {"amd64", "arm64", "ppc64le", "s390x"}
 
 
 MASTER_ARM64_NAME = "quay-quay-master__arm64.yaml"
@@ -1569,6 +1613,16 @@ def test_redhat_318_database_shares_cloud_files() -> None:
         "azure-blob-postgres-nightly"
     ]["steps"]["post"]
 
+    gcp_name = "quay-quay-redhat-3.18__gcp-ocp422-e2e-install.yaml"
+    gcp = {test["as"]: test for test in by_name[gcp_name]["tests"]}
+    assert set(gcp) == {"gcp-gcs-nightly", "gcp-gcs-sql-nightly"}
+    assert {"ref": "quay-database-intg-gcp-sql"} in gcp["gcp-gcs-sql-nightly"][
+        "steps"
+    ]["test"]
+    assert {"ref": "quay-database-intg-gcp-sql-deprovision"} in gcp["gcp-gcs-sql-nightly"][
+        "steps"
+    ]["post"]
+
 
 def test_redhat_317_and_50_database_shares_cloud_files() -> None:
     results, _retired = generate_all()
@@ -1603,6 +1657,18 @@ def test_redhat_317_and_50_database_shares_cloud_files() -> None:
         assert {"ref": "quay-database-intg-azure-postgres-deprovision"} in azure[
             "azure-blob-postgres-nightly"
         ]["steps"]["post"]
+
+        gcp = {
+            test["as"]: test
+            for test in by_name[f"quay-quay-{branch}__gcp-{ocp}-e2e-install.yaml"]["tests"]
+        }
+        assert set(gcp) == {"gcp-gcs-nightly", "gcp-gcs-sql-nightly"}
+        assert {"ref": "quay-database-intg-gcp-sql"} in gcp["gcp-gcs-sql-nightly"][
+            "steps"
+        ]["test"]
+        assert {"ref": "quay-database-intg-gcp-sql-deprovision"} in gcp["gcp-gcs-sql-nightly"][
+            "steps"
+        ]["post"]
 
 
 def test_database_rejects_unsupported_cloud() -> None:
@@ -1810,6 +1876,23 @@ def test_storage_odf_on_aws_is_allowed() -> None:
     assert cells[0].test_as == "aws-odf-nightly"
 
 
+def test_storage_dellecs_on_aws_is_allowed() -> None:
+    matrix = _matrix_with_job(
+        {
+            "cron": "daily",
+            "source": "nightly",
+            "clouds": ["aws"],
+            "ocp": ["4.22"],
+            "test": "e2e-install",
+            "storage": "dellecs",
+        }
+    )
+    cells = expand_cells(matrix)
+    assert cells[0].storage == "dellecs"
+    assert cells[0].deploy_ref == "quay-deploy-dellecs"
+    assert cells[0].test_as == "aws-dellecs-nightly"
+
+
 def test_storage_explicit_default_matches_absent() -> None:
     absent = _matrix_with_job(
         {"cron": "daily", "source": "nightly", "clouds": ["aws"], "ocp": ["4.22"], "test": "e2e-install"}
@@ -1852,6 +1935,27 @@ def test_odf_storage_renders_install_step_before_deploy_and_sets_env() -> None:
     assert env["QUAY_STORAGE_PROVIDER"] == "odf"
 
 
+def test_dellecs_storage_renders_deploy_and_sets_env() -> None:
+    cell = _phase0_cell(storage_override="dellecs")
+    config = build_config(cell, GENERATOR_DIR / "templates")
+    test = config["tests"][0]
+    assert test["as"] == "aws-dellecs-nightly"
+    refs = [step["ref"] for step in test["steps"]["test"]]
+    assert refs == [
+        "merge-stage-registry-credentials",
+        "quay-enable-catalogsource-art",
+        "quay-provisioning-tls",
+        "quay-provisioning-builder",
+        "quay-deploy-mailpit",
+        "quay-deploy-jaeger",
+        "quay-deploy-dellecs",
+        "quay-test-e2e",
+    ]
+    env = test["steps"]["env"]
+    assert env["QUAY_STORAGE_PROVIDER"] == "dellecs"
+    assert "SETUP_NOOBAA" not in env
+
+
 def test_odf_storage_presubmit_renders_install_before_deploy() -> None:
     cell = _phase0_cell(
         branch="master",
@@ -1872,8 +1976,8 @@ def test_odf_storage_presubmit_renders_install_before_deploy() -> None:
         "quay-deploy-mailpit",
         "quay-deploy-jaeger",
         "quay-install-odf-operator",
+        "quay-prepare-ci-image",
         "quay-deploy-odf",
-        "quay-deploy-custom-image",
         "quay-test-e2e",
     ]
     env = test["steps"]["env"]
@@ -1891,3 +1995,19 @@ def test_production_odf_row_shares_file_with_s3_sibling() -> None:
     s3_refs = [step["ref"] for step in tests["aws-s3-nightly"]["steps"]["test"]]
     assert "quay-install-odf-operator" not in s3_refs
     assert "SETUP_NOOBAA" not in tests["aws-s3-nightly"]["steps"]["env"]
+
+
+def test_production_dellecs_rows_share_aws_files() -> None:
+    results, _retired = generate_all()
+    by_name = {filename: config for _group, filename, config in results}
+    for filename in (
+        PHASE0_NAME,
+        "quay-quay-redhat-3.17__aws-ocp422-e2e-install.yaml",
+        "quay-quay-redhat-5.0__aws-ocp50-e2e-install.yaml",
+    ):
+        tests = {test["as"]: test for test in by_name[filename]["tests"]}
+        assert "aws-dellecs-nightly" in tests
+        test = tests["aws-dellecs-nightly"]
+        assert {"ref": "quay-deploy-dellecs"} in test["steps"]["test"]
+        assert test["steps"]["env"]["QUAY_STORAGE_PROVIDER"] == "dellecs"
+        assert "SETUP_NOOBAA" not in test["steps"]["env"]

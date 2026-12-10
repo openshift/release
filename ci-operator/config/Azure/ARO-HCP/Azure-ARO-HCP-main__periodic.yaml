@@ -46,7 +46,7 @@ tests:
     env:
       ARO_HCP_CLOUD: public
       ARO_HCP_DEPLOY_ENV: stg
-      ARO_HCP_SUITE_NAME: stage/parallel/all
+      ARO_HCP_SUITE_NAME: stage/parallel
       MULTISTAGE_PARAM_OVERRIDE_LOCATION: westus3
       VAULT_SECRET_PROFILE: stg-rh
     workflow: aro-hcp-persistent-e2e
@@ -85,7 +85,7 @@ tests:
         Clusters - Prod - 01
       ARO_HCP_CLOUD: public
       ARO_HCP_DEPLOY_ENV: prod
-      ARO_HCP_SUITE_NAME: prod/parallel/all
+      ARO_HCP_SUITE_NAME: prod/parallel
       LOCATION: brazilsouth
       MULTISTAGE_PARAM_OVERRIDE_LOCATION: brazilsouth
       VAULT_SECRET_PROFILE: prod-rh
@@ -222,25 +222,6 @@ tests:
       VAULT_SECRET_PROFILE: stg-rh
     workflow: aro-hcp-persistent-e2e
   timeout: 4h0m0s
-- as: stage-canary-arm-endpoint-e2e-parallel-slow
-  cron: 0 0 1 1 *
-  reporter_config:
-    channel: '#aro-hcp-failures-stg'
-    job_states_to_report:
-    - failure
-    - error
-    report_template: ':failed: Job *{{.Spec.Job}}* ended with *{{.Status.State}}*.
-      <{{.Status.URL}}|View logs>'
-  steps:
-    env:
-      ARO_HCP_CLOUD: public
-      ARO_HCP_DEPLOY_ENV: stg
-      ARO_HCP_SUITE_NAME: stage/parallel/slow
-      MULTISTAGE_PARAM_OVERRIDE_LOCATION: westus3
-      RESOURCE_MANAGER_ENDPOINT: https://eastus2euap.management.azure.com
-      VAULT_SECRET_PROFILE: stg-rh
-    workflow: aro-hcp-persistent-e2e
-  timeout: 4h0m0s
 - as: prod-canary-arm-endpoint-e2e-parallel
   cron: 0 0 1 1 *
   reporter_config:
@@ -257,27 +238,6 @@ tests:
       ARO_HCP_CLOUD: public
       ARO_HCP_DEPLOY_ENV: prod
       ARO_HCP_SUITE_NAME: prod/parallel
-      LOCATION: uksouth
-      RESOURCE_MANAGER_ENDPOINT: https://eastus2euap.management.azure.com
-      VAULT_SECRET_PROFILE: prod-rh
-    workflow: aro-hcp-persistent-e2e
-  timeout: 4h0m0s
-- as: prod-canary-arm-endpoint-e2e-parallel-slow
-  cron: 0 0 1 1 *
-  reporter_config:
-    channel: '#aro-hcp-failures-prod'
-    job_states_to_report:
-    - failure
-    - error
-    report_template: ':failed: Job *{{.Spec.Job}}* ended with *{{.Status.State}}*.
-      <{{.Status.URL}}|View logs>'
-  steps:
-    env:
-      ALLOWED_SUBSCRIPTIONS: ARO HCP E2E Hosted Clusters - Prod - 00,ARO HCP E2E Hosted
-        Clusters - Prod - 01
-      ARO_HCP_CLOUD: public
-      ARO_HCP_DEPLOY_ENV: prod
-      ARO_HCP_SUITE_NAME: prod/parallel/slow
       LOCATION: uksouth
       RESOURCE_MANAGER_ENDPOINT: https://eastus2euap.management.azure.com
       VAULT_SECRET_PROFILE: prod-rh

@@ -15,9 +15,8 @@
 # i.e. before CI overrides pins with ci-tags — so tests match what is
 # deployed, not what the PR under test changed.
 #
-# Readiness: fails with "environment not ready" unless the platform API
-# answers and (when customer credentials are mounted) they work and the
-# customer account is allowlisted — replacing the old per-suite gating.
+# Readiness: fails with "environment not ready" unless customer credentials
+# (when mounted) work.
 
 set -euo pipefail
 
@@ -45,22 +44,32 @@ elif [[ -r "${SHARED_DIR}/rosa-seaplane-sha" ]]; then
   echo "Using rosa-seaplane-sha: ${PLATFORM_SHA}"
 else
   # Standing environments (int/stage) are not provisioned by this workflow
-  # and supply neither shared file. Pins MUST resolve from the deployed
-  # commit: fail when no explicit ref is configured — silently falling
-  # back to main could run tests that do not match what is deployed.
-  if [[ -z "${ROSA_REGIONAL_PLATFORM_REF:-}" ]]; then
-    echo "ERROR: no provisioned rosa-seaplane commit found and ROSA_REGIONAL_PLATFORM_REF is unset — set it to the deployed commit SHA (required for standing environments)" >&2
-    exit 1
+  # and supply neither shared file. An explicit full-SHA
+  # ROSA_REGIONAL_PLATFORM_REF pins resolution to an exact deployed commit;
+  # otherwise the ROSA_SEAPLANE_GIT_REF branch HEAD is resolved (accepted
+  # trade-off: tests may run briefly newer than what is deployed during a
+  # rollout).
+  if [[ -n "${ROSA_REGIONAL_PLATFORM_REF:-}" ]]; then
+    # An explicit full commit SHA is required: a mutable branch name would
+    # resolve pins from the branch HEAD, which can drift from what is
+    # actually deployed.
+    if [[ ! "${ROSA_REGIONAL_PLATFORM_REF}" =~ ^[0-9a-f]{40}$ ]]; then
+      echo "ERROR: ROSA_REGIONAL_PLATFORM_REF must be a full 40-char commit SHA for standing environments (got '${ROSA_REGIONAL_PLATFORM_REF}')" >&2
+      exit 1
+    fi
+    PLATFORM_SHA="${ROSA_REGIONAL_PLATFORM_REF}"
+    echo "Using ROSA_REGIONAL_PLATFORM_REF=${PLATFORM_SHA} for pin resolution (standing environment)"
+  else
+    PLATFORM_SHA="$(git ls-remote "${PLATFORM_URL}" "refs/heads/${ROSA_SEAPLANE_GIT_REF:-main}" | cut -f1)"
+    if [[ ! "${PLATFORM_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+      echo "ERROR: could not resolve HEAD of ${ROSA_SEAPLANE_GIT_REF:-main} in ${PLATFORM_URL} (got '${PLATFORM_SHA}')" >&2
+      exit 1
+    fi
+    echo "Resolved rosa-seaplane ${ROSA_SEAPLANE_GIT_REF:-main} HEAD for pin resolution (standing environment): ${PLATFORM_SHA}"
   fi
-  # An explicit full commit SHA is required for standing environments: a
-  # mutable branch name would resolve pins from the branch HEAD, which can
-  # drift from what is actually deployed.
-  if [[ ! "${ROSA_REGIONAL_PLATFORM_REF}" =~ ^[0-9a-f]{40}$ ]]; then
-    echo "ERROR: ROSA_REGIONAL_PLATFORM_REF must be a full 40-char commit SHA for standing environments (got '${ROSA_REGIONAL_PLATFORM_REF}')" >&2
-    exit 1
-  fi
-  PLATFORM_SHA="${ROSA_REGIONAL_PLATFORM_REF}"
-  echo "Using ROSA_REGIONAL_PLATFORM_REF=${PLATFORM_SHA} for pin resolution (standing environment)"
+  # Persist so rosa-seaplane-e2e-run clones the platform hooks at the same
+  # commit the pins were read from.
+  echo "${PLATFORM_SHA}" > "${SHARED_DIR}/rosa-seaplane-sha"
 fi
 
 # ---------------------------------------------------------------------------
@@ -155,10 +164,16 @@ if not env_dirs:
     sys.exit(0)
 
 
-def dig(data, dotted):
+def dig(data, dotted_key):
+    """Fetch a nested value by dotted key ('a.b.c'), with numeric list indexes."""
     cur = data
-    for part in dotted.split("."):
-        cur = cur[part]
+    for part in dotted_key.split("."):
+        if isinstance(cur, dict) and part in cur:
+            cur = cur[part]
+        elif isinstance(cur, list) and part.isdecimal() and int(part) < len(cur):
+            cur = cur[int(part)]
+        else:
+            raise KeyError(dotted_key)
     return cur
 
 
@@ -217,6 +232,7 @@ for suite, cfg in sorted(registry.items()):
             print(f"E2E_PIN_ERROR_{suite}_{pin['name']}='unresolved: {exc}'")
             continue
         print(f"E2E_PIN_{suite}_{pin['name']}='{value}'")
+        print(f"E2E_REPO_{suite}='{cfg['repo']}'")
         # Preserve the pin type: ref pins (explicit branch refs) are resolved
         # differently from legacy image tags — a tag like 'zoa-2026.11' must
         # not be queried as a branch name.
@@ -309,57 +325,29 @@ suite_commit() { # <suite> <repo-url>
   git ls-remote "${repo}" HEAD | cut -f1
 }
 
-E2E_SRC_API="$(suite_commit api https://github.com/openshift-online/rosa-seaplane-api.git)"
-E2E_SRC_ZOA="$(suite_commit zoa https://github.com/openshift-online/rosa-seaplane-zoa.git)"
-E2E_SRC_ROSA_CLI="$(suite_commit rosa-cli https://github.com/openshift/rosa.git)"
+# Resolve every registered suite's commit from its registry repo URL — the
+# step itself names no suite repos; new suites in the registry flow through
+# automatically. Output form: E2E_SRC_<suite>=<url>@<sha>.
+# Env-var names cannot contain hyphens: normalize the suite name for the
+# E2E_SRC_ suffix (rosa-cli -> E2E_SRC_ROSA_CLI); the raw suite name is kept
+# for registry lookups. The runner reverses the mapping (underscores ->
+# hyphens), matching the suite names used in E2E_SUITES and ci/e2e folders.
+for _suite in $(sed -n "s/^E2E_REPO_\([a-z0-9-]*\)=.*/\1/p" "${WORK_DIR}/pins.env" | sort -u); do
+  _url="$(sed -n "s/^E2E_REPO_${_suite}='//p" "${WORK_DIR}/pins.env" | head -1 | sed "s/'$//")"
+  _sha="$(suite_commit "${_suite}" "${_url}")" || exit 1
+  _var_suite="${_suite//-/_}"
+  export "E2E_SRC_${_var_suite}=${_url}@${_sha}"
+  echo "E2E_SRC_${_var_suite}=${_url}@${_sha}"
+done
 
 # ---------------------------------------------------------------------------
 # 4. Readiness check — fail here so no suite starts.
-#    A signed call with the RC profile on a cheap read route, requiring a
-#    2xx: an unsigned request only proves DNS + the gateway exist (an
-#    IAM-authorized route returns 403 from the gateway itself even when
-#    the platform API behind it is down). This check replaces the old
-#    "only run the rest if platform-api passed" gating, so it must
-#    actually reach the API.
 # ---------------------------------------------------------------------------
 export AWS_CONFIG_FILE="${AWS_CONFIG_FILE:-${CREDS_DIR}/aws_config}"
-if [[ -r "${AWS_CONFIG_FILE}" ]]; then
-  if ! AWS_PROFILE=rrp-rc awscurl --service execute-api --region "${AWS_DEFAULT_REGION}" \
-      --fail-with-body -X GET "${BASE_URL}/api/v0/clusters" -o /dev/null 2>/dev/null; then
-    echo "ERROR: platform API at ${BASE_URL} is not healthy (signed GET /api/v0/clusters failed) — environment not ready" >&2
-    exit 1
-  fi
-  echo "Platform API healthy (signed GET /api/v0/clusters succeeded)"
-else
-  # No AWS credentials mounted: fall back to the unsigned gateway probe so
-  # the step still fails fast on a missing environment.
-  http_code="$(curl -sS --max-time 30 -o /dev/null -w '%{http_code}' "${BASE_URL}/api/v0/clusters" || true)"
-  if [[ -z "${http_code}" || "${http_code}" == "000" ]]; then
-    echo "ERROR: platform API at ${BASE_URL} does not answer (HTTP ${http_code:-none}) — environment not ready" >&2
-    exit 1
-  fi
-  if [[ "${http_code}" == 5* ]]; then
-    echo "ERROR: platform API at ${BASE_URL} returned HTTP ${http_code} — environment not ready" >&2
-    exit 1
-  fi
-  echo "WARNING: no AWS credentials mounted — readiness check limited to the unsigned gateway probe (HTTP ${http_code})" >&2
-fi
-
 if [[ -r "${AWS_CONFIG_FILE}" ]]; then
   if ! aws configure export-credentials --profile rrp-customer --format process &>/dev/null; then
     echo "ERROR: customer credentials (rrp-customer) do not work — environment not ready" >&2
     exit 1
-  fi
-  # Account allowlisting is verified, not performed: before-suites.sh (sourced
-  # by the runner in the rosa-seaplane checkout) performs the registration.
-  customer_account_id="$(aws sts get-caller-identity --profile rrp-customer --query Account --output text)" || {
-    echo "ERROR: could not resolve customer account — environment not ready" >&2
-    exit 1
-  }
-  # Disable tracing for the allowlist probe: the response echoes account data.
-  if ! AWS_PROFILE=rrp-rc awscurl --service execute-api --region "${AWS_DEFAULT_REGION}" --fail-with-body \
-      -X GET "${BASE_URL}/api/v0/accounts/${customer_account_id}" -o /dev/null 2>/dev/null; then
-    echo "NOTE: customer account not yet allowlisted — before-suites.sh will register it"
   fi
 fi
 
@@ -367,9 +355,8 @@ fi
 # 5. Write e2e.env (plain KEY=value, no secrets).
 # ---------------------------------------------------------------------------
 cat > "${E2E_ENV}" <<EOF
-E2E_SRC_API=${E2E_SRC_API}
-E2E_SRC_ZOA=${E2E_SRC_ZOA}
-E2E_SRC_ROSA_CLI=${E2E_SRC_ROSA_CLI}
+# Suite repo pins, one E2E_SRC_<suite>=<url>@<sha> per registered suite.
+$(env | grep '^E2E_SRC_' | sort)
 BASE_URL=${BASE_URL}
 RHOBS_API_URL=${RHOBS_API_URL:-}
 ZOA_RC_API_URL=${ZOA_RC_API_URL:-}

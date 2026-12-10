@@ -99,6 +99,7 @@ CONFIG = {
         'us-west-2': 20,
     },
     'rosa-e2e-01-quota-slice': {
+        'us-east-1': 5,
         'us-west-2': 5,
         'us-east-2': 5
     },
@@ -353,7 +354,6 @@ CONFIG = {
     'aro-hcp-dev-hypershift-westus3-slot': {},
     'aro-hcp-dev-shard4-slot': {},
     'aro-hcp-dev-xs-hypershift-slot': {},
-    'aro-hcp-int-shard0-slot': {},
     'aro-hcp-int-westus3-shard0-slot': {},
     'aro-hcp-prod-shard0-slot': {},
     'aro-hcp-prod-shard1-slot': {},
@@ -913,17 +913,17 @@ for i in range(5):
     CONFIG['aro-hcp-dev-shard2-slot']['aro-hcp-dev-shard2-slot-{i:0>2}'.format(i=i)] = 1
 for i in range(5):
     CONFIG['aro-hcp-dev-shard3-slot']['aro-hcp-dev-shard3-slot-{i:0>2}'.format(i=i)] = 1
-for i in range(5):
+for i in range(2):
     CONFIG['aro-hcp-dev-shard5-slot']['aro-hcp-dev-shard5-slot-{i:0>2}'.format(i=i)] = 1
-for i in range(5):
+for i in range(2):
     CONFIG['aro-hcp-dev-shard6-slot']['aro-hcp-dev-shard6-slot-{i:0>2}'.format(i=i)] = 1
-for i in range(5):
+for i in range(2):
     CONFIG['aro-hcp-dev-shard7-slot']['aro-hcp-dev-shard7-slot-{i:0>2}'.format(i=i)] = 1
-for i in range(5):
+for i in range(2):
     CONFIG['aro-hcp-dev-shard8-slot']['aro-hcp-dev-shard8-slot-{i:0>2}'.format(i=i)] = 1
-for i in range(5):
+for i in range(2):
     CONFIG['aro-hcp-dev-shard9-slot']['aro-hcp-dev-shard9-slot-{i:0>2}'.format(i=i)] = 1
-for i in range(5):
+for i in range(2):
     CONFIG['aro-hcp-dev-shard10-slot']['aro-hcp-dev-shard10-slot-{i:0>2}'.format(i=i)] = 1
 for i in range(2):
     CONFIG['aro-hcp-dev-hypershift-westus3-slot']['aro-hcp-dev-hypershift-westus3-slot-{i:0>2}'.format(i=i)] = 1
@@ -931,8 +931,6 @@ for i in range(30):
     CONFIG['aro-hcp-dev-shard4-slot']['aro-hcp-dev-shard4-slot-{i:0>2}'.format(i=i)] = 1
 for i in range(30):
     CONFIG['aro-hcp-dev-xs-hypershift-slot']['aro-hcp-dev-xs-hypershift-slot-{i:0>2}'.format(i=i)] = 1
-for i in range(1):
-    CONFIG['aro-hcp-int-shard0-slot']['aro-hcp-int-shard0-slot-{i:0>2}'.format(i=i)] = 1
 for i in range(1):
     CONFIG['aro-hcp-int-westus3-shard0-slot']['aro-hcp-int-westus3-shard0-slot-{i:0>2}'.format(i=i)] = 1
 for i in range(3):
@@ -953,7 +951,7 @@ for i in range(1):
     CONFIG['aro-hcp-stg-shard0-slot']['aro-hcp-stg-shard0-slot-{i:0>2}'.format(i=i)] = 1
 for i in range(1):
     CONFIG['aro-hcp-stg-shard1-slot']['aro-hcp-stg-shard1-slot-{i:0>2}'.format(i=i)] = 1
-for i in range(112):
+for i in range(94):
     CONFIG['aro-hcp-dev-infrastructure-identities']['aro-hcp-dev-infrastructure-identities-{i:0>2}'.format(i=i)] = 1
 # END ARO-HCP E2E SLOT RESOURCES
 
@@ -986,12 +984,14 @@ CLUSTER_PROFILE_SETS_CONFIG = {
             'quota': CONFIG['azure4-quota-slice'],
         },
     },
+    # Combined amd64+arm64 slots per project are capped by the GCP IAM
+    # policy member limit, not by capacity. See OCPBUGS-132746.
     'openshift-org-gcp': {
         'gcp': {
             'install': 50,
             'quota': {
-                'us-central1': 30,
-                'us-east1': 35,
+                'us-central1': 25,
+                'us-east1': 20,
                 'us-east4': 5,
                 'us-west1': 5,
             },
@@ -999,19 +999,19 @@ CLUSTER_PROFILE_SETS_CONFIG = {
         'gcp-openshift-gce-devel-ci-2': {
             'install': 50,
             'quota': {
-                'us-central1': 35,
-                'us-east1': 35,
-                'us-east4': 35,
-                'us-west1': 35,
+                'us-central1': 20,
+                'us-east1': 15,
+                'us-east4': 12,
+                'us-west1': 13,
             },
         },
         'gcp-3': {
             'install': 50,
             'quota': {
-                'us-central1': 35,
-                'us-east1': 35,
-                'us-east4': 35,
-                'us-west1': 35,
+                'us-central1': 20,
+                'us-east1': 15,
+                'us-east4': 12,
+                'us-west1': 13,
             },
         },
     },
@@ -1019,19 +1019,19 @@ CLUSTER_PROFILE_SETS_CONFIG = {
         'gcp': {
             'install': 50,
             'quota': {
-                'us-central1': 35,
+                'us-central1': 20,
             },
         },
         'gcp-openshift-gce-devel-ci-2': {
             'install': 50,
             'quota': {
-                'us-central1': 20,
+                'us-central1': 15,
             },
         },
         'gcp-3': {
             'install': 50,
             'quota': {
-                'us-central1': 20,
+                'us-central1': 15,
             },
         },
     },

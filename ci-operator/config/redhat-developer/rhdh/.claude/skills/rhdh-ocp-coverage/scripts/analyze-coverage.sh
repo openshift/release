@@ -30,7 +30,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OCP_LIFECYCLE_JQ="${SCRIPT_DIR}/../../rhdh-ocp-lifecycle/scripts/ocp-lifecycle.jq"
 
-POOL_DIR="clusters/hosted-mgmt/hive/pools/rhdh"
+POOL_DIR="clusters/hosted-mgmt/hive-pools-rhdh"
 CI_CONFIG_DIR="ci-operator/config/redhat-developer/rhdh"
 LIFECYCLE_API_URL="https://access.redhat.com/product-life-cycles/api/v1/products"
 

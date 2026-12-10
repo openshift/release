@@ -34,13 +34,6 @@ resources:
       memory: 1Gi
 test_binary_build_commands: "true"
 tests:
-- as: test
-  commands: |
-    export SELF="make -f Makefile.prow"
-    make -f Makefile.prow test-unit
-  container:
-    from: src
-  skip_if_only_changed: ^(?:docs|\.github|\.tekton)|\.md$|^(?:\.gitignore|.golang-ci.yml|OWNERS|LICENSE)$
 - as: ocm-ci-rbac
   steps:
     workflow: ocm-ci-rbac
@@ -76,6 +69,16 @@ tests:
         requests:
           cpu: 100m
           memory: 200Mi
+    workflow: ocm-ci-image-mirror
+- as: latest-image-mirror
+  postsubmit: true
+  steps:
+    dependencies:
+      SOURCE_IMAGE_REF: kube-state-metrics
+    env:
+      IMAGE_REPO: kube-state-metrics
+      IMAGE_TAG: latest-5.1
+      REGISTRY_ORG: stolostron
     workflow: ocm-ci-image-mirror
 zz_generated_metadata:
   branch: release-5.1

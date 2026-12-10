@@ -47,7 +47,8 @@ resources:
       memory: 400Mi
 tests:
 - as: cr--2spoke-mig--aws
-  cron: 30 14 * * *
+  cluster: build06
+  cron: 0 23 31 2 *
   reporter_config:
     channel: '#forum-p2p-cspi'
     job_states_to_report:
@@ -161,7 +162,18 @@ tests:
     - chain: p2p-cclm-bidir-migration-test
   timeout: 15h0m0s
 - as: cr--hub-spoke-mig--aws
-  cron: 0 12 * * *
+  cluster: build06
+  cron: 0 23 31 2 *
+  reporter_config:
+    channel: '#forum-p2p-cspi'
+    job_states_to_report:
+    - success
+    - failure
+    - error
+    report_template: '{{if eq .Status.State "success"}} :slack-green: Job *{{.Spec.Job}}*
+      ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs> {{else}} :failed:
+      Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs>
+      {{end}}'
   steps:
     cluster_profile: aws-cspi-qe
     dependencies:

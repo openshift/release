@@ -20,7 +20,6 @@ Additional documentation and references for working with this repository:
 - `ci-operator/config/` - CI configuration files defining builds and tests for component repositories
 - `ci-operator/jobs/` - Generated Prow job configurations (auto-generated, rarely edited manually)
 - `ci-operator/step-registry/` - Reusable test steps, chains, and workflows for multi-stage jobs
-- `ci-operator/templates/` - Legacy black-box test workflows (deprecated, use step-registry instead)
 - `clusters/` - Active manifests for CI control planes, build clusters, hosted management clusters, and their GitOps configuration
 - `core-services/` - Shared and legacy service configuration, including Prow, release-controller, cluster pools, and secret management
 - `services/` - Legacy additional-service area; verify the current deployment path before adding content
@@ -303,7 +302,7 @@ Shared skill implementations live in `.agents/skills/<skill-name>/SKILL.md`. For
 
 ## Important Notes
 - Never manually edit files in `ci-operator/jobs/` - always edit `ci-operator/config/` and regenerate
-- New test workflows should use step-registry, not templates (templates are legacy)
+- New test workflows should use the step-registry.
 - Deployment behavior varies across `clusters/`, `core-services/`, and `services/`; do not assume a directory is applied to `api.ci` or by a particular mechanism without checking its current README, Prow configuration, and GitOps ApplicationSet
 - Many paths under `clusters/` are GitOps sources and may be applied automatically after merge; verify the target and ownership before editing
 - ConfigMaps are updated by the `config-updater` Prow plugin only where configured
