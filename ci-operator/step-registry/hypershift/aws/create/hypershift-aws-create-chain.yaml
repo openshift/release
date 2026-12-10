@@ -135,33 +135,6 @@ chain:
         echo "ERROR: GUEST_FEATURE_GATES requires GUEST_FEATURE_SET=CustomNoUpgrade" >&2
         exit 1
       fi
-      # The operator image has Python (UBI's package manager dependency), but
-      # does not contain jq. Only the custom path needs this dependency.
-      if [[ ${GUEST_FEATURE_SET} == CustomNoUpgrade ]]; then
-        guest_feature_spec=$(python3 - "${GUEST_FEATURE_SET}" "${GUEST_FEATURE_GATES}" <<'PY'
-      import json
-      import re
-      import sys
-
-      feature_set, gates = sys.argv[1:]
-      if len(gates) > 8192 or (gates and len(gates.split(",")) > 64):
-          sys.exit("ERROR: too many or overlong GUEST_FEATURE_GATES")
-      enabled, disabled, seen = [], [], set()
-      for entry in gates.split(",") if gates else []:
-          name, separator, value = entry.partition("=")
-          if (not separator or len(name) > 128 or
-                  not re.fullmatch(r"([A-Za-z0-9-]+\.)*[A-Za-z0-9-]+\.?", name) or
-                  value not in ("true", "false") or name in seen):
-              sys.exit("ERROR: invalid or duplicate GUEST_FEATURE_GATES; use Name=true,Other=false")
-          seen.add(name)
-          (enabled if value == "true" else disabled).append(name)
-      spec = {"featureSet": feature_set}
-      if feature_set == "CustomNoUpgrade":
-          spec["customNoUpgrade"] = {"enabled": enabled, "disabled": disabled}
-      print(json.dumps(spec))
-      PY
-        )
-      fi
       if [[ -n "${HYPERSHIFT_CLUSTER_ROLE:-}" ]]; then
         if [[ ! "${HYPERSHIFT_CLUSTER_ROLE}" =~ ^[a-z0-9-]+$ ]]; then
           echo "HYPERSHIFT_CLUSTER_ROLE must contain only lowercase letters, digits, or hyphens" >&2
@@ -177,15 +150,20 @@ chain:
       AWS_GUEST_INFRA_CREDENTIALS_FILE="/etc/hypershift-ci-jobs-awscreds/credentials"
       DEFAULT_BASE_DOMAIN=ci.hypershift.devcluster.openshift.com
 
-      support_np_skew() {
-        curl -L https://github.com/mikefarah/yq/releases/download/v4.31.2/yq_linux_amd64 -o /tmp/yq && chmod +x /tmp/yq
-        local extra_flags=""
-        extra_flags+="--render-sensitive --render > /tmp/hc.yaml "
-        extra_flags+="&& /tmp/yq e -i '(select(.kind == \"NodePool\").spec.release.image) = \"$NODEPOOL_RELEASE_IMAGE_LATEST\"' /tmp/hc.yaml "
-        extra_flags+="&& oc apply -f /tmp/hc.yaml"
-        echo "$extra_flags"
+      nodepool_skew_requested() {
+        [[ -n "${RELEASE_IMAGE_LATEST}" && -n "${NODEPOOL_RELEASE_IMAGE_LATEST}" &&
+          "${RELEASE_IMAGE_LATEST}" != "${NODEPOOL_RELEASE_IMAGE_LATEST}" ]]
       }
-      
+
+      support_np_skew() {
+        local manifest=$1
+        shift
+        curl -fsSL https://github.com/mikefarah/yq/releases/download/v4.31.2/yq_linux_amd64 -o /tmp/yq
+        chmod +x /tmp/yq
+        NODEPOOL_RELEASE_IMAGE_LATEST="${NODEPOOL_RELEASE_IMAGE_LATEST}" /tmp/yq eval "$@" \
+          '(select(.kind == "NodePool").spec.release.image) = strenv(NODEPOOL_RELEASE_IMAGE_LATEST)' "${manifest}"
+      }
+
       HC_REGION=${HYPERSHIFT_AWS_REGION:-$LEASED_RESOURCE}
       HC_ZONES="${HYPERSHIFT_HC_ZONES}"
       if [[ -z "$HC_ZONES" ]]; then
@@ -266,6 +244,13 @@ chain:
       if [[ -n $EXTRA_ARGS ]]; then
         COMMAND+=(${EXTRA_ARGS})
       fi
+
+      if [[ $GUEST_FEATURE_SET == CustomNoUpgrade ]]; then
+        COMMAND+=(--feature-set=CustomNoUpgrade)
+        if [[ -n $GUEST_FEATURE_GATES ]]; then
+          COMMAND+=(--feature-gates="${GUEST_FEATURE_GATES}")
+        fi
+      fi
       
       if [[ $HYPERSHIFT_DISK_ENCRYPTION == "true" ]]; then
         COMMAND+=(--root-volume-kms-key="$(cat ${SHARED_DIR}/aws_kms_key_arn)")
@@ -318,59 +303,24 @@ chain:
         cp ${hosted_cluster_info_file} ${ARTIFACT_DIR}/aws-hosted-cluster-info-user-tag
       fi
 
-      # The CLI supports predefined sets, but has no individual gate override
-      # flag. Set the HostedCluster configuration before applying any objects.
-      if [[ $GUEST_FEATURE_SET == CustomNoUpgrade ]]; then
-        # Rendered objects contain credentials: keep them out of logs/artifacts
-        # and remove them before SHARED_DIR is uploaded, including on failure.
-        set +x
-        umask 077
-        rendered=$(mktemp "${SHARED_DIR}/guest-rendered.XXXXXX")
-        configured=$(mktemp "${SHARED_DIR}/guest-configured.XXXXXX")
-        trap 'rm -f -- "${rendered}" "${configured}"' EXIT
-        "${COMMAND[@]}" --render --render-sensitive > "${rendered}"
-        oc create --dry-run=client --validate=false -f "${rendered}" -o json |
-          python3 -c '
-      import json
-      import sys
-
-      # oc can print a List or consecutive JSON objects for a multi-document file.
-      source, decoder, objects = sys.stdin.read().strip(), json.JSONDecoder(), []
-      while source:
-          obj, end = decoder.raw_decode(source)
-          objects.extend(obj["items"] if obj["kind"] == "List" else [obj])
-          source = source[end:].lstrip()
-      clusters = [obj for obj in objects if obj["kind"] == "HostedCluster"]
-      if len(clusters) != 1:
-          sys.exit("ERROR: expected one rendered HostedCluster")
-      clusters[0]["spec"].setdefault("configuration", {})["featureGate"] = json.loads(sys.argv[1])
-      for obj in objects:
-          # Match the non-custom skew predicate. Otherwise retain the CLI
-          # release image, including HYPERSHIFT_HC_RELEASE_IMAGE, for both objects.
-          if obj["kind"] == "NodePool" and sys.argv[2] and sys.argv[3] and sys.argv[2] != sys.argv[3]:
-              obj["spec"]["release"]["image"] = sys.argv[3]
-      json.dump({"apiVersion": "v1", "kind": "List", "items": objects}, sys.stdout)
-      ' "${guest_feature_spec}" "${RELEASE_IMAGE_LATEST}" "${NODEPOOL_RELEASE_IMAGE_LATEST}" > "${configured}"
-        if [[ $HYPERSHIFT_CREATE_CLUSTER_RENDER == "true" ]]; then
-          # Match the existing render-only mode, without exporting Secret data.
-          python3 -c '
-      import json
-      import sys
-      with open(sys.argv[1]) as source:
-          objects = json.load(source)
-      objects["items"] = [obj for obj in objects["items"] if obj["kind"] != "Secret"]
-      json.dump(objects, sys.stdout)
-      ' "${configured}" > "${SHARED_DIR}/hypershift_create_cluster_render.yaml"
-          exit 0
+      if [[ $HYPERSHIFT_CREATE_CLUSTER_RENDER == "true" ]]; then
+        render_output="${SHARED_DIR}/hypershift_create_cluster_render.yaml"
+        if nodepool_skew_requested; then
+          "${COMMAND[@]}" --render | support_np_skew - > "${render_output}"
+        else
+          "${COMMAND[@]}" --render > "${render_output}"
         fi
-        oc apply -f "${configured}"
-        rm -f -- "${rendered}" "${configured}"
+        exit 0
+      fi
+
+      if nodepool_skew_requested; then
+        rendered=$(mktemp)
+        trap 'rm -f -- "${rendered}"' EXIT
+        "${COMMAND[@]}" --render --render-sensitive > "${rendered}"
+        support_np_skew "${rendered}" -i
+        oc apply -f "${rendered}"
+        rm -f -- "${rendered}"
         trap - EXIT
-        set -x
-      # Execute the command
-      # When using np_skew (different release images), we need eval to properly handle shell operators
-      elif [[ -n "$RELEASE_IMAGE_LATEST" && -n "$NODEPOOL_RELEASE_IMAGE_LATEST" && "$RELEASE_IMAGE_LATEST" != "$NODEPOOL_RELEASE_IMAGE_LATEST" ]]; then
-        eval "${COMMAND[*]} $(support_np_skew)"
       else
         "${COMMAND[@]}"
       fi
