@@ -16,14 +16,19 @@ fi
 # GOOGLE_APPLICATION_CREDENTIALS; without it the step falls back to the GCE
 # metadata server on build04, causing every test to hang until the 90-min
 # per-test timeout is reached.
-if [[ -f "${CLUSTER_PROFILE_DIR}/gce.json" ]]; then
-    export GOOGLE_APPLICATION_CREDENTIALS="${CLUSTER_PROFILE_DIR}/gce.json"
-fi
-if [[ -f "${CLUSTER_PROFILE_DIR}/.awscred" ]]; then
-    export AWS_SHARED_CREDENTIALS_FILE="${CLUSTER_PROFILE_DIR}/.awscred"
-fi
-if [[ -f "${CLUSTER_PROFILE_DIR}/osServicePrincipal.json" ]]; then
-    export AZURE_AUTH_LOCATION="${CLUSTER_PROFILE_DIR}/osServicePrincipal.json"
+#
+# CLUSTER_PROFILE_DIR is only set for jobs that use a cluster profile. Jobs that
+# claim a cluster from a pool have none, so skip the exports for them.
+if [[ -n "${CLUSTER_PROFILE_DIR:-}" ]]; then
+    if [[ -f "${CLUSTER_PROFILE_DIR}/gce.json" ]]; then
+        export GOOGLE_APPLICATION_CREDENTIALS="${CLUSTER_PROFILE_DIR}/gce.json"
+    fi
+    if [[ -f "${CLUSTER_PROFILE_DIR}/.awscred" ]]; then
+        export AWS_SHARED_CREDENTIALS_FILE="${CLUSTER_PROFILE_DIR}/.awscred"
+    fi
+    if [[ -f "${CLUSTER_PROFILE_DIR}/osServicePrincipal.json" ]]; then
+        export AZURE_AUTH_LOCATION="${CLUSTER_PROFILE_DIR}/osServicePrincipal.json"
+    fi
 fi
 
 # The test framework writes kubeconfig copies and temporary files under HOME, which
