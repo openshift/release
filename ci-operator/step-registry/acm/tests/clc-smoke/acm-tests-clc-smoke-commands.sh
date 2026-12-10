@@ -93,6 +93,11 @@ import sys, xml.etree.ElementTree as ET
 try:
     tree = ET.parse(sys.argv[1])
     root = tree.getroot()
+    try:
+        if int(root.get("failures", "0")) > 0 or int(root.get("errors", "0")) > 0:
+            sys.exit(0)
+    except ValueError:
+        pass
     suites = []
     if root.tag.endswith("testsuite") or root.tag == "testsuite":
         suites = [root]
@@ -196,16 +201,16 @@ _publish_junit_carrier() {
     typeset -i _exitRc=$?
     set +ex
     _carrier_evaluate
-    # A nonzero step exit with a clean runner verdict (for example a failed
-    # report copy) must still mark the carrier failed, never green.
-    if (( _exitRc != 0 )) && [[ -z "${_carrierCondition}" ]]; then
-        _carrierCondition="the step failed after the cypress runner completed"
-    fi
     # Failing testcase inside a spec carrier also marks the summary carrier failed.
     # The trap runs after publication, so the published junit/ and reports/ trees
     # are available here; check them and set a descriptive condition.
     if [[ -z "${_carrierCondition}" ]] && _published_has_failures; then
         _carrierCondition="one or more published JUnit carriers contain failing test cases"
+    fi
+    # A nonzero step exit with a clean runner verdict (for example a failed
+    # report copy) must still mark the carrier failed, never green.
+    if (( _exitRc != 0 )) && [[ -z "${_carrierCondition}" ]]; then
+        _carrierCondition="the step failed after the cypress runner completed"
     fi
 
     typeset _name="${_carrierSuite}"
