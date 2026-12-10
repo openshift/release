@@ -22,8 +22,10 @@ ref:
     Subscription. Combine with CNV_POLICY_UPGRADE_APPROVAL=Manual to prevent OLM from
     auto-upgrading past the pinned version.
 
-    When ODF_DEFAULT_STORAGE_CLASS is the virt SC, waits for KubeVirt CRD and virt StorageClass
-    after policy apply, sets cluster/kubevirt defaults and VolumeSnapshotClass before HCO boot-image import.
+    When ODF_DEFAULT_STORAGE_CLASS is the virt SC and ODF StorageCluster is already Ready,
+    waits for KubeVirt CRD and virt StorageClass after policy apply, then sets cluster/kubevirt
+    defaults and VolumeSnapshotClass before HCO boot-image import. When ODF is not Ready yet
+    (CNV-before-ODF job order), skips virt SC configuration; p2p-install-odf-spokes handles it.
 
     Reads spoke names and kubeconfigs from ${SHARED_DIR} (managed-cluster-names or managed-cluster-name).
     Waits in parallel for HyperConverged Available on each spoke.
@@ -73,9 +75,10 @@ ref:
   - name: ODF_DEFAULT_STORAGE_CLASS
     default: ""
     documentation: |-
-      When set to ${ODF_STORAGE_CLUSTER_NAME}-ceph-rbd-virtualization, this step waits for the virt
-      StorageClass (created by ODF after CNV operator registers virtualmachines.kubevirt.io) and sets
-      default annotations before HCO boot-image import completes.
+      When set to a *-ceph-rbd-virtualization StorageClass and ODF StorageCluster is Ready, this step
+      waits for that SC (created by ODF after CNV registers virtualmachines.kubevirt.io) and sets
+      default annotations before HCO boot-image import. If ODF is not Ready yet, the step skips
+      (use CNV-before-ODF ordering; p2p-install-odf-spokes asserts/annotates the virt SC).
   - name: ODF_VIRT_STORAGE_CLASS_WAIT_TIMEOUT
     default: "30m"
     documentation: Max time to wait for KubeVirt CRD and virt StorageClass after CNV policy apply.
