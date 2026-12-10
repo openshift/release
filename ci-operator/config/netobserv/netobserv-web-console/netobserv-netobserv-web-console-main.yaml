@@ -89,6 +89,24 @@ tests:
     - ref: netobserv-frontend-tests
     - ref: netobserv-evaluate-failures
     workflow: cucushift-installer-rehearse-aws-ipi
+- always_run: false
+  as: cluster-hold
+  optional: true
+  skip_branches:
+  - ^main-pf5$
+  - ^main-pf4$
+  steps:
+    cluster_profile: aws-qe
+    dependencies:
+      PATCH_CONSOLE_PLUGIN_IMAGE: pipeline:netobserv-web-console
+    env:
+      BASE_DOMAIN: qe.devcluster.openshift.com
+      OCP_VERSION: "50"
+      TIMEOUT: +6 hours
+    test:
+    - ref: netobserv-install-operator
+    - ref: wait
+    workflow: cucushift-installer-rehearse-aws-ipi
 zz_generated_metadata:
   branch: main
   org: netobserv
