@@ -59,15 +59,6 @@ test_binary_build_commands: |
   go mod vendor
   mkdir /.cache && chmod 775 -R /.cache ${GOPATH}
 tests:
-- as: mirror-nightly-image
-  cron: 40 4 * * *
-  steps:
-    dependencies:
-      SOURCE_IMAGE_REF: assisted-installer-agent
-    env:
-      RELEASE_TAG_PREFIX: ocm-2.12
-    test:
-    - ref: assisted-baremetal-images-publish
 - as: mirror-vcsref-image
   postsubmit: true
   steps:
@@ -121,13 +112,6 @@ tests:
   capabilities:
   - intranet
   pipeline_skip_if_only_changed: ^\.github/|\.md$|^(?:.*/)?(?:\.gitignore|.tekton/.*|OWNERS|OWNERS_ALIASES|LICENSE)$
-  steps:
-    cluster_profile: packet-assisted
-    workflow: assisted-ofcir-agent
-- as: subsystem-test-periodic
-  capabilities:
-  - intranet
-  cron: 0 22 * * 4
   steps:
     cluster_profile: packet-assisted
     workflow: assisted-ofcir-agent
