@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # Install DNS records for the KubeVirt guest on the active OFCIR virthost.
-# Runs twice: as the dns-source step (pre, after hypershift-kubevirt-create-source)
+# Runs twice: as the dns-source step (pre, after the source HostedCluster is applied)
 # and as the dns-target step (test, after the restore), dispatched via the
 # ofcir-role file. dns-target symlinks to this script.
 #
@@ -11,10 +11,9 @@
 # the target virthost, where the source's records do not exist. The guest API
 # endpoint also changes: the kube-apiserver is published through a MetalLB
 # LoadBalancer whose IP is allocated per management cluster, while
-# hypershift-kubevirt-create pins a stable name (KUBEVIRT_CROSS_CLUSTER_STABLE_DNS
-# sets --kas-dns-name=api.<cluster>.apps.<management-base-domain>) so the API
-# URL and certificate SAN survive the management cluster change. This step maps
-# that stable name to the current virthost's LoadBalancer IP.
+# the apply-source step sets spec.kubeAPIServerDNSName and the serving certificate
+# to retain api.<cluster>.apps.<management-base-domain> across restore. This step
+# maps that stable name to the current virthost's LoadBalancer IP.
 #
 # The plain single-virthost conformance workflow needs no such step: dev-scripts
 # configures the virthost's dnsmasq for the management base domain, and
