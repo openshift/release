@@ -139,7 +139,8 @@ if [[ -n "${SIPPY_UNAVAILABLE}" ]]; then
     MESSAGE+="${NL}Sippy data unavailable for: ${SIPPY_UNAVAILABLE}."
 fi
 
-MESSAGE+="${NL}<${DASHBOARD_URL}|View Dashboard> | <${JOB_URL}|Prow Logs> | @openshift-edge-payload-manager"
+MESSAGE+="${NL}<${DASHBOARD_URL}|View Dashboard> | <${JOB_URL}|Prow Logs> | <!subteam^S07RZ1H63A6>"
+MESSAGE+="${NL}<@U0AKNPBBVT7> analyze the report and list 5 top issues from the last 24 hours only requiring immediate attention."
 
 # ---------------------------------------------------------------------------
 # Send to Slack (or dry-run on PRs)
