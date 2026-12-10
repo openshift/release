@@ -169,6 +169,7 @@ tests:
         tests/e2e-instrumentation/instrumentation-ruby* tests/e2e-instrumentation/instrumentation-php*
         tests/e2e/httpRoute tests/e2e-otel/azuremonitorlogs tests/e2e-otel/prometheusremotewritereceiver-cluster-monitoring
         tests/e2e-otel/awsemfexporter-cluster-monitoring tests/e2e/golang-flags-cgroup-runtime
+        tests/e2e-openshift/ossm-grpc-tracing
     post:
     - ref: openshift-observability-qe-agent
     test:
@@ -233,7 +234,7 @@ tests:
         tests/e2e-otel/google* tests/e2e-instrumentation/instrumentation-go tests/e2e-instrumentation/instrumentation-ruby*
         tests/e2e-instrumentation/instrumentation-php* tests/e2e/httpRoute tests/e2e-otel/azuremonitorlogs
         tests/e2e-otel/prometheusremotewritereceiver-cluster-monitoring tests/e2e-otel/awsemfexporter-cluster-monitoring
-        tests/e2e/golang-flags-cgroup-runtime
+        tests/e2e/golang-flags-cgroup-runtime tests/e2e-openshift/ossm-grpc-tracing
     post:
     - ref: openshift-observability-qe-agent
     test:
@@ -301,7 +302,7 @@ tests:
         tests/e2e-instrumentation/instrumentation-go tests/e2e-instrumentation/instrumentation-ruby*
         tests/e2e-instrumentation/instrumentation-php* tests/e2e-otel/azuremonitorlogs
         tests/e2e-otel/prometheusremotewritereceiver-cluster-monitoring tests/e2e-otel/awsemfexporter-cluster-monitoring
-        tests/e2e/golang-flags-cgroup-runtime
+        tests/e2e/golang-flags-cgroup-runtime tests/e2e-openshift/ossm-grpc-tracing
     post:
     - ref: openshift-observability-qe-agent
     test:
@@ -410,6 +411,7 @@ tests:
         tests/e2e-otel/google* tests/e2e-instrumentation/instrumentation-go tests/e2e-instrumentation/instrumentation-ruby*
         tests/e2e-instrumentation/instrumentation-php* tests/e2e-otel/azuremonitorlogs
         tests/e2e-openshift/export-to-cluster-logging-lokistack tests/e2e/golang-flags-cgroup-runtime
+        tests/e2e-openshift/ossm-grpc-tracing
     post:
     - ref: openshift-observability-qe-agent
     test:
@@ -440,6 +442,87 @@ tests:
           cpu: 1000m
           memory: 400Mi
     - ref: install-operators
+    - ref: distributed-tracing-tests-opentelemetry-premerge
+    workflow: generic-claim
+- always_run: false
+  as: e2e-ossm
+  cluster_claim:
+    architecture: amd64
+    cloud: aws
+    labels:
+      region: us-east-2
+    owner: obs
+    product: ocp
+    timeout: 1h30m0s
+    version: "4.22"
+  optional: true
+  steps:
+    env:
+      AGENT_SKILL: otel
+      JIRA_PROJECT: TRACING
+      OPERATORS: |
+        [
+            {"name": "servicemeshoperator", "source": "redhat-operators", "channel": "stable", "install_namespace": "openshift-operators", "target_namespaces": ""}
+        ]
+      RUN_TESTS: tests/e2e-openshift/ossm-grpc-tracing
+    post:
+    - ref: openshift-observability-qe-agent
+    test:
+    - as: install
+      cli: latest
+      commands: |
+        oc create namespace opentelemetry-operator-system
+        oc label namespace opentelemetry-operator-system openshift.io/cluster-monitoring="true"
+        cd /tmp
+        if ! { operator-sdk run bundle --timeout=5m --security-context-config restricted -n opentelemetry-operator-system "$OO_BUNDLE" &&
+          oc wait --for condition=Available --timeout=5m -n opentelemetry-operator-system deployment opentelemetry-operator-controller-manager; }; then
+          echo "The installation of the operator bundle failed, the state of the operator namespace and the image mirrors follows."
+          oc get pods,jobs,catalogsources,subscriptions,installplans,clusterserviceversions -n opentelemetry-operator-system -o wide || true
+          oc describe pods -n opentelemetry-operator-system || true
+          oc get events -n opentelemetry-operator-system --sort-by=.lastTimestamp || true
+          oc get imagedigestmirrorsets -o yaml || true
+          oc get imagetagmirrorsets -o yaml || true
+          oc get imagecontentsourcepolicies -o yaml || true
+          oc get nodes || true
+          exit 1
+        fi
+      dependencies:
+      - env: OO_BUNDLE
+        name: opentelemetry-bundle
+      from: operator-sdk
+      resources:
+        requests:
+          cpu: 1000m
+          memory: 400Mi
+    - ref: install-operators
+    - as: setup-ossm
+      cli: latest
+      commands: |
+        oc create namespace istio-system || true
+        cat <<'EOF' | oc apply -f -
+        apiVersion: maistra.io/v2
+        kind: ServiceMeshControlPlane
+        metadata:
+          name: basic
+          namespace: istio-system
+        spec:
+          version: v2.6
+          tracing:
+            type: None
+          addons:
+            grafana:
+              enabled: false
+            kiali:
+              enabled: false
+            prometheus:
+              enabled: false
+        EOF
+        oc wait --for condition=Ready smcp basic -n istio-system --timeout=300s
+      from: cli
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
     - ref: distributed-tracing-tests-opentelemetry-premerge
     workflow: generic-claim
 zz_generated_metadata:
