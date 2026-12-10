@@ -47,14 +47,14 @@ trap notify_qe_agent EXIT
 OPERATOR_NAMESPACE="opentelemetry-operator-system"
 OPERATOR_DEPLOYMENT="opentelemetry-operator-controller-manager"
 WEBHOOK_DEPLOYMENT="opentelemetry-operator-webhook"
-# The full suite. Three directories run on their own: tests/e2e-instrumentation-go is a Go test suite, not chainsaw
-# tests (see below), tests/e2e-metadata-filters needs the metadata filter variables set on the operator first, and
-# tests/e2e-openshift-tls-profile changes the cluster-wide TLS profile, which rolls out a MachineConfig update that
-# disrupts any test running next to it, so it runs last.
+# The full suite. Four directories run on their own: tests/e2e-instrumentation-go and tests/e2e-ta-standalone are Go
+# test suites, not chainsaw tests (see below), tests/e2e-metadata-filters needs the metadata filter variables set on the
+# operator first, and tests/e2e-openshift-tls-profile changes the cluster-wide TLS profile, which rolls out a
+# MachineConfig update that disrupts any test running next to it, so it runs last.
 FULL_SUITE="tests/e2e tests/e2e-autoscale tests/e2e-crd-validations tests/e2e-openshift tests/e2e-instrumentation
 tests/e2e-instrumentation-go tests/e2e-pdb tests/e2e-opampbridge tests/e2e-otel tests/e2e-multi-instrumentation
-tests/e2e-targetallocator-cr tests/e2e-targetallocator tests/e2e-ta-collector-mtls tests/e2e-prometheuscr tests/e2e-sidecar
-tests/e2e-metadata-filters tests/e2e-openshift-tls-profile"
+tests/e2e-targetallocator-cr tests/e2e-targetallocator tests/e2e-ta-collector-mtls tests/e2e-ta-standalone
+tests/e2e-prometheuscr tests/e2e-sidecar tests/e2e-metadata-filters tests/e2e-openshift-tls-profile"
 METADATA_FILTERS_DIR="tests/e2e-metadata-filters"
 # The instrumentation tests run twice in the full suite: first with the default auto-instrumentation images of the
 # operator, then with the images built in this CI run (see below).
@@ -64,6 +64,11 @@ INSTRUMENTATION_DIRS=("tests/e2e-instrumentation" "tests/e2e-multi-instrumentati
 # repository, which write a JUnit report: e2e-instrumentation-go-default with the default auto-instrumentation images
 # of the operator, e2e-instrumentation-go with the images built in this CI run.
 GO_INSTRUMENTATION_DIR="tests/e2e-instrumentation-go"
+# The standalone target allocator suite deploys the target allocator built in this CI run (TARGETALLOCATOR_IMG) and
+# collectors directly, not through the operator, into a namespace of its own per test, and asserts on how the target
+# allocator assigns the targets. The collector image is the default of the make target, the core collector release that
+# the repository pins. It runs through the make target e2e-ta-standalone, which writes a JUnit report.
+TA_STANDALONE_DIR="tests/e2e-ta-standalone"
 TLS_PROFILE_DIR="tests/e2e-openshift-tls-profile"
 
 for required in OPERATOR_IMG TARGETALLOCATOR_IMG OPERATOROPAMPBRIDGE_IMG OPAMP_BRIDGE_SERVER INSTRUMENTATION_JAVA_IMG \
@@ -155,14 +160,16 @@ else
   done
 fi
 
-# The Go instrumentation suite, the metadata filters and the TLS profile tests run on their own after the rest, in that
-# order (see FULL_SUITE).
+# The standalone target allocator suite, the Go instrumentation suite, the metadata filters and the TLS profile tests
+# run on their own after the rest, in that order (see FULL_SUITE).
 main_dirs=()
+run_ta_standalone=false
 run_go_instrumentation=false
 run_metadata_filters=false
 run_tls_profile=false
 for dir in "${selected[@]}"; do
   case "${dir}" in
+    "${TA_STANDALONE_DIR}") run_ta_standalone=true ;;
     "${GO_INSTRUMENTATION_DIR}") run_go_instrumentation=true ;;
     "${METADATA_FILTERS_DIR}") run_metadata_filters=true ;;
     "${TLS_PROFILE_DIR}") run_tls_profile=true ;;
@@ -320,22 +327,16 @@ instrumentation_env=(
   "RELATED_IMAGE_AUTO_INSTRUMENTATION_APACHE_HTTPD=${INSTRUMENTATION_APACHE_HTTPD_IMG}"
 )
 
-# Runs the Go instrumentation suite through the make target $1 and copies its JUnit report to ARTIFACT_DIR as $2.xml,
-# also when tests failed. Returns non-zero when the tests failed or no report was written.
-# e2e-instrumentation-go sets the images built in this CI run in the Instrumentation CRs. The suite sets every
-# INSTRUMENTATION_*_IMG variable of its environment in the CRs, so e2e-instrumentation-go-default runs without them, and
-# the agents come from the operator.
-function go_instrumentation_suite() {
-  local target=$1 report=$2 rc=0
+# Runs a Go test suite: go_suite DIR TARGET REPORT COMMAND... runs COMMAND, which runs the make target TARGET of the
+# suite directory DIR, and copies the JUnit report of the target to ARTIFACT_DIR as REPORT.xml, also when tests failed.
+# Returns non-zero when the tests failed or no report was written.
+function go_suite() {
+  local dir=$1 target=$2 report=$3 rc=0
+  shift 3
   local junit=".testresults/e2e/${target}.xml"
-  local make_env=(env)
-  if [[ "${target}" == "e2e-instrumentation-go-default" ]]; then
-    make_env+=(-u INSTRUMENTATION_JAVA_IMG -u INSTRUMENTATION_NODEJS_IMG -u INSTRUMENTATION_PYTHON_IMG
-      -u INSTRUMENTATION_DOTNET_IMG -u INSTRUMENTATION_APACHE_HTTPD_IMG)
-  fi
-  echo "=== Running: ${GO_INSTRUMENTATION_DIR} (make ${target})"
+  echo "=== Running: ${dir} (make ${target})"
   rm -f "${junit}"
-  "${make_env[@]}" make "${target}" OTLPSINK_IMG="${OTLPSINK_IMG}" || rc=$?
+  "$@" || rc=$?
   if [[ -s "${junit}" ]]; then
     cp "${junit}" "${ARTIFACT_DIR}/${report}.xml" || rc=1
   else
@@ -343,6 +344,21 @@ function go_instrumentation_suite() {
     rc=1
   fi
   return "${rc}"
+}
+
+# Runs the Go instrumentation suite through the make target $1 and copies its JUnit report to ARTIFACT_DIR as $2.xml.
+# e2e-instrumentation-go sets the images built in this CI run in the Instrumentation CRs. The suite sets every
+# INSTRUMENTATION_*_IMG variable of its environment in the CRs, so e2e-instrumentation-go-default runs without them, and
+# the agents come from the operator.
+function go_instrumentation_suite() {
+  local target=$1 report=$2
+  local make_env=(env)
+  if [[ "${target}" == "e2e-instrumentation-go-default" ]]; then
+    make_env+=(-u INSTRUMENTATION_JAVA_IMG -u INSTRUMENTATION_NODEJS_IMG -u INSTRUMENTATION_PYTHON_IMG
+      -u INSTRUMENTATION_DOTNET_IMG -u INSTRUMENTATION_APACHE_HTTPD_IMG)
+  fi
+  go_suite "${GO_INSTRUMENTATION_DIR}" "${target}" "${report}" \
+    "${make_env[@]}" make "${target}" OTLPSINK_IMG="${OTLPSINK_IMG}"
 }
 
 # Point the operator at the target allocator and OpAMP bridge images built in this CI run. The collector image is the
@@ -383,6 +399,13 @@ if [[ ${#main_dirs[@]} -gt 0 ]]; then
     --selector "${selector}" \
     --test-dir \
     "${main_dirs[@]}" || any_errors=true
+fi
+
+# The standalone target allocator suite does not use the operator, so the operator state of the later phases does not
+# matter to it.
+if [[ "${run_ta_standalone}" == "true" ]]; then
+  go_suite "${TA_STANDALONE_DIR}" e2e-ta-standalone junit_otel_e2e_ta_standalone \
+    make e2e-ta-standalone TARGETALLOCATOR_IMG="${TARGETALLOCATOR_IMG}" || any_errors=true
 fi
 
 # The Go instrumentation suite runs once for a job with RUN_TESTS, with the auto-instrumentation images built in this CI
