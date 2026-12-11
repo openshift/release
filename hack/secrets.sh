@@ -13,6 +13,7 @@ run() {
         -v "$kubeconfig_path:/_kubeconfig:z" \
         "$MKPJ_IMG" \
         --config-path /prow/_config.yaml \
+        --supplemental-prow-config-dir /prow \
         --job-config-path /jobs/ \
         --trigger-job=true \
         --kubeconfig=/_kubeconfig \
