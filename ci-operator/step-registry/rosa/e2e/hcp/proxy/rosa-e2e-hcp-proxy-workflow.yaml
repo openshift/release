@@ -16,11 +16,16 @@ workflow:
     pre:
     - ref: aws-provision-vpc-shared
     - ref: aws-provision-tags-for-byo-vpc-ocm-pre
-    # Bastion host running squid; writes proxy_private_url / proxy_public_url
-    # (consumed by rosa-cluster-provision via ENABLE_PROXY) and
-    # bastion_public_address (exported by the validation tail as
-    # BASTION_PUBLIC_ADDRESS for the egress-routing spec).
-    - chain: aws-provision-bastionhost
+    # Bastion host running squid; aws-provision-bastionhost writes
+    # proxy_private_url / proxy_public_url (consumed by rosa-cluster-provision
+    # via ENABLE_PROXY) and bastion_public_address (exported by the validation
+    # tail as BASTION_PUBLIC_ADDRESS for the egress-routing spec). The ignition
+    # is built by the rosa-scoped rosa-conf-bastion-ignition step instead of
+    # the chain's shared ignition-bastionhost, whose unconditional
+    # ${CLUSTER_PROFILE_DIR}/ssh-publickey read the rosa-e2e profiles cannot
+    # satisfy; the rosa step embeds a job-scoped generated SSH keypair.
+    - ref: rosa-conf-bastion-ignition
+    - ref: aws-provision-bastionhost
     # Dummy self-signed CA into ${SHARED_DIR}/bundle_file: rosa-cluster-provision
     # passes it to `rosa create cluster --additional-trust-bundle-file` and the
     # Feature:Proxy specs assert the bundle's in-cluster delivery (OCM
