@@ -29,7 +29,11 @@ if name=='oc':
         print(json.dumps({'items':items}))
     elif 'rollout' in a and scenario=='rollout-failure': sys.exit(5)
     else: print(json.dumps({'status':{'observedVersion':'v1','observedKubeVirtVersion':'v2'}}))
-elif name=='make' and a==['functest'] and scenario=='test-failure': sys.exit(7)
+elif name=='make' and a==['functest']:
+    assert pathlib.Path(os.environ['KUBECONFIG']) == p/'shared/kubeconfig'
+    assert '192.0.2.10' in os.environ['NO_PROXY'].split(',')
+    assert 'registry.test' in os.environ['no_proxy'].split(',')
+    if scenario=='test-failure': sys.exit(7)
 elif name=='deploy-kubevirt-and-cdi.sh' and scenario=='dependency-failure': sys.exit(9)
 '''
 
@@ -44,8 +48,9 @@ class Tests(unittest.TestCase):
             (self.root/directory).mkdir(parents=True)
         for name in ['bin/oc','bin/make','automation/common/deploy-kubevirt-and-cdi.sh','hack/install-network-policy.sh']:
             p=self.root/name;p.write_text(SHIM);p.chmod(0o755)
+        (self.root/'internal_ip').write_text('192.0.2.10\n')
         (self.root/'shared/kubeconfig').write_text('fixture')
-        self.env=dict(os.environ,FIXTURE=str(self.root),SHARED_DIR=str(self.root/'shared'),ARTIFACT_DIR=str(self.root/'artifacts'),PATH=str(self.root/'bin')+os.pathsep+os.environ['PATH'],CI_OPERATOR_IMG='registry.test:5000/job/operator:latest',CI_VALIDATOR_IMG='registry.test:5000/job/validator@sha256:'+'b'*64)
+        self.env=dict(os.environ,FIXTURE=str(self.root),CLUSTER_PROFILE_DIR=str(self.root),NO_PROXY='registry.test',SHARED_DIR=str(self.root/'shared'),ARTIFACT_DIR=str(self.root/'artifacts'),PATH=str(self.root/'bin')+os.pathsep+os.environ['PATH'],CI_OPERATOR_IMG='registry.test:5000/job/operator:latest',CI_VALIDATOR_IMG='registry.test:5000/job/validator@sha256:'+'b'*64)
     # Helpers launch the real shell steps. e2e() first creates the image handoff,
     # matching the prerequisite that the full job has before reaching its test step.
     def run_step(self,step,scenario=''):

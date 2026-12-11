@@ -7,6 +7,11 @@ umask 077
 # IMG and VALIDATOR_IMG are the variable names consumed by SSP make deploy.
 export KUBECONFIG="${SHARED_DIR}/kubeconfig"
 [[ -s $KUBECONFIG ]] || { echo 'Provisioned kubeconfig is missing' >&2; exit 1; }
+# This is a separate pod. Make the same direct VPN connection for oc and the
+# Go clients used by make deploy and make functest, even when a proxy is set.
+internal_ip=$(cat "${CLUSTER_PROFILE_DIR:?}/internal_ip")
+export NO_PROXY="${NO_PROXY:-${no_proxy:-}},$internal_ip"
+export no_proxy="$NO_PROXY"
 export IMG VALIDATOR_IMG
 IMG=$(jq -er '.operator' "${SHARED_DIR}/ssp-images.json")
 VALIDATOR_IMG=$(jq -er '.validator' "${SHARED_DIR}/ssp-images.json")
@@ -14,7 +19,7 @@ export GOFLAGS=
 export SKIP_CLEANUP_AFTER_TESTS=true
 phase=storage
 # Keep a small, non-sensitive result even when setup fails. Retain the dedicated
-# cluster for diagnosis; the next API rebuild replaces it. No shared undeploy.
+# cluster for diagnosis after the rehearsal.
 # shellcheck disable=SC2329
 finish() {
   local result=$?

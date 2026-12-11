@@ -12,7 +12,7 @@ export KUBECONFIG="${SHARED_DIR}/kubeconfig"
 mode=${CLUSTER_API_VERIFY_MODE:-full}
 expected="${SHARED_DIR}/cluster-api-expected.json"
 case "$mode" in
-  connectivity) ;;
+  api|connectivity) ;;
   full) [[ -s $expected ]] || fail 'Missing expected cluster identity for full verification' ;;
   *) fail 'Unknown cluster verification mode' ;;
 esac
@@ -79,6 +79,76 @@ if ! jq -e '.users[0].user.token | type == "string" and length > 0' \
     '.users[0].user["client-key-data"] | type == "string" and length > 0'
 fi
 
+valid_hostname() {
+  local label='[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?'
+  [[ ${#1} -le 253 && $1 =~ ^$label(\.$label)*$ ]]
+}
+
+if [[ $mode != full ]]; then
+  # The VPN profile mounts leases/internal_ip as internal_ip in each step.
+  ip_file=${CLUSTER_PROFILE_DIR:?Missing cluster profile directory}/internal_ip
+  [[ -s $ip_file ]] || fail 'Missing cluster profile field: internal_ip'
+  internal_ip=$(cat "$ip_file")
+  [[ $internal_ip =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || fail 'Expected an IPv4 address in internal_ip'
+  IFS=. read -ra octets <<< "$internal_ip"
+  for octet in "${octets[@]}"; do
+    [[ $octet != 0?* ]] || fail 'Unexpected leading zero in internal_ip'
+    (( 10#$octet <= 255 )) || fail 'Invalid IPv4 address in internal_ip'
+  done
+
+  server=$(jq -r '.clusters[0].cluster.server' "$tmp/config.json")
+  [[ $server =~ ^https://([^/:?#]+)(:[0-9]+)?(/[^?#]*)?$ ]] || fail 'Invalid cluster API endpoint'
+  api_host=${BASH_REMATCH[1]}
+  api_suffix=${BASH_REMATCH[2]}${BASH_REMATCH[3]}
+  valid_hostname "$api_host" || fail 'Invalid cluster API hostname'
+  if [[ $api_host =~ ^[0-9.]+$ && $api_host != "$internal_ip" ]]; then
+    fail 'Kubeconfig API address differs from the leased address'
+  fi
+
+  # Keep the original API hostname for TLS while dialing the leased IP.
+  # Work on a private copy until the ClusterVersion check succeeds.
+  cluster_name=$(jq -er '.clusters[0].name | strings | select(length > 0)' "$tmp/config.json") \
+    || fail 'Missing kubeconfig cluster name'
+  tls_name=$(jq -r '.clusters[0].cluster["tls-server-name"] // empty' "$tmp/config.json")
+  install -m 600 "$KUBECONFIG" "$tmp/kubeconfig"
+  export KUBECONFIG="$tmp/kubeconfig"
+  oc config set-cluster --kubeconfig="$KUBECONFIG" \
+    --server="https://${internal_ip}${api_suffix}" \
+    --tls-server-name="${tls_name:-$api_host}" \
+    -- "$cluster_name" >/dev/null 2>&1 || fail 'Could not update the VPN kubeconfig'
+  export NO_PROXY="${NO_PROXY:-${no_proxy:-}},$internal_ip"
+  export no_proxy="$NO_PROXY"
+fi
+
+verify_prometheus_route() {
+  local host token code
+  # SSP reads this Route's first ingress hostname. Discover it after API access
+  # works so the rehearsal tests the same address as the monitoring functest.
+  host=$(oc --request-timeout=30s -n openshift-monitoring get route prometheus-k8s \
+    -o jsonpath='{.status.ingress[0].host}' 2>/dev/null) || fail 'Could not read the prometheus-k8s Route'
+  [[ -n $host ]] || fail 'The prometheus-k8s Route has no ingress hostname'
+  valid_hostname "$host" || fail 'Invalid Prometheus Route hostname'
+
+  oc --request-timeout=30s -n openshift-config-managed get configmap default-ingress-cert \
+    -o jsonpath='{.data.ca-bundle\.crt}' > "$tmp/ingress-ca.pem" 2>/dev/null || fail 'Could not read the default ingress CA bundle'
+  [[ -s $tmp/ingress-ca.pem ]] || fail 'The default ingress CA bundle is empty'
+  token=$(oc --request-timeout=30s -n openshift-monitoring create token prometheus-k8s --duration=10m 2>/dev/null) \
+    || fail 'Could not obtain the Prometheus service account token'
+  [[ -n $token ]] || fail 'The Prometheus service account token is empty'
+  printf 'Authorization: Bearer %s\n' "$token" > "$tmp/prometheus-header"
+
+  # Go through the router with its real TLS hostname. A login page or redirect
+  # does not prove that the service account can execute a Prometheus query.
+  code=$(curl -q --silent --proto '=https' --noproxy '*' --cacert "$tmp/ingress-ca.pem" \
+    --resolve "$host:443:$internal_ip" --header "@$tmp/prometheus-header" --connect-timeout 10 --max-time 30 \
+    --output "$tmp/query.json" --write-out '%{http_code}' \
+    "https://$host/api/v1/query?query=vector%281%29") || fail "Prometheus Route HTTPS request failed (curl exit $?)"
+  [[ $code == 200 ]] || fail "Prometheus Route query returned HTTP $code (expected 200)"
+  jq -e '.status == "success" and .data.resultType == "vector" and .data.result[0].value[1] == "1"' \
+    "$tmp/query.json" >/dev/null 2>&1 || fail 'Prometheus Route returned an unexpected query result'
+  echo 'Prometheus Route connection verified: vector(1) returned 1.'
+}
+
 # Readiness failures are retryable. Remember a fixed, non-sensitive explanation
 # for the deadline message; never include node names or raw API responses.
 reason="Cluster API is not reachable"
@@ -128,10 +198,13 @@ operators_ready() {
 # checks may settle over time, so they keep polling within the same deadline.
 while (( SECONDS - started < budget )); do
   if oc --request-timeout=30s get clusterversion version -o json > "$tmp/version" 2>"$tmp/oc-error"; then
-    if [[ $mode == connectivity ]]; then
+    if [[ $mode != full ]]; then
       jq -e '.spec.clusterID | strings | length > 0' "$tmp/version" >/dev/null 2>&1 || fail 'Invalid ClusterVersion response'
-      outcome=connected
       echo 'Cluster API connection verified: read ClusterVersion using the downloaded kubeconfig.'
+      if [[ $mode == connectivity ]]; then verify_prometheus_route; fi
+      mv -f "$KUBECONFIG" "${SHARED_DIR}/kubeconfig"
+      echo 'Saved the verified VPN kubeconfig for subsequent steps.'
+      outcome=connected
       exit 0
     fi
     # Wrong-cluster access is terminal, not something to poll until it looks ready.
