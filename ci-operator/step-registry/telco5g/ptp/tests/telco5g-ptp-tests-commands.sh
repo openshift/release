@@ -1291,11 +1291,14 @@ TEST_SCRIPT
     # stays for the next poll, so the cursor can never skip an incomplete record.
     line_count="$(hv_ssh "wc -l < ~/runner/tests-output.log 2>/dev/null || echo 0" | tr -d '[:space:]' || true)"
     if [[ "${line_count}" =~ ^[0-9]+$ ]] && (( line_count > log_lines )); then
-      chunk="$(hv_ssh "sed -n '$((log_lines + 1)),${line_count}p' ~/runner/tests-output.log 2>/dev/null" || true)"
-      if [[ -n "${chunk}" ]]; then
-        printf '%s\n' "${chunk}"
+      # Advance the cursor only when the chunk request succeeds, so a failed
+      # SSH read is retried from the same range instead of being skipped.
+      if chunk="$(hv_ssh "sed -n '$((log_lines + 1)),${line_count}p' ~/runner/tests-output.log 2>/dev/null")"; then
+        if [[ -n "${chunk}" ]]; then
+          printf '%s\n' "${chunk}"
+        fi
+        log_lines="${line_count}"
       fi
-      log_lines="${line_count}"
     fi
     echo "Waiting for the hypervisor test run..."
     sleep 30

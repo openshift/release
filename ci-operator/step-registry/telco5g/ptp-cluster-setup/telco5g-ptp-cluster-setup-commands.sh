@@ -161,10 +161,13 @@ installer_ssh() {
 }
 
 # kcli ssh exits 0 even when the VM does not exist (it prints "VM ... not
-# found"), so test the message instead of the exit status.
+# found"), so reject a non-zero exit and test the message rather than the exit
+# status alone.
 installer_reachable() {
   local out
-  out="$(installer_ssh "true" 2>&1)" || true
+  if ! out="$(installer_ssh "true" 2>&1)"; then
+    return 1
+  fi
   [[ "${out}" != *"not found"* ]]
 }
 
@@ -194,7 +197,6 @@ mark_installer_steps() {
 # time, so without this stream a long install is killed for having no log
 # updates. Output is redacted and then annotated with installer stage markers.
 stream_installer_log() {
-  local first=1
   local _i
   # The playbook deletes the previous plan first. Poll quickly for the old
   # installer VM to disappear (a plan delete takes ~10s), then stream the new
@@ -206,12 +208,10 @@ stream_installer_log() {
   done
   while true; do
     if installer_reachable; then
-      if [[ "${first}" == "1" ]]; then
-        installer_ssh "tail -n +1 -F /var/log/cloud-init-output.log" | "${REDACT_SCRIPT}" | mark_installer_steps || true
-        first=0
-      else
-        installer_ssh "tail -F /var/log/cloud-init-output.log" | "${REDACT_SCRIPT}" | mark_installer_steps || true
-      fi
+      # Always replay from the start. A failed or silent attachment must not
+      # switch the next attempt to `tail -F`, which would start from the last 10
+      # lines and hide the early stage banners.
+      installer_ssh "tail -n +1 -F /var/log/cloud-init-output.log" | "${REDACT_SCRIPT}" | mark_installer_steps || true
     fi
     sleep 10
   done
