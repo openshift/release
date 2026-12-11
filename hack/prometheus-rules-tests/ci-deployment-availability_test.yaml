@@ -20,6 +20,11 @@ tests:
         values: '1x10'
       - series: 'up{clusterName="core-ci",namespace="ci",job="tide",instance="two"}'
         values: '0x10'
+      # A healthy app.ci counter cannot satisfy the core-ci Sinker activity rule.
+      - series: 'sinker_pods_removed{clusterName="app.ci",namespace="ci",job="sinker"}'
+        values: '0+1x10'
+      - series: 'sinker_prow_jobs_cleaned{clusterName="core-ci",namespace="ci",job="sinker"}'
+        values: '0+1x10'
     alert_rule_test:
       - eval_time: 5m
         alertname: hook-apps-Down
@@ -46,4 +51,16 @@ tests:
               ops_color: red
       - eval_time: 10m
         alertname: tide-Singleton-Down
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: SinkerNotRemovingPods
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              message: Sinker has not removed any Pods in the last hour, likely indicating an outage in the service.
+              ops_category: ci_platform
+              ops_color: orange
+      - eval_time: 5m
+        alertname: SinkerNotRemovingProwJobs
         exp_alerts: []
