@@ -4,11 +4,11 @@
 
 | Field | Value |
 |-------|-------|
-| **Alerts** | `TriggeredProwJobsPileup`, `SchedulingProwJobsPileup` |
-| **Cluster** | `app.ci` |
+| **Alerts** | `TriggeredProwJobsPileup`, `SchedulingProwJobsPileup`, `Controller backlog is not being drained` |
+| **Cluster** | `core-ci` |
 | **Rules** | [`ci-alerts_prometheusrule.yaml`](../../clusters/core-ci/openshift-user-workload-monitoring/mixins/prometheus_out/ci-alerts_prometheusrule.yaml) — `prow` group; definitions in [`prow_alerts.libsonnet`](../../clusters/core-ci/openshift-user-workload-monitoring/mixins/_prometheus/prow_alerts.libsonnet) |
-| **Thresholds** | **Triggered**: `max_over_time(sum(prowjobs{job="prow-controller-manager",state="triggered"})[5m:]) > 450`. **Scheduling**: same with **`state="scheduling"`**, threshold **`300`**. |
-| **Severity** | `Triggered…` **critical**, `Scheduling…` **warning** |
+| **Pileup thresholds** | More than **450 triggered** or **300 scheduling** jobs continuously for **5 minutes**. |
+| **Severity** | Triggered pileup and controller backlog are **critical**. Scheduling pileup is a **warning**. |
 | **Related** | Build farm Pending / pressure — [`build-farm-scheduling-pressure.md`](build-farm-scheduling-pressure.md). |
 
 ## What “pileup” means
@@ -19,15 +19,15 @@
 
 ## Prerequisites
 
-- **`oc`** access to **`app.ci`** (`ci` namespace hosts **`prow-controller-manager`**, **`sinker`**, **`deck`**, etc.).
-- Grafana **Plank dashboard** link from runbook steps below.
+- **`oc`** access to **`core-ci`** for the Prow Deployments in namespace **`ci`**.
+- Access to Grafana Explore in **`ci-monitoring`** on **`core-ci`**.
 
-## Diagnose on-cluster (`app.ci`)
+## Diagnose on-cluster (`core-ci`)
 
 ### 1) Controller health and recent restarts
 
 ```bash
-CTX=app.ci
+CTX=core-ci
 
 oc --context "$CTX" get deploy -n ci prow-controller-manager sinker deck tide horologium
 oc --context "$CTX" get pods -n ci -l 'app=prow,component=prow-controller-manager' -o wide
@@ -35,27 +35,25 @@ oc --context "$CTX" logs -n ci deploy/prow-controller-manager --tail=200 \
   | grep -iE 'error|fail|backoff' || true
 ```
 
-### 2) Workqueue depth (matches related alert pattern)
+### 2) Workqueue depth
 
-**Prometheus stack:** Prow metrics used by these alerts (including **`workqueue_depth`** and **`prowjobs{job="prow-controller-manager",…}`**) are scraped into **user workload monitoring** on **app.ci**—PrometheusRules live under [`openshift-user-workload-monitoring`](../../clusters/app.ci/openshift-user-workload-monitoring/). Use **Administrator → Observe → Metrics** on the cluster console, not only platform monitoring, when a query returns empty.
+In Grafana Explore, use the **`thanos-query`** data source for the metrics evaluated by the **`ci-metrics`** Thanos Ruler. See the [data source configuration](../../clusters/core-ci/ci-monitoring/grafana.yaml).
 
-**Query:** PromQL **`workqueue_depth{name=~"crier.*|plank"}`** — [pre-filled Query browser on app.ci](https://console-openshift-console.apps.ci.l2s4.p1.openshiftapps.com/monitoring/query-browser?query0=workqueue_depth%7Bname%3D~%22crier.*%7Cplank%22%7D).
+**Query** `workqueue_depth{job=~"crier|prow-controller-manager",clusterName="core-ci",namespace="ci",name=~"crier.*|plank"}`
 
-**Alert rule:** [`ci-alerts_prometheusrule.yaml`](../../clusters/core-ci/openshift-user-workload-monitoring/mixins/prometheus_out/ci-alerts_prometheusrule.yaml) — alert **`Controller backlog is not being drained`** (`workqueue_depth{name=~"crier.*|plank"} > 100`).
+The alert fires when workqueue depth stays above 80 for 20 minutes and the rolling 20-minute peak stays above 100 for the same interval.
 
-**On-cluster targets:** **`plank`** runs inside **`deploy/prow-controller-manager`** when enabled (**`--enable-controller=plank`** in [`prow-controller-manager.yaml`](../../clusters/app.ci/prow/03_deployment/prow-controller-manager.yaml)); **`crier`** is **`deploy/crier`**. For **`workqueue_depth`** series whose **`name`** matches **`plank`**, follow **`prow-controller-manager`** logs (§1); for **`crier.*`**, follow **`crier`** logs.
+For a queue named **`plank`**, use the **`prow-controller-manager`** logs from step 1. Plank runs inside that Deployment. For a queue named **`crier.*`**, use the **`crier`** Deployment logs. See [`prow-controller-manager.yaml`](../../clusters/core-ci/prow/03_deployment/prow-controller-manager.yaml) and [`crier.yaml`](../../clusters/core-ci/prow/03_deployment/crier.yaml).
 
-If **`workqueue_depth`** stays **>100** for **`plank`** / **`crier`** for **~20m**, treat as controller backlog not draining; gather **`prow-controller-manager`** and **`crier`** logs from the same window.
+Gather both controllers' logs from the same window.
 
 ### 3) Count triggered vs scheduling jobs (Prometheus)
 
-Use Grafana panel **“Number of Prow jobs by state with cluster”** on [Plank dashboard](https://ci-route-ci-grafana.apps.ci.l2s4.p1.openshiftapps.com/d/e1778910572e3552a935c2035ce80369/plank-dashboard).
-
-Raw inspect (Console Prometheus on **`app.ci`**):
+Run these queries against **`thanos-query`** in Grafana Explore.
 
 ```promql
-sum(prowjobs{job="prow-controller-manager", state="triggered"})
-sum(prowjobs{job="prow-controller-manager", state="scheduling"})
+sum(prowjobs{job="prow-controller-manager", clusterName="core-ci", namespace="ci", state="triggered"})
+sum(prowjobs{job="prow-controller-manager", clusterName="core-ci", namespace="ci", state="scheduling"})
 ```
 
 Confirm values breach rule thresholds above during the incident window.
@@ -84,11 +82,18 @@ Cross-reference [`ghproxy-too-many-pending-alerts.md`](ghproxy-too-many-pending-
 ## Fix patterns
 
 1. **Build farm capacity**: relieve Pending / node pressure (autoscaler, MachineSets) per build-farm SOP.
-2. **Stuck controller**: restart **only** after two operators agree—capture logs first:
+2. **Stuck controller**: capture logs from the Deployment that owns the stuck queue and restart only after two operators agree. For a `plank` queue, use `prow-controller-manager`:
 
    ```bash
-   oc --context app.ci rollout restart deploy/prow-controller-manager -n ci
-   oc --context app.ci rollout status deploy/prow-controller-manager -n ci
+   oc --context "$CTX" rollout restart deploy/prow-controller-manager -n ci
+   oc --context "$CTX" rollout status deploy/prow-controller-manager -n ci
+   ```
+
+   For a `crier.*` queue, use `crier` with the same log capture and approval:
+
+   ```bash
+   oc --context "$CTX" rollout restart deploy/crier -n ci
+   oc --context "$CTX" rollout status deploy/crier -n ci
    ```
 
 3. **External dependency** (GitHub outage): wait / reduce trigger volume—communicate in **`#ops-testplatform`**.
