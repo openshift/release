@@ -1,0 +1,92 @@
+base_images:
+  tls-scanner-tool:
+    name: tls-scanner
+    namespace: tls-scanner
+    tag: tls-scanner-tool
+build_root:
+  project_image:
+    dockerfile_literal: |
+      FROM registry.access.redhat.com/ubi9/go-toolset:1.26
+      USER 0
+      RUN yum install -y --nodocs make git
+      RUN ln -s /cli/oc /usr/bin/kubectl
+images:
+  items:
+  - context_dir: dc-controller
+    dockerfile_path: Containerfile.konflux
+    to: data-connect-hub-controller
+  - context_dir: services/rest
+    dockerfile_path: Containerfile.konflux
+    to: data-connect-hub-rest
+  - context_dir: services/flight
+    dockerfile_path: Containerfile.konflux
+    to: data-connect-hub-flight
+releases:
+  latest:
+    release:
+      architecture: multi
+      channel: stable
+      version: "4.18"
+resources:
+  '*':
+    limits:
+      memory: 6Gi
+    requests:
+      cpu: 100m
+      memory: 200Mi
+tests:
+- as: tls-scanner-presubmit
+  steps:
+    cluster_profile: aws-opendatahub
+    env:
+      BASE_DOMAIN: openshift-ci-aws.rhaiseng.com
+      HYPERSHIFT_NODE_COUNT: "1"
+      PQC_CHECK: "true"
+      SCAN_NAMESPACE: opendatahub
+      SCANNER_CPU_LIMIT: "2"
+      SCANNER_CPU_REQUEST: 500m
+      SCANNER_MEM_LIMIT: 4Gi
+      SCANNER_MEM_REQUEST: 1Gi
+    test:
+    - as: deploy-and-scan
+      cli: latest
+      commands: |
+        set -euo pipefail
+        cd dc-controller
+        make install
+        make deploy IMG="${DCH_CONTROLLER_IMAGE}"
+        oc rollout status -n dc-controller-system deployment/dc-controller-manager --timeout=10m
+        oc -n dc-controller-system set env deployment/dc-controller-manager \
+          RELATED_IMAGE_ODH_DATA_CONNECT_HUB_FLIGHT_IMAGE="${DCH_FLIGHT_IMAGE}" \
+          RELATED_IMAGE_ODH_DATA_CONNECT_HUB_REST_IMAGE="${DCH_REST_IMAGE}"
+        oc rollout status -n dc-controller-system deployment/dc-controller-manager --timeout=5m
+        cd ..
+        # Standalone prerequisites for the DataConnectService reconciliation.
+        oc create namespace opendatahub
+        oc create namespace dch-test-db
+        hack/install-postgresql.sh -n dch-test-db -r dch-postgres -u dch_user -p dch_e2e_password -d dch_db -t 300s
+        oc -n opendatahub create secret generic dch-database-config \
+          --from-literal=secret-config.toml='[database]
+        url = "postgresql://dch_user:dch_e2e_password@dch-postgres.dch-test-db.svc:5432/dch_db"'
+        oc apply -f dc-controller/config/samples/dataconnecthub.opendatahub.io_v1alpha1_dataconnectservice.yaml
+        oc -n opendatahub wait --for=condition=Ready dataconnectservice/default-dataconnectservice --timeout=15m
+        oc -n opendatahub wait --for=condition=Available deployment/dch-rest-service --timeout=5m
+        oc -n opendatahub wait --for=condition=Available deployment/dch-flight-service --timeout=5m
+      dependencies:
+      - env: DCH_CONTROLLER_IMAGE
+        name: data-connect-hub-controller
+      - env: DCH_FLIGHT_IMAGE
+        name: data-connect-hub-flight
+      - env: DCH_REST_IMAGE
+        name: data-connect-hub-rest
+      from: src
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
+    - ref: tls-scanner-run
+    workflow: hypershift-hostedcluster-workflow
+zz_generated_metadata:
+  branch: main
+  org: opendatahub-io
+  repo: data-connect-hub
