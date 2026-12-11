@@ -70,7 +70,7 @@ SECRET_ACCOUNT="123456789012"
 SECRET_REQUEST_ID="0f0e0d0c-0b0a-4908-8706-050403020100"
 SECRET_ZONE_ID="Z1D633PJN98FT9"
 SECRET_ARN="arn:aws:cloudformation:us-east-1:${SECRET_ACCOUNT}:stack/ci-op-secret-vpc/8bb6a2d0"
-SECRET_ACCESS_KEY_ID="AKIAIOSFODNN7EXAMPLE"
+SECRET_ALNUM_TOKEN="TESTSENTINELVALUE001"
 SECRET_CANONICAL_USER="79a59df900b949e55d96a1e698fbacedfd6e09d98eacf8f8d5218e7cd47ef2be"
 SECRET_S3_REQUEST_ID="9Gjjt1m2cjU4OPvX9O98RuvnG41MRbQwertyuiopASDFGHJKLzxcvbnm1234567890"
 SECRET_PRIVATE_IP="10.0.129.37"
@@ -92,7 +92,7 @@ SECRET_KMS_ALIAS="alias/acme-prod-financials-cmk"
 SECRET_ALNUM_VALUES=(
   "${SECRET_ACCOUNT}"
   "${SECRET_ZONE_ID}"
-  "${SECRET_ACCESS_KEY_ID}"
+  "${SECRET_ALNUM_TOKEN}"
   "${SECRET_CANONICAL_USER}"
   "${SECRET_IAM_ROLE}"
 )
@@ -362,7 +362,7 @@ define_rows() {
       add_row 'Record' 'AWS::Route53::RecordSet' 'DELETE_FAILED' \
         "The record ${SECRET_RECORD_NAME} for ${SECRET_FQDN} is in use by ${SECRET_ZONE_ID} (Service: Route53, Status Code: 400)"
       add_row 'Bucket' 'AWS::S3::Bucket' 'DELETE_FAILED' \
-        "The bucket ${SECRET_BUCKET} is not empty; owner ${SECRET_CANONICAL_USER} key ${SECRET_ACCESS_KEY_ID} (Request ID: ${SECRET_REQUEST_ID}; Extended: ${SECRET_S3_REQUEST_ID})"
+        "The bucket ${SECRET_BUCKET} is not empty; owner ${SECRET_CANONICAL_USER} key ${SECRET_ALNUM_TOKEN} (Request ID: ${SECRET_REQUEST_ID}; Extended: ${SECRET_S3_REQUEST_ID})"
       add_row 'Role' 'AWS::IAM::Role' 'DELETE_FAILED' \
         "User ${SECRET_IAM_PATH} with ${SECRET_IAM_BARE_PATH} and ${SECRET_ASSUMED_ROLE} is not authorized; role ${SECRET_IAM_ROLE} key ${SECRET_KMS_ALIAS}"
       add_row 'Interface' 'AWS::EC2::NetworkInterface' 'DELETE_FAILED' \
@@ -412,7 +412,7 @@ define_rows() {
       # column. Correct row splitting is the only thing keeping it out of the log.
       add_row 'VPC' 'AWS::EC2::VPC' 'DELETE_FAILED' \
         "$(printf 'is in use here\n%s\tAWS::IAM::Role\tDELETE_FAILED\tnested\n%s\tAWS::IAM::Role\tDELETE_FAILED\tnested' \
-          "${SECRET_ACCOUNT}" "${SECRET_ACCESS_KEY_ID}")"
+          "${SECRET_ACCOUNT}" "${SECRET_ALNUM_TOKEN}")"
       ;;
     forged_leading_tab)
       # A reason beginning with a newline and a tab, which would shift columns if
@@ -425,7 +425,7 @@ define_rows() {
       # escaping were applied in the wrong order.
       add_row 'VPC' 'AWS::EC2::VPC' 'DELETE_FAILED' \
         "$(printf 'is in use \\t%s\\n%s\tAWS::IAM::Role\tDELETE_FAILED\tnested' \
-          "${SECRET_ACCOUNT}" "${SECRET_ACCESS_KEY_ID}")"
+          "${SECRET_ACCOUNT}" "${SECRET_ALNUM_TOKEN}")"
       ;;
     empty_fields)
       # Empty leading fields must not shift the later columns.
@@ -789,7 +789,7 @@ assert_emitted_vocabulary_is_closed() {
 assert_no_dynamic_values() {
   local file="$1" name value
   for name in SECRET_VPC_ID SECRET_ENI_ID SECRET_ACCOUNT SECRET_REQUEST_ID \
-    SECRET_ZONE_ID SECRET_ARN SECRET_ACCESS_KEY_ID SECRET_CANONICAL_USER \
+    SECRET_ZONE_ID SECRET_ARN SECRET_ALNUM_TOKEN SECRET_CANONICAL_USER \
     SECRET_S3_REQUEST_ID SECRET_PRIVATE_IP SECRET_PUBLIC_IP \
     SECRET_INTERNAL_HOSTNAME SECRET_IPV6 SECRET_FQDN SECRET_RECORD_NAME \
     SECRET_BUCKET SECRET_IAM_ROLE SECRET_IAM_PATH SECRET_IAM_BARE_PATH \
