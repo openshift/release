@@ -7,7 +7,7 @@
 | **Alerts** | `TriggeredProwJobsPileup`, `SchedulingProwJobsPileup`, `Controller backlog is not being drained` |
 | **Cluster** | `core-ci` |
 | **Rules** | [`ci-alerts_prometheusrule.yaml`](../../clusters/core-ci/openshift-user-workload-monitoring/mixins/prometheus_out/ci-alerts_prometheusrule.yaml) — `prow` group; definitions in [`prow_alerts.libsonnet`](../../clusters/core-ci/openshift-user-workload-monitoring/mixins/_prometheus/prow_alerts.libsonnet) |
-| **Pileup thresholds** | **Triggered**: `min_over_time((sum(prowjobs{job="prow-controller-manager",state="triggered"}))[5m:]) > 450`. **Scheduling**: same with **`state="scheduling"`**, threshold **`300`**. |
+| **Pileup thresholds** | More than **450 triggered** or **300 scheduling** jobs continuously for **5 minutes**. |
 | **Severity** | Triggered pileup and controller backlog are **critical**. Scheduling pileup is a **warning**. |
 | **Related** | Build farm Pending / pressure — [`build-farm-scheduling-pressure.md`](build-farm-scheduling-pressure.md). |
 
@@ -39,7 +39,7 @@ oc --context "$CTX" logs -n ci deploy/prow-controller-manager --tail=200 \
 
 In Grafana Explore, use the **`thanos-query`** data source for the metrics evaluated by the **`ci-metrics`** Thanos Ruler. See the [data source configuration](../../clusters/core-ci/ci-monitoring/grafana.yaml).
 
-**Query** `workqueue_depth{name=~"crier.*|plank"}`
+**Query** `workqueue_depth{job=~"crier|prow-controller-manager",clusterName="core-ci",namespace="ci",name=~"crier.*|plank"}`
 
 The alert fires when workqueue depth stays above 80 for 20 minutes and the rolling 20-minute peak stays above 100 for the same interval.
 
@@ -52,8 +52,8 @@ Gather both controllers' logs from the same window.
 Run these queries against **`thanos-query`** in Grafana Explore.
 
 ```promql
-sum(prowjobs{job="prow-controller-manager", state="triggered"})
-sum(prowjobs{job="prow-controller-manager", state="scheduling"})
+sum(prowjobs{job="prow-controller-manager", clusterName="core-ci", namespace="ci", state="triggered"})
+sum(prowjobs{job="prow-controller-manager", clusterName="core-ci", namespace="ci", state="scheduling"})
 ```
 
 Confirm values breach rule thresholds above during the incident window.
@@ -82,11 +82,18 @@ Cross-reference [`ghproxy-too-many-pending-alerts.md`](ghproxy-too-many-pending-
 ## Fix patterns
 
 1. **Build farm capacity**: relieve Pending / node pressure (autoscaler, MachineSets) per build-farm SOP.
-2. **Stuck controller**: restart **only** after two operators agree—capture logs first:
+2. **Stuck controller**: capture logs from the Deployment that owns the stuck queue and restart only after two operators agree. For a `plank` queue, use `prow-controller-manager`:
 
    ```bash
    oc --context "$CTX" rollout restart deploy/prow-controller-manager -n ci
    oc --context "$CTX" rollout status deploy/prow-controller-manager -n ci
+   ```
+
+   For a `crier.*` queue, use `crier` with the same log capture and approval:
+
+   ```bash
+   oc --context "$CTX" rollout restart deploy/crier -n ci
+   oc --context "$CTX" rollout status deploy/crier -n ci
    ```
 
 3. **External dependency** (GitHub outage): wait / reduce trigger volume—communicate in **`#ops-testplatform`**.

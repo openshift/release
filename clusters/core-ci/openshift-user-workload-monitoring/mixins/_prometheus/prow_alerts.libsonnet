@@ -38,7 +38,7 @@
           },
           {
             alert: 'prow-job-backlog-growing',
-            expr: 'sum(rate(prowjob_state_transitions{state="triggered"}[30m])) - sum(rate(prowjob_state_transitions{state!="triggered"}[30m])) > 0',
+            expr: 'sum(rate(prowjob_state_transitions{job="prow-controller-manager", clusterName="core-ci", namespace="ci", state="triggered"}[30m])) - sum(rate(prowjob_state_transitions{job="prow-controller-manager", clusterName="core-ci", namespace="ci", state!="triggered"}[30m])) > 0',
             'for': '10m',
             labels: {
               severity: 'critical',
@@ -52,9 +52,9 @@
           {
             alert: 'Controller backlog is not being drained',
             expr: |||
-              workqueue_depth{name=~"crier.*|plank"} > 80
+              workqueue_depth{job=~"crier|prow-controller-manager", clusterName="core-ci", namespace="ci", name=~"crier.*|plank"} > 80
               and
-              max_over_time(workqueue_depth{name=~"crier.*|plank"}[20m:]) > 100
+              max_over_time(workqueue_depth{job=~"crier|prow-controller-manager", clusterName="core-ci", namespace="ci", name=~"crier.*|plank"}[20m:]) > 100
             |||,
             'for': '20m',
             labels: {
@@ -70,14 +70,14 @@
           {
             alert: 'TriggeredButPendingJobs',
             expr: |||
-              sum by (job_name) (increase(prowjob_state_transitions{state="triggered"}[15m]))
-              - sum by (job_name) (increase(prowjob_state_transitions{state="pending"}[15m]))
+              sum by (job_name) (increase(prowjob_state_transitions{job="prow-controller-manager", clusterName="core-ci", namespace="ci", state="triggered"}[15m]))
+              - sum by (job_name) (increase(prowjob_state_transitions{job="prow-controller-manager", clusterName="core-ci", namespace="ci", state="pending"}[15m]))
               > 10
               and
               max_over_time(
                 (
-                  sum by (job_name) (increase(prowjob_state_transitions{state="triggered"}[15m]))
-                  - sum by (job_name) (increase(prowjob_state_transitions{state="pending"}[15m]))
+                  sum by (job_name) (increase(prowjob_state_transitions{job="prow-controller-manager", clusterName="core-ci", namespace="ci", state="triggered"}[15m]))
+                  - sum by (job_name) (increase(prowjob_state_transitions{job="prow-controller-manager", clusterName="core-ci", namespace="ci", state="pending"}[15m]))
                 )[20m:]
               ) > 20
             |||,
@@ -88,7 +88,7 @@
             annotations: {
               ops_color: 'orange',
               ops_category: 'ci_platform',
-              message: 'There are {{ $value }} jobs that have been triggered but are still pending, indicating potential scheduling or resource constraints. Investigate pending Prow jobs. Check <https://console-openshift-console.apps.ci.l2s4.p1.openshiftapps.com/monitoring/alertrules?alerting-rule-name=TriggeredButPendingJobs|Prometheus>.',
+              message: 'There are {{ $value }} jobs that have been triggered but are still pending, indicating potential scheduling or resource constraints. Investigate pending Prow jobs. Follow <https://github.com/openshift/release/blob/main/docs/dptp-triage-sop/prow-job-state-pileup.md#3-count-triggered-vs-scheduling-jobs-prometheus|SOP>.',
             }
           },
           {
@@ -99,7 +99,7 @@
             // peak-detector instead fired (and, with keep_firing_for, re-fired) on the
             // brief batch-scheduling bursts that drain within seconds -- the flapping
             // observed in ci-metrics (baseline ~60, p90 ~170; only sub-5m spikes cross 450).
-            expr: 'min_over_time((sum(prowjobs{job="prow-controller-manager", state="triggered"}))[5m:]) > 450',
+            expr: 'min_over_time((sum(prowjobs{job="prow-controller-manager", clusterName="core-ci", namespace="ci", state="triggered"}))[5m:]) > 450',
             'keep_firing_for': '10m',
             labels: {
               severity: 'critical',
@@ -107,8 +107,8 @@
             annotations: {
               ops_color: 'orange',
               ops_category: 'ci_platform',
-              message: 'Triggered prowjobs have stayed above the configured threshold for the last 5 minutes (sustained pileup that is not draining; low={{ $value }}). Follow <https://github.com/openshift/release/blob/master/docs/dptp-triage-sop/prow-job-state-pileup.md#triggered-peak|SOP>.',
-              runbook_url: 'https://github.com/openshift/release/blob/master/docs/dptp-triage-sop/prow-job-state-pileup.md#triggered-peak',
+              message: 'Triggered prowjobs have stayed above the configured threshold for the last 5 minutes (sustained pileup that is not draining; low={{ $value }}). Follow <https://github.com/openshift/release/blob/main/docs/dptp-triage-sop/prow-job-state-pileup.md#3-count-triggered-vs-scheduling-jobs-prometheus|SOP>.',
+              runbook_url: 'https://github.com/openshift/release/blob/main/docs/dptp-triage-sop/prow-job-state-pileup.md#3-count-triggered-vs-scheduling-jobs-prometheus',
             }
           },
           {
@@ -117,14 +117,14 @@
             // (min_over_time, not a max_over_time peak-detector) so transient
             // scheduling bursts do not fire/re-fire; only a queue that stays above
             // the threshold for a full 5m pages.
-            expr: 'min_over_time((sum(prowjobs{job="prow-controller-manager", state="scheduling"}))[5m:]) > 300',
+            expr: 'min_over_time((sum(prowjobs{job="prow-controller-manager", clusterName="core-ci", namespace="ci", state="scheduling"}))[5m:]) > 300',
             'keep_firing_for': '10m',
             labels: {
               severity: 'warning',
             },
             annotations: {
-              message: 'Scheduling prowjobs have stayed above the configured threshold for the last 5 minutes (sustained pileup that is not draining; low={{ $value }}). Follow <https://github.com/openshift/release/blob/master/docs/dptp-triage-sop/prow-job-state-pileup.md#scheduling-peak|SOP>.',
-              runbook_url: 'https://github.com/openshift/release/blob/master/docs/dptp-triage-sop/prow-job-state-pileup.md#scheduling-peak',
+              message: 'Scheduling prowjobs have stayed above the configured threshold for the last 5 minutes (sustained pileup that is not draining; low={{ $value }}). Follow <https://github.com/openshift/release/blob/main/docs/dptp-triage-sop/prow-job-state-pileup.md#3-count-triggered-vs-scheduling-jobs-prometheus|SOP>.',
+              runbook_url: 'https://github.com/openshift/release/blob/main/docs/dptp-triage-sop/prow-job-state-pileup.md#3-count-triggered-vs-scheduling-jobs-prometheus',
             }
           },
           {
