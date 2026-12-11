@@ -87,23 +87,23 @@ default runtime), testing operator lifecycle without kata/peer-pods.
 
 ### `agent-sandbox-kata-e2e-azure`
 Azure + kata. Pre: `sandboxed-containers-operator-ipi-azure-pre` →
-`env-cm` → `install-osc-operator` → `install-operator`. Post:
+`pre-resolve-catalog-images` → `env-cm` → `install-osc-operator` → `install-operator`. Post:
 `gather-must-gather` → `ipi-azure-post`.
 
 ### `agent-sandbox-kata-e2e-gcp`
-GCP + kata. Pre: `ipi-gcp-pre` → `env-cm` → `install-osc-operator` →
+GCP + kata. Pre: `ipi-gcp-pre` → `pre-resolve-catalog-images` → `env-cm` → `install-osc-operator` →
 `install-operator`. Post: `gather-must-gather` → `ipi-gcp-post`.
 Uses `COMPUTE_NODE_TYPE: n2-standard-4` (Intel, nested virtualization).
 
 ### `agent-sandbox-peerpods-e2e-azure`
 Azure + peer-pods. Pre: `sandboxed-containers-operator-ipi-azure-pre` →
-`peerpods-param-cm` → `env-cm` → `install-osc-operator` →
+`pre-resolve-catalog-images` → `peerpods-param-cm` → `env-cm` → `install-osc-operator` →
 `install-operator`. Post: `gather-must-gather` → `ipi-azure-post`.
 The `peerpods-param-cm` step must precede `env-cm` and `install-osc-operator`.
 
 ### `agent-sandbox-peerpods-e2e-aws`
 AWS + peer-pods. Pre: `ipi-conf-aws` → `aws-provision-iam` →
-`aws-region-override` → `ipi-install` → `peerpods-param-cm` → `env-cm` →
+`aws-region-override` → `ipi-install` → `pre-resolve-catalog-images` → `peerpods-param-cm` → `env-cm` →
 `install-osc-operator` → `install-operator`. Post: `gather-must-gather` →
 `ipi-aws-post`. The `peerpods-param-cm` runs after cluster install because it
 queries the cluster for VPC/subnet/security-group info.
@@ -117,6 +117,7 @@ belong in the SCO step-registry tree.
 | Component | Purpose |
 |---|---|
 | `sandboxed-containers-operator-env-cm` | Creates `osc-config` ConfigMap |
+| `sandboxed-containers-operator-pre-resolve-catalog-images` | Resolves OSC catalog images before installation |
 | `sandboxed-containers-operator-install-osc-operator` | Installs OSC for kata RuntimeClass |
 | `sandboxed-containers-operator-peerpods-param-cm` | Cloud-specific peer-pods networking |
 | `sandboxed-containers-operator-gather-must-gather` | Collects must-gather artifacts |

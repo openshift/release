@@ -123,6 +123,13 @@ absent. Because ci-operator does not reach the `test` phase when a `pre` step
 fails, the gate file is only created when setup completed — so the post suites do
 not run against a broken environment.
 
+Downstream workflows run `sandboxed-containers-operator-pre-resolve-catalog-images`
+before the shared pre chain. The restricted Azure workflow runs it before
+catalog mirroring, which precedes that chain. Its artifact and shared files
+identify the same OSC and Trustee catalog builds used by later steps.
+Standalone OLM v1 jobs and agent-sandbox workflows also run it before
+`install-osc-operator`, which rejects unresolved Quay `:latest` images.
+
 ## Runtime Container Constraints (they shape `-commands.sh`)
 
 ### Non-root — you CANNOT `dnf install` at runtime

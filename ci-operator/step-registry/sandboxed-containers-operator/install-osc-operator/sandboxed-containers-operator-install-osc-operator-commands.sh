@@ -9,9 +9,8 @@
 # Environment Variables:
 #   OSC_INSTALL                   - "true" to install, "false" to skip (default: false)
 #   OSC_NAMESPACE                 - Namespace for operator (default: openshift-sandboxed-containers-operator)
-#   CATALOG_SOURCE_IMAGE      - Custom catalog image (optional). A quay.io image
-#                               tagged :latest is resolved at runtime to the
-#                               newest <X.Y.Z>-<unix_epoch> build tag.
+#   CATALOG_SOURCE_IMAGE      - Custom catalog image (optional). Resolve a
+#                               quay.io :latest image before this step.
 #   OSC_CHARTS_REPO               - Charts repo URL
 #   OSC_CHARTS_REF                - Charts git ref (default: main)
 #   CREDENTIALS_MODE                 - Credentials mode when peer-pods enabled (default: cco)
@@ -35,7 +34,9 @@ export KUBECONFIG=${KUBECONFIG:-${SHARED_DIR}/kubeconfig}
 OSC_INSTALL=${OSC_INSTALL:-false}
 OSC_NAMESPACE=${OSC_NAMESPACE:-openshift-sandboxed-containers-operator}
 CATALOG_SOURCE_IMAGE=${CATALOG_SOURCE_IMAGE:-}
-if [[ -z "${CATALOG_SOURCE_IMAGE}" && -f "${SHARED_DIR}/catalog-source-image" ]]; then
+if [[ -f "${SHARED_DIR}/resolved-osc-catalog-image" ]]; then
+  CATALOG_SOURCE_IMAGE=$(<"${SHARED_DIR}/resolved-osc-catalog-image")
+elif [[ -z "${CATALOG_SOURCE_IMAGE}" && -f "${SHARED_DIR}/catalog-source-image" ]]; then
   CATALOG_SOURCE_IMAGE=$(cat "${SHARED_DIR}/catalog-source-image")
 fi
 # Disconnected runs install from the CatalogSource created from the mirror by
@@ -68,6 +69,11 @@ OC_RETRY_INTERVAL=${OC_RETRY_INTERVAL:-20}
 if [[ "${OSC_INSTALL}" != "true" ]]; then
   echo ">>> Skipping OSC operator installation (OSC_INSTALL=${OSC_INSTALL})"
   exit 0
+fi
+
+if [[ "${CATALOG_SOURCE_IMAGE}" =~ ^quay\.io/([^@]+):latest$ ]]; then
+  echo ">>> ERROR: Run sandboxed-containers-operator-pre-resolve-catalog-images before installing a quay.io :latest catalog" >&2
+  exit 1
 fi
 
 # Verify helm is available (pre-installed in base image)
@@ -266,45 +272,6 @@ function mirror_konflux() {
   touch "${KONFLUX_MIRRORS_MARKER}"
 }
 
-# Resolve the newest immutable "<X.Y.Z>-<unix_epoch>" release tag of a Quay
-# repository. The Quay tag API lists tags newest-first, so the first regex
-# match in page order is the newest release build.
-# Args: $1 - repository path on quay.io (e.g. redhat-user-workloads/ose-osc-tenant/osc-test-fbc-v1-14)
-# Echoes: the newest matching tag, or "latest" as a fallback when none is found.
-function latest_catsrc_image_tag() {
-    local quay_repo="$1"
-    local api_url="https://quay.io/api/v1/repository/${quay_repo}/tag/"
-    local page=1
-    local max_pages=20
-
-    while [ "$page" -le "$max_pages" ]; do
-        local resp
-        resp=$(curl -sf --max-time 30 "${api_url}?limit=100&page=${page}&onlyActiveTags=true") || resp=""
-
-        if [ -z "$resp" ] || ! jq -e '.tags | length > 0' <<< "$resp" >/dev/null 2>&1; then
-            break
-        fi
-
-        local first_match
-        first_match=$(echo "$resp" | \
-            jq -r '.tags[]? | select(.name | test("^[0-9]+\\.[0-9]+\\.[0-9]+-[0-9]+$")) | .name' | head -1)
-
-        if [ -n "$first_match" ]; then
-            echo "$first_match"
-            return 0
-        fi
-
-        ((page++))
-    done
-
-    if [ "$page" -gt "$max_pages" ]; then
-        echo "ERROR: Hit max_pages ($max_pages) limit while searching for tags." >&2
-    fi
-
-    echo "WARNING: No X.Y.Z-unix_epoch tag found, using :latest" >&2
-    echo "latest"
-}
-
 function setup_catalog_source() {
   if [[ -z "${CATALOG_SOURCE_IMAGE}" ]]; then
     echo ">>> No CATALOG_SOURCE_IMAGE set, using existing redhat-operators catalog"
@@ -323,20 +290,7 @@ function setup_catalog_source() {
     mirror_konflux
   fi
 
-  # Resolve a floating :latest tag to the newest immutable <X.Y.Z>-<unix_epoch>
-  # build tag of whatever quay.io repository is configured, so the exact catalog
-  # tested is recorded (catalog-source-image.env) and reproducible. Works for
-  # any quay.io repository (e.g. the per-release osc-test-fbc-vN-M catalogs).
-  # Digest references, specific tags and non-quay.io images are used as-is.
-  if [[ "${CATALOG_SOURCE_IMAGE}" =~ ^quay\.io/([^@]+):latest$ ]]; then
-    local catsrc_repo_path="${BASH_REMATCH[1]}"
-    local catsrc_image_tag
-    catsrc_image_tag=$(latest_catsrc_image_tag "${catsrc_repo_path}")
-    CATALOG_SOURCE_IMAGE="quay.io/${catsrc_repo_path}:${catsrc_image_tag}"
-    echo ">>> Resolved :latest to tag: ${catsrc_image_tag}"
-  else
-    echo ">>> Using provided catalog image: ${CATALOG_SOURCE_IMAGE}"
-  fi
+  echo ">>> Using provided catalog image: ${CATALOG_SOURCE_IMAGE}"
 
   echo "CATALOG_SOURCE_IMAGE=${CATALOG_SOURCE_IMAGE}" > "${SHARED_DIR}/catalog-source-image.env"
   echo ">>> Saved resolved CATALOG_SOURCE_IMAGE to ${SHARED_DIR}/catalog-source-image.env"

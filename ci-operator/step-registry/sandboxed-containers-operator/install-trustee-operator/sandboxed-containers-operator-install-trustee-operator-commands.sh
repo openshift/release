@@ -37,6 +37,9 @@ export KUBECONFIG=${KUBECONFIG:-${SHARED_DIR}/kubeconfig}
 TRUSTEE_INSTALL=${TRUSTEE_INSTALL:-false}
 TRUSTEE_NAMESPACE=${TRUSTEE_NAMESPACE:-trustee-operator-system}
 TRUSTEE_CATALOG_SOURCE_IMAGE=${TRUSTEE_CATALOG_SOURCE_IMAGE:-}
+if [[ -f "${SHARED_DIR}/resolved-trustee-catalog-image" ]]; then
+  TRUSTEE_CATALOG_SOURCE_IMAGE=$(<"${SHARED_DIR}/resolved-trustee-catalog-image")
+fi
 TRUSTEE_CHARTS_REPO=${TRUSTEE_CHARTS_REPO:-https://github.com/confidential-devhub/charts.git}
 TRUSTEE_CHARTS_REF=${TRUSTEE_CHARTS_REF:-main}
 

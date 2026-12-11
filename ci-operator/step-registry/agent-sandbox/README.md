@@ -62,7 +62,7 @@ Kata e2e tests on Azure.
 
 | Phase | Steps |
 |---|---|
-| pre | `sandboxed-containers-operator-ipi-azure-pre` → `sandboxed-containers-operator-env-cm` → `sandboxed-containers-operator-install-osc-operator` → `agent-sandbox-install-operator` |
+| pre | `sandboxed-containers-operator-ipi-azure-pre` → `sandboxed-containers-operator-pre-resolve-catalog-images` → `sandboxed-containers-operator-env-cm` → `sandboxed-containers-operator-install-osc-operator` → `agent-sandbox-install-operator` |
 | test | `agent-sandbox-e2e-test` |
 | post | `sandboxed-containers-operator-gather-must-gather` → `ipi-azure-post` |
 
@@ -74,7 +74,7 @@ Kata e2e tests on GCP.
 
 | Phase | Steps |
 |---|---|
-| pre | `ipi-gcp-pre` → `sandboxed-containers-operator-env-cm` → `sandboxed-containers-operator-install-osc-operator` → `agent-sandbox-install-operator` |
+| pre | `ipi-gcp-pre` → `sandboxed-containers-operator-pre-resolve-catalog-images` → `sandboxed-containers-operator-env-cm` → `sandboxed-containers-operator-install-osc-operator` → `agent-sandbox-install-operator` |
 | test | `agent-sandbox-e2e-test` |
 | post | `sandboxed-containers-operator-gather-must-gather` → `ipi-gcp-post` |
 
@@ -88,7 +88,7 @@ cloud API adaptor instead of local kata VMs.
 
 | Phase | Steps |
 |---|---|
-| pre | `sandboxed-containers-operator-ipi-azure-pre` → `sandboxed-containers-operator-peerpods-param-cm` → `sandboxed-containers-operator-env-cm` → `sandboxed-containers-operator-install-osc-operator` → `agent-sandbox-install-operator` |
+| pre | `sandboxed-containers-operator-ipi-azure-pre` → `sandboxed-containers-operator-pre-resolve-catalog-images` → `sandboxed-containers-operator-peerpods-param-cm` → `sandboxed-containers-operator-env-cm` → `sandboxed-containers-operator-install-osc-operator` → `agent-sandbox-install-operator` |
 | test | `agent-sandbox-e2e-test` (SANDBOX_RUNTIME_CLASS=kata-remote) |
 | post | `sandboxed-containers-operator-gather-must-gather` → `ipi-azure-post` |
 
@@ -101,7 +101,7 @@ Peer-pods e2e tests on AWS.
 
 | Phase | Steps |
 |---|---|
-| pre | `ipi-conf-aws` → `aws-provision-iam-user-minimal-permission` → `sandboxed-containers-operator-aws-region-override` → `ipi-install` → `sandboxed-containers-operator-peerpods-param-cm` → `sandboxed-containers-operator-env-cm` → `sandboxed-containers-operator-install-osc-operator` → `agent-sandbox-install-operator` |
+| pre | `ipi-conf-aws` → `aws-provision-iam-user-minimal-permission` → `sandboxed-containers-operator-aws-region-override` → `ipi-install` → `sandboxed-containers-operator-pre-resolve-catalog-images` → `sandboxed-containers-operator-peerpods-param-cm` → `sandboxed-containers-operator-env-cm` → `sandboxed-containers-operator-install-osc-operator` → `agent-sandbox-install-operator` |
 | test | `agent-sandbox-e2e-test` (SANDBOX_RUNTIME_CLASS=kata-remote) |
 | post | `sandboxed-containers-operator-gather-must-gather` → `ipi-aws-post` |
 

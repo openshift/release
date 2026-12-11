@@ -57,6 +57,10 @@ if test -s "${SHARED_DIR}/proxy-conf.sh"; then
     source "${SHARED_DIR}/proxy-conf.sh"
 fi
 
+if [[ -f "${SHARED_DIR}/resolved-osc-catalog-image" ]]; then
+    CATALOG_SOURCE_IMAGE=$(<"${SHARED_DIR}/resolved-osc-catalog-image")
+fi
+
 MIRROR_REGISTRY_HOST=$(head -n 1 "${SHARED_DIR}/mirror_registry_url")
 echo "MIRROR_REGISTRY_HOST: ${MIRROR_REGISTRY_HOST}"
 

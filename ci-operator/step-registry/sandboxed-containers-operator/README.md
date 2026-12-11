@@ -67,6 +67,16 @@ InstallPlan. The step is a no-op unless `OSC_INSTALL=true` and a Pre-GA
 `${SHARED_DIR}/konflux-mirrors-applied`, which the install steps read to avoid
 repeating the rollout.
 
+### sandboxed-containers-operator-pre-resolve-catalog-images
+
+OSC and agent-sandbox workflows resolve OSC and Trustee Quay `:latest` catalog images
+before installation. The restricted Azure workflow resolves them before
+mirroring. The step writes the selected source images to
+`catalog-images.txt` in its Prow artifacts and shares them with later steps.
+An empty image means the existing GA catalog is used. Explicit tags and digest
+references are not changed. A failed Quay lookup fails the step rather than
+silently using `:latest`.
+
 ### sandboxed-containers-operator-install-trustee-operator
 
 The [sandboxed-containers-operator-install-trustee-operator](./install-trustee-operator/) step installs the Trustee operator for Confidential Containers (CoCo) workloads. This step is only needed for CoCo tests.
@@ -92,9 +102,9 @@ Controlled by environment variables in job configurations:
 **Behavior:**
 - If `CATALOG_SOURCE_IMAGE` is empty: uses existing catalog specified by `CATALOG_SOURCE_NAME`
 - If `CATALOG_SOURCE_IMAGE` is set: creates a new CatalogSource with that image
-- If it is a quay.io image tagged `:latest`: the `install-osc-operator` step
-  resolves it at runtime to the newest `<X.Y.Z>-<unix_epoch>` build tag of that
-  repository, so the exact catalog tested is recorded and reproducible
+- A quay.io image tagged `:latest` must be resolved before
+  mirroring or installation to the active `<X.Y.Z>-<unix_epoch>` tag with the
+  highest epoch. `install-osc-operator` rejects an unresolved quay.io `:latest`.
 
 ### Trustee Catalog Source
 
@@ -115,6 +125,7 @@ Controlled by the Trustee helm chart and `TRUSTEE_CATALOG_SOURCE_IMAGE` environm
   - Creates new CatalogSource named `trustee-operator-dev-catalog` (hardcoded in helm chart)
   - Uses the specified custom image
   - **Note:** CatalogSource name cannot be overridden - it's always `trustee-operator-dev-catalog`
+  - Downstream workflows resolve a Quay `:latest` image using the same rule as OSC.
 
 **Example job configuration for CoCo testing:**
 
@@ -152,15 +163,14 @@ Catalog images can be referenced using different tag strategies with distinct tr
 CATALOG_SOURCE_IMAGE: quay.io/redhat-user-workloads/ose-osc-tenant/osc-test-fbc:latest
 ```
 
-Note: when the `install-osc-operator` step sees a quay.io image tagged `:latest`,
-it queries the Quay API and pins the job to the newest immutable
-`<X.Y.Z>-<unix_epoch>` tag of that repository instead of using the floating tag.
+The `pre-resolve-catalog-images` step queries Quay and selects the active
+`<X.Y.Z>-<unix_epoch>` tag with the highest epoch. The installer uses that
+reference rather than querying Quay again.
 
 **How it resolves:**
-1. At job execution time, container runtime queries Quay.io registry
-2. Registry returns the current image digest that `:latest` points to
-3. That specific digest is pulled and used for the job
-4. Different jobs can get different images if builds happen between runs
+1. The resolver queries active Quay tags and selects the highest epoch.
+2. The selected reference is saved in Prow artifacts and used by later steps.
+3. Different jobs can select different tags if builds happen between runs.
 
 **Managed by:** Konflux/RHTAP automatically updates `:latest` after each successful build
 
@@ -185,9 +195,8 @@ TRUSTEE_CATALOG_SOURCE_IMAGE: quay.io/redhat-user-workloads/ose-osc-tenant/trust
 - Build ID: `1776506656` (Konflux pipeline run identifier)
 
 **How it resolves:**
-- Tag is **immutable** - always points to the same image digest
-- Never changes after creation
-- Reproducible across all job runs
+- Tags remain reproducible only while the registry preserves their mappings.
+- A digest reference provides stronger content pinning than a tag.
 
 **Advantages:**
 - ✅ Reproducible test results
