@@ -1,0 +1,49 @@
+rule_files:
+  - .rendered-rules.yaml
+tests:
+  - interval: 1m
+    input_series:
+      # Healthy app.ci scrapes and available replicas cannot mask failing core-ci scrapes.
+      - series: 'up{clusterName="app.ci",namespace="ci",job="crier"}'
+        values: '1x10'
+      - series: 'kube_deployment_status_replicas_available{clusterName="core-ci",namespace="ci",deployment="crier"}'
+        values: '1x10'
+      - series: 'up{clusterName="core-ci",namespace="ci",job="crier"}'
+        values: '0x10'
+      # Healthy scrapes in a different cluster or namespace cannot mask missing core-ci scrapes.
+      - series: 'up{clusterName="core-ci",namespace="other",job="hook-apps"}'
+        values: '1x10'
+      - series: 'up{clusterName="app.ci",namespace="ci",job="hook-apps"}'
+        values: '1x10'
+      # As before, one successful scrape is enough to keep a service healthy.
+      - series: 'up{clusterName="core-ci",namespace="ci",job="tide",instance="one"}'
+        values: '1x10'
+      - series: 'up{clusterName="core-ci",namespace="ci",job="tide",instance="two"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: hook-apps-Down
+        exp_alerts:
+          - exp_labels:
+              clusterName: core-ci
+              severity: critical
+            exp_annotations:
+              message: The metrics endpoint for ci/hook-apps has had no successful scrapes on core-ci for 5 minutes.
+              ops_category: ci_platform
+              ops_color: red
+      - eval_time: 9m
+        alertname: crier-Singleton-Down
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: crier-Singleton-Down
+        exp_alerts:
+          - exp_labels:
+              clusterName: core-ci
+              severity: critical
+            exp_annotations:
+              message: The metrics endpoint for ci/crier has had no successful scrapes on core-ci for 10 minutes.
+              ops_category: ci_platform
+              ops_color: red
+      - eval_time: 10m
+        alertname: tide-Singleton-Down
+        exp_alerts: []

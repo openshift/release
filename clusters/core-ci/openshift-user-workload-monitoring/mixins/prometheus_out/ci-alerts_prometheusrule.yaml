@@ -12,69 +12,75 @@ spec:
     rules:
     - alert: deck-Down
       annotations:
-        message: The service deck has been down for 5 minutes.
+        message: The metrics endpoint for ci/deck has had no successful scrapes on core-ci for 5 minutes.
         ops_category: ci_platform
         ops_color: orange
       expr: |
-        absent(up{job="deck"} == 1)
+        absent(up{job="deck",clusterName="core-ci",namespace="ci"} == 1)
       for: 5m
       keep_firing_for: 10m
       labels:
+        clusterName: core-ci
         severity: critical
     - alert: deck-internal-Down
       annotations:
-        message: The service deck-internal has been down for 5 minutes.
+        message: The metrics endpoint for ci/deck-internal has had no successful scrapes on core-ci for 5 minutes.
         ops_category: ci_platform
         ops_color: orange
       expr: |
-        absent(up{job="deck-internal"} == 1)
+        absent(up{job="deck-internal",clusterName="core-ci",namespace="ci"} == 1)
       for: 5m
       keep_firing_for: 10m
       labels:
+        clusterName: core-ci
         severity: critical
     - alert: qe-private-deck-Down
       annotations:
-        message: The service qe-private-deck has been down for 5 minutes.
+        message: The metrics endpoint for ci/qe-private-deck has had no successful scrapes on core-ci for 5 minutes.
         ops_category: ci_platform
         ops_color: orange
       expr: |
-        absent(up{job="qe-private-deck"} == 1)
+        absent(up{job="qe-private-deck",clusterName="core-ci",namespace="ci"} == 1)
       for: 5m
       keep_firing_for: 10m
       labels:
+        clusterName: core-ci
         severity: critical
     - alert: hook-apps-Down
       annotations:
-        message: The service hook-apps has been down for 5 minutes.
+        message: The metrics endpoint for ci/hook-apps has had no successful scrapes on core-ci for 5 minutes.
         ops_category: ci_platform
         ops_color: red
       expr: |
-        absent(up{job="hook-apps"} == 1)
+        absent(up{job="hook-apps",clusterName="core-ci",namespace="ci"} == 1)
       for: 5m
       keep_firing_for: 10m
       labels:
+        clusterName: core-ci
         severity: critical
     - alert: pj-rehearse-plugin-Down
       annotations:
-        message: The service pj-rehearse-plugin has been down for 5 minutes.
+        message: The metrics endpoint for ci/pj-rehearse-plugin has had no successful scrapes on core-ci for 5 minutes.
         ops_category: ci_platform
         ops_color: orange
       expr: |
-        absent(up{job="pj-rehearse-plugin"} == 1)
+        absent(up{job="pj-rehearse-plugin",clusterName="core-ci",namespace="ci"} == 1)
       for: 5m
       keep_firing_for: 10m
       labels:
+        clusterName: core-ci
         severity: critical
     - alert: crier-Singleton-Down
       annotations:
-        message: The service crier has been down for 10 minutes.
+        message: The metrics endpoint for ci/crier has had no successful scrapes on core-ci for 10 minutes.
         ops_category: ci_platform
         ops_color: red
       expr: |
-        absent(up{job="crier"} == 1)
+        absent(up{job="crier",clusterName="core-ci",namespace="ci"} == 1)
       for: 10m
       keep_firing_for: 10m
       labels:
+        clusterName: core-ci
         severity: critical
     - alert: ghproxy-Singleton-Down
       annotations:
@@ -89,58 +95,63 @@ spec:
         severity: critical
     - alert: prow-controller-manager-Singleton-Down
       annotations:
-        message: The service prow-controller-manager has been down for 10 minutes.
+        message: The metrics endpoint for ci/prow-controller-manager has had no successful scrapes on core-ci for 10 minutes.
         ops_category: ci_platform
         ops_color: orange
       expr: |
-        absent(up{job="prow-controller-manager"} == 1)
+        absent(up{job="prow-controller-manager",clusterName="core-ci",namespace="ci"} == 1)
       for: 10m
       keep_firing_for: 10m
       labels:
+        clusterName: core-ci
         severity: critical
     - alert: sinker-Singleton-Down
       annotations:
-        message: The service sinker has been down for 10 minutes.
+        message: The metrics endpoint for ci/sinker has had no successful scrapes on core-ci for 10 minutes.
         ops_category: ci_platform
         ops_color: orange
       expr: |
-        absent(up{job="sinker"} == 1)
+        absent(up{job="sinker",clusterName="core-ci",namespace="ci"} == 1)
       for: 10m
       keep_firing_for: 10m
       labels:
+        clusterName: core-ci
         severity: critical
     - alert: tide-Singleton-Down
       annotations:
-        message: The service tide has been down for 10 minutes.
+        message: The metrics endpoint for ci/tide has had no successful scrapes on core-ci for 10 minutes.
         ops_category: ci_platform
         ops_color: red
       expr: |
-        absent(up{job="tide"} == 1)
+        absent(up{job="tide",clusterName="core-ci",namespace="ci"} == 1)
       for: 10m
       keep_firing_for: 10m
       labels:
+        clusterName: core-ci
         severity: critical
     - alert: dptp-controller-manager-Singleton-Down
       annotations:
-        message: The service dptp-controller-manager has been down for 10 minutes.
+        message: The metrics endpoint for ci/dptp-controller-manager has had no successful scrapes on core-ci for 10 minutes.
         ops_category: ci_platform
         ops_color: orange
       expr: |
-        absent(up{job="dptp-controller-manager"} == 1)
+        absent(up{job="dptp-controller-manager",clusterName="core-ci",namespace="ci"} == 1)
       for: 10m
       keep_firing_for: 10m
       labels:
+        clusterName: core-ci
         severity: critical
     - alert: retester-Singleton-Down
       annotations:
-        message: The service retester has been down for 10 minutes.
+        message: The metrics endpoint for ci/retester has had no successful scrapes on core-ci for 10 minutes.
         ops_category: ci_platform
         ops_color: orange
       expr: |
-        absent(up{job="retester"} == 1)
+        absent(up{job="retester",clusterName="core-ci",namespace="ci"} == 1)
       for: 10m
       keep_firing_for: 10m
       labels:
+        clusterName: core-ci
         severity: critical
   - name: abnormal webhook behaviors
     rules:
@@ -787,9 +798,10 @@ spec:
         severity: critical
     - alert: Controller backlog is not being drained
       annotations:
-        message: The backlog for {{ $labels.name }} is not getting drained. Check <https://console-openshift-console.apps.ci.l2s4.p1.openshiftapps.com/monitoring/alertrules?alerting-rule-name=prow-job-backlog-growing|Prometheus>
+        message: The backlog for {{ $labels.name }} is not getting drained. Check the controller on core-ci. Follow <https://github.com/openshift/release/blob/main/docs/dptp-triage-sop/prow-job-state-pileup.md#2-workqueue-depth|SOP>.
         ops_category: ci_platform
         ops_color: red
+        runbook_url: https://github.com/openshift/release/blob/main/docs/dptp-triage-sop/prow-job-state-pileup.md#2-workqueue-depth
       expr: |
         workqueue_depth{name=~"crier.*|plank"} > 80
         and

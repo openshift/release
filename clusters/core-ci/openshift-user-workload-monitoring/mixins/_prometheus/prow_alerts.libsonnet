@@ -63,7 +63,8 @@
             annotations: {
               ops_color: 'red',
               ops_category: 'ci_platform',
-              message: 'The backlog for {{ $labels.name }} is not getting drained. Check <https://console-openshift-console.apps.ci.l2s4.p1.openshiftapps.com/monitoring/alertrules?alerting-rule-name=prow-job-backlog-growing|Prometheus>'
+              message: 'The backlog for {{ $labels.name }} is not getting drained. Check the controller on core-ci. Follow <https://github.com/openshift/release/blob/main/docs/dptp-triage-sop/prow-job-state-pileup.md#2-workqueue-depth|SOP>.',
+              runbook_url: 'https://github.com/openshift/release/blob/main/docs/dptp-triage-sop/prow-job-state-pileup.md#2-workqueue-depth',
             },
           },
           {
