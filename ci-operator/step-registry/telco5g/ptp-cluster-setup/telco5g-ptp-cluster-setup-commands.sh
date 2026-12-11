@@ -160,6 +160,14 @@ installer_ssh() {
   hv_ssh "kcli ssh root@${CLUSTER_NAME}-installer ${quoted}"
 }
 
+# kcli ssh exits 0 even when the VM does not exist (it prints "VM ... not
+# found"), so test the message instead of the exit status.
+installer_reachable() {
+  local out
+  out="$(installer_ssh "true" 2>&1)" || true
+  [[ "${out}" != *"not found"* ]]
+}
+
 # Turn the installer's own stage banners into [STEP] markers so the
 # prow-status steps view can show the broad install stages with timestamps.
 # The banners look like "************ RUNNING 07_deploy_openshift.sh ************";
@@ -188,15 +196,16 @@ mark_installer_steps() {
 stream_installer_log() {
   local first=1
   local _i
-  # The playbook deletes the previous plan first. Wait for a leftover installer
-  # VM to stop answering, otherwise the stream attaches to a VM that is about to
-  # be destroyed.
-  for _i in $(seq 1 60); do
-    installer_ssh true >/dev/null 2>&1 || break
-    sleep 5
+  # The playbook deletes the previous plan first. Poll quickly for the old
+  # installer VM to disappear (a plan delete takes ~10s), then stream the new
+  # one. kcli returns success for a missing VM, so installer_reachable inspects
+  # the output rather than the exit code.
+  for _i in $(seq 1 30); do
+    installer_reachable || break
+    sleep 1
   done
   while true; do
-    if installer_ssh true >/dev/null 2>&1; then
+    if installer_reachable; then
       if [[ "${first}" == "1" ]]; then
         installer_ssh "tail -n +1 -F /var/log/cloud-init-output.log" | "${REDACT_SCRIPT}" | mark_installer_steps || true
         first=0
