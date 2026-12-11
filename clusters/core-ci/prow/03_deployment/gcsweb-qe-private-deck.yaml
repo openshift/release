@@ -22,7 +22,7 @@ objects:
     name: gcsweb-qe-private-deck
     namespace: ${namespace}
   spec:
-    replicas: 1
+    replicas: 2
     selector:
       matchLabels:
         component: gcsweb-qe-private-deck
@@ -32,10 +32,29 @@ objects:
           app: prow
           component: gcsweb-qe-private-deck
       spec:
+        affinity:
+          podAntiAffinity:
+            preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchExpressions:
+                  - key: component
+                    operator: In
+                    values:
+                    - gcsweb-qe-private-deck
+                topologyKey: kubernetes.io/hostname
         serviceAccountName: gcsweb-qe-private-deck
         containers:
         - image: quay.io/openshift/ci:ci_gcsweb_latest
           name: gcsweb-qe-private-deck
+          resources:
+            requests:
+              cpu: 100m
+              memory: 400Mi
+            limits:
+              cpu: 200m
+              memory: 600Mi
           args:
           - "-b"
           - "qe-private-deck"

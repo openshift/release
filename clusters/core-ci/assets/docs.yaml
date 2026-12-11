@@ -38,6 +38,18 @@ spec:
       labels:
         app: ci-docs
     spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              labelSelector:
+                matchExpressions:
+                - key: app
+                  operator: In
+                  values:
+                  - ci-docs
+              topologyKey: kubernetes.io/hostname
       containers:
       - name: ci-docs
         image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-docs_latest

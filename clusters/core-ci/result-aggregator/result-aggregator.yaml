@@ -88,6 +88,18 @@ spec:
         app: prow
         component: result-aggregator
     spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              labelSelector:
+                matchExpressions:
+                - key: component
+                  operator: In
+                  values:
+                  - result-aggregator
+              topologyKey: kubernetes.io/hostname
       containers:
       - name: result-aggregator
         image: quay-proxy.ci.openshift.org/openshift/ci:ci_result-aggregator_latest
