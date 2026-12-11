@@ -51,6 +51,10 @@ get_artifacts_url() {
       *ocp-v*helm*-nightly*)
         part_2="redhat-developer-rhdh-ocp-helm-nightly"
         ;;
+      *arm64*-nightly*)
+        # ARM64 jobs reuse the amd64 test refs, so drop the -arm64 suffix.
+        part_2="${part_2//-arm64/}"
+        ;;
     esac
     artifacts_complete_url="${artifacts_base_url}/pr-logs/pull/${REPO_OWNER}_${REPO_NAME}/${PULL_NUMBER}/${JOB_NAME}/${BUILD_ID}/artifacts/${part_1}/${part_2}/artifacts/${namespace}"
   else
@@ -64,6 +68,10 @@ get_artifacts_url() {
         ;;
       *ocp-v*helm*-nightly*)
         part_2="redhat-developer-rhdh-ocp-helm-nightly"
+        ;;
+      *arm64*-nightly*)
+        # ARM64 jobs reuse the amd64 test refs, so drop the -arm64 suffix.
+        part_2="${part_2//-arm64/}"
         ;;
     esac
     artifacts_complete_url="${artifacts_base_url}/logs/${JOB_NAME}/${BUILD_ID}/artifacts/${part_1}/${part_2}/artifacts/${namespace}"
