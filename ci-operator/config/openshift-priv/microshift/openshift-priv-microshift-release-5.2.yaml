@@ -88,6 +88,11 @@ tests:
         requests:
           cpu: 100m
           memory: 200Mi
+- as: verify-ansible
+  commands: make verify-ansible
+  container:
+    from: src
+  run_if_changed: ^(ansible/.*|\.ansible-lint|scripts/verify/verify-ansible\.sh|scripts/requirements-ansible\.(txt|lock|yml)|scripts/fetch_tools\.sh)$
 - as: test-unit
   commands: make test-unit
   container:
@@ -95,6 +100,7 @@ tests:
 - as: verify-deps
   steps:
     env:
+      CHECK_GOPROXY_AVAILABILITY: "true"
       CHECK_MOD_LIST: "false"
     test:
     - ref: go-verify-deps
