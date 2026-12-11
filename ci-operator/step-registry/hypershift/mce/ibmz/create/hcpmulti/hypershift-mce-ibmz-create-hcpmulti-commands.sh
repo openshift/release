@@ -134,6 +134,9 @@ hcp create nodepool kubevirt \
   --cores 4 \
   --root-volume-size 60
 
+echo "Adding debug"
+sleep 1800
+
 oc wait --timeout=45m --for=condition=Available --namespace="${HC_NS}" hostedclusters.hypershift.openshift.io/"${HC_NAME}"
 echo "$(date) Kubevirt cluster is available"
 
