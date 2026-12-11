@@ -58,3 +58,35 @@ metadata:
   name: release-controller-token-bound-object-1
   namespace: ci
 type: Opaque
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
+  name: release-payload-controller
+rules:
+- apiGroups:
+  - prow.k8s.io
+  resources:
+  - prowjobs
+  verbs:
+  - get
+  - list
+  - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
+  name: release-payload-controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: release-payload-controller
+subjects:
+- kind: ServiceAccount
+  name: release-controller
+  namespace: ci
+---
