@@ -153,7 +153,11 @@ hv_ssh "cat > ~/runner/cluster-setup/redact-cloud-init.sh" < "${REDACT_SCRIPT}"
 hv_ssh "chmod +x ~/runner/cluster-setup/redact-cloud-init.sh"
 
 installer_ssh() {
-  hv_ssh "kcli ssh root@${CLUSTER_NAME}-installer $*"
+  local quoted
+  # kcli parses its own options before the remote command, so flags such as
+  # `-n`/`-F` would be eaten by argparse unless the command is one quoted arg.
+  printf -v quoted '%q' "$*"
+  hv_ssh "kcli ssh root@${CLUSTER_NAME}-installer ${quoted}"
 }
 
 # Turn the installer's own stage banners into [STEP] markers so the
