@@ -17,8 +17,8 @@ The alert compares paired jobs by suffix:
 This avoids alerting on inherited failures where the public job failed first and the priv job failed as a downstream consequence.
 
 ## Useful Links
-- [Recent executions on Deck Internal](https://deck-internal-ci.apps.ci.l2s4.p1.openshiftapps.com/?job=*-images)
-- [Priv image jobs on Deck Internal](https://deck-internal-ci.apps.ci.l2s4.p1.openshiftapps.com/?job=branch-ci-openshift-priv-.*-images)
+- [Recent executions on Deck Internal](https://deck-internal.ci.openshift.org/?job=*-images)
+- [Priv image jobs on Deck Internal](https://deck-internal.ci.openshift.org/?job=branch-ci-openshift-priv-.*-images)
 - [Public image jobs on Deck](https://prow.ci.openshift.org/?job=branch-ci-openshift-.*-images)
 - [Prometheus Query Browser](https://console-openshift-console.apps.ci.l2s4.p1.openshiftapps.com/monitoring/query-browser)
 

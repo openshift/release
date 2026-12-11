@@ -2,14 +2,18 @@
 SHELL=/usr/bin/env bash -o pipefail
 
 dashboards = build-cop canary deck e2e-template-jobs dptp ghproxy hook osde2e plank prow sinker tide cluster-pool ci-chat-bot osp-hive-dashboard ephemeralcluster
+core_ci_dashboards = deck hook plank sinker tide
+dashboard_location = ci-grafana grafana
 
 all: $(dashboards) ci-alerts_prometheusrule.yaml alertmanager-user-workload-secret_template.yaml
+
+$(core_ci_dashboards): dashboard_location = ci-monitoring ci-monitoring
 
 $(dashboards):
 	@echo "Generating $@.json ..."
 	mkdir -p tmp
 	jsonnet -J vendor/ _grafana_dashboards/$@.jsonnet > tmp/$@.json
-	./create_dashboard.sh $@ $@ tmp/$@_grafanadashboard.jsonnet
+	./create_dashboard.sh $@ $@ tmp/$@_grafanadashboard.jsonnet $(dashboard_location)
 	jsonnet tmp/$@_grafanadashboard.jsonnet | gojsontoyaml > grafana_dashboards_out/$@_grafanadashboard.yaml
 
 ci-alerts_prometheusrule.yaml:

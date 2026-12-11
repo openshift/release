@@ -14,24 +14,24 @@ Resolution before [DPTP-2981](https://issues.redhat.com/browse/DPTP-2981) is com
 oc --context app.ci delete --all pods --namespace=ci-rpms
 ```
 
-Probe Failing on deck-internal
-==============================
+Metrics endpoint unavailable on deck-internal
+=============================================
 
 ```
-[FIRING:1] deck-internalDown (critical)
-The service deck-internal has been down for 5 minutes.
+[FIRING:1] deck-internal-Down (critical)
+The metrics endpoint for ci/deck-internal has had no successful scrapes on core-ci for 5 minutes.
 ```
 
 Resolution before [DPTP-2712](https://issues.redhat.com/browse/DPTP-2712) is completed:
 
 ```bash
-oc --context app.ci delete pod -n ci -l app=prow,component=deck-internal
+oc --context core-ci delete pod -n ci -l app=prow,component=deck-internal
 ```
 
 Access internal job logs
 ========================
 
-For jobs available in [deck-internal](https://deck-internal-ci.apps.ci.l2s4.p1.openshiftapps.com/), the logs are stored in GCP project `openshift-ci-private`, bucket `origin-ci-private`.
+For jobs available in [deck-internal](https://deck-internal.ci.openshift.org/), the logs are stored in GCP project `openshift-ci-private`, bucket `origin-ci-private`.
 
 The logs can be deleted in case of leak of secrets or other sensitive information.
 
