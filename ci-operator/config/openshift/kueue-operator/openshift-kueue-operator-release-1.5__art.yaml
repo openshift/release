@@ -134,6 +134,46 @@ tests:
     - chain: kueue-operator-post
     test:
     - chain: kueue-operator-test-e2e-downstream-art
+- as: test-e2e-techpreview-4-20
+  capabilities:
+  - arm64
+  cluster_claim:
+    architecture: amd64
+    cloud: aws
+    owner: openshift-ci
+    product: ocp
+    timeout: 1h0m0s
+    version: "4.20"
+  interval: 48h
+  reporter_config:
+    channel: '#forum-node-jira'
+    job_states_to_report:
+    - failure
+    - error
+    report_template: ':failed: Job *{{.Spec.Job}}* ended with *{{.Status.State}}*.
+      <{{.Status.URL}}|View logs>'
+  steps:
+    env:
+      KUEUE_INDEX_IMAGE_REPO: quay.io/redhat-user-workloads/ocp-art-tenant/art-fbc
+      KUEUE_INDEX_IMAGE_TAG: kueue-1.5__v4.20__kueue-rhel9-operator
+      KUEUE_OPERATOR_CHANNEL: stable-v1.5
+      KUEUE_OPERATOR_SOURCE: fbc-operator-catalog
+      POST_FEATURE_SET: TechPreviewNoUpgrade
+    post:
+    - chain: kueue-operator-post
+    test:
+    - ref: ipi-install-post-featureset
+    - chain: kueue-operator-test-e2e-downstream-art
+    - as: e2e-kueue-upstream
+      cli: latest
+      commands: |
+        if test -f "${SHARED_DIR}/env"; then source "${SHARED_DIR}/env"; fi
+        make e2e-upstream-test
+      from: kueue-operator-src
+      resources:
+        requests:
+          cpu: "4"
+          memory: 4Gi
 - as: test-e2e-downstream-4-21
   capabilities:
   - arm64
