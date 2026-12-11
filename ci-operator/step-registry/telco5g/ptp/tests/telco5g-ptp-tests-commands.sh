@@ -1185,7 +1185,7 @@ for mode in "${TEST_MODES[@]}"; do
 
   temp_status="temp_status_${mode}" # Convert to lowercase for variable naming
   exit_code=0
-  ./scripts/run-tests.sh --kind both --mode "${mode}" || exit_code=$?
+  ./scripts/run-tests.sh --kind "${PTP_TEST_KIND:-both}" --mode "${mode}" || exit_code=$?
   declare "$temp_status=$exit_code"
 
   # Get RTC logs
@@ -1289,7 +1289,7 @@ TEST_SCRIPT
     new_lines="$(hv_ssh "tail -n +$((log_lines + 1)) ~/runner/tests-output.log 2>/dev/null" || true)"
     if [[ -n "${new_lines}" ]]; then
       printf '%s\n' "${new_lines}"
-      log_lines="$(hv_ssh "wc -l < ~/runner/tests-output.log 2>/dev/null || echo 0" | tr -d '[:space:]')"
+      log_lines=$((log_lines + $(printf '%s\n' "${new_lines}" | wc -l)))
     fi
     echo "Waiting for the hypervisor test run..."
     sleep 30
