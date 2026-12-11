@@ -1093,8 +1093,11 @@ function dump_resources() {
 # ============================================================================
 # PowerVC workers land in the same availability zone. To prevent ingress router
 # scheduling conflicts, we overwrite the zone label on one worker once registered.
-function relabel_worker_zones_background() (
-	trap - EXIT TERM
+function relabel_worker_zones_background() {
+	# The ERR trap is inherited here because the script uses errtrace. It would
+	# log "Script failed" every time the oc call below fails while the API is
+	# still down, which is expected and retried.
+	trap - EXIT TERM ERR
 	set +o errexit
 	set +o pipefail
 	set +o errtrace
@@ -1124,7 +1127,7 @@ function relabel_worker_zones_background() (
 		fi
 		sleep "${interval}"
 	done
-)
+}
 
 # ============================================================================
 # Signal Handlers
