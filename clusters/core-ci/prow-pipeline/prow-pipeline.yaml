@@ -1,0 +1,106 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prow-pipeline
+  namespace: ci
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
+spec:
+  progressDeadlineSeconds: 600
+  replicas: 0
+  revisionHistoryLimit: 10
+  selector:
+    matchLabels:
+      app: prow-pipeline
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: prow-pipeline
+    spec:
+      containers:
+      - args:
+        - --repo=https://github.com/openshift/release.git
+        - --branch=main
+        - --wait=30
+        - --root=/tmp/git-sync
+        - --max-sync-failures=3
+        command:
+        - /git-sync
+        env:
+        - name: GIT_SYNC_DEST
+          value: release
+        image: registry.k8s.io/git-sync/git-sync:v3.6.2
+        imagePullPolicy: IfNotPresent
+        name: git-sync
+        resources:
+          requests:
+            cpu: 500m
+            memory: 1Gi
+        terminationMessagePath: /dev/termination-log
+        terminationMessagePolicy: File
+        volumeMounts:
+        - mountPath: /tmp/git-sync
+          name: release
+      - args:
+        - --all-contexts
+        - --config=/etc/config/config.yaml
+        - --supplemental-prow-config-dir=/etc/config
+        - --job-config-path=/var/repo/release/ci-operator/jobs
+        - --kubeconfig-dir=/etc/build-farm-credentials
+        - --kubeconfig-suffix=config
+        image: gcr.io/k8s-prow/pipeline:v20240306-0b904de3b3
+        imagePullPolicy: IfNotPresent
+        name: pipeline
+        resources: {}
+        terminationMessagePath: /dev/termination-log
+        terminationMessagePolicy: File
+        volumeMounts:
+        - mountPath: /etc/config
+          name: config
+          readOnly: true
+        - mountPath: /var/repo
+          name: release
+        - mountPath: /etc/build-farm-credentials
+          name: build-farm-credentials
+          readOnly: true
+      dnsPolicy: ClusterFirst
+      initContainers:
+      - args:
+        - --repo=https://github.com/openshift/release.git
+        - --branch=main
+        - --root=/tmp/git-sync
+        - --one-time=true
+        - --depth=1
+        command:
+        - /git-sync
+        env:
+        - name: GIT_SYNC_DEST
+          value: release
+        image: registry.k8s.io/git-sync/git-sync:v3.6.2
+        imagePullPolicy: IfNotPresent
+        name: git-sync-init
+        resources: {}
+        terminationMessagePath: /dev/termination-log
+        terminationMessagePolicy: File
+        volumeMounts:
+        - mountPath: /tmp/git-sync
+          name: release
+      restartPolicy: Always
+      schedulerName: default-scheduler
+      securityContext: {}
+      serviceAccount: prow-pipeline
+      serviceAccountName: prow-pipeline
+      terminationGracePeriodSeconds: 30
+      volumes:
+      - configMap:
+          defaultMode: 420
+          name: config
+        name: config
+      - emptyDir: {}
+        name: release
+      - name: build-farm-credentials
+        secret:
+          defaultMode: 420
+          secretName: crier
