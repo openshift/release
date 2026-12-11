@@ -10,11 +10,14 @@ ref:
       memory: 200Mi
   env:
   - name: DPF_SIM_ARM_INSTANCE_TYPE
-    default: "m7g.metal"
+    default: "c6g.metal"
     documentation: Bare-metal aarch64 instance for dpusimaas and the DPU VMs (16 GiB each).
   - name: DPF_SIM_X86_INSTANCE_TYPE
-    default: "c5.metal"
-    documentation: Bare-metal x86 instance for the simulated DPU hosts' VMs (16 GiB each).
+    default: "m7i.2xlarge"
+    documentation: KVM-capable x86 instance for the simulated worker VM.
+  - name: DPF_SIM_X86_NESTED_VIRTUALIZATION
+    default: "enabled"
+    documentation: Use enabled for a supported virtual instance or disabled for bare metal.
   - name: DPF_SIM_ARM_AMI
     default: ""
     documentation: AMI for the aarch64 instance. Default, the newest CentOS Stream 10 aarch64 AMI.
@@ -30,7 +33,7 @@ ref:
       The simulators' private LAN (dpusimaas LAN_MODE=private). The VPC routes it to the aarch64
       instance, and the cluster's security groups admit it.
   documentation: |-
-    Launches the two bare-metal hypervisors for dpusimaas in the cluster's VPC (a public subnet, in
+    Launches the two KVM-capable hypervisors for dpusimaas in the cluster's VPC (a public subnet, in
     an availability zone that offers both instance types): an aarch64 one for dpusimaas and the DPU
     VMs, and an x86 one for the simulated DPU hosts' VMs. Both run CentOS Stream 10 and take root
     SSH with a key generated here. The VPC routes the simulators' private LAN to the aarch64 one,

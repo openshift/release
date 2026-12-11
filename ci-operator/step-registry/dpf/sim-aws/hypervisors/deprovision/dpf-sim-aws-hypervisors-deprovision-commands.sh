@@ -19,6 +19,13 @@ if [[ ${#instances[@]} -gt 0 ]]; then
   aws ec2 terminate-instances --instance-ids "${instances[@]}" >/dev/null
   aws ec2 wait instance-terminated --instance-ids "${instances[@]}"
 fi
+if [[ -f "${SHARED_DIR}/dpf-sim-nodeport-rules" ]]; then
+  while read -r group rule; do
+    if [[ ${group} == sg-* && ${rule} == sgr-* ]]; then
+      aws ec2 revoke-security-group-ingress --group-id "${group}" --security-group-rule-ids "${rule}" >/dev/null
+    fi
+  done < "${SHARED_DIR}/dpf-sim-nodeport-rules"
+fi
 if [[ -n "${SG_ID}" ]]; then
   echo "Deleting ${SG_ID}"
   for _ in $(seq 10); do

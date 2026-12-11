@@ -30,10 +30,13 @@ printf -v remote_env '%q ' \
   X86_PRIVATE_IP="${X86_PRIVATE_IP}" VPC_CIDR="${VPC_CIDR}" PRIVATE_LAN_CIDR="${PRIVATE_LAN_CIDR}" \
   MAX="${DPF_SIM_MAX_DPUS}"
 
-arm "${remote_env} bash -s" <<'REMOTE' 2>&1 | tee "${ARTIFACT_DIR}/dpusimaas-deploy.log"
+# Nested SSH and make must not read from the script's stdin.
+payload=$(mktemp)
+trap 'rm -f -- "$payload"' EXIT
+cat > "$payload" <<'REMOTE'
 set -euo pipefail
 echo "== Build tools"
-dnf -q -y install git make gcc golang jq tar
+dnf -q -y install git make gcc golang jq tar patch
 if [ ! -x /root/.cargo/bin/cargo ]; then
   curl -sSf https://sh.rustup.rs | sh -s -- -y -q --profile default
 fi
@@ -60,6 +63,7 @@ printf '%s\n' \
   "LAN_MODE=private" \
   "PRIVATE_LAN_CIDR=$PRIVATE_LAN_CIDR" \
   "PRIVATE_LAN_NO_NAT=$VPC_CIDR" \
+  "URL=http://127.0.0.1" \
   "BUILD_QEMU=1" > /root/dpusimaas.env
 cat /root/dpusimaas.env
 
@@ -71,11 +75,26 @@ echo "== make prepare-x86 (builds the patched QEMU)"
 make_dpusimaas prepare-x86
 echo "== make private-lan"
 make_dpusimaas private-lan
+# Keep lease IPs visible to cluster nodes, but SNAT namespace-to-libvirt SSH on AWS.
+nft insert rule ip dpusimaas postrouting ip saddr "$PRIVATE_LAN_CIDR" ip daddr "$X86_PRIVATE_IP" tcp dport 22 counter masquerade
 echo "== make deploy"
 make_dpusimaas deploy
 echo "== make smoke"
-make_dpusimaas smoke
+if make_dpusimaas smoke; then
+  echo 'Simulator smoke passed'
+else
+  rc=$?
+  journalctl -u dpusimaas.service --since '-10min' -n 120 --no-pager >&2 || true
+  exit "$rc"
+fi
 REMOTE
+remote_payload=$(arm 'mktemp /tmp/dpf-sim-deploy.XXXXXX')
+[[ $remote_payload =~ ^/tmp/dpf-sim-deploy\.[A-Za-z0-9]+$ ]]
+arm "cat > '$remote_payload'" < "$payload"
+deploy_rc=0
+arm "${remote_env} bash '$remote_payload'" </dev/null 2>&1 | tee "${ARTIFACT_DIR}/dpusimaas-deploy.log" || deploy_rc=$?
+arm "rm -f -- '$remote_payload'" </dev/null || true
+(( deploy_rc == 0 )) || exit "$deploy_rc"
 
 gateway="${PRIVATE_LAN_CIDR%.0/24}.1"
 echo "DPUSIMAAS_URL=http://${gateway}" >> "${SHARED_DIR}/dpf-sim-hypervisors.env"

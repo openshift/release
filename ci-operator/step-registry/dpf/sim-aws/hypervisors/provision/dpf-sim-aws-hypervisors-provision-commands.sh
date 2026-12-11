@@ -64,6 +64,21 @@ aws ec2 authorize-security-group-ingress --group-id "${SG_ID}" --ip-permissions 
   "IpProtocol=tcp,FromPort=22,ToPort=22,IpRanges=[{CidrIp=0.0.0.0/0}]" \
   "IpProtocol=-1,IpRanges=[{CidrIp=${VPC_CIDR}},{CidrIp=${DPF_SIM_PRIVATE_LAN_CIDR}}]" >/dev/null
 
+# The ISO and hosted API choose NodePorts dynamically. Permit connections only
+# from this job's simulator security group to the management node groups.
+node_groups=$(aws ec2 describe-security-groups --filters "Name=vpc-id,Values=${VPC_ID}" \
+  'Name=description,Values=Cluster Master Security Group,Cluster Worker Security Group' \
+  --query 'SecurityGroups[].GroupId' --output text)
+read -r -a groups <<< "${node_groups}"
+[[ ${#groups[@]} -gt 0 ]]
+for sg in "${groups[@]}"; do
+  rule=$(aws ec2 authorize-security-group-ingress --group-id "${sg}" --ip-permissions \
+    "IpProtocol=tcp,FromPort=30000,ToPort=32767,UserIdGroupPairs=[{GroupId=${SG_ID}}]" \
+    --query 'SecurityGroupRules[0].SecurityGroupRuleId' --output text)
+  [[ ${rule} == sgr-* ]]
+  printf '%s %s\n' "${sg}" "${rule}" >> "${SHARED_DIR}/dpf-sim-nodeport-rules"
+done
+
 # The simulated hosts talk to the cluster's nodes from their own addresses (no NAT within the VPC).
 for sg in $(aws ec2 describe-security-groups --filters "Name=vpc-id,Values=${VPC_ID}" \
     --query "SecurityGroups[?GroupId!='${SG_ID}'].GroupId" --output text); do
@@ -74,8 +89,12 @@ done
 launch() {
   local role=$1 type=$2 ami=$3 subnet=$4
   local root_device
+  local -a cpu_options=()
+  if [[ ${role} == x86 && ${DPF_SIM_X86_NESTED_VIRTUALIZATION} == enabled ]]; then
+    cpu_options=(--cpu-options NestedVirtualization=enabled)
+  fi
   root_device=$(aws ec2 describe-images --image-ids "${ami}" --query 'Images[0].RootDeviceName' --output text)
-  aws ec2 run-instances --image-id "${ami}" --instance-type "${type}" --count 1 \
+  aws ec2 run-instances --image-id "${ami}" --instance-type "${type}" --count 1 "${cpu_options[@]}" \
     --network-interfaces "DeviceIndex=0,SubnetId=${subnet},Groups=${SG_ID},AssociatePublicIpAddress=true" \
     --block-device-mappings "DeviceName=${root_device},Ebs={VolumeSize=${DPF_SIM_ROOT_VOLUME_GB},VolumeType=gp3,DeleteOnTermination=true}" \
     --user-data "file://${user_data}" \

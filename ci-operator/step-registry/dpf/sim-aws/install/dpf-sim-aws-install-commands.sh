@@ -42,6 +42,7 @@ chmod 600 "${overrides}"
   echo "HOSTED_CONTROL_PLANE_AVAILABILITY=SingleReplica"
   echo "HOSTED_CLUSTER_VIP="
   echo "ETCD_STORAGE_CLASS=lvms-vg1"
+  echo "HOSTED_PLACE_ON_LVMS_WORKERS=true"
   echo "WORKER_PROVISIONING=virtual-media"
   echo "SIMULATED_DPUS_ONLY=true"
   echo "DPUSIMAAS_URL=${DPUSIMAAS_URL}"
@@ -75,8 +76,9 @@ scp "${SSH_OPTS[@]}" -q "${overrides}" "root@${ARM_PUBLIC_IP}:${work}/secrets/ov
 rm -f "${overrides}"
 
 printf -v remote_env '%q ' DPF_INSTALLER_REPO="${DPF_INSTALLER_REPO}" DPF_INSTALLER_REF="${DPF_INSTALLER_REF}" WORK="${work}"
-set +e
-arm "${remote_env} bash -s" <<'REMOTE' 2>&1 | tee "${ARTIFACT_DIR}/dpf-installer.log"
+payload=$(mktemp)
+trap 'rm -f -- "$payload"' EXIT
+cat > "$payload" <<'REMOTE'
 set -euo pipefail
 echo "== Tools"
 dnf -q -y install git make gettext python3 tar
@@ -105,7 +107,11 @@ make check
 make install
 make status
 REMOTE
-status=${PIPESTATUS[0]}
-set -e
+remote_payload=$(arm 'mktemp /tmp/dpf-installer-payload.XXXXXX')
+[[ $remote_payload =~ ^/tmp/dpf-installer-payload\.[A-Za-z0-9]+$ ]]
+arm "cat > '$remote_payload'" < "$payload"
+status=0
+arm "${remote_env} bash '$remote_payload'" </dev/null 2>&1 | tee "${ARTIFACT_DIR}/dpf-installer.log" || status=$?
+arm "rm -f -- '$remote_payload'" </dev/null || true
 # The log has no secrets of its own (make prints none); keep the .env out of artifacts.
 exit "${status}"
