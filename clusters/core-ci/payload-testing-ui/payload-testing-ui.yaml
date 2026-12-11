@@ -40,7 +40,6 @@ spec:
   dnsNames:
   - pr-payload-tests.ci.openshift.org
 ---
-# Router must read the TLS secret referenced by externalCertificate.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -49,10 +48,16 @@ metadata:
   namespace: ci
   name: payload-testing-ui-tls-secret-reader
 rules:
-- apiGroups: [""]
-  resources: ["secrets"]
-  resourceNames: ["payload-testing-ui-tls"]
-  verbs: ["get", "list", "watch"]
+- apiGroups:
+  - ''
+  resources:
+  - secrets
+  resourceNames:
+  - payload-testing-ui-tls
+  verbs:
+  - get
+  - list
+  - watch
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -80,7 +85,7 @@ metadata:
     app: pr-payload-tests
     component: payload-testing-ui
   annotations:
-    haproxy.router.openshift.io/timeout: "90s"
+    haproxy.router.openshift.io/timeout: 90s
 spec:
   host: pr-payload-tests.ci.openshift.org
   tls:
@@ -101,15 +106,15 @@ metadata:
   name: payload-testing-ui
   annotations:
     keel.sh/policy: force
-    keel.sh/matchTag: "true"
+    keel.sh/matchTag: 'true'
     keel.sh/trigger: poll
-    keel.sh/pollSchedule: "@every 5m"
+    keel.sh/pollSchedule: '@every 5m'
   labels:
     ci.openshift.io/gitops-managed: 'true'
     app: pr-payload-tests
     component: payload-testing-ui
 spec:
-  replicas: 2
+  replicas: 3
   strategy:
     type: RollingUpdate
   selector:
@@ -140,7 +145,7 @@ spec:
       - name: payload-testing-ui
         resources:
           requests:
-            memory: "1Gi"
+            memory: 1Gi
         image: quay-proxy.ci.openshift.org/openshift/ci:ci_payload-testing-ui_latest
         imagePullPolicy: Always
         args:
