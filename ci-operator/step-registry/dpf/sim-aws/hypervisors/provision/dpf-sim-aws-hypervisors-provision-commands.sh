@@ -79,6 +79,18 @@ for sg in "${groups[@]}"; do
   printf '%s %s\n' "${sg}" "${rule}" >> "${SHARED_DIR}/dpf-sim-nodeport-rules"
 done
 
+# The API servers call the host-network DPU resource injector on port 19443.
+master_groups=$(aws ec2 describe-security-groups --filters "Name=vpc-id,Values=${VPC_ID}" \
+  'Name=description,Values=Cluster Master Security Group' --query 'SecurityGroups[].GroupId' --output text)
+read -r -a masters <<< "${master_groups}"
+[[ ${#masters[@]} -eq 1 ]]
+master_sg=${masters[0]}
+rule=$(aws ec2 authorize-security-group-ingress --group-id "${master_sg}" --ip-permissions \
+  "IpProtocol=tcp,FromPort=19443,ToPort=19443,UserIdGroupPairs=[{GroupId=${master_sg}}]" \
+  --query 'SecurityGroupRules[0].SecurityGroupRuleId' --output text)
+[[ ${rule} == sgr-* ]]
+printf '%s %s\n' "${master_sg}" "${rule}" >> "${SHARED_DIR}/dpf-sim-nodeport-rules"
+
 # The simulated hosts talk to the cluster's nodes from their own addresses (no NAT within the VPC).
 for sg in $(aws ec2 describe-security-groups --filters "Name=vpc-id,Values=${VPC_ID}" \
     --query "SecurityGroups[?GroupId!='${SG_ID}'].GroupId" --output text); do
