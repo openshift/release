@@ -165,7 +165,7 @@ Per job, `quay[].jobs[]`:
 
 | Field | Meaning |
 | --- | --- |
-| `test` | `e2e-install` (Playwright e2e, `quay/quay`), `upgrade` (operator channel upgrade, `quay/quay`), `e2e-chainsaw` (operator Chainsaw suites, `quay/quay-operator`, periodic only) or `standalone-ha` (Quay HA on RHEL VMs, no cluster, periodic on `aws` only). Picks `templates/tests/{test}.yaml.j2`; a test listed in `SCENARIO_AS_BY_TEST` (`model.py`, with its default `as`) renders `templates/scenarios/{test}.yaml.j2` instead. |
+| `test` | `e2e-install` (Playwright e2e, `quay/quay`), `upgrade` (operator channel upgrade, `quay/quay`), `e2e-chainsaw` (operator Chainsaw suites, `quay/quay-operator`, periodic only) or `standalone-ha` (Quay HA on RHEL VMs, no cluster, `aws` only). Picks `templates/tests/{test}.yaml.j2`; a test listed in `SCENARIO_AS_BY_TEST` (`model.py`, with its default `as`) renders `templates/scenarios/{test}.yaml.j2` instead. |
 | `kind` | `periodic` (default) or `presubmit` (renders `templates/presubmit/` where present). |
 | `cron` | Periodic only, required: `daily` or `nightly` (both `@daily`), `weekly` (`@weekly`), or a raw 5-field cron used verbatim. Changes timing only, never the test name. |
 | `source` | Periodic only, required except for `standalone-ha`, which rejects it: `nightly` (ART FBC catalog, `QUAY_INDEX_IMAGE_REPO`; `e2e-install` and `upgrade` also set `PLAYWRIGHT_REF_MODE: strict`) or `stable` (`redhat-operators`). |
@@ -182,7 +182,7 @@ Per job, `quay[].jobs[]`:
 | `database` | `true` provisions a managed Postgres (`DATABASE_BY_CLOUD` in `model.py`: AWS RDS, GCP Cloud SQL, Azure Postgres) and removes it in `post`. Not on `aws-metal` or `libvirt`. Adds the DB kind to the name (`aws-s3-rds-nightly`, `gcp-gcs-sql-nightly`). |
 | `storage` | Override the cloud's default storage. Besides that default, only `odf`, only on `aws`. `e2e-chainsaw` always uses `odf`. |
 | `upgrade_from` | Required for `upgrade`, invalid elsewhere: the previous Quay `X.Y`. Derives both channels, both branches and the name `from-<XY>`. |
-| `ocp_channel` | `upgrade` only: `stable` (default) or `candidate`, for an OCP minor without a stable channel yet. |
+| `ocp_channel` | `upgrade` and `standalone-ha` only: `stable` (default) or `candidate`, for an OCP minor without a stable channel yet. |
 
 ### File naming
 
@@ -232,9 +232,15 @@ fields (`test`, `source`, `arch`, `layout`, `storage`, `fips`, `sts`,
 - **`standalone-ha`**: runs workflow `quay-standalone-aws-ha` (three RHEL 9
   Quay nodes behind an NLB, Redis, Multi-AZ RDS, S3, and Clair on nodes 1 and 2
   behind an internal NLB; smoke with a Clair scan, node and scanner failover,
-  then the full Playwright suite) under an 8h timeout. Builds only
-  `quay-playwright-runner`; `ocp` picks the step images, and the deploy step
-  resolves the ART nightly Quay and Clair images. Takes no `source`, `storage`, `fips`, `dualstack`, `database`, `sts` or `arches`.
+  then the full Playwright suite) under an 8h timeout, as a periodic or a
+  presubmit. Builds only `quay-playwright-runner`; `ocp` picks the step images
+  and, on a `quay_version`-bearing branch, the ART FBC tag
+  (`QUAY_INDEX_IMAGE_TAG`) the deploy step resolves the nightly Quay and Clair
+  images from — `master` pins it via branch env instead. The RHEL nodes pull
+  with `registry.stage.redhat.io` credentials only, so a presubmit cannot
+  deploy a PR-built image; the master presubmit runs the PR's Playwright suite
+  from the PR-built runner image (`PLAYWRIGHT_USE_IMAGE_TESTS`). Takes no
+  `source`, `storage`, `fips`, `dualstack`, `database`, `sts` or `arches`.
 - **`storage: odf`**: inserts `quay-install-odf-operator` and deploys with
   `quay-deploy-odf`; the operator manages object storage, and
   `quay-deprovision` skips bucket teardown.

@@ -1,6 +1,14 @@
 # A complete config, not a layer: build_config renders it alone, because Quay
 # standalone HA runs on plain RHEL VMs with no OpenShift cluster to install.
-# ocp_version selects only the cli and upi-installer images the steps run in.
+# ocp_version selects only the cli and upi-installer images the steps run in,
+# and, on a quay_version-bearing branch, the ART FBC tag the deploy step
+# resolves the Quay and Clair images from (master pins it via branch env,
+# like the master e2e-install presubmits do). ocp_channel picks the release
+# channel that tooling payload comes from: candidate while the OCP minor has
+# no stable channel yet. On Quay 5.0 and later, QUAY_STANDALONE_EXTRA_CONFIG
+# enables FEATURE_ROBOT_API_TOKENS, mirroring _e2e-install.defaults.j2: the
+# robot API token endpoints answer 405 unless the feature is on, and it
+# defaults to off.
 base_images:
   upi-installer:
     name: "{{ ocp_version }}"
@@ -20,7 +28,7 @@ releases:
   latest:
     release:
       architecture: amd64
-      channel: stable
+      channel: {{ ocp_channel }}
       version: "{{ ocp_version }}"
 resources:
   '*':
@@ -33,6 +41,14 @@ tests:
 - as: "{{ test_as }}"
   steps:
     cluster_profile: aws-quay-qe
+{%- if quay_version is defined %}
+    env:
+      QUAY_INDEX_IMAGE_REPO: "{{ index_image_repo }}"
+      QUAY_INDEX_IMAGE_TAG: "{{ index_image_tag }}"
+{%- if quay_version.split(".")[0] | int >= 5 %}
+      QUAY_STANDALONE_EXTRA_CONFIG: '{"FEATURE_ROBOT_API_TOKENS": true}'
+{%- endif %}
+{%- endif %}
     workflow: quay-standalone-aws-ha
   timeout: 8h0m0s
 zz_generated_metadata:
