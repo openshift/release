@@ -30,6 +30,16 @@ unset GOVC_TLS_CA_CERTS
 echo "$(date -u --rfc-3339=seconds) - Cluster: ${cluster_name}"
 echo "$(date -u --rfc-3339=seconds) - Collecting vCenter VM diagnostics before teardown..."
 
+# Attempt UID fix for SSH to ci_machine; skip SSH-dependent sections if it fails
+uid_fixed=false
+if [ -f "/usr/local/bin/fix_uid.sh" ]; then
+    if /usr/local/bin/fix_uid.sh 2>/dev/null; then
+        uid_fixed=true
+    else
+        echo "WARNING: fix_uid.sh failed (uid=$(id -u)), SSH to ci_machine will be skipped"
+    fi
+fi
+
 # 1. List all VMs in the job folder
 echo "=== VM Inventory ===" | tee "${DIAG_DIR}/vm-inventory.txt"
 VM_LIST=$(govc find . -type m -name "${cluster_name}*" 2>/dev/null) || true
@@ -39,12 +49,12 @@ echo "${VM_LIST}" | tee -a "${DIAG_DIR}/vm-inventory.txt"
 echo "=== VM Power State Summary ===" | tee "${DIAG_DIR}/vm-power-state.txt"
 for vm in ${VM_LIST}; do
     power_state=$(govc vm.info -json "${vm}" 2>/dev/null \
-        | python3 -c "
-import json,sys
-d=json.load(sys.stdin)
-vms=d.get('virtualMachines',d.get('VirtualMachines')) or []
-print(vms[0].get('runtime',{}).get('powerState','unknown') if vms else 'not-found')
-" 2>/dev/null || echo "query-failed")
+        | jq -r '(.virtualMachines // .VirtualMachines // [])[0].runtime.powerState // "unknown"' \
+        2>/dev/null) || power_state="query-failed"
+    # Treat empty/null jq output as a failed query
+    if [ -z "${power_state}" ] || [ "${power_state}" = "null" ]; then
+        power_state="query-failed"
+    fi
     echo "  ${vm##*/}: ${power_state}" | tee -a "${DIAG_DIR}/vm-power-state.txt"
 done
 
@@ -128,14 +138,23 @@ if [ -f "${SHARED_DIR}/vips.txt" ]; then
     echo "--- API healthz endpoint ---" | tee -a "${DIAG_DIR}/vip-connectivity.txt"
     curl -sk --connect-timeout 5 --max-time 10 "https://${lb_ip}:6443/healthz" 2>&1 \
         | tee -a "${DIAG_DIR}/vip-connectivity.txt" || true
+
+    # Probe each master directly to separate LB routing issues from cert SAN gaps
+    echo "--- Direct master TLS probes ---" | tee -a "${DIAG_DIR}/vip-connectivity.txt"
+    for vm in $(govc find . -type m -name "${cluster_name}-master*" 2>/dev/null || true); do
+        ip=$(govc vm.ip -wait=0s "${vm}" 2>/dev/null) || true
+        if [ -n "${ip}" ]; then
+            echo "--- master ${vm##*/} at ${ip}:6443 ---" | tee -a "${DIAG_DIR}/vip-connectivity.txt"
+            timeout 5 bash -c "echo | openssl s_client -connect ${ip}:6443 2>&1" \
+                | grep -E "subject|issuer|verify" \
+                | tee -a "${DIAG_DIR}/vip-connectivity.txt" || true
+        fi
+    done
 fi
 
 # 9. Collect VM IPs from terraform state if available
 echo "=== Terraform VM IPs ===" | tee "${DIAG_DIR}/terraform-vm-ips.txt"
-if [ -f "/usr/local/bin/fix_uid.sh" ]; then
-    /usr/local/bin/fix_uid.sh 2>/dev/null || true
-fi
-if [ -f "${SHARED_DIR}/ssh_config" ]; then
+if [ "${uid_fixed}" = true ] && [ -f "${SHARED_DIR}/ssh_config" ]; then
     ssh -o StrictHostKeyChecking=no -F "${SHARED_DIR}/ssh_config" "root@ci_machine" \
         "cd /home/assisted && cat build/terraform/*/terraform.tfstate 2>/dev/null | python3 -c '
 import json, sys
@@ -146,6 +165,9 @@ for r in state.get(\"resources\", []):
             attrs = inst.get(\"attributes\", {})
             print(\"%s: %s power=%s\" % (attrs.get(\"name\", \"?\"), attrs.get(\"default_ip_address\", \"no-ip\"), attrs.get(\"power_state\", \"?\")))
 '" 2>&1 | tee -a "${DIAG_DIR}/terraform-vm-ips.txt" || echo "SSH to ci_machine failed" | tee -a "${DIAG_DIR}/terraform-vm-ips.txt"
+else
+    echo "Skipped: SSH to ci_machine unavailable (uid not mapped)" \
+        | tee -a "${DIAG_DIR}/terraform-vm-ips.txt"
 fi
 
 # 10. API server certificate SAN analysis
@@ -214,7 +236,6 @@ if [ -f "${SHARED_DIR}/kubeconfig" ]; then
 fi
 
 # 14. HAProxy reachability via LB VIP port probes
-# (govc guest.run needs guest credentials we do not have on the Butane FCOS LB VM)
 echo "=== HAProxy State ===" | tee "${DIAG_DIR}/haproxy-state.txt"
 if [ -f "${SHARED_DIR}/vips.txt" ]; then
     lb_ip=$(head -1 "${SHARED_DIR}/vips.txt")
@@ -227,6 +248,110 @@ if [ -f "${SHARED_DIR}/vips.txt" ]; then
 else
     echo "  vips.txt not found" | tee -a "${DIAG_DIR}/haproxy-state.txt"
 fi
+
+# 15. LB VM HAProxy diagnostics via SSH (core user + cluster-profile key)
+echo "=== LB VM HAProxy Diagnostics ===" | tee "${DIAG_DIR}/lb-haproxy.txt"
+if [ -f "${SHARED_DIR}/vips.txt" ] && [ -f "${CLUSTER_PROFILE_DIR}/ssh-privatekey" ]; then
+    lb_ip=$(head -1 "${SHARED_DIR}/vips.txt")
+    SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+              -o ConnectTimeout=10 -i "${CLUSTER_PROFILE_DIR}/ssh-privatekey")
+
+    echo "--- podman images ---" | tee -a "${DIAG_DIR}/lb-haproxy.txt"
+    ssh "${SSH_OPTS[@]}" "core@${lb_ip}" "sudo podman images" 2>&1 \
+        | tee -a "${DIAG_DIR}/lb-haproxy.txt" || true
+
+    echo "--- podman ps -a ---" | tee -a "${DIAG_DIR}/lb-haproxy.txt"
+    ssh "${SSH_OPTS[@]}" "core@${lb_ip}" "sudo podman ps -a" 2>&1 \
+        | tee -a "${DIAG_DIR}/lb-haproxy.txt" || true
+
+    echo "--- haproxy container logs (last 100 lines) ---" | tee -a "${DIAG_DIR}/lb-haproxy.txt"
+    ssh "${SSH_OPTS[@]}" "core@${lb_ip}" "sudo podman logs --tail 100 haproxy" 2>&1 \
+        | tee -a "${DIAG_DIR}/lb-haproxy.txt" || true
+
+    echo "--- systemctl status haproxy.service ---" | tee -a "${DIAG_DIR}/lb-haproxy.txt"
+    ssh "${SSH_OPTS[@]}" "core@${lb_ip}" "systemctl status haproxy.service" 2>&1 \
+        | tee -a "${DIAG_DIR}/lb-haproxy.txt" || true
+
+    echo "--- journalctl -u haproxy.service (last 50 lines) ---" | tee -a "${DIAG_DIR}/lb-haproxy.txt"
+    ssh "${SSH_OPTS[@]}" "core@${lb_ip}" "sudo journalctl -u haproxy.service --no-pager -n 50" 2>&1 \
+        | tee -a "${DIAG_DIR}/lb-haproxy.txt" || true
+
+    echo "--- haproxy config ---" | tee -a "${DIAG_DIR}/lb-haproxy.txt"
+    ssh "${SSH_OPTS[@]}" "core@${lb_ip}" \
+        "cat /etc/haproxy/haproxy.conf 2>/dev/null \
+         || cat /etc/haproxy/haproxy.cfg 2>/dev/null \
+         || sudo podman exec haproxy cat /var/lib/haproxy/conf/haproxy.conf 2>/dev/null \
+         || sudo podman exec haproxy cat /usr/local/etc/haproxy/haproxy.cfg 2>/dev/null \
+         || echo 'haproxy config not found at known paths'" 2>&1 \
+        | tee -a "${DIAG_DIR}/lb-haproxy.txt" || true
+
+    echo "--- haproxy show stat (admin socket) ---" | tee -a "${DIAG_DIR}/lb-haproxy.txt"
+    # Socket lives inside the container; query via podman exec
+    ssh "${SSH_OPTS[@]}" "core@${lb_ip}" \
+        "sudo podman exec haproxy sh -c \"echo 'show stat' | socat stdio /var/lib/haproxy/conf/haproxy.sock\" 2>/dev/null \
+         || echo 'admin socket not available'" 2>&1 \
+        | tee -a "${DIAG_DIR}/lb-haproxy.txt" || true
+else
+    echo "LB IP or SSH key not available" | tee -a "${DIAG_DIR}/lb-haproxy.txt"
+fi
+
+# 16. Host status timeline from assisted-service API (via ci_machine)
+echo "=== Host Status Timeline ===" | tee "${DIAG_DIR}/host-status-timeline.txt"
+if [ "${uid_fixed}" = true ] && [ -f "${SHARED_DIR}/ssh_config" ]; then
+    ssh -o StrictHostKeyChecking=no -F "${SHARED_DIR}/ssh_config" "root@ci_machine" bash -s 2>&1 <<'TIMELINE_EOF' \
+        | tee -a "${DIAG_DIR}/host-status-timeline.txt" || echo "SSH to ci_machine failed" \
+        | tee -a "${DIAG_DIR}/host-status-timeline.txt"
+set -uo pipefail
+SERVICE_URL="http://localhost:8090"
+
+# Get cluster ID
+cluster_id=$(curl -s "${SERVICE_URL}/api/assisted-install/v2/clusters" | \
+    python3 -c "import json,sys; clusters=json.load(sys.stdin); print(clusters[0]['id'] if clusters else 'none')" 2>/dev/null) || true
+
+if [ -n "${cluster_id}" ] && [ "${cluster_id}" != "none" ]; then
+    echo "Cluster ID: ${cluster_id}"
+
+    # Get host statuses with timestamps
+    curl -s "${SERVICE_URL}/api/assisted-install/v2/clusters/${cluster_id}/hosts" | \
+        python3 -c "
+import json, sys
+hosts = json.load(sys.stdin)
+for h in hosts:
+    name = h.get('requested_hostname', 'unknown')
+    status = h.get('status', 'unknown')
+    status_info = h.get('status_info', '')
+    updated = h.get('status_updated_at', '')
+    created = h.get('created_at', '')
+    print(f'{name}: status={status} info=\"{status_info}\" updated={updated} created={created}')
+" 2>/dev/null || echo "Failed to parse host data"
+else
+    echo "No cluster found in assisted-service"
+fi
+TIMELINE_EOF
+else
+    echo "Skipped: SSH to ci_machine unavailable (uid not mapped)" \
+        | tee -a "${DIAG_DIR}/host-status-timeline.txt"
+fi
+
+# 17. vCenter capacity and health
+echo "=== vCenter Infrastructure Health ===" | tee "${DIAG_DIR}/vcenter-health.txt"
+
+echo "--- Datastore Info ---" | tee -a "${DIAG_DIR}/vcenter-health.txt"
+govc datastore.info 2>&1 | tee -a "${DIAG_DIR}/vcenter-health.txt" || true
+
+echo "--- Host Info ---" | tee -a "${DIAG_DIR}/vcenter-health.txt"
+host_list=$(govc ls /*/host/*/* 2>/dev/null | head -5) || true
+if [ -n "${host_list}" ]; then
+    for host in ${host_list}; do
+        echo "--- ${host} ---" | tee -a "${DIAG_DIR}/vcenter-health.txt"
+        govc host.info "${host}" 2>&1 | tee -a "${DIAG_DIR}/vcenter-health.txt" || true
+    done
+else
+    govc host.info 2>&1 | tee -a "${DIAG_DIR}/vcenter-health.txt" || true
+fi
+
+echo "--- Cluster Info ---" | tee -a "${DIAG_DIR}/vcenter-health.txt"
+govc cluster.info 2>&1 | tee -a "${DIAG_DIR}/vcenter-health.txt" || true
 
 echo "$(date -u --rfc-3339=seconds) - vSphere diagnostics collection complete"
 echo "Artifacts saved to: ${DIAG_DIR}"

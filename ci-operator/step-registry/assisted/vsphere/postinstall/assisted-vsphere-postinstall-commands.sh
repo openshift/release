@@ -23,7 +23,7 @@ if [ -f "${SHARED_DIR}/external_lb" ]; then
   api_server_name="api.${CLUSTER_NAME:-unknown}.${BASE_DOMAIN:-vmc-ci.devcluster.openshift.com}"
   echo "  LB IP: ${lb_ip}"
   echo "  Expected API servername: ${api_server_name}"
-  echo | openssl s_client -connect "${lb_ip}:6443" -servername "${api_server_name}" 2>/dev/null \
+  timeout 10 bash -c "echo | openssl s_client -connect ${lb_ip}:6443 -servername ${api_server_name} 2>/dev/null" \
     | openssl x509 -noout -text 2>/dev/null \
     | grep -A1 "Subject Alternative Name" || echo "  Could not extract cert SANs"
   echo "$(date -u --rfc-3339=seconds) - Using --insecure-skip-tls-verify for this step"
@@ -97,13 +97,15 @@ if [[ $(echo -e "4.13\n$version" | sort -V | tail -n 1) == "$version" ]]; then
     done
       # OCP 5.1+ VSphereMultiVCenterDay2 validation rejects add+remove of
       # vCenters in one update, and rejects emptying the list (MinItems=1).
-      # Replace placeholder values in place so the vCenters list is never
-      # resized. OCP 4.x keeps the historical sed+apply path.
-      # See OCPBUGS-156039 / MGMT-25667.
+      # Use a 2-phase update: add-only, then remove-only. OCP 4.x keeps the
+      # historical sed+apply path. See OCPBUGS-156039 / MGMT-25667.
       ocp_major="${version%%.*}"
       if [[ "${ocp_major}" -ge 5 ]]; then
-        echo "OCP ${version}: patching placeholder vCenter/failureDomain values in place"
-        desired=$(oc get infrastructure cluster -o json | \
+        echo "OCP ${version}: 2-phase vCenter replacement (VSphereMultiVCenterDay2 safe)"
+        original=$(oc get infrastructure cluster -o json)
+        placeholder_vc=$(jq -c '.spec.platformSpec.vsphere.vcenters[0]' <<<"${original}")
+        # Preserve topology path structure via placeholder string replacement
+        desired=$(jq -c . <<<"${original}" | \
           sed -e "s/vcenterplaceholder/${VSPHERE_VCENTER}/g" \
               -e "s/datacenterplaceholder/${bn_vsphere_datacenter}/g" \
               -e "s/clusterplaceholder\/\/Resources/${bn_vsphere_cluster}\/Resources/g" \
@@ -111,12 +113,19 @@ if [[ $(echo -e "4.13\n$version" | sort -V | tail -n 1) == "$version" ]]; then
               -e "s/defaultdatastoreplaceholder/${bn_vsphere_datastore}/g" \
               -e "s/networkplaceholder/${bn_vsphere_network}/g" \
               -e "s/folderplaceholder/${bn_vsphere_folder}/g")
-        vcenter_json=$(jq -c '.spec.platformSpec.vsphere.vcenters[0]' <<<"${desired}")
-        fd_json=$(jq -c '.spec.platformSpec.vsphere.failureDomains[0]' <<<"${desired}")
+        desired_vc=$(jq -c '.spec.platformSpec.vsphere.vcenters[0]' <<<"${desired}")
+        desired_fd=$(jq -c '.spec.platformSpec.vsphere.failureDomains[0]' <<<"${desired}")
+
+        # Phase 1: add-only — keep placeholder, append real, move FDs onto real
         oc patch infrastructure cluster --type=json -p "[
-          {\"op\":\"replace\",\"path\":\"/spec/platformSpec/vsphere/vcenters/0\",\"value\":${vcenter_json}},
-          {\"op\":\"replace\",\"path\":\"/spec/platformSpec/vsphere/failureDomains/0\",\"value\":${fd_json}}
+          {\"op\":\"replace\",\"path\":\"/spec/platformSpec/vsphere/vcenters\",\"value\":[${placeholder_vc},${desired_vc}]},
+          {\"op\":\"replace\",\"path\":\"/spec/platformSpec/vsphere/failureDomains\",\"value\":[${desired_fd}]}
         ]"
+
+        # Phase 2: remove-only — drop the placeholder at index 0
+        oc patch infrastructure cluster --type=json \
+          -p='[{"op": "remove", "path": "/spec/platformSpec/vsphere/vcenters/0"}]'
+
         echo "Infrastructure vCenter after patch: $(oc get infrastructure cluster -o jsonpath='{.spec.platformSpec.vsphere.vcenters[0].server}')"
       else
         oc get infrastructures.config.openshift.io cluster -o yaml > infrastructures.config.openshift.io.yaml
