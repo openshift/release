@@ -125,6 +125,85 @@ else
   }
 fi
 
+# Redact credentials from the installer's cloud-init log before any of it
+# reaches the job trace or the artifacts. The log echoes install-config.yaml
+# (pull secret, SSH key) under `set -x` and prints the kubeadmin password when
+# the install completes, so a raw stream leaks secrets. Best-effort only: it
+# covers the shapes this install actually emits.
+REDACT_SCRIPT="${TMPDIR:-/tmp}/redact-cloud-init.sh"
+cat > "${REDACT_SCRIPT}" <<'REDACT'
+#!/bin/bash
+# Mask common secret shapes in streamed log lines. -u keeps the pipe unbuffered
+# so progress shows up in the job trace as it happens.
+exec sed -u -E \
+  -e 's/(Login to the console with user: "kubeadmin", and password: ")[^"]+/\1<REDACTED>/g' \
+  -e 's/(password[[:space:]]*[:=][[:space:]]*"?)[^"[:space:]]+/\1<REDACTED>/gI' \
+  -e 's/("auth"[[:space:]]*:[[:space:]]*")[^"]+/\1<REDACTED>/g' \
+  -e 's/(\$apr1\$|\$2[aby]\$)[^[:space:]\\]+/<REDACTED>/g' \
+  -e 's/(ssh-(rsa|ed25519|ecdsa)[[:space:]]+)[A-Za-z0-9+\/=]+/\1<REDACTED>/g' \
+  -e 's/([A-Za-z_]*(KEY|TOKEN|SECRET)[A-Za-z_]*=)[^[:space:]]+/\1<REDACTED>/g' \
+  -e 's/(-u[[:space:]]+[^[:space:]]+[[:space:]]+-p[[:space:]]+)[^[:space:]]+/\1<REDACTED>/g'
+REDACT
+chmod +x "${REDACT_SCRIPT}"
+
+# The install playbook runs inside the container on the hypervisor, so the
+# filter has to be available there too (mounted through ~/runner).
+hv_ssh "mkdir -p ~/runner/cluster-setup"
+hv_ssh "cat > ~/runner/cluster-setup/redact-cloud-init.sh" < "${REDACT_SCRIPT}"
+hv_ssh "chmod +x ~/runner/cluster-setup/redact-cloud-init.sh"
+
+installer_ssh() {
+  hv_ssh "kcli ssh root@${CLUSTER_NAME}-installer $*"
+}
+
+# Turn the installer's own stage banners into [STEP] markers so the
+# prow-status steps view can show the broad install stages with timestamps.
+# The banners look like "************ RUNNING 07_deploy_openshift.sh ************";
+# the install ends with "Install complete!".
+mark_installer_steps() {
+  local line stage ts done_emitted=0
+  while IFS= read -r line; do
+    printf '%s\n' "${line}"
+    # Skip the `set -x` echo of a banner; only the rendered banner counts.
+    if [[ "${line}" != +* && "${line}" =~ \*{4,}[[:space:]]*RUNNING[[:space:]]+([^*]+) ]]; then
+      stage="${BASH_REMATCH[1]% }"
+      ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      printf '[STEP] %s - installer: %s\n' "${ts}" "${stage}"
+    elif [[ "${done_emitted}" == "0" && "${line}" == *"Install complete!"* ]]; then
+      ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      printf '[STEP] %s - installer: OpenShift install done\n' "${ts}"
+      done_emitted=1
+    fi
+  done
+}
+
+# Stream the installer's cloud-init log into the job trace while the install
+# runs. The Ansible `until` wait for cluster_ready.txt emits nothing for a long
+# time, so without this stream a long install is killed for having no log
+# updates. Output is redacted and then annotated with installer stage markers.
+stream_installer_log() {
+  local first=1
+  local _i
+  # The playbook deletes the previous plan first. Wait for a leftover installer
+  # VM to stop answering, otherwise the stream attaches to a VM that is about to
+  # be destroyed.
+  for _i in $(seq 1 60); do
+    installer_ssh true >/dev/null 2>&1 || break
+    sleep 5
+  done
+  while true; do
+    if installer_ssh true >/dev/null 2>&1; then
+      if [[ "${first}" == "1" ]]; then
+        installer_ssh "tail -n +1 -F /var/log/cloud-init-output.log" | "${REDACT_SCRIPT}" | mark_installer_steps || true
+        first=0
+      else
+        installer_ssh "tail -F /var/log/cloud-init-output.log" | "${REDACT_SCRIPT}" | mark_installer_steps || true
+      fi
+    fi
+    sleep 10
+  done
+}
+
 # Session lock shared by the PTP phases. The owning pod refreshes a heartbeat
 # while its phase runs; a lock whose container is gone or whose heartbeat
 # stopped is reclaimed, so a cancelled job does not block the next one.
@@ -267,9 +346,24 @@ cat << EOF > ~/ocp-install.yml
     stat: path=/home/kni/us_${CLUSTER_NAME}_ready.txt
     register: ready
 
+  - name: Grab the kcli log from installer
+    shell: >-
+      kcli ssh root@${CLUSTER_NAME}-installer 'cat /var/log/cloud-init-output.log'
+      | bash /runner/cluster-setup/redact-cloud-init.sh
+      > /tmp/kcli_${CLUSTER_NAME}_cloud-init-output.log
+    ignore_errors: true
+
+  - name: Grab the log from HV to artifacts
+    fetch:
+      src: /tmp/kcli_${CLUSTER_NAME}_cloud-init-output.log
+      dest: ${ARTIFACT_DIR}/cloud-init-output.log
+      flat: yes
+    ignore_errors: true
+
   - name: Show last logs from cloud init if failed
     shell: >-
       kcli ssh root@${CLUSTER_NAME}-installer 'tail -100 /var/log/cloud-init-output.log'
+      | bash /runner/cluster-setup/redact-cloud-init.sh
     when: ready.stat.exists == False
     ignore_errors: true
 
@@ -497,9 +591,22 @@ EOF
     || { echo "ERROR: unable to build the cluster setup image on the hypervisor"; exit 1; }
 fi
 
+install_stream_pid=""
+if [[ "${SKIP_OCP_INSTALL:-false}" != "true" ]]; then
+  step_marker "Stream the installer log (redacted)"
+  stream_installer_log &
+  install_stream_pid=$!
+fi
+
 status=0
 step_marker "Run the cluster setup container"
 hv_ssh "podman run --rm --replace --name telco5g-ptp-cluster-setup --net=host --userns=keep-id --user 1000:1000 --security-opt label=disable -e HOME=/home/kni -e LOGNAME=kni -e USER=kni -e LIBVIRT_DEFAULT_URI=qemu:///system -e SKIP_OCP_INSTALL=${SKIP_OCP_INSTALL} -e JOB_TYPE=${JOB_TYPE:-} -e CLUSTER_NAME=${CLUSTER_NAME} -v /home/kni:/home/kni -v /var/run/libvirt:/var/run/libvirt -v /storage:/storage -v /home/kni/runner:/runner ${CLUSTER_SETUP_IMAGE} /bin/bash /runner/cluster-setup/run.sh" || status=$?
+
+if [[ -n "${install_stream_pid}" ]]; then
+  kill "${install_stream_pid}" 2>/dev/null || true
+  wait "${install_stream_pid}" 2>/dev/null || true
+fi
+pkill -f "cloud-init-output.log" 2>/dev/null || true
 
 step_marker "Collect the cluster kubeconfig"
 if hv_ssh "test -f /home/kni/runner/cluster-setup/kubeconfig"; then
