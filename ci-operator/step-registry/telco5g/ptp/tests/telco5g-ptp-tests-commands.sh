@@ -1286,18 +1286,16 @@ TEST_SCRIPT
   # otherwise the step stays silent for hours and a hang is hard to place.
   log_lines=0
   while hv_ssh "test -e ~/runner/test.pid"; do
-    # Fetch the new output and the count of complete (newline-terminated) lines
-    # in one guarded SSH call. The count excludes a line still being written, so
-    # the cursor never advances past an incomplete record.
-    chunk="$(hv_ssh "tail -n +$((log_lines + 1)) ~/runner/tests-output.log 2>/dev/null; echo __PTP_CURSOR__; wc -l < ~/runner/tests-output.log 2>/dev/null" || true)"
-    new_lines="${chunk%%__PTP_CURSOR__*}"
-    next_cursor="${chunk##*__PTP_CURSOR__}"
-    if [[ -n "${new_lines}" ]]; then
-      printf '%s\n' "${new_lines}"
-    fi
-    next_cursor="${next_cursor//[[:space:]]/}"
-    if [[ "${next_cursor}" =~ ^[0-9]+$ ]]; then
-      log_lines="${next_cursor}"
+    # Read the count of complete (newline-terminated) lines first, then print
+    # only the lines up to that count. Anything appended after the count is read
+    # stays for the next poll, so the cursor can never skip an incomplete record.
+    line_count="$(hv_ssh "wc -l < ~/runner/tests-output.log 2>/dev/null || echo 0" | tr -d '[:space:]' || true)"
+    if [[ "${line_count}" =~ ^[0-9]+$ ]] && (( line_count > log_lines )); then
+      chunk="$(hv_ssh "sed -n '$((log_lines + 1)),${line_count}p' ~/runner/tests-output.log 2>/dev/null" || true)"
+      if [[ -n "${chunk}" ]]; then
+        printf '%s\n' "${chunk}"
+      fi
+      log_lines="${line_count}"
     fi
     echo "Waiting for the hypervisor test run..."
     sleep 30

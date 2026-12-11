@@ -360,10 +360,11 @@ cat << EOF > ~/ocp-install.yml
     register: ready
 
   - name: Grab the kcli log from installer
-    shell: >-
-      kcli ssh root@${CLUSTER_NAME}-installer 'cat /var/log/cloud-init-output.log'
-      | bash /runner/cluster-setup/redact-cloud-init.sh
-      > /tmp/kcli_${CLUSTER_NAME}_cloud-init-output.log
+    shell: |
+      set -o pipefail
+      kcli ssh root@${CLUSTER_NAME}-installer 'cat /var/log/cloud-init-output.log' | bash /runner/cluster-setup/redact-cloud-init.sh > /tmp/kcli_${CLUSTER_NAME}_cloud-init-output.log
+    args:
+      executable: /bin/bash
     ignore_errors: true
 
   - name: Grab the log from HV to artifacts
@@ -374,9 +375,11 @@ cat << EOF > ~/ocp-install.yml
     ignore_errors: true
 
   - name: Show last logs from cloud init if failed
-    shell: >-
-      kcli ssh root@${CLUSTER_NAME}-installer 'tail -100 /var/log/cloud-init-output.log'
-      | bash /runner/cluster-setup/redact-cloud-init.sh
+    shell: |
+      set -o pipefail
+      kcli ssh root@${CLUSTER_NAME}-installer 'tail -100 /var/log/cloud-init-output.log' | bash /runner/cluster-setup/redact-cloud-init.sh
+    args:
+      executable: /bin/bash
     when: ready.stat.exists == False
     ignore_errors: true
 
