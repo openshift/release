@@ -523,6 +523,21 @@ function kmm_cleanup() {
 	return "${failed}"
 }
 
+function is_region_excluded() {
+	local target="${1}"
+	local raw="${EXCLUDE_AWS_REGIONS:-}"
+	[[ -z "${raw}" ]] && return 1
+	local -a excluded_regions=()
+	IFS=$' \t' read -r -a excluded_regions <<< "${raw//[,$'\n']/ }" || true
+	local excluded
+	for excluded in "${excluded_regions[@]+"${excluded_regions[@]}"}"; do
+		if [[ -n "${excluded}" && "${excluded}" == "${target}" ]]; then
+			return 0
+		fi
+	done
+	return 1
+}
+
 if [[ "${KMM_CLEANUP_MODE:-false}" == "true" ]]; then
 	kmm_cleanup
 	exit $?
@@ -540,53 +555,62 @@ inventory_dir="$(mktemp -d)"
 aws_cluster_age_cutoff="$(TZ=":Africa/Abidjan" date --date="${CLUSTER_TTL}" '+%Y-%m-%dT%H:%M+0000')"
 echo "deprovisioning clusters with an expirationDate before ${aws_cluster_age_cutoff} in AWS ..."
 
-# Phase 1: collect LB inventories for every region. Failures must not become empty lists.
-regions=( $( aws ec2 describe-regions --region us-east-1 --query "Regions[].{Name:RegionName}" --output text ) )
+# Phase 1: collect LB inventories for every non-excluded region. Failures must not become empty lists.
+describe_regions_out="$(aws ec2 describe-regions --region us-east-1 --query "Regions[].{Name:RegionName}" --output text)"
+readarray -t all_regions < <(tr '\t' '\n' <<< "${describe_regions_out}")
+regions=()
+for region in "${all_regions[@]+"${all_regions[@]}"}"; do
+	[[ -z "${region}" ]] && continue
+	if is_region_excluded "${region}"; then
+		echo "skipping excluded AWS region ${region}"
+		continue
+	fi
+	regions+=( "${region}" )
+done
+
 inventory_failed=0
-for region in "${regions[@]}"; do
+ready_regions=()
+for region in "${regions[@]+"${regions[@]}"}"; do
 	echo "collecting load balancer inventory in AWS region ${region} ..."
 	if ! aws elbv2 describe-load-balancers --region "${region}" --output json > "${inventory_dir}/elbv2-${region}.json"; then
-		echo "ERROR: elbv2 describe-load-balancers failed in ${region}"
+		echo "ERROR: elbv2 describe-load-balancers failed in ${region}; deferring destroy in ${region}"
 		inventory_failed=1
 		rm -f "${inventory_dir}/elbv2-${region}.json"
 		continue
 	fi
 	if ! aws elb describe-load-balancers --region "${region}" --output json > "${inventory_dir}/classic-${region}.json"; then
-		echo "ERROR: elb describe-load-balancers failed in ${region}"
+		echo "ERROR: elb describe-load-balancers failed in ${region}; deferring destroy in ${region}"
 		inventory_failed=1
 		rm -f "${inventory_dir}/elbv2-${region}.json" "${inventory_dir}/classic-${region}.json"
 		continue
 	fi
+	ready_regions+=( "${region}" )
 done
 
 lb_cleanup_failed=0
-if [[ "${inventory_failed}" -ne 0 ]]; then
-	echo "ERROR: LB inventory incomplete; deferring installer destroy until inventories succeed"
-else
-	# Phase 2: only after all regional inventories succeeded, plan VPC cleanup + destroy.
-	for region in "${regions[@]}"; do
-		echo "deprovisioning in AWS region ${region} ..."
-		elbv2_json="$(cat "${inventory_dir}/elbv2-${region}.json")"
-		classic_json="$(cat "${inventory_dir}/classic-${region}.json")"
-		clusters_file="${inventory_dir}/clusters-${region}.txt"
-		aws ec2 describe-vpcs --output json --region ${region} | jq --arg date "${aws_cluster_age_cutoff}" -r '.Vpcs[] | select(.Tags[]? | select(.Key == "expirationDate" and .Value < $date)) | . as $vpc | .Tags[]? | select((.Key | startswith("kubernetes.io/cluster/")) and (.Value == "owned")) | "\($vpc.VpcId) \(.Key)"' > "${clusters_file}"
-		while read vpc_id cluster; do
-			if vpc_has_only_orphaned_eni "${region}" "${vpc_id}" "${elbv2_json}"; then
-				continue
-			fi
-			if ! delete_vpc_load_balancers "${region}" "${vpc_id}" "${elbv2_json}" "${classic_json}"; then
-				echo "ERROR: load balancer cleanup failed for VPC ${vpc_id} in ${region}; deferring destroy for ${cluster}"
-				lb_cleanup_failed=1
-				continue
-			fi
-			workdir="$(mktemp -d "${logdir}/cluster.XXXXXX")"
-			jq -n --arg region "${region}" --arg cluster "${cluster}" \
-				'{aws:{region:$region,identifier:[{($cluster):"owned"}]}}' \
-				> "${workdir}/metadata.json"
-			echo "will deprovision AWS cluster ${cluster} in region ${region}"
-		done < "${clusters_file}"
-	done
-fi
+# Phase 2: plan VPC cleanup + destroy for each region whose LB inventories succeeded.
+for region in "${ready_regions[@]+"${ready_regions[@]}"}"; do
+	echo "deprovisioning in AWS region ${region} ..."
+	elbv2_json="$(cat "${inventory_dir}/elbv2-${region}.json")"
+	classic_json="$(cat "${inventory_dir}/classic-${region}.json")"
+	clusters_file="${inventory_dir}/clusters-${region}.txt"
+	aws ec2 describe-vpcs --output json --region "${region}" | jq --arg date "${aws_cluster_age_cutoff}" -r '.Vpcs[] | select(.Tags[]? | select(.Key == "expirationDate" and .Value < $date)) | . as $vpc | .Tags[]? | select((.Key | startswith("kubernetes.io/cluster/")) and (.Value == "owned")) | "\($vpc.VpcId) \(.Key)"' > "${clusters_file}"
+	while read -r vpc_id cluster; do
+		if vpc_has_only_orphaned_eni "${region}" "${vpc_id}" "${elbv2_json}"; then
+			continue
+		fi
+		if ! delete_vpc_load_balancers "${region}" "${vpc_id}" "${elbv2_json}" "${classic_json}"; then
+			echo "ERROR: load balancer cleanup failed for VPC ${vpc_id} in ${region}; deferring destroy for ${cluster}"
+			lb_cleanup_failed=1
+			continue
+		fi
+		workdir="$(mktemp -d "${logdir}/cluster.XXXXXX")"
+		jq -n --arg region "${region}" --arg cluster "${cluster}" \
+			'{aws:{region:$region,identifier:[{($cluster):"owned"}]}}' \
+			> "${workdir}/metadata.json"
+		echo "will deprovision AWS cluster ${cluster} in region ${region}"
+	done < "${clusters_file}"
+done
 
 rm -rf "${inventory_dir}"
 

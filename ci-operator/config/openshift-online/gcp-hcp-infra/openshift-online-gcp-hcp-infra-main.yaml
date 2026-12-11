@@ -58,20 +58,28 @@ resources:
     limits:
       memory: 4Gi
     requests:
-      cpu: "8"
-      memory: 4Gi
+      cpu: "1"
+      memory: 1Gi
   gcp-hcp-e2e-tests:
     limits:
       memory: 8Gi
     requests:
-      memory: 8Gi
+      memory: 4Gi
   gcp-hcp-firestore-tests:
     limits:
       memory: 8Gi
     requests:
+      memory: 2Gi
+  gitops-promoter-test:
+    limits:
       memory: 8Gi
+    requests:
+      cpu: "2"
+      memory: 2Gi
 tests:
-- as: terraform-validate
+- always_run: false
+  as: terraform-validate
+  run_if_changed: ^(terraform/|hcp-terraform/|hack/|scripts/|agent/|Makefile$)
   steps:
     test:
     - as: validate
@@ -87,9 +95,12 @@ tests:
       from: src
       resources:
         requests:
-          cpu: "8"
-          memory: 4Gi
-- as: terraform-test
+          cpu: "1"
+          memory: 1Gi
+  timeout: 30m0s
+- always_run: false
+  as: terraform-test
+  run_if_changed: ^(terraform/|hcp-terraform/|hack/|scripts/|agent/|Makefile$)
   steps:
     test:
     - as: test
@@ -105,11 +116,12 @@ tests:
       from: src
       resources:
         requests:
-          cpu: "8"
-          memory: 4Gi
+          cpu: "1"
+          memory: 1Gi
+  timeout: 45m0s
 - always_run: false
   as: terraform-plan
-  run_if_changed: ^(terraform/(config/(global|region|management-cluster|service)/|modules/|metadata/|workflows/|dashboards/)|hcp-terraform/gcp-hcp-.+/main\.tf\.json$)
+  run_if_changed: ^(terraform/|hcp-terraform/|hack/|scripts/|agent/|Makefile$)
   steps:
     test:
     - as: plan
@@ -138,24 +150,30 @@ tests:
         mount_path: /etc/terraform-cloud
       from: src
       resources:
+        limits:
+          memory: 20Gi
         requests:
-          cpu: "8"
-          memory: 4Gi
+          cpu: "1"
+          memory: 16Gi
+  timeout: 1h0m0s
 - as: check-orphan-modules
   commands: make check-orphan-modules
   container:
     from: src
+  timeout: 20m0s
 - as: check-generated-files
   commands: export UV_CACHE_DIR=/tmp/.uv-cache UV_PYTHON_INSTALL_DIR=/tmp/.uv-python
     UV_NO_PROGRESS=true && make check-generated-files
   container:
     from: src
+  timeout: 20m0s
 - as: gitops-promoter-test
   commands: GOFLAGS= GOCACHE=/tmp/go-cache GOPATH=/tmp/go go -C kustomize/gitops-promoter/tests
-    test ./... -v
+    test -p 2 ./... -v
   container:
     clone: true
     from: hi-go-1-27
+  timeout: 30m0s
 - as: argocd-controller-permissions
   commands: GOFLAGS= GOCACHE=/tmp/go-cache GOPATH=/tmp/go go -C tests/argocd-controller-permissions
     test ./... -v
@@ -163,6 +181,7 @@ tests:
     clone: true
     from: hi-go-1-27
   run_if_changed: ^tests/argocd-controller-permissions/
+  timeout: 30m0s
 - always_run: false
   as: e2e-platform
   cron: 0 2,14 * * 1-5

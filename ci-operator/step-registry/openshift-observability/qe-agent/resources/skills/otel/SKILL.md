@@ -12,6 +12,7 @@ This skill drives an agentic loop that takes failing CI test results for the Ope
 | JUnit prefix | Suite | Framework | Repo |
 |---|---|---|---|
 | `junit_otel_e2e_instrumentation_go_*` | OpenTelemetry Operator, Go auto-instrumentation suite (upstream step only) | `go test` (gotestsum) | `https://github.com/openshift/open-telemetry-opentelemetry-operator` |
+| `junit_otel_e2e_ta_standalone` | OpenTelemetry Operator, standalone target allocator suite (upstream step only) | `go test` (gotestsum) | same |
 | any other `junit_otel_*` | OpenTelemetry Operator | chainsaw | same |
 
 ---
@@ -190,6 +191,20 @@ make gotestsum
 `<pattern>` is `^TestInstrumentation$/^<case>$` for a case of `TestInstrumentation` (for example `^TestInstrumentation$/^java$`) and `^TestJavaCrossNamespaceInstrumentation$` for that test. Check that the report has the test: a pattern that matches nothing passes with 0 tests.
 
 Each test creates and deletes its own namespaces, so no cleanup is needed between reruns. On failure the test output, also in the JUnit failure text, has the pod and container states, the namespace events, the container and operator logs, and an inventory of the telemetry the sink received. Use the flakiness loop above with `junit_rerun_otel_run${i}.xml`.
+
+### Standalone target allocator suite
+
+The upstream step also runs `tests/e2e-ta-standalone`, a Go test suite, through `make e2e-ta-standalone` (report `junit_otel_e2e_ta_standalone.xml`). It does not use the operator: each test deploys the target allocator image of the run (`TARGETALLOCATOR_IMG`) from `config/target-allocator/` with kustomize, binds the `target-allocator` ClusterRole to it, and deploys collectors as a StatefulSet with the core collector image that the Makefile pins (`COLLECTOR_IMG`), in a namespace of its own. Its test cases are `TestStandaloneTargetAllocator` and `TestPrometheusCRTargetAllocator`, with one subtest per assessment; the helpers are in `tests/e2e-ta-standalone/helpers_test.go` and `internal/testing/e2e/`. Set `TEST_DIR=tests/e2e-ta-standalone` and rerun the failing test with `go test` instead of the chainsaw commands above:
+
+```bash
+make kustomize gotestsum
+# The collector image of the make target: the core collector release of versions.txt.
+COLLECTOR_IMG="ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector:$(awk -F= '/^opentelemetry-collector=/ {print $2}' versions.txt)"
+TARGETALLOCATOR_IMG="${TARGETALLOCATOR_IMG}" COLLECTOR_IMG="${COLLECTOR_IMG}" KUSTOMIZE="$(pwd)/bin/kustomize" ./bin/gotestsum --junitfile "${ARTIFACT_DIR}/junit_rerun_otel.xml" -- \
+  -tags e2e -count=1 -timeout 10m -run '<pattern>' ./tests/e2e-ta-standalone/...
+```
+
+`<pattern>` is `^TestStandaloneTargetAllocator$` or `^TestPrometheusCRTargetAllocator$`. Check that the report has the test: a pattern that matches nothing passes with 0 tests. Each test deletes its namespace and its ClusterRoleBinding; the `target-allocator` ClusterRole stays and is shared.
 
 ---
 

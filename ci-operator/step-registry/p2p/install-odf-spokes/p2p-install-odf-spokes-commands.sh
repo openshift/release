@@ -167,9 +167,16 @@ DumpSpokeOdfDiagnostics() {
         > "${artifactDir}/odf-pvcs.json" || true
     oc --kubeconfig="${kubeconfig}" get pods -n "${ODF_INSTALL_NAMESPACE}" -o wide \
         > "${artifactDir}/odf-pods.txt" 2>&1 || true
+    # Prefer the released ODF must-gather (pullable with the cluster pull-secret).
+    # quay.io/rhceph-dev/ocs-must-gather is private and fails with unauthorized in CI,
+    # which leaves DFBUGS triage without ODF diagnostics.
+    typeset mustGatherImage="registry.redhat.io/odf4/odf-must-gather-rhel9:v${odfVersion}"
+    : "Collecting ODF must-gather with ${mustGatherImage}"
     oc --kubeconfig="${kubeconfig}" adm must-gather \
-        --image="quay.io/rhceph-dev/ocs-must-gather:latest-${odfVersion}" \
-        --dest-dir="${artifactDir}/ocs_must_gather" || true
+        --image="${mustGatherImage}" \
+        --dest-dir="${artifactDir}/ocs_must_gather" \
+        > "${artifactDir}/ocs_must_gather.log" 2>&1 || \
+        : "WARN: ODF must-gather failed (non-fatal); see ${artifactDir}/ocs_must_gather.log"
 }
 
 # ResolveStartingCsv — look up channel head CSV from packagemanifest on the spoke.
@@ -541,7 +548,7 @@ WaitStorageClusterAndNoobaaReady() {
 # Ready. Distinguish "CNV absent" vs "ODF not Ready" so logs are not misleading.
 ConfigureDefaultStorage() {
     typeset kubeconfig="${1:?}"
-    typeset scName="" scPhase=""
+    typeset scName="" scPhase="" annKey="" scJson=""
 
     if [[ "${ODF_DEFAULT_STORAGE_CLASS}" == *-ceph-rbd-virtualization ]] && \
        ! oc --kubeconfig="${kubeconfig}" get storageclass "${ODF_DEFAULT_STORAGE_CLASS}" 1>/dev/null; then
@@ -560,14 +567,31 @@ ConfigureDefaultStorage() {
         return 1
     fi
 
+    # Clear cluster + kubevirt defaults on every SC, then set both on the chosen default.
+    # Caller uses ConfigureDefaultStorage || exit 1 (errexit off inside this function), so
+    # listing/clear/set must use || return 1 — not || true — or conflicting defaults can
+    # soft-PASS. Only remove keys that exist (absent annotations are not an error).
+    scJson="$(oc --kubeconfig="${kubeconfig}" get sc -o json)" || return 1
     while IFS= read -r scName; do
         [[ -n "${scName}" ]] || continue
+        typeset -a clearArgs=()
+        while IFS= read -r annKey; do
+            [[ -n "${annKey}" ]] || continue
+            clearArgs+=("${annKey}-")
+        done < <(jq -r --arg n "${scName}" '
+            .items[] | select(.metadata.name == $n) | .metadata.annotations // {} |
+            keys[] |
+            select(. == "storageclass.kubernetes.io/is-default-class" or
+                   . == "storageclass.kubevirt.io/is-default-virt-class")
+        ' <<<"${scJson}")
+        (( ${#clearArgs[@]} == 0 )) && continue
         oc --kubeconfig="${kubeconfig}" annotate storageclass "${scName}" \
-            storageclass.kubernetes.io/is-default-class- --overwrite 1>/dev/null || true
-    done < <(oc --kubeconfig="${kubeconfig}" get sc -o json | jq -r '.items[].metadata.name')
+            "${clearArgs[@]}" --overwrite 1>/dev/null || return 1
+    done < <(jq -r '.items[].metadata.name' <<<"${scJson}")
 
     oc --kubeconfig="${kubeconfig}" annotate storageclass "${ODF_DEFAULT_STORAGE_CLASS}" \
-        storageclass.kubernetes.io/is-default-class=true --overwrite
+        storageclass.kubernetes.io/is-default-class=true \
+        storageclass.kubevirt.io/is-default-virt-class=true --overwrite || return 1
 
     while IFS= read -r vscName; do
         [[ -n "${vscName}" ]] || continue

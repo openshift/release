@@ -80,9 +80,15 @@ YAML
 
 apply_catalog_pin
 
+seed_catalog_args=()
+if [[ "${IBU_SAVE_SEED_OADP_CATALOG_DIGEST:-false}" == "true" ]]; then
+  seed_catalog_args=(--extra-vars "ocp_operator_mirror_oadp_digest_file=${SHARED_DIR}/seed-oadp-catalog.json")
+fi
+
 echo "Mirroring spoke operators (VERSION=${VERSION})"
 ansible-playbook ./playbooks/deploy-ocp-operators.yml \
   -i ./inventories/ocp-deployment/build-inventory.py \
   --extra-vars "kubeconfig=${KUBECONFIG_PATH} version=${VERSION} \
   disconnected=true mirror_only=true operators='$SPOKE_OPERATORS' ocp_operator_mirror_skip_internal_registry_cleanup=true \
-  arch=${SPOKE_ARCH}"
+  arch=${SPOKE_ARCH}" \
+  "${seed_catalog_args[@]}"
