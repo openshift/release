@@ -31,7 +31,7 @@ oc --context app.ci delete pod -n ci -l app=prow,component=deck-internal
 Access internal job logs
 ========================
 
-For jobs available in [deck-internal](https://deck-internal-ci.apps.ci.l2s4.p1.openshiftapps.com/), the logs are stored in GCP project `openshift-ci-private`, bucket `origin-ci-private`.
+For jobs available in [deck-internal](https://deck-internal.ci.openshift.org/), the logs are stored in GCP project `openshift-ci-private`, bucket `origin-ci-private`.
 
 The logs can be deleted in case of leak of secrets or other sensitive information.
 
