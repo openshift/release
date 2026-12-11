@@ -7,7 +7,8 @@ metadata:
   namespace: openshift-gitops
 spec:
   goTemplate: true
-  goTemplateOptions: ["missingkey=error"]
+  goTemplateOptions:
+  - missingkey=error
   generators:
   - git:
       directories:
@@ -16,7 +17,7 @@ spec:
       revision: main
   template:
     metadata:
-      name: 'app-cluster-app.ci-{{.path.basename}}'
+      name: app-cluster-app.ci-{{.path.basename}}
       namespace: openshift-gitops
     spec:
       destination:
@@ -35,19 +36,11 @@ spec:
         automated:
           enabled: true
           prune: true
-          selfHeal: true
+          selfHeal: false
         syncOptions:
-          - CreateNamespace=true
-          - PruneLast=true
-          - ServerSideApply=true
-  templatePatch: |
-    {{- if eq .path.basename "supplemental-ci-images" }}
-    metadata:
-      annotations:
-        argocd.argoproj.io/compare-options: ServerSideDiff=false
-    spec:
-      syncPolicy:
-        syncOptions:
-          - CreateNamespace=true
-          - PruneLast=true
-    {{- end }}
+        - CreateNamespace=true
+        - PruneLast=true
+        - ServerSideApply=true
+  templatePatch: "{{- if eq .path.basename \"supplemental-ci-images\" }}\nmetadata:\n  annotations:\n    argocd.argoproj.io/compare-options:\
+    \ ServerSideDiff=false\nspec:\n  syncPolicy:\n    syncOptions:\n      - CreateNamespace=true\n      - PruneLast=true\n\
+    {{- end }}\n"
