@@ -69,6 +69,15 @@ function getFailureDomainsWithDSwitch() {
     echo "+getFailureDomainsWithDSwitch"
 
     FAILURE_DOMAIN_OUT="[]"
+    local source_vcenter=""
+    if [[ "${VSPHERE_UPI_SOURCE_VCENTER_ONLY:-false}" == "true" ]]; then
+      # Capture before sourcing per-pool environments, without changing the lease.
+      source_vcenter="$(source "${SHARED_DIR}/govc.sh" && printf '%s' "${GOVC_URL:-}")"
+      if [[ -z "${source_vcenter}" ]]; then
+        echo "Source vCenter environment is missing" >&2
+        return 1
+      fi
+    fi
 
     echo "[" > ${FAILURE_DOMAIN_PATH}
 
@@ -123,6 +132,9 @@ function getFailureDomainsWithDSwitch() {
           echo "processing pool ${pool_name}"
 
           server=$(jq -r ".status.poolInfo[${pool_idx}].server" "${LEASE}")
+          if [[ -n "${source_vcenter}" && "${server}" != "${source_vcenter}" ]]; then
+            continue
+          fi
           echo "server is ${server}"
 
           jq -r ".status.envVarsMap.\"${pool_name}\"" "${LEASE}" > /tmp/envvars
@@ -136,6 +148,9 @@ function getFailureDomainsWithDSwitch() {
         done
       else
         server=$(jq -r .status.server "$LEASE")
+        if [[ -n "${source_vcenter}" && "${server}" != "${source_vcenter}" ]]; then
+          continue
+        fi
         echo "server is ${server}"
 
         jq -r .status.envVars "${LEASE}" > /tmp/envvars
@@ -148,6 +163,10 @@ function getFailureDomainsWithDSwitch() {
         append_failure_domain "${CLUSTER}"
       fi
     done
+    if [[ -n "${source_vcenter}" && "${FAILURE_DOMAIN_OUT}" == "[]" ]]; then
+      echo "No leased pools match the source vCenter" >&2
+      return 1
+    fi
     echo "    }" >> ${FAILURE_DOMAIN_PATH}
     echo "]" >> ${FAILURE_DOMAIN_PATH}
 
