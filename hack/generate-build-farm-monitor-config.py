@@ -105,6 +105,18 @@ def monitor_entry(cluster_name: str, console_url: str) -> str:
     sub_component_slug: "{cluster_name}"
     prometheus_monitor:
       prometheus_location:
+        cluster: in-cluster
+        namespace: ci-monitoring
+        service: thanos-query-frontend-ci-query
+      queries:
+        - query: 'rate(prowjob_state_transitions{{job="prow-controller-manager",clusterName="core-ci",namespace="ci",cluster="{cluster_name}",state="success"}}[2h]) > 0'
+          duration: "2h"
+          step: "5m"
+          severity: "Degraded"
+  - component_slug: "build-farm"
+    sub_component_slug: "{cluster_name}"
+    prometheus_monitor:
+      prometheus_location:
         cluster: "{cluster_name}"
         namespace: "openshift-monitoring"
         route: "thanos-querier"

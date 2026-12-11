@@ -103,21 +103,21 @@ components:
     sub_component_slug: "tide"
     prometheus_monitor:
       prometheus_location:
-        cluster: "app.ci"
-        namespace: "openshift-monitoring"
-        route: "thanos-querier"
+        cluster: in-cluster
+        namespace: ci-monitoring
+        service: thanos-query-frontend-ci-query
       queries:
-        - query: "max(up{job=\"tide\"}) > 0"
+        - query: "max(up{clusterName=\"core-ci\",namespace=\"ci\",job=\"tide\"}) > 0"
           duration: "5m"
           step: "30s"
           severity: "Down"
-        - query: "(sum(increase(merges_sum[1h])) >= 0.25 * avg_over_time((sum(increase(merges_sum[1h])))[7d:1d])) or on() (day_of_week() < 1 or day_of_week() > 5) or on() (hour() <= 7 or hour() >= 22)"
-          failure_query: "sum(increase(merges_sum[1h]))"
+        - query: "(sum(increase(merges_sum{clusterName=\"core-ci\",namespace=\"ci\",job=\"tide\"}[1h])) >= 0.25 * avg_over_time((sum(increase(merges_sum{clusterName=\"core-ci\",namespace=\"ci\",job=\"tide\"}[1h])))[7d:1d])) or on() (day_of_week() < 1 or day_of_week() > 5) or on() (hour() <= 7 or hour() >= 22)"
+          failure_query: "sum(increase(merges_sum{clusterName=\"core-ci\",namespace=\"ci\",job=\"tide\"}[1h]))"
           duration: "30m"
           step: "5m"
           severity: "Degraded"
-        - query: "(sum(rate(merges_count[1h])) > 0) or on() (day_of_week() < 1 or day_of_week() > 5) or on() (hour() <= 7 or hour() >= 22)"
-          failure_query: "sum(increase(merges_sum[1h]))"
+        - query: "(sum(rate(merges_count{clusterName=\"core-ci\",namespace=\"ci\",job=\"tide\"}[1h])) > 0) or on() (day_of_week() < 1 or day_of_week() > 5) or on() (hour() <= 7 or hour() >= 22)"
+          failure_query: "sum(increase(merges_sum{clusterName=\"core-ci\",namespace=\"ci\",job=\"tide\"}[1h]))"
           duration: "30m"
           step: "5m"
           severity: "Degraded"
@@ -168,11 +168,11 @@ components:
     sub_component_slug: "pj-rehearse-plugin"
     prometheus_monitor:
       prometheus_location:
-        cluster: "app.ci"
-        namespace: "openshift-monitoring"
-        route: "thanos-querier"
+        cluster: in-cluster
+        namespace: ci-monitoring
+        service: thanos-query-frontend-ci-query
       queries:
-        - query: "max(up{job=\"pj-rehearse-plugin\"}) > 0"
+        - query: "max(up{clusterName=\"core-ci\",namespace=\"ci\",job=\"pj-rehearse-plugin\"}) > 0"
           duration: "5m"
           step: "30s"
           severity: "Down"
@@ -180,11 +180,11 @@ components:
     sub_component_slug: "retester"
     prometheus_monitor:
       prometheus_location:
-        cluster: "app.ci"
-        namespace: "openshift-monitoring"
-        route: "thanos-querier"
+        cluster: in-cluster
+        namespace: ci-monitoring
+        service: thanos-query-frontend-ci-query
       queries:
-        - query: "max(up{job=\"retester\"}) > 0"
+        - query: "max(up{clusterName=\"core-ci\",namespace=\"ci\",job=\"retester\"}) > 0"
           duration: "5m"
           step: "30s"
           severity: "Down"
@@ -399,6 +399,18 @@ components:
     sub_component_slug: "build01"
     prometheus_monitor:
       prometheus_location:
+        cluster: in-cluster
+        namespace: ci-monitoring
+        service: thanos-query-frontend-ci-query
+      queries:
+        - query: 'rate(prowjob_state_transitions{job="prow-controller-manager",clusterName="core-ci",namespace="ci",cluster="build01",state="success"}[2h]) > 0'
+          duration: "2h"
+          step: "5m"
+          severity: "Degraded"
+  - component_slug: "build-farm"
+    sub_component_slug: "build01"
+    prometheus_monitor:
+      prometheus_location:
         cluster: "build01"
         namespace: "openshift-monitoring"
         route: "thanos-querier"
@@ -450,6 +462,18 @@ components:
       artifact_url_style: "gcs"
       history_runs: 5
       failed_runs_threshold: 3
+  - component_slug: "build-farm"
+    sub_component_slug: "build02"
+    prometheus_monitor:
+      prometheus_location:
+        cluster: in-cluster
+        namespace: ci-monitoring
+        service: thanos-query-frontend-ci-query
+      queries:
+        - query: 'rate(prowjob_state_transitions{job="prow-controller-manager",clusterName="core-ci",namespace="ci",cluster="build02",state="success"}[2h]) > 0'
+          duration: "2h"
+          step: "5m"
+          severity: "Degraded"
   - component_slug: "build-farm"
     sub_component_slug: "build02"
     prometheus_monitor:
@@ -509,6 +533,18 @@ components:
     sub_component_slug: "build03"
     prometheus_monitor:
       prometheus_location:
+        cluster: in-cluster
+        namespace: ci-monitoring
+        service: thanos-query-frontend-ci-query
+      queries:
+        - query: 'rate(prowjob_state_transitions{job="prow-controller-manager",clusterName="core-ci",namespace="ci",cluster="build03",state="success"}[2h]) > 0'
+          duration: "2h"
+          step: "5m"
+          severity: "Degraded"
+  - component_slug: "build-farm"
+    sub_component_slug: "build03"
+    prometheus_monitor:
+      prometheus_location:
         cluster: "build03"
         namespace: "openshift-monitoring"
         route: "thanos-querier"
@@ -560,6 +596,18 @@ components:
       artifact_url_style: "gcs"
       history_runs: 5
       failed_runs_threshold: 3
+  - component_slug: "build-farm"
+    sub_component_slug: "build04"
+    prometheus_monitor:
+      prometheus_location:
+        cluster: in-cluster
+        namespace: ci-monitoring
+        service: thanos-query-frontend-ci-query
+      queries:
+        - query: 'rate(prowjob_state_transitions{job="prow-controller-manager",clusterName="core-ci",namespace="ci",cluster="build04",state="success"}[2h]) > 0'
+          duration: "2h"
+          step: "5m"
+          severity: "Degraded"
   - component_slug: "build-farm"
     sub_component_slug: "build04"
     prometheus_monitor:
@@ -619,6 +667,18 @@ components:
     sub_component_slug: "build05"
     prometheus_monitor:
       prometheus_location:
+        cluster: in-cluster
+        namespace: ci-monitoring
+        service: thanos-query-frontend-ci-query
+      queries:
+        - query: 'rate(prowjob_state_transitions{job="prow-controller-manager",clusterName="core-ci",namespace="ci",cluster="build05",state="success"}[2h]) > 0'
+          duration: "2h"
+          step: "5m"
+          severity: "Degraded"
+  - component_slug: "build-farm"
+    sub_component_slug: "build05"
+    prometheus_monitor:
+      prometheus_location:
         cluster: "build05"
         namespace: "openshift-monitoring"
         route: "thanos-querier"
@@ -665,6 +725,18 @@ components:
       artifact_url_style: "gcs"
       history_runs: 5
       failed_runs_threshold: 3
+  - component_slug: "build-farm"
+    sub_component_slug: "build06"
+    prometheus_monitor:
+      prometheus_location:
+        cluster: in-cluster
+        namespace: ci-monitoring
+        service: thanos-query-frontend-ci-query
+      queries:
+        - query: 'rate(prowjob_state_transitions{job="prow-controller-manager",clusterName="core-ci",namespace="ci",cluster="build06",state="success"}[2h]) > 0'
+          duration: "2h"
+          step: "5m"
+          severity: "Degraded"
   - component_slug: "build-farm"
     sub_component_slug: "build06"
     prometheus_monitor:
@@ -724,6 +796,18 @@ components:
     sub_component_slug: "build07"
     prometheus_monitor:
       prometheus_location:
+        cluster: in-cluster
+        namespace: ci-monitoring
+        service: thanos-query-frontend-ci-query
+      queries:
+        - query: 'rate(prowjob_state_transitions{job="prow-controller-manager",clusterName="core-ci",namespace="ci",cluster="build07",state="success"}[2h]) > 0'
+          duration: "2h"
+          step: "5m"
+          severity: "Degraded"
+  - component_slug: "build-farm"
+    sub_component_slug: "build07"
+    prometheus_monitor:
+      prometheus_location:
         cluster: "build07"
         namespace: "openshift-monitoring"
         route: "thanos-querier"
@@ -775,6 +859,18 @@ components:
       artifact_url_style: "gcs"
       history_runs: 5
       failed_runs_threshold: 3
+  - component_slug: "build-farm"
+    sub_component_slug: "build08"
+    prometheus_monitor:
+      prometheus_location:
+        cluster: in-cluster
+        namespace: ci-monitoring
+        service: thanos-query-frontend-ci-query
+      queries:
+        - query: 'rate(prowjob_state_transitions{job="prow-controller-manager",clusterName="core-ci",namespace="ci",cluster="build08",state="success"}[2h]) > 0'
+          duration: "2h"
+          step: "5m"
+          severity: "Degraded"
   - component_slug: "build-farm"
     sub_component_slug: "build08"
     prometheus_monitor:
@@ -834,6 +930,18 @@ components:
     sub_component_slug: "build09"
     prometheus_monitor:
       prometheus_location:
+        cluster: in-cluster
+        namespace: ci-monitoring
+        service: thanos-query-frontend-ci-query
+      queries:
+        - query: 'rate(prowjob_state_transitions{job="prow-controller-manager",clusterName="core-ci",namespace="ci",cluster="build09",state="success"}[2h]) > 0'
+          duration: "2h"
+          step: "5m"
+          severity: "Degraded"
+  - component_slug: "build-farm"
+    sub_component_slug: "build09"
+    prometheus_monitor:
+      prometheus_location:
         cluster: "build09"
         namespace: "openshift-monitoring"
         route: "thanos-querier"
@@ -885,6 +993,18 @@ components:
       artifact_url_style: "gcs"
       history_runs: 5
       failed_runs_threshold: 3
+  - component_slug: "build-farm"
+    sub_component_slug: "build10"
+    prometheus_monitor:
+      prometheus_location:
+        cluster: in-cluster
+        namespace: ci-monitoring
+        service: thanos-query-frontend-ci-query
+      queries:
+        - query: 'rate(prowjob_state_transitions{job="prow-controller-manager",clusterName="core-ci",namespace="ci",cluster="build10",state="success"}[2h]) > 0'
+          duration: "2h"
+          step: "5m"
+          severity: "Degraded"
   - component_slug: "build-farm"
     sub_component_slug: "build10"
     prometheus_monitor:
@@ -944,6 +1064,18 @@ components:
     sub_component_slug: "build11"
     prometheus_monitor:
       prometheus_location:
+        cluster: in-cluster
+        namespace: ci-monitoring
+        service: thanos-query-frontend-ci-query
+      queries:
+        - query: 'rate(prowjob_state_transitions{job="prow-controller-manager",clusterName="core-ci",namespace="ci",cluster="build11",state="success"}[2h]) > 0'
+          duration: "2h"
+          step: "5m"
+          severity: "Degraded"
+  - component_slug: "build-farm"
+    sub_component_slug: "build11"
+    prometheus_monitor:
+      prometheus_location:
         cluster: "build11"
         namespace: "openshift-monitoring"
         route: "thanos-querier"
@@ -999,6 +1131,18 @@ components:
     sub_component_slug: "build12"
     prometheus_monitor:
       prometheus_location:
+        cluster: in-cluster
+        namespace: ci-monitoring
+        service: thanos-query-frontend-ci-query
+      queries:
+        - query: 'rate(prowjob_state_transitions{job="prow-controller-manager",clusterName="core-ci",namespace="ci",cluster="build12",state="success"}[2h]) > 0'
+          duration: "2h"
+          step: "5m"
+          severity: "Degraded"
+  - component_slug: "build-farm"
+    sub_component_slug: "build12"
+    prometheus_monitor:
+      prometheus_location:
         cluster: "build12"
         namespace: "openshift-monitoring"
         route: "thanos-querier"
@@ -1050,6 +1194,18 @@ components:
       artifact_url_style: "gcs"
       history_runs: 5
       failed_runs_threshold: 3
+  - component_slug: "build-farm"
+    sub_component_slug: "build13"
+    prometheus_monitor:
+      prometheus_location:
+        cluster: in-cluster
+        namespace: ci-monitoring
+        service: thanos-query-frontend-ci-query
+      queries:
+        - query: 'rate(prowjob_state_transitions{job="prow-controller-manager",clusterName="core-ci",namespace="ci",cluster="build13",state="success"}[2h]) > 0'
+          duration: "2h"
+          step: "5m"
+          severity: "Degraded"
   - component_slug: "build-farm"
     sub_component_slug: "build13"
     prometheus_monitor:

@@ -5,11 +5,11 @@ metadata:
     app: grafana
     ci.openshift.io/gitops-managed: "true"
   name: tide
-  namespace: ci-grafana
+  namespace: ci-monitoring
 spec:
   instanceSelector:
     matchLabels:
-      dashboards: grafana
+      dashboards: ci-monitoring
   json: |
     {
        "__inputs": [ ],
@@ -44,7 +44,7 @@ spec:
              "type": "row"
           },
           {
-             "datasource": "prometheus",
+             "datasource": "thanos-query",
              "description": "Is the Tide process up and being scraped.",
              "fieldConfig": {
                 "defaults": {
@@ -102,7 +102,7 @@ spec:
              "pluginVersion": "7",
              "targets": [
                 {
-                   "expr": "up{job=\"tide\"}",
+                   "expr": "up{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}",
                    "format": "time_series",
                    "instant": true,
                    "intervalFactor": 2,
@@ -115,7 +115,7 @@ spec:
              "type": "stat"
           },
           {
-             "datasource": "prometheus",
+             "datasource": "thanos-query",
              "description": "Container restarts of the Tide pod in the last 24h. Any value above 0 means the process crashed and was restarted, not a routine rollout to a new pod.",
              "fieldConfig": {
                 "defaults": {
@@ -162,7 +162,7 @@ spec:
              "pluginVersion": "7",
              "targets": [
                 {
-                   "expr": "sum(increase(kube_pod_container_status_restarts_total{job=\"kube-state-metrics\", namespace=\"ci\", container=\"tide\"}[24h]))",
+                   "expr": "sum(increase(kube_pod_container_status_restarts_total{clusterName=\"core-ci\", job=\"kube-state-metrics\", namespace=\"ci\", container=\"tide\"}[24h]))",
                    "format": "time_series",
                    "instant": true,
                    "intervalFactor": 2,
@@ -175,7 +175,7 @@ spec:
              "type": "stat"
           },
           {
-             "datasource": "prometheus",
+             "datasource": "thanos-query",
              "description": "How long the current Tide pod has been running.",
              "fieldConfig": {
                 "defaults": {
@@ -212,7 +212,7 @@ spec:
              "pluginVersion": "7",
              "targets": [
                 {
-                   "expr": "time() - process_start_time_seconds{job=\"tide\"}",
+                   "expr": "time() - process_start_time_seconds{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}",
                    "format": "time_series",
                    "instant": true,
                    "intervalFactor": 2,
@@ -225,7 +225,7 @@ spec:
              "type": "stat"
           },
           {
-             "datasource": "prometheus",
+             "datasource": "thanos-query",
              "description": "Time since Tide last merged a PR, in any org. Derived from merges_sum (no direct metric for this); goes blank if Tide hasn't merged anything in over 3 days.",
              "fieldConfig": {
                 "defaults": {
@@ -275,7 +275,7 @@ spec:
              "pluginVersion": "7",
              "targets": [
                 {
-                   "expr": "time() - max(last_over_time((timestamp(merges_sum) and ((changes(merges_sum[3m]) > 0) or (merges_sum unless merges_sum offset 3m)))[3d:1m]))",
+                   "expr": "time() - max(last_over_time((timestamp(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}) and ((changes(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[3m]) > 0) or (merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"} unless merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"} offset 3m)))[3d:1m]))",
                    "format": "time_series",
                    "instant": true,
                    "intervalFactor": 2,
@@ -288,7 +288,7 @@ spec:
              "type": "stat"
           },
           {
-             "datasource": "prometheus",
+             "datasource": "thanos-query",
              "description": "sync-controller query shard outcomes from the most recent cycle: errored/partial shards vs. total shards (same underlying data as the Queries: Current panel below). Background is green when clean, yellow if any shard came back partial, red if any errored.",
              "fieldConfig": {
                 "defaults": {
@@ -381,7 +381,7 @@ spec:
              "pluginVersion": "7",
              "targets": [
                 {
-                   "expr": "sum(tide_query_shards{controller=\"sync\", result=\"error\"})",
+                   "expr": "sum(tide_query_shards{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\", result=\"error\"})",
                    "format": "time_series",
                    "instant": true,
                    "intervalFactor": 2,
@@ -389,7 +389,7 @@ spec:
                    "refId": "A"
                 },
                 {
-                   "expr": "sum(tide_query_shards{controller=\"sync\", result=\"partial\"})",
+                   "expr": "sum(tide_query_shards{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\", result=\"partial\"})",
                    "format": "time_series",
                    "instant": true,
                    "intervalFactor": 2,
@@ -397,7 +397,7 @@ spec:
                    "refId": "B"
                 },
                 {
-                   "expr": "sum(tide_query_shards{controller=\"sync\"})",
+                   "expr": "sum(tide_query_shards{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\"})",
                    "format": "time_series",
                    "instant": true,
                    "intervalFactor": 2,
@@ -410,7 +410,7 @@ spec:
              "type": "stat"
           },
           {
-             "datasource": "prometheus",
+             "datasource": "thanos-query",
              "description": "status-controller query shard outcomes from the most recent cycle: errored/partial shards vs. total shards (same underlying data as the Queries: Current panel below). Background is green when clean, yellow if any shard came back partial, red if any errored.",
              "fieldConfig": {
                 "defaults": {
@@ -503,7 +503,7 @@ spec:
              "pluginVersion": "7",
              "targets": [
                 {
-                   "expr": "sum(tide_query_shards{controller=\"status\", result=\"error\"})",
+                   "expr": "sum(tide_query_shards{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\", result=\"error\"})",
                    "format": "time_series",
                    "instant": true,
                    "intervalFactor": 2,
@@ -511,7 +511,7 @@ spec:
                    "refId": "A"
                 },
                 {
-                   "expr": "sum(tide_query_shards{controller=\"status\", result=\"partial\"})",
+                   "expr": "sum(tide_query_shards{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\", result=\"partial\"})",
                    "format": "time_series",
                    "instant": true,
                    "intervalFactor": 2,
@@ -519,7 +519,7 @@ spec:
                    "refId": "B"
                 },
                 {
-                   "expr": "sum(tide_query_shards{controller=\"status\"})",
+                   "expr": "sum(tide_query_shards{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\"})",
                    "format": "time_series",
                    "instant": true,
                    "intervalFactor": 2,
@@ -532,7 +532,7 @@ spec:
              "type": "stat"
           },
           {
-             "datasource": "prometheus",
+             "datasource": "thanos-query",
              "description": "Total PRs merged (any org) in the trailing 1h, compared to the same 1h-wide window 24h ago.",
              "fieldConfig": {
                 "defaults": {
@@ -570,7 +570,7 @@ spec:
              "pluginVersion": "7",
              "targets": [
                 {
-                   "expr": "((sum(increase(merges_sum[1h])) by ()) + (sum(min_over_time(merges_sum[1h] @ end()) unless (merges_sum @ end() offset 1h)) by ())) or (sum(min_over_time(merges_sum[1h] @ end()) unless (merges_sum @ end() offset 1h)) by ()) or (sum(increase(merges_sum[1h])) by ())",
+                   "expr": "((sum(increase(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[1h])) by ()) + (sum(min_over_time(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[1h] @ end()) unless (merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"} @ end() offset 1h)) by ())) or (sum(min_over_time(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[1h] @ end()) unless (merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"} @ end() offset 1h)) by ()) or (sum(increase(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[1h])) by ())",
                    "format": "time_series",
                    "instant": true,
                    "intervalFactor": 2,
@@ -578,7 +578,7 @@ spec:
                    "refId": "A"
                 },
                 {
-                   "expr": "((sum(increase(merges_sum[1h] offset 24h))) + (sum(min_over_time(merges_sum[1h] @ end() offset 24h) unless (merges_sum @ end() offset 25h)))) or (sum(min_over_time(merges_sum[1h] @ end() offset 24h) unless (merges_sum @ end() offset 25h))) or (sum(increase(merges_sum[1h] offset 24h)))",
+                   "expr": "((sum(increase(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[1h] offset 24h))) + (sum(min_over_time(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[1h] @ end() offset 24h) unless (merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"} @ end() offset 25h)))) or (sum(min_over_time(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[1h] @ end() offset 24h) unless (merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"} @ end() offset 25h))) or (sum(increase(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[1h] offset 24h)))",
                    "format": "time_series",
                    "instant": true,
                    "intervalFactor": 2,
@@ -602,7 +602,7 @@ spec:
              "id": 10,
              "panels": [
                 {
-                   "datasource": "prometheus",
+                   "datasource": "thanos-query",
                    "description": "PRs merged per org in the last 3 hours, sorted descending (batches count all their PRs). Orgs with zero merges in the window are omitted.",
                    "fieldConfig": {
                       "defaults": {
@@ -640,7 +640,7 @@ spec:
                    },
                    "targets": [
                       {
-                         "expr": "sort_desc((((sum(increase(merges_sum[3h])) by (org)) + (sum(min_over_time(merges_sum[3h] @ end()) unless (merges_sum @ end() offset 3h)) by (org))) or (sum(min_over_time(merges_sum[3h] @ end()) unless (merges_sum @ end() offset 3h)) by (org)) or (sum(increase(merges_sum[3h])) by (org))) > 0)",
+                         "expr": "sort_desc((((sum(increase(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[3h])) by (org)) + (sum(min_over_time(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[3h] @ end()) unless (merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"} @ end() offset 3h)) by (org))) or (sum(min_over_time(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[3h] @ end()) unless (merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"} @ end() offset 3h)) by (org)) or (sum(increase(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[3h])) by (org))) > 0)",
                          "format": "time_series",
                          "instant": true,
                          "intervalFactor": 2,
@@ -652,7 +652,7 @@ spec:
                    "type": "bargauge"
                 },
                 {
-                   "datasource": "prometheus",
+                   "datasource": "thanos-query",
                    "description": "Trend of the trailing-3h merged-PR count, restricted to orgs currently merging (same org set as the bar gauge to the left).",
                    "fieldConfig": {
                       "defaults": {
@@ -702,7 +702,7 @@ spec:
                    },
                    "targets": [
                       {
-                         "expr": "(((sum(increase(merges_sum[3h])) by (org)) + (sum(min_over_time(merges_sum[3h]) unless (merges_sum offset 3h)) by (org))) or (sum(min_over_time(merges_sum[3h]) unless (merges_sum offset 3h)) by (org)) or (sum(increase(merges_sum[3h])) by (org))) and on(org) ((((sum(increase(merges_sum[3h])) by (org)) + (sum(min_over_time(merges_sum[3h] @ end()) unless (merges_sum @ end() offset 3h)) by (org))) or (sum(min_over_time(merges_sum[3h] @ end()) unless (merges_sum @ end() offset 3h)) by (org)) or (sum(increase(merges_sum[3h])) by (org))) > 0)",
+                         "expr": "(((sum(increase(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[3h])) by (org)) + (sum(min_over_time(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[3h]) unless (merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"} offset 3h)) by (org))) or (sum(min_over_time(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[3h]) unless (merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"} offset 3h)) by (org)) or (sum(increase(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[3h])) by (org))) and on(org) ((((sum(increase(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[3h])) by (org)) + (sum(min_over_time(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[3h] @ end()) unless (merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"} @ end() offset 3h)) by (org))) or (sum(min_over_time(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[3h] @ end()) unless (merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"} @ end() offset 3h)) by (org)) or (sum(increase(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[3h])) by (org))) > 0)",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "{{org}}",
@@ -713,7 +713,7 @@ spec:
                    "type": "timeseries"
                 },
                 {
-                   "datasource": "prometheus",
+                   "datasource": "thanos-query",
                    "description": "Trend of the trailing-24h merged-PR count, restricted to orgs currently merging.",
                    "fieldConfig": {
                       "defaults": {
@@ -763,7 +763,7 @@ spec:
                    },
                    "targets": [
                       {
-                         "expr": "(((sum(increase(merges_sum[24h])) by (org)) + (sum(min_over_time(merges_sum[24h]) unless (merges_sum offset 24h)) by (org))) or (sum(min_over_time(merges_sum[24h]) unless (merges_sum offset 24h)) by (org)) or (sum(increase(merges_sum[24h])) by (org))) and on(org) ((((sum(increase(merges_sum[24h])) by (org)) + (sum(min_over_time(merges_sum[24h] @ end()) unless (merges_sum @ end() offset 24h)) by (org))) or (sum(min_over_time(merges_sum[24h] @ end()) unless (merges_sum @ end() offset 24h)) by (org)) or (sum(increase(merges_sum[24h])) by (org))) > 0)",
+                         "expr": "(((sum(increase(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[24h])) by (org)) + (sum(min_over_time(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[24h]) unless (merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"} offset 24h)) by (org))) or (sum(min_over_time(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[24h]) unless (merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"} offset 24h)) by (org)) or (sum(increase(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[24h])) by (org))) and on(org) ((((sum(increase(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[24h])) by (org)) + (sum(min_over_time(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[24h] @ end()) unless (merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"} @ end() offset 24h)) by (org))) or (sum(min_over_time(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[24h] @ end()) unless (merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"} @ end() offset 24h)) by (org)) or (sum(increase(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[24h])) by (org))) > 0)",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "{{org}}",
@@ -774,7 +774,7 @@ spec:
                    "type": "timeseries"
                 },
                 {
-                   "datasource": "prometheus",
+                   "datasource": "thanos-query",
                    "description": "Tide pools that currently have at least one PR eligible for merge, by repo, sorted descending. Color reflects pool size: green is small, red is large.",
                    "fieldConfig": {
                       "defaults": {
@@ -814,7 +814,7 @@ spec:
                    },
                    "targets": [
                       {
-                         "expr": "sort_desc((avg(pooledprs and ((time() - updatetime) < 240)) by (org, repo, branch)) > 0)",
+                         "expr": "sort_desc((avg(pooledprs{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"} and ((time() - updatetime{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}) < 240)) by (org, repo, branch)) > 0)",
                          "format": "time_series",
                          "instant": true,
                          "intervalFactor": 2,
@@ -826,7 +826,7 @@ spec:
                    "type": "bargauge"
                 },
                 {
-                   "datasource": "prometheus",
+                   "datasource": "thanos-query",
                    "description": "Trend of pool size, restricted to repos currently in a nonzero pool (same repo set as the bar gauge to the left) whose pool size exceeded 1 at some point in the visible window. Gaps are real: either the pool emptied or the data went stale (Tide never emits an explicit 0).",
                    "fieldConfig": {
                       "defaults": {
@@ -875,7 +875,7 @@ spec:
                    },
                    "targets": [
                       {
-                         "expr": "(avg(pooledprs and ((time() - updatetime) < 240)) by (org, repo, branch)) and on(org, repo, branch) (last_over_time((avg(pooledprs and ((time() - updatetime) < 240)) by (org, repo, branch))[1m:] @ end()) > 0) and on(org, repo, branch) (max_over_time((avg(pooledprs and ((time() - updatetime) < 240)) by (org, repo, branch))[$__range:1h] @ end()) > 1)",
+                         "expr": "(avg(pooledprs{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"} and ((time() - updatetime{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}) < 240)) by (org, repo, branch)) and on(org, repo, branch) (last_over_time((avg(pooledprs{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"} and ((time() - updatetime{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}) < 240)) by (org, repo, branch))[1m:] @ end()) > 0) and on(org, repo, branch) (max_over_time((avg(pooledprs{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"} and ((time() - updatetime{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}) < 240)) by (org, repo, branch))[$__range:1h] @ end()) > 1)",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "{{org}}/{{repo}}:{{branch}}",
@@ -886,7 +886,7 @@ spec:
                    "type": "timeseries"
                 },
                 {
-                   "datasource": "prometheus",
+                   "datasource": "thanos-query",
                    "description": "Repos whose pool has stayed nonzero for the last 4h straight (no gaps longer than ~10m) but that had zero merges in the same 4h window. Sorted descending by current pool size.",
                    "fieldConfig": {
                       "defaults": {
@@ -923,7 +923,7 @@ spec:
                    },
                    "targets": [
                       {
-                         "expr": "sort_desc((avg(pooledprs and ((time() - updatetime) < 240)) by (org, repo, branch)) and on(org, repo, branch) (count_over_time((avg(pooledprs and ((time() - updatetime) < 240)) by (org, repo, branch))[4h:5m]) >= 47) unless on(org, repo, branch) ((((sum(increase(merges_sum[4h])) by (org, repo, branch)) + (sum(min_over_time(merges_sum[4h] @ end()) unless (merges_sum @ end() offset 4h)) by (org, repo, branch))) or (sum(min_over_time(merges_sum[4h] @ end()) unless (merges_sum @ end() offset 4h)) by (org, repo, branch)) or (sum(increase(merges_sum[4h])) by (org, repo, branch))) > 0))",
+                         "expr": "sort_desc((avg(pooledprs{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"} and ((time() - updatetime{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}) < 240)) by (org, repo, branch)) and on(org, repo, branch) (count_over_time((avg(pooledprs{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"} and ((time() - updatetime{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}) < 240)) by (org, repo, branch))[4h:5m]) >= 47) unless on(org, repo, branch) ((((sum(increase(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[4h])) by (org, repo, branch)) + (sum(min_over_time(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[4h] @ end()) unless (merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"} @ end() offset 4h)) by (org, repo, branch))) or (sum(min_over_time(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[4h] @ end()) unless (merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"} @ end() offset 4h)) by (org, repo, branch)) or (sum(increase(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[4h])) by (org, repo, branch))) > 0))",
                          "format": "time_series",
                          "instant": true,
                          "intervalFactor": 2,
@@ -955,7 +955,7 @@ spec:
              "id": 17,
              "panels": [
                 {
-                   "datasource": "prometheus",
+                   "datasource": "thanos-query",
                    "description": "PRs merged per repo in the last 24 hours, sorted descending (batches count all their PRs). Limited to repos with more than 5 merges in the window.",
                    "fieldConfig": {
                       "defaults": {
@@ -993,7 +993,7 @@ spec:
                    },
                    "targets": [
                       {
-                         "expr": "sort_desc((((sum(increase(merges_sum[24h])) by (org, repo, branch)) + (sum(min_over_time(merges_sum[24h] @ end()) unless (merges_sum @ end() offset 24h)) by (org, repo, branch))) or (sum(min_over_time(merges_sum[24h] @ end()) unless (merges_sum @ end() offset 24h)) by (org, repo, branch)) or (sum(increase(merges_sum[24h])) by (org, repo, branch))) > 5)",
+                         "expr": "sort_desc((((sum(increase(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[24h])) by (org, repo, branch)) + (sum(min_over_time(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[24h] @ end()) unless (merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"} @ end() offset 24h)) by (org, repo, branch))) or (sum(min_over_time(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[24h] @ end()) unless (merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"} @ end() offset 24h)) by (org, repo, branch)) or (sum(increase(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[24h])) by (org, repo, branch))) > 5)",
                          "format": "time_series",
                          "instant": true,
                          "intervalFactor": 2,
@@ -1005,7 +1005,7 @@ spec:
                    "type": "bargauge"
                 },
                 {
-                   "datasource": "prometheus",
+                   "datasource": "thanos-query",
                    "description": "Merges per repo per 30-minute block. Each row is a repo:branch, each cell a 30m window, colored by merge count (blank means none). Same repo set as the panels above: more than 5 merges in the last 24h.",
                    "fieldConfig": {
                       "defaults": {
@@ -1045,7 +1045,7 @@ spec:
                    },
                    "targets": [
                       {
-                         "expr": "((((sum(increase(merges_sum[30m])) by (org, repo, branch)) + (sum(min_over_time(merges_sum[30m]) unless (merges_sum offset 30m)) by (org, repo, branch))) or (sum(min_over_time(merges_sum[30m]) unless (merges_sum offset 30m)) by (org, repo, branch)) or (sum(increase(merges_sum[30m])) by (org, repo, branch))) and on(org, repo, branch) ((((sum(increase(merges_sum[24h])) by (org, repo, branch)) + (sum(min_over_time(merges_sum[24h] @ end()) unless (merges_sum @ end() offset 24h)) by (org, repo, branch))) or (sum(min_over_time(merges_sum[24h] @ end()) unless (merges_sum @ end() offset 24h)) by (org, repo, branch)) or (sum(increase(merges_sum[24h])) by (org, repo, branch))) > 5)) > 0",
+                         "expr": "((((sum(increase(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[30m])) by (org, repo, branch)) + (sum(min_over_time(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[30m]) unless (merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"} offset 30m)) by (org, repo, branch))) or (sum(min_over_time(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[30m]) unless (merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"} offset 30m)) by (org, repo, branch)) or (sum(increase(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[30m])) by (org, repo, branch))) and on(org, repo, branch) ((((sum(increase(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[24h])) by (org, repo, branch)) + (sum(min_over_time(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[24h] @ end()) unless (merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"} @ end() offset 24h)) by (org, repo, branch))) or (sum(min_over_time(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[24h] @ end()) unless (merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"} @ end() offset 24h)) by (org, repo, branch)) or (sum(increase(merges_sum{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[24h])) by (org, repo, branch))) > 5)) > 0",
                          "format": "time_series",
                          "interval": "30m",
                          "intervalFactor": 1,
@@ -1105,7 +1105,7 @@ spec:
                    "type": "text"
                 },
                 {
-                   "datasource": "prometheus",
+                   "datasource": "thanos-query",
                    "description": "Duration of Tide's most recent sync-controller loop (fetch pools, evaluate mergeability, merge). Colored against the configured sync_period (2m45s = 165s): yellow at 80% of the period, red at or above it — red means loops are taking longer than the interval that's supposed to trigger the next one.",
                    "fieldConfig": {
                       "defaults": {
@@ -1155,7 +1155,7 @@ spec:
                    "pluginVersion": "7",
                    "targets": [
                       {
-                         "expr": "max(syncdur{job=\"tide\"} and (changes(syncdur{job=\"tide\"}[1h]) > 0))",
+                         "expr": "max(syncdur{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"} and (changes(syncdur{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[1h]) > 0))",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "",
@@ -1167,7 +1167,7 @@ spec:
                    "type": "stat"
                 },
                 {
-                   "datasource": "prometheus",
+                   "datasource": "thanos-query",
                    "description": "Trend of sync-controller loop duration. Dashed line marks the configured sync_period (2m45s) for comparison.",
                    "fieldConfig": {
                       "defaults": {
@@ -1246,7 +1246,7 @@ spec:
                    },
                    "targets": [
                       {
-                         "expr": "max(syncdur{job=\"tide\"} and (changes(syncdur{job=\"tide\"}[1h]) > 0))",
+                         "expr": "max(syncdur{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"} and (changes(syncdur{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[1h]) > 0))",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "sync loop duration",
@@ -1264,7 +1264,7 @@ spec:
                    "type": "timeseries"
                 },
                 {
-                   "datasource": "prometheus",
+                   "datasource": "thanos-query",
                    "description": "Duration of Tide's most recent status-controller loop (updates GitHub statuses/labels for PRs in pools). Colored against the configured status_update_period (2m30s = 150s): yellow at 80% of the period, red at or above it — red means updates are falling behind their trigger cadence.",
                    "fieldConfig": {
                       "defaults": {
@@ -1314,7 +1314,7 @@ spec:
                    "pluginVersion": "7",
                    "targets": [
                       {
-                         "expr": "max(statusupdatedur{job=\"tide\"} and (changes(statusupdatedur{job=\"tide\"}[1h]) > 0))",
+                         "expr": "max(statusupdatedur{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"} and (changes(statusupdatedur{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[1h]) > 0))",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "",
@@ -1326,7 +1326,7 @@ spec:
                    "type": "stat"
                 },
                 {
-                   "datasource": "prometheus",
+                   "datasource": "thanos-query",
                    "description": "Trend of status-controller loop duration. Dashed line marks the configured status_update_period (2m30s) for comparison.",
                    "fieldConfig": {
                       "defaults": {
@@ -1405,7 +1405,7 @@ spec:
                    },
                    "targets": [
                       {
-                         "expr": "max(statusupdatedur{job=\"tide\"} and (changes(statusupdatedur{job=\"tide\"}[1h]) > 0))",
+                         "expr": "max(statusupdatedur{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"} and (changes(statusupdatedur{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\"}[1h]) > 0))",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "status loop duration",
@@ -1423,7 +1423,7 @@ spec:
                    "type": "timeseries"
                 },
                 {
-                   "datasource": "prometheus",
+                   "datasource": "thanos-query",
                    "description": "Most recent sync-controller query cycle: how many GitHub search query shards succeeded, came back partial, or errored, alongside the resulting pool completeness ratio.",
                    "fieldConfig": {
                       "defaults": {
@@ -1547,7 +1547,7 @@ spec:
                    "pluginVersion": "7",
                    "targets": [
                       {
-                         "expr": "sum(tide_query_shards{controller=\"sync\", result=\"success\"})",
+                         "expr": "sum(tide_query_shards{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\", result=\"success\"})",
                          "format": "time_series",
                          "instant": true,
                          "intervalFactor": 2,
@@ -1555,7 +1555,7 @@ spec:
                          "refId": "A"
                       },
                       {
-                         "expr": "sum(tide_query_shards{controller=\"sync\", result=\"partial\"})",
+                         "expr": "sum(tide_query_shards{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\", result=\"partial\"})",
                          "format": "time_series",
                          "instant": true,
                          "intervalFactor": 2,
@@ -1563,7 +1563,7 @@ spec:
                          "refId": "B"
                       },
                       {
-                         "expr": "sum(tide_query_shards{controller=\"sync\", result=\"error\"})",
+                         "expr": "sum(tide_query_shards{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\", result=\"error\"})",
                          "format": "time_series",
                          "instant": true,
                          "intervalFactor": 2,
@@ -1571,7 +1571,7 @@ spec:
                          "refId": "C"
                       },
                       {
-                         "expr": "max(tide_pool_completeness_ratio{controller=\"sync\"})",
+                         "expr": "max(tide_pool_completeness_ratio{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\"})",
                          "format": "time_series",
                          "instant": true,
                          "intervalFactor": 2,
@@ -1584,7 +1584,7 @@ spec:
                    "type": "stat"
                 },
                 {
-                   "datasource": "prometheus",
+                   "datasource": "thanos-query",
                    "description": "History of sync-controller GitHub search query shard outcomes.",
                    "fieldConfig": {
                       "defaults": {
@@ -1679,7 +1679,7 @@ spec:
                    },
                    "targets": [
                       {
-                         "expr": "sum(tide_query_shards{controller=\"sync\"}) by (result)",
+                         "expr": "sum(tide_query_shards{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\"}) by (result)",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "{{result}}",
@@ -1690,7 +1690,7 @@ spec:
                    "type": "timeseries"
                 },
                 {
-                   "datasource": "prometheus",
+                   "datasource": "thanos-query",
                    "description": "Most recent status-controller query cycle: how many GitHub search query shards succeeded, came back partial, or errored, alongside the resulting pool completeness ratio.",
                    "fieldConfig": {
                       "defaults": {
@@ -1814,7 +1814,7 @@ spec:
                    "pluginVersion": "7",
                    "targets": [
                       {
-                         "expr": "sum(tide_query_shards{controller=\"status\", result=\"success\"})",
+                         "expr": "sum(tide_query_shards{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\", result=\"success\"})",
                          "format": "time_series",
                          "instant": true,
                          "intervalFactor": 2,
@@ -1822,7 +1822,7 @@ spec:
                          "refId": "A"
                       },
                       {
-                         "expr": "sum(tide_query_shards{controller=\"status\", result=\"partial\"})",
+                         "expr": "sum(tide_query_shards{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\", result=\"partial\"})",
                          "format": "time_series",
                          "instant": true,
                          "intervalFactor": 2,
@@ -1830,7 +1830,7 @@ spec:
                          "refId": "B"
                       },
                       {
-                         "expr": "sum(tide_query_shards{controller=\"status\", result=\"error\"})",
+                         "expr": "sum(tide_query_shards{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\", result=\"error\"})",
                          "format": "time_series",
                          "instant": true,
                          "intervalFactor": 2,
@@ -1838,7 +1838,7 @@ spec:
                          "refId": "C"
                       },
                       {
-                         "expr": "max(tide_pool_completeness_ratio{controller=\"status\"})",
+                         "expr": "max(tide_pool_completeness_ratio{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\"})",
                          "format": "time_series",
                          "instant": true,
                          "intervalFactor": 2,
@@ -1851,7 +1851,7 @@ spec:
                    "type": "stat"
                 },
                 {
-                   "datasource": "prometheus",
+                   "datasource": "thanos-query",
                    "description": "History of status-controller GitHub search query shard outcomes.",
                    "fieldConfig": {
                       "defaults": {
@@ -1946,7 +1946,7 @@ spec:
                    },
                    "targets": [
                       {
-                         "expr": "sum(tide_query_shards{controller=\"status\"}) by (result)",
+                         "expr": "sum(tide_query_shards{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\"}) by (result)",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "{{result}}",
@@ -1957,7 +1957,7 @@ spec:
                    "type": "timeseries"
                 },
                 {
-                   "datasource": "prometheus",
+                   "datasource": "thanos-query",
                    "description": "Share of sync-controller GitHub search queries that errored in the last 5m, out of all queries (success + partial + error) in that window.",
                    "fieldConfig": {
                       "defaults": {
@@ -2007,7 +2007,7 @@ spec:
                    "pluginVersion": "7",
                    "targets": [
                       {
-                         "expr": "((sum(rate(tide_query_errors_total{controller=\"sync\"}[5m]))) or vector(0)) / sum(rate(tide_query_duration_seconds_count{controller=\"sync\"}[5m]))",
+                         "expr": "((sum(rate(tide_query_errors_total{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\"}[5m]))) or vector(0)) / sum(rate(tide_query_duration_seconds_count{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\"}[5m]))",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "",
@@ -2019,7 +2019,7 @@ spec:
                    "type": "stat"
                 },
                 {
-                   "datasource": "prometheus",
+                   "datasource": "thanos-query",
                    "description": "History of sync-controller GitHub search query error counts by org shard and error class, in trailing 5m windows. Zero-count points are omitted, so a shard/class only appears while it actually has errors.",
                    "fieldConfig": {
                       "defaults": {
@@ -2086,7 +2086,7 @@ spec:
                    },
                    "targets": [
                       {
-                         "expr": "(sum(increase(tide_query_errors_total{controller=\"sync\"}[5m])) by (org_shard, error_class)) > 0 or vector(0)",
+                         "expr": "(sum(increase(tide_query_errors_total{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\"}[5m])) by (org_shard, error_class)) > 0 or vector(0)",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "{{org_shard}}:{{error_class}}",
@@ -2097,7 +2097,7 @@ spec:
                    "type": "timeseries"
                 },
                 {
-                   "datasource": "prometheus",
+                   "datasource": "thanos-query",
                    "description": "Share of status-controller GitHub search queries that errored in the last 5m, out of all queries (success + partial + error) in that window.",
                    "fieldConfig": {
                       "defaults": {
@@ -2147,7 +2147,7 @@ spec:
                    "pluginVersion": "7",
                    "targets": [
                       {
-                         "expr": "((sum(rate(tide_query_errors_total{controller=\"status\"}[5m]))) or vector(0)) / sum(rate(tide_query_duration_seconds_count{controller=\"status\"}[5m]))",
+                         "expr": "((sum(rate(tide_query_errors_total{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\"}[5m]))) or vector(0)) / sum(rate(tide_query_duration_seconds_count{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\"}[5m]))",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "",
@@ -2159,7 +2159,7 @@ spec:
                    "type": "stat"
                 },
                 {
-                   "datasource": "prometheus",
+                   "datasource": "thanos-query",
                    "description": "History of status-controller GitHub search query error counts by org shard and error class, in trailing 5m windows. Zero-count points are omitted, so a shard/class only appears while it actually has errors.",
                    "fieldConfig": {
                       "defaults": {
@@ -2226,7 +2226,7 @@ spec:
                    },
                    "targets": [
                       {
-                         "expr": "(sum(increase(tide_query_errors_total{controller=\"status\"}[5m])) by (org_shard, error_class)) > 0 or vector(0)",
+                         "expr": "(sum(increase(tide_query_errors_total{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\"}[5m])) by (org_shard, error_class)) > 0 or vector(0)",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "{{org_shard}}:{{error_class}}",
@@ -2237,7 +2237,7 @@ spec:
                    "type": "timeseries"
                 },
                 {
-                   "datasource": "prometheus",
+                   "datasource": "thanos-query",
                    "description": "Share of sync-controller GitHub search queries that came back partial in the last 5m, out of all queries (success + partial + error) in that window.",
                    "fieldConfig": {
                       "defaults": {
@@ -2287,7 +2287,7 @@ spec:
                    "pluginVersion": "7",
                    "targets": [
                       {
-                         "expr": "((sum(rate(tide_query_partial_results_total{controller=\"sync\"}[5m]))) or vector(0)) / sum(rate(tide_query_duration_seconds_count{controller=\"sync\"}[5m]))",
+                         "expr": "((sum(rate(tide_query_partial_results_total{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\"}[5m]))) or vector(0)) / sum(rate(tide_query_duration_seconds_count{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\"}[5m]))",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "",
@@ -2299,7 +2299,7 @@ spec:
                    "type": "stat"
                 },
                 {
-                   "datasource": "prometheus",
+                   "datasource": "thanos-query",
                    "description": "History of sync-controller GitHub search partial-result counts by org shard, in trailing 5m windows. Zero-count points are omitted, so a shard only appears while it actually has partial results.",
                    "fieldConfig": {
                       "defaults": {
@@ -2366,7 +2366,7 @@ spec:
                    },
                    "targets": [
                       {
-                         "expr": "(sum(increase(tide_query_partial_results_total{controller=\"sync\"}[5m])) by (org_shard)) > 0 or label_replace(vector(0), \"org_shard\", \"—\", \"\", \"\")",
+                         "expr": "(sum(increase(tide_query_partial_results_total{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\"}[5m])) by (org_shard)) > 0 or label_replace(vector(0), \"org_shard\", \"—\", \"\", \"\")",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "{{org_shard}}",
@@ -2377,7 +2377,7 @@ spec:
                    "type": "timeseries"
                 },
                 {
-                   "datasource": "prometheus",
+                   "datasource": "thanos-query",
                    "description": "Share of status-controller GitHub search queries that came back partial in the last 5m, out of all queries (success + partial + error) in that window.",
                    "fieldConfig": {
                       "defaults": {
@@ -2427,7 +2427,7 @@ spec:
                    "pluginVersion": "7",
                    "targets": [
                       {
-                         "expr": "((sum(rate(tide_query_partial_results_total{controller=\"status\"}[5m]))) or vector(0)) / sum(rate(tide_query_duration_seconds_count{controller=\"status\"}[5m]))",
+                         "expr": "((sum(rate(tide_query_partial_results_total{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\"}[5m]))) or vector(0)) / sum(rate(tide_query_duration_seconds_count{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\"}[5m]))",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "",
@@ -2439,7 +2439,7 @@ spec:
                    "type": "stat"
                 },
                 {
-                   "datasource": "prometheus",
+                   "datasource": "thanos-query",
                    "description": "History of status-controller GitHub search partial-result counts by org shard, in trailing 5m windows. Zero-count points are omitted, so a shard only appears while it actually has partial results.",
                    "fieldConfig": {
                       "defaults": {
@@ -2506,7 +2506,7 @@ spec:
                    },
                    "targets": [
                       {
-                         "expr": "(sum(increase(tide_query_partial_results_total{controller=\"status\"}[5m])) by (org_shard)) > 0 or label_replace(vector(0), \"org_shard\", \"—\", \"\", \"\")",
+                         "expr": "(sum(increase(tide_query_partial_results_total{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\"}[5m])) by (org_shard)) > 0 or label_replace(vector(0), \"org_shard\", \"—\", \"\", \"\")",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "{{org_shard}}",
@@ -2517,7 +2517,7 @@ spec:
                    "type": "timeseries"
                 },
                 {
-                   "datasource": "prometheus",
+                   "datasource": "thanos-query",
                    "description": "Most recent p50/p95/p99 duration of sync-controller GitHub search queries.",
                    "fieldConfig": {
                       "defaults": {
@@ -2567,7 +2567,7 @@ spec:
                    "pluginVersion": "7",
                    "targets": [
                       {
-                         "expr": "histogram_quantile(0.50, sum(rate(tide_query_duration_seconds_bucket{controller=\"sync\"}[5m])) by (le))",
+                         "expr": "histogram_quantile(0.50, sum(rate(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\"}[5m])) by (le))",
                          "format": "time_series",
                          "instant": true,
                          "intervalFactor": 2,
@@ -2575,7 +2575,7 @@ spec:
                          "refId": "A"
                       },
                       {
-                         "expr": "histogram_quantile(0.95, sum(rate(tide_query_duration_seconds_bucket{controller=\"sync\"}[5m])) by (le))",
+                         "expr": "histogram_quantile(0.95, sum(rate(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\"}[5m])) by (le))",
                          "format": "time_series",
                          "instant": true,
                          "intervalFactor": 2,
@@ -2583,7 +2583,7 @@ spec:
                          "refId": "B"
                       },
                       {
-                         "expr": "histogram_quantile(0.99, sum(rate(tide_query_duration_seconds_bucket{controller=\"sync\"}[5m])) by (le))",
+                         "expr": "histogram_quantile(0.99, sum(rate(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\"}[5m])) by (le))",
                          "format": "time_series",
                          "instant": true,
                          "intervalFactor": 2,
@@ -2596,7 +2596,7 @@ spec:
                    "type": "stat"
                 },
                 {
-                   "datasource": "prometheus",
+                   "datasource": "thanos-query",
                    "description": "sync-controller query duration: p50 line with a shaded p95-p99 spread band.",
                    "fieldConfig": {
                       "defaults": {
@@ -2730,21 +2730,21 @@ spec:
                    },
                    "targets": [
                       {
-                         "expr": "histogram_quantile(0.50, sum(rate(tide_query_duration_seconds_bucket{controller=\"sync\"}[5m])) by (le))",
+                         "expr": "histogram_quantile(0.50, sum(rate(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\"}[5m])) by (le))",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "p50",
                          "refId": "A"
                       },
                       {
-                         "expr": "histogram_quantile(0.95, sum(rate(tide_query_duration_seconds_bucket{controller=\"sync\"}[5m])) by (le))",
+                         "expr": "histogram_quantile(0.95, sum(rate(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\"}[5m])) by (le))",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "p95 (band base)",
                          "refId": "B"
                       },
                       {
-                         "expr": "histogram_quantile(0.99, sum(rate(tide_query_duration_seconds_bucket{controller=\"sync\"}[5m])) by (le)) - histogram_quantile(0.95, sum(rate(tide_query_duration_seconds_bucket{controller=\"sync\"}[5m])) by (le))",
+                         "expr": "histogram_quantile(0.99, sum(rate(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\"}[5m])) by (le)) - histogram_quantile(0.95, sum(rate(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\"}[5m])) by (le))",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "p95-p99 spread",
@@ -2755,7 +2755,7 @@ spec:
                    "type": "timeseries"
                 },
                 {
-                   "datasource": "prometheus",
+                   "datasource": "thanos-query",
                    "description": "History of sync-controller GitHub search query durations, bucketed by the histogram's own boundaries, as a % of queries in each trailing 5m window.",
                    "fieldConfig": {
                       "defaults": {
@@ -2881,35 +2881,35 @@ spec:
                    },
                    "targets": [
                       {
-                         "expr": "(sum(increase(tide_query_duration_seconds_bucket{controller=\"sync\", le=\"1\"}[5m]))) / (sum(increase(tide_query_duration_seconds_bucket{controller=\"sync\", le=\"+Inf\"}[5m])))",
+                         "expr": "(sum(increase(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\", le=\"1\"}[5m]))) / (sum(increase(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\", le=\"+Inf\"}[5m])))",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "<1s",
                          "refId": "A"
                       },
                       {
-                         "expr": "((sum(increase(tide_query_duration_seconds_bucket{controller=\"sync\", le=\"5\"}[5m]))) - (sum(increase(tide_query_duration_seconds_bucket{controller=\"sync\", le=\"1\"}[5m])))) / (sum(increase(tide_query_duration_seconds_bucket{controller=\"sync\", le=\"+Inf\"}[5m])))",
+                         "expr": "((sum(increase(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\", le=\"5\"}[5m]))) - (sum(increase(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\", le=\"1\"}[5m])))) / (sum(increase(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\", le=\"+Inf\"}[5m])))",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "1-5s",
                          "refId": "B"
                       },
                       {
-                         "expr": "((sum(increase(tide_query_duration_seconds_bucket{controller=\"sync\", le=\"10\"}[5m]))) - (sum(increase(tide_query_duration_seconds_bucket{controller=\"sync\", le=\"5\"}[5m])))) / (sum(increase(tide_query_duration_seconds_bucket{controller=\"sync\", le=\"+Inf\"}[5m])))",
+                         "expr": "((sum(increase(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\", le=\"10\"}[5m]))) - (sum(increase(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\", le=\"5\"}[5m])))) / (sum(increase(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\", le=\"+Inf\"}[5m])))",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "5-10s",
                          "refId": "C"
                       },
                       {
-                         "expr": "((sum(increase(tide_query_duration_seconds_bucket{controller=\"sync\", le=\"20\"}[5m]))) - (sum(increase(tide_query_duration_seconds_bucket{controller=\"sync\", le=\"10\"}[5m])))) / (sum(increase(tide_query_duration_seconds_bucket{controller=\"sync\", le=\"+Inf\"}[5m])))",
+                         "expr": "((sum(increase(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\", le=\"20\"}[5m]))) - (sum(increase(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\", le=\"10\"}[5m])))) / (sum(increase(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\", le=\"+Inf\"}[5m])))",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "10-20s",
                          "refId": "D"
                       },
                       {
-                         "expr": "((sum(increase(tide_query_duration_seconds_bucket{controller=\"sync\", le=\"+Inf\"}[5m]))) - (sum(increase(tide_query_duration_seconds_bucket{controller=\"sync\", le=\"20\"}[5m])))) / (sum(increase(tide_query_duration_seconds_bucket{controller=\"sync\", le=\"+Inf\"}[5m])))",
+                         "expr": "((sum(increase(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\", le=\"+Inf\"}[5m]))) - (sum(increase(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\", le=\"20\"}[5m])))) / (sum(increase(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\", le=\"+Inf\"}[5m])))",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "20s+",
@@ -2920,7 +2920,7 @@ spec:
                    "type": "timeseries"
                 },
                 {
-                   "datasource": "prometheus",
+                   "datasource": "thanos-query",
                    "description": "Most recent p50/p95/p99 duration of status-controller GitHub search queries.",
                    "fieldConfig": {
                       "defaults": {
@@ -2970,7 +2970,7 @@ spec:
                    "pluginVersion": "7",
                    "targets": [
                       {
-                         "expr": "histogram_quantile(0.50, sum(rate(tide_query_duration_seconds_bucket{controller=\"status\"}[5m])) by (le))",
+                         "expr": "histogram_quantile(0.50, sum(rate(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\"}[5m])) by (le))",
                          "format": "time_series",
                          "instant": true,
                          "intervalFactor": 2,
@@ -2978,7 +2978,7 @@ spec:
                          "refId": "A"
                       },
                       {
-                         "expr": "histogram_quantile(0.95, sum(rate(tide_query_duration_seconds_bucket{controller=\"status\"}[5m])) by (le))",
+                         "expr": "histogram_quantile(0.95, sum(rate(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\"}[5m])) by (le))",
                          "format": "time_series",
                          "instant": true,
                          "intervalFactor": 2,
@@ -2986,7 +2986,7 @@ spec:
                          "refId": "B"
                       },
                       {
-                         "expr": "histogram_quantile(0.99, sum(rate(tide_query_duration_seconds_bucket{controller=\"status\"}[5m])) by (le))",
+                         "expr": "histogram_quantile(0.99, sum(rate(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\"}[5m])) by (le))",
                          "format": "time_series",
                          "instant": true,
                          "intervalFactor": 2,
@@ -2999,7 +2999,7 @@ spec:
                    "type": "stat"
                 },
                 {
-                   "datasource": "prometheus",
+                   "datasource": "thanos-query",
                    "description": "status-controller query duration: p50 line with a shaded p95-p99 spread band.",
                    "fieldConfig": {
                       "defaults": {
@@ -3133,21 +3133,21 @@ spec:
                    },
                    "targets": [
                       {
-                         "expr": "histogram_quantile(0.50, sum(rate(tide_query_duration_seconds_bucket{controller=\"status\"}[5m])) by (le))",
+                         "expr": "histogram_quantile(0.50, sum(rate(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\"}[5m])) by (le))",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "p50",
                          "refId": "A"
                       },
                       {
-                         "expr": "histogram_quantile(0.95, sum(rate(tide_query_duration_seconds_bucket{controller=\"status\"}[5m])) by (le))",
+                         "expr": "histogram_quantile(0.95, sum(rate(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\"}[5m])) by (le))",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "p95 (band base)",
                          "refId": "B"
                       },
                       {
-                         "expr": "histogram_quantile(0.99, sum(rate(tide_query_duration_seconds_bucket{controller=\"status\"}[5m])) by (le)) - histogram_quantile(0.95, sum(rate(tide_query_duration_seconds_bucket{controller=\"status\"}[5m])) by (le))",
+                         "expr": "histogram_quantile(0.99, sum(rate(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\"}[5m])) by (le)) - histogram_quantile(0.95, sum(rate(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\"}[5m])) by (le))",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "p95-p99 spread",
@@ -3158,7 +3158,7 @@ spec:
                    "type": "timeseries"
                 },
                 {
-                   "datasource": "prometheus",
+                   "datasource": "thanos-query",
                    "description": "History of status-controller GitHub search query durations, bucketed by the histogram's own boundaries, as a % of queries in each trailing 5m window.",
                    "fieldConfig": {
                       "defaults": {
@@ -3284,35 +3284,35 @@ spec:
                    },
                    "targets": [
                       {
-                         "expr": "(sum(increase(tide_query_duration_seconds_bucket{controller=\"status\", le=\"1\"}[5m]))) / (sum(increase(tide_query_duration_seconds_bucket{controller=\"status\", le=\"+Inf\"}[5m])))",
+                         "expr": "(sum(increase(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\", le=\"1\"}[5m]))) / (sum(increase(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\", le=\"+Inf\"}[5m])))",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "<1s",
                          "refId": "A"
                       },
                       {
-                         "expr": "((sum(increase(tide_query_duration_seconds_bucket{controller=\"status\", le=\"5\"}[5m]))) - (sum(increase(tide_query_duration_seconds_bucket{controller=\"status\", le=\"1\"}[5m])))) / (sum(increase(tide_query_duration_seconds_bucket{controller=\"status\", le=\"+Inf\"}[5m])))",
+                         "expr": "((sum(increase(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\", le=\"5\"}[5m]))) - (sum(increase(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\", le=\"1\"}[5m])))) / (sum(increase(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\", le=\"+Inf\"}[5m])))",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "1-5s",
                          "refId": "B"
                       },
                       {
-                         "expr": "((sum(increase(tide_query_duration_seconds_bucket{controller=\"status\", le=\"10\"}[5m]))) - (sum(increase(tide_query_duration_seconds_bucket{controller=\"status\", le=\"5\"}[5m])))) / (sum(increase(tide_query_duration_seconds_bucket{controller=\"status\", le=\"+Inf\"}[5m])))",
+                         "expr": "((sum(increase(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\", le=\"10\"}[5m]))) - (sum(increase(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\", le=\"5\"}[5m])))) / (sum(increase(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\", le=\"+Inf\"}[5m])))",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "5-10s",
                          "refId": "C"
                       },
                       {
-                         "expr": "((sum(increase(tide_query_duration_seconds_bucket{controller=\"status\", le=\"20\"}[5m]))) - (sum(increase(tide_query_duration_seconds_bucket{controller=\"status\", le=\"10\"}[5m])))) / (sum(increase(tide_query_duration_seconds_bucket{controller=\"status\", le=\"+Inf\"}[5m])))",
+                         "expr": "((sum(increase(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\", le=\"20\"}[5m]))) - (sum(increase(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\", le=\"10\"}[5m])))) / (sum(increase(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\", le=\"+Inf\"}[5m])))",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "10-20s",
                          "refId": "D"
                       },
                       {
-                         "expr": "((sum(increase(tide_query_duration_seconds_bucket{controller=\"status\", le=\"+Inf\"}[5m]))) - (sum(increase(tide_query_duration_seconds_bucket{controller=\"status\", le=\"20\"}[5m])))) / (sum(increase(tide_query_duration_seconds_bucket{controller=\"status\", le=\"+Inf\"}[5m])))",
+                         "expr": "((sum(increase(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\", le=\"+Inf\"}[5m]))) - (sum(increase(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\", le=\"20\"}[5m])))) / (sum(increase(tide_query_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\", le=\"+Inf\"}[5m])))",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "20s+",
@@ -3323,7 +3323,7 @@ spec:
                    "type": "timeseries"
                 },
                 {
-                   "datasource": "prometheus",
+                   "datasource": "thanos-query",
                    "description": "History of sync-controller GitHub search queries by how many PRs they returned, as a % of queries in each trailing 5m window. Log-scaled so the rare 26+ PRs tail (usually well under 1%) stays legible next to the dominant buckets; zero-value points are omitted since a log axis can't represent them.",
                    "fieldConfig": {
                       "defaults": {
@@ -3436,28 +3436,28 @@ spec:
                    },
                    "targets": [
                       {
-                         "expr": "(sum(increase(tide_query_prs_returned_bucket{controller=\"sync\", le=\"0\"}[5m]))) / (sum(increase(tide_query_prs_returned_bucket{controller=\"sync\", le=\"+Inf\"}[5m]))) > 0",
+                         "expr": "(sum(increase(tide_query_prs_returned_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\", le=\"0\"}[5m]))) / (sum(increase(tide_query_prs_returned_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\", le=\"+Inf\"}[5m]))) > 0",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "0 PRs",
                          "refId": "A"
                       },
                       {
-                         "expr": "((sum(increase(tide_query_prs_returned_bucket{controller=\"sync\", le=\"5\"}[5m]))) - (sum(increase(tide_query_prs_returned_bucket{controller=\"sync\", le=\"0\"}[5m])))) / (sum(increase(tide_query_prs_returned_bucket{controller=\"sync\", le=\"+Inf\"}[5m]))) > 0",
+                         "expr": "((sum(increase(tide_query_prs_returned_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\", le=\"5\"}[5m]))) - (sum(increase(tide_query_prs_returned_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\", le=\"0\"}[5m])))) / (sum(increase(tide_query_prs_returned_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\", le=\"+Inf\"}[5m]))) > 0",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "1-5 PRs",
                          "refId": "B"
                       },
                       {
-                         "expr": "((sum(increase(tide_query_prs_returned_bucket{controller=\"sync\", le=\"25\"}[5m]))) - (sum(increase(tide_query_prs_returned_bucket{controller=\"sync\", le=\"5\"}[5m])))) / (sum(increase(tide_query_prs_returned_bucket{controller=\"sync\", le=\"+Inf\"}[5m]))) > 0",
+                         "expr": "((sum(increase(tide_query_prs_returned_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\", le=\"25\"}[5m]))) - (sum(increase(tide_query_prs_returned_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\", le=\"5\"}[5m])))) / (sum(increase(tide_query_prs_returned_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\", le=\"+Inf\"}[5m]))) > 0",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "6-25 PRs",
                          "refId": "C"
                       },
                       {
-                         "expr": "((sum(increase(tide_query_prs_returned_bucket{controller=\"sync\", le=\"+Inf\"}[5m]))) - (sum(increase(tide_query_prs_returned_bucket{controller=\"sync\", le=\"25\"}[5m])))) / (sum(increase(tide_query_prs_returned_bucket{controller=\"sync\", le=\"+Inf\"}[5m]))) > 0",
+                         "expr": "((sum(increase(tide_query_prs_returned_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\", le=\"+Inf\"}[5m]))) - (sum(increase(tide_query_prs_returned_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\", le=\"25\"}[5m])))) / (sum(increase(tide_query_prs_returned_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"sync\", le=\"+Inf\"}[5m]))) > 0",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "26+ PRs",
@@ -3468,7 +3468,7 @@ spec:
                    "type": "timeseries"
                 },
                 {
-                   "datasource": "prometheus",
+                   "datasource": "thanos-query",
                    "description": "History of status-controller GitHub search queries by how many PRs they returned, as a % of queries in each trailing 5m window. Log-scaled so the rare 26+ PRs tail (usually well under 1%) stays legible next to the dominant buckets; zero-value points are omitted since a log axis can't represent them.",
                    "fieldConfig": {
                       "defaults": {
@@ -3581,28 +3581,28 @@ spec:
                    },
                    "targets": [
                       {
-                         "expr": "(sum(increase(tide_query_prs_returned_bucket{controller=\"status\", le=\"0\"}[5m]))) / (sum(increase(tide_query_prs_returned_bucket{controller=\"status\", le=\"+Inf\"}[5m]))) > 0",
+                         "expr": "(sum(increase(tide_query_prs_returned_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\", le=\"0\"}[5m]))) / (sum(increase(tide_query_prs_returned_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\", le=\"+Inf\"}[5m]))) > 0",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "0 PRs",
                          "refId": "A"
                       },
                       {
-                         "expr": "((sum(increase(tide_query_prs_returned_bucket{controller=\"status\", le=\"5\"}[5m]))) - (sum(increase(tide_query_prs_returned_bucket{controller=\"status\", le=\"0\"}[5m])))) / (sum(increase(tide_query_prs_returned_bucket{controller=\"status\", le=\"+Inf\"}[5m]))) > 0",
+                         "expr": "((sum(increase(tide_query_prs_returned_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\", le=\"5\"}[5m]))) - (sum(increase(tide_query_prs_returned_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\", le=\"0\"}[5m])))) / (sum(increase(tide_query_prs_returned_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\", le=\"+Inf\"}[5m]))) > 0",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "1-5 PRs",
                          "refId": "B"
                       },
                       {
-                         "expr": "((sum(increase(tide_query_prs_returned_bucket{controller=\"status\", le=\"25\"}[5m]))) - (sum(increase(tide_query_prs_returned_bucket{controller=\"status\", le=\"5\"}[5m])))) / (sum(increase(tide_query_prs_returned_bucket{controller=\"status\", le=\"+Inf\"}[5m]))) > 0",
+                         "expr": "((sum(increase(tide_query_prs_returned_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\", le=\"25\"}[5m]))) - (sum(increase(tide_query_prs_returned_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\", le=\"5\"}[5m])))) / (sum(increase(tide_query_prs_returned_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\", le=\"+Inf\"}[5m]))) > 0",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "6-25 PRs",
                          "refId": "C"
                       },
                       {
-                         "expr": "((sum(increase(tide_query_prs_returned_bucket{controller=\"status\", le=\"+Inf\"}[5m]))) - (sum(increase(tide_query_prs_returned_bucket{controller=\"status\", le=\"25\"}[5m])))) / (sum(increase(tide_query_prs_returned_bucket{controller=\"status\", le=\"+Inf\"}[5m]))) > 0",
+                         "expr": "((sum(increase(tide_query_prs_returned_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\", le=\"+Inf\"}[5m]))) - (sum(increase(tide_query_prs_returned_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\", le=\"25\"}[5m])))) / (sum(increase(tide_query_prs_returned_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=\"tide\", controller=\"status\", le=\"+Inf\"}[5m]))) > 0",
                          "format": "time_series",
                          "intervalFactor": 2,
                          "legendFormat": "26+ PRs",
@@ -3633,7 +3633,7 @@ spec:
              "id": 47,
              "panels": [
                 {
-                   "datasource": "prometheus",
+                   "datasource": "thanos-query",
                    "description": "Rate of Tide's own GraphQL (/graphql) requests through ghproxy, split by org. Org is extracted from ghproxy's token_hash label, which for GitHub App installation tokens is \"<app slug> - <org>\" (Tide authenticates as the openshift-merge-bot app, one installation token per org). Filtered to user_agent=\"tide\" because that same app/token is also used by a few other bots (pj-rehearse, auto-config-brancher, private-prow-configs-mirror) whose traffic would otherwise be mixed in. There's no metric for actual per-query GraphQL point cost, so this request rate is the closest available proxy for relative GraphQL load/cost per org.",
                    "fieldConfig": {
                       "defaults": {

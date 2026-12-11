@@ -8,8 +8,10 @@ tests:
   - interval: 1m
     input_series:
       # >100 through t=25m, then dead-band (90) t=26..35m, then <80 (50) t=36..45m
-      - series: 'workqueue_depth{name="plank"}'
+      - series: 'workqueue_depth{job="prow-controller-manager", clusterName="core-ci", namespace="ci", name="plank"}'
         values: "120x25 90x9 50x9"
+      - series: 'workqueue_depth{job="crier", clusterName="app.ci", namespace="ci", name="crier-queue"}'
+        values: "120x45"
     alert_rule_test:
       # depth 120 (>100) sustained; for:20m -> fires at t=20m
       - eval_time: 20m
@@ -18,6 +20,9 @@ tests:
           - exp_labels:
               severity: critical
               name: plank
+              job: prow-controller-manager
+              namespace: ci
+              clusterName: core-ci
             exp_annotations:
               ops_category: ci_platform
               ops_color: red
@@ -31,6 +36,9 @@ tests:
           - exp_labels:
               severity: critical
               name: plank
+              job: prow-controller-manager
+              namespace: ci
+              clusterName: core-ci
             exp_annotations:
               ops_category: ci_platform
               ops_color: red

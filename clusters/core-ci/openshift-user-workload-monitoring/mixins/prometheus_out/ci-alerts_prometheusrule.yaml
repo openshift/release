@@ -161,7 +161,7 @@ spec:
         ops_category: ci_platform
         ops_color: orange
       expr: |
-        (sum(increase(prow_webhook_counter[1m])) == 0 or absent(prow_webhook_counter))
+        (sum(increase(prow_webhook_counter{job=~"hook-apps|ship-hook", clusterName="core-ci", namespace="ci"}[1m])) == 0 or absent(prow_webhook_counter{job=~"hook-apps|ship-hook", clusterName="core-ci", namespace="ci"}))
         and ( (day_of_week() > 0) and (day_of_week() < 6) and (hour() >= 7) )
       for: 5m
       keep_firing_for: 15m
@@ -683,7 +683,7 @@ spec:
         ops_category: ci_platform
         ops_color: orange
       expr: |
-        absent(sum(rate(sinker_pods_removed[1h]))) == 1
+        absent(sum(rate(sinker_pods_removed{job="sinker", clusterName="core-ci", namespace="ci"}[1h]))) == 1
       for: 5m
       labels:
         severity: critical
@@ -693,7 +693,7 @@ spec:
         ops_category: ci_platform
         ops_color: orange
       expr: |
-        absent(sum(rate(sinker_prow_jobs_cleaned[1h]))) == 1
+        absent(sum(rate(sinker_prow_jobs_cleaned{job="sinker", clusterName="core-ci", namespace="ci"}[1h]))) == 1
       for: 5m
       labels:
         severity: critical
@@ -792,7 +792,7 @@ spec:
         message: The number of triggered Prow jobs that have not yet started running has been growing (net positive) over the past 30 minutes.
         ops_category: ci_platform
         ops_color: orange
-      expr: sum(rate(prowjob_state_transitions{state="triggered"}[30m])) - sum(rate(prowjob_state_transitions{state!="triggered"}[30m])) > 0
+      expr: sum(rate(prowjob_state_transitions{job="prow-controller-manager", clusterName="core-ci", namespace="ci", state="triggered"}[30m])) - sum(rate(prowjob_state_transitions{job="prow-controller-manager", clusterName="core-ci", namespace="ci", state!="triggered"}[30m])) > 0
       for: 10m
       labels:
         severity: critical
@@ -803,26 +803,26 @@ spec:
         ops_color: red
         runbook_url: https://github.com/openshift/release/blob/main/docs/dptp-triage-sop/prow-job-state-pileup.md#2-workqueue-depth
       expr: |
-        workqueue_depth{name=~"crier.*|plank"} > 80
+        workqueue_depth{job=~"crier|prow-controller-manager", clusterName="core-ci", namespace="ci", name=~"crier.*|plank"} > 80
         and
-        max_over_time(workqueue_depth{name=~"crier.*|plank"}[20m:]) > 100
+        max_over_time(workqueue_depth{job=~"crier|prow-controller-manager", clusterName="core-ci", namespace="ci", name=~"crier.*|plank"}[20m:]) > 100
       for: 20m
       labels:
         severity: critical
     - alert: TriggeredButPendingJobs
       annotations:
-        message: There are {{ $value }} jobs that have been triggered but are still pending, indicating potential scheduling or resource constraints. Investigate pending Prow jobs. Check <https://console-openshift-console.apps.ci.l2s4.p1.openshiftapps.com/monitoring/alertrules?alerting-rule-name=TriggeredButPendingJobs|Prometheus>.
+        message: There are {{ $value }} jobs that have been triggered but are still pending, indicating potential scheduling or resource constraints. Investigate pending Prow jobs. Follow <https://github.com/openshift/release/blob/main/docs/dptp-triage-sop/prow-job-state-pileup.md#3-count-triggered-vs-scheduling-jobs-prometheus|SOP>.
         ops_category: ci_platform
         ops_color: orange
       expr: |
-        sum by (job_name) (increase(prowjob_state_transitions{state="triggered"}[15m]))
-        - sum by (job_name) (increase(prowjob_state_transitions{state="pending"}[15m]))
+        sum by (job_name) (increase(prowjob_state_transitions{job="prow-controller-manager", clusterName="core-ci", namespace="ci", state="triggered"}[15m]))
+        - sum by (job_name) (increase(prowjob_state_transitions{job="prow-controller-manager", clusterName="core-ci", namespace="ci", state="pending"}[15m]))
         > 10
         and
         max_over_time(
           (
-            sum by (job_name) (increase(prowjob_state_transitions{state="triggered"}[15m]))
-            - sum by (job_name) (increase(prowjob_state_transitions{state="pending"}[15m]))
+            sum by (job_name) (increase(prowjob_state_transitions{job="prow-controller-manager", clusterName="core-ci", namespace="ci", state="triggered"}[15m]))
+            - sum by (job_name) (increase(prowjob_state_transitions{job="prow-controller-manager", clusterName="core-ci", namespace="ci", state="pending"}[15m]))
           )[20m:]
         ) > 20
       for: 10m
@@ -830,19 +830,19 @@ spec:
         severity: critical
     - alert: TriggeredProwJobsPileup
       annotations:
-        message: Triggered prowjobs have stayed above the configured threshold for the last 5 minutes (sustained pileup that is not draining; low={{ $value }}). Follow <https://github.com/openshift/release/blob/master/docs/dptp-triage-sop/prow-job-state-pileup.md#triggered-peak|SOP>.
+        message: Triggered prowjobs have stayed above the configured threshold for the last 5 minutes (sustained pileup that is not draining; low={{ $value }}). Follow <https://github.com/openshift/release/blob/main/docs/dptp-triage-sop/prow-job-state-pileup.md#3-count-triggered-vs-scheduling-jobs-prometheus|SOP>.
         ops_category: ci_platform
         ops_color: orange
-        runbook_url: https://github.com/openshift/release/blob/master/docs/dptp-triage-sop/prow-job-state-pileup.md#triggered-peak
-      expr: min_over_time((sum(prowjobs{job="prow-controller-manager", state="triggered"}))[5m:]) > 450
+        runbook_url: https://github.com/openshift/release/blob/main/docs/dptp-triage-sop/prow-job-state-pileup.md#3-count-triggered-vs-scheduling-jobs-prometheus
+      expr: min_over_time((sum(prowjobs{job="prow-controller-manager", clusterName="core-ci", namespace="ci", state="triggered"}))[5m:]) > 450
       keep_firing_for: 10m
       labels:
         severity: critical
     - alert: SchedulingProwJobsPileup
       annotations:
-        message: Scheduling prowjobs have stayed above the configured threshold for the last 5 minutes (sustained pileup that is not draining; low={{ $value }}). Follow <https://github.com/openshift/release/blob/master/docs/dptp-triage-sop/prow-job-state-pileup.md#scheduling-peak|SOP>.
-        runbook_url: https://github.com/openshift/release/blob/master/docs/dptp-triage-sop/prow-job-state-pileup.md#scheduling-peak
-      expr: min_over_time((sum(prowjobs{job="prow-controller-manager", state="scheduling"}))[5m:]) > 300
+        message: Scheduling prowjobs have stayed above the configured threshold for the last 5 minutes (sustained pileup that is not draining; low={{ $value }}). Follow <https://github.com/openshift/release/blob/main/docs/dptp-triage-sop/prow-job-state-pileup.md#3-count-triggered-vs-scheduling-jobs-prometheus|SOP>.
+        runbook_url: https://github.com/openshift/release/blob/main/docs/dptp-triage-sop/prow-job-state-pileup.md#3-count-triggered-vs-scheduling-jobs-prometheus
+      expr: min_over_time((sum(prowjobs{job="prow-controller-manager", clusterName="core-ci", namespace="ci", state="scheduling"}))[5m:]) > 300
       keep_firing_for: 10m
       labels:
         severity: warning
@@ -855,11 +855,11 @@ spec:
         message: The number of {{ $labels.type }} job definitions loaded by prow-controller-manager changed by {{ $value }} over the last 30 minutes (negative means jobs were removed). Confirm the removal was intended and that the Git/EFS job config sources are intact.
       expr: |
         (
-          delta(prow_config_static_job_definition{job="prow-controller-manager"}[30m]) < 0
+          delta(prow_config_static_job_definition{job="prow-controller-manager", clusterName="core-ci", namespace="ci"}[30m]) < 0
         )
         and
         (
-          prow_config_static_job_definition{job="prow-controller-manager"} > 0
+          prow_config_static_job_definition{job="prow-controller-manager", clusterName="core-ci", namespace="ci"} > 0
         )
       for: 1m
       labels:
@@ -868,7 +868,7 @@ spec:
       annotations:
         message: prow-controller-manager reports zero loaded {{ $labels.type }} job definitions, indicating its job configuration is empty or failed to load.
       expr: |
-        sum by (type) (prow_config_static_job_definition{job="prow-controller-manager"}) == 0
+        sum by (type) (prow_config_static_job_definition{job="prow-controller-manager", clusterName="core-ci", namespace="ci"}) == 0
       for: 5m
       labels:
         severity: critical
@@ -937,7 +937,7 @@ spec:
         ops_category: ci_platform
         ops_color: red
       expr: |
-        (sum(rate(merges_count[60m])) and on () (day_of_week() <= 5 and day_of_week() >= 1) and on() (hour() > 7 and hour() < 22 )) == 0
+        (sum(rate(merges_count{job="tide", clusterName="core-ci", namespace="ci"}[60m])) and on () (day_of_week() <= 5 and day_of_week() >= 1) and on() (hour() > 7 and hour() < 22 )) == 0
       for: 60m
       labels:
         severity: critical
