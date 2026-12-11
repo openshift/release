@@ -28,6 +28,17 @@ yq_arch="$(uname -m | sed 's/aarch64/arm64/;s/x86_64/amd64/')"
 curl --fail --location "https://github.com/mikefarah/yq/releases/download/v4.31.2/yq_linux_${yq_arch}" -o "${yq_bin}"
 chmod +x "${yq_bin}"
 
+stable_dns="${KUBEVIRT_CROSS_CLUSTER_STABLE_DNS:-false}"
+if [[ "${stable_dns}" == "true" ]]; then
+  if [[ "$(<"${SHARED_DIR}/ofcir-role")" != source ]]; then
+    echo "The source management cluster must be active" >&2
+    exit 1
+  fi
+  export KUBECONFIG="${SHARED_DIR}/kubeconfig"
+  # The rendered manifest includes the pull and SSH Secrets.
+  umask 077
+fi
+
 if [[ -n ${MCE} ]] ; then
   arch=$(arch)
   if [ "$arch" == "x86_64" ]; then
@@ -136,7 +147,7 @@ then
 fi
 
 oc create namespace "${CLUSTER_NAMESPACE_PREFIX}" --dry-run=client -o yaml | oc apply -f -
-oc create ns "${CONTROL_PLANE_NAMESPACE}"
+oc create namespace "${CONTROL_PLANE_NAMESPACE}" --dry-run=client -o yaml | oc apply -f -
 if [[ -n "${ATTACH_DEFAULT_NETWORK}" ]]; then
   oc apply -f - <<EOF
 apiVersion: "k8s.cni.cncf.io/v1"
@@ -222,7 +233,7 @@ rendered_manifest=""
 if [[ "${HYPERSHIFT_CREATE_CLUSTER_RENDER}" == "true" ]]; then
   rendered_manifest="${SHARED_DIR}/hypershift_create_cluster_render.yaml"
 fi
-if [[ "${nodepool_release_skew}" == "true" ]]; then
+if [[ "${nodepool_release_skew}" == "true" || "${stable_dns}" == "true" ]]; then
   rendered_manifest="${rendered_manifest:-${work_dir}/cluster.yaml}"
 fi
 
@@ -243,21 +254,66 @@ if [[ -n "${rendered_manifest}" ]]; then
   fi
 
   "${create_cluster[@]}" "${render_args[@]}" > "${rendered_manifest}"
+
+  # Support NodePool release image skew.
   if [[ "${nodepool_release_skew}" == "true" ]]; then
     NODEPOOL_RELEASE_IMAGE_LATEST="${NODEPOOL_RELEASE_IMAGE_LATEST}" "${yq_bin}" e -i \
       '(select(.kind == "NodePool").spec.release.image) = strenv(NODEPOOL_RELEASE_IMAGE_LATEST)' "${rendered_manifest}"
   fi
+
+  # Support stable DNS
+  if [[ "${stable_dns}" == "true" ]]; then
+    echo "Configuring the source API serving certificate"
+    # Keep the API hostname and generated certificate setup out of xtrace.
+    set +x
+    management_base_domain="$(oc get dns cluster -o jsonpath='{.spec.baseDomain}')"
+    [[ -n "${management_base_domain}" ]] || { echo "Management base domain is empty" >&2; exit 1; }
+    kas_dns_name="api.${CLUSTER_NAME}.apps.${management_base_domain}"
+    cert_secret="${CLUSTER_NAME}-kas-serving-cert"
+    configured_manifest="${work_dir}/configured-cluster.yaml"
+
+    KAS_DNS_NAME="${kas_dns_name}" KAS_CERT_SECRET="${cert_secret}" "${yq_bin}" '
+      (select(.kind == "HostedCluster").spec) |= (
+        .kubeAPIServerDNSName = strenv(KAS_DNS_NAME) |
+        .configuration.apiServer.servingCerts.namedCertificates = [
+          {"names": [strenv(KAS_DNS_NAME)], "servingCertificate": {"name": strenv(KAS_CERT_SECRET)}}
+        ]
+      )
+    ' "${rendered_manifest}" > "${configured_manifest}"
+
+    # HostedCluster admission requires the Secret. OADP backs it up with the
+    # HostedCluster. Reuse the certificate if the step is retried.
+    existing_cert="$(oc get secret "${cert_secret}" -n "${CLUSTER_NAMESPACE_PREFIX}" --ignore-not-found -o name)"
+    if [[ -z "${existing_cert}" ]]; then
+      openssl req -x509 -sha256 -newkey rsa:2048 -nodes -days 2 \
+        -subj '/CN=HyperShift CI kube-apiserver' \
+        -addext "subjectAltName=DNS:${kas_dns_name}" \
+        -addext 'basicConstraints=critical,CA:FALSE' \
+        -addext 'keyUsage=critical,digitalSignature,keyEncipherment' \
+        -addext 'extendedKeyUsage=serverAuth' \
+        -keyout "${work_dir}/tls.key" -out "${work_dir}/tls.crt"
+      oc create secret tls "${cert_secret}" -n "${CLUSTER_NAMESPACE_PREFIX}" \
+        --cert="${work_dir}/tls.crt" --key="${work_dir}/tls.key"
+    fi
+    set -x
+    rendered_manifest="${configured_manifest}"
+  fi
+
   oc apply -f "${rendered_manifest}"
 else
   "${create_cluster[@]}"
+fi
+
+printf '%s\n' "${CLUSTER_NAME}" > "${SHARED_DIR}/cluster-name"
+if [[ "${stable_dns}" == "true" ]]; then
+  # DNS is configured in the next step before the guest readiness checks.
+  exit 0
 fi
 
 echo "Waiting for cluster to become available"
 oc wait --timeout=30m --for=condition=Available --namespace=${CLUSTER_NAMESPACE_PREFIX} "hostedcluster/${CLUSTER_NAME}"
 echo "Cluster became available, creating kubeconfig"
 $HCP_CLI create kubeconfig --namespace="${CLUSTER_NAMESPACE_PREFIX}" --name="${CLUSTER_NAME}" >"${SHARED_DIR}/nested_kubeconfig"
-
-echo "${CLUSTER_NAME}" > "${SHARED_DIR}/cluster-name"
 
 # Workaround for OCPBUGS-54574: Apply NetworkPolicies for virt-launcher
 if [[ "${CNI_PROVIDER}" == "cilium" ]]; then
