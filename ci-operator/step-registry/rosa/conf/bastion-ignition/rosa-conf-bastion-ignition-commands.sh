@@ -244,6 +244,30 @@ rm -f "${proxy_ignition_patch}"
 
 # update ssh keys: generate a job-scoped keypair instead of reading
 # ${CLUSTER_PROFILE_DIR}/ssh-publickey (see the comment at the top).
+
+# ssh-keygen requires the current uid to resolve to a user via getpwuid(),
+# but CI pods run with a randomly generated uid that is absent from
+# /etc/passwd ("No user exists for uid ..."). Same fix as the
+# ipi-conf-sshkey and baremetalds-packet-setup steps: add a passwd entry
+# when possible, otherwise fall back to nss_wrapper.
+: "${HOME:=/tmp}"
+if ! whoami &> /dev/null; then
+    if [[ -w /etc/passwd ]]; then
+        echo "${USER_NAME:-default}:x:$(id -u):0:${USER_NAME:-default} user:${HOME}:/sbin/nologin" >> /etc/passwd
+    else
+        nss_wrapper_lib=$(find /usr/lib64 /usr/lib -name 'libnss_wrapper.so' 2>/dev/null | head -1)
+        if [[ -n "${nss_wrapper_lib}" ]]; then
+            grep -v -e "^default" -e "^$(id -u):" /etc/passwd > "/tmp/passwd" 2>/dev/null || true
+            echo "${USER_NAME:-default}:x:$(id -u):0:${USER_NAME:-default} user:${HOME}:/sbin/nologin" >> "/tmp/passwd"
+            export LD_PRELOAD="${nss_wrapper_lib}"
+            export NSS_WRAPPER_PASSWD="/tmp/passwd"
+            export NSS_WRAPPER_GROUP="/etc/group"
+        else
+            echo "ERROR: cannot run ssh-keygen: no passwd entry for uid $(id -u), /etc/passwd is not writable and no nss_wrapper library is available." >&2
+            exit 1
+        fi
+    fi
+fi
 ssh-keygen -q -t ed25519 -N "" -C "rosa-e2e-bastion-${CLUSTER_NAME}" -f "${workdir}/bastion_id_ed25519"
 chmod 600 "${workdir}/bastion_id_ed25519"
 cp "${workdir}/bastion_id_ed25519" "${SHARED_DIR}/bastion_ssh_privatekey"
