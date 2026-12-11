@@ -202,7 +202,7 @@ tests:
           printf 'CONSOLE_PLUGIN_IMAGE=%s\nMUST_GATHER_IMAGE=%s\n' \
             "$CONSOLE_PLUGIN_IMAGE" "$MUST_GATHER_IMAGE" |
             tee "$ARTIFACT_DIR/nhc-related-images.txt"
-          prefix="ttl.sh/nhc-prow-$(date +%Y%m%d-%H%M%S)-${revision:0:7}"
+          prefix="ttl.sh/nhc-prow-${BUILD_ID}-${revision:0:7}"
           operator_tag="${prefix}:3h"
           bundle_tag="${prefix}-bundle:3h"
           catalog_tag="${prefix}-catalog:3h"
@@ -212,6 +212,7 @@ tests:
             DEV_REGISTRY=ttl.sh \
             TTL_SH_TTL=3h \
             CONTAINER_TOOL=podman \
+            DEV_OLM_PREVIOUS_BUNDLE_IMAGE= \
             DEV_IMG="$operator_tag" \
             VERSION="$NHC_VERSION" PREVIOUS_VERSION="$NHC_PREVIOUS_VERSION" \
             CONSOLE_PLUGIN_IMAGE="$CONSOLE_PLUGIN_IMAGE" \
@@ -406,6 +407,7 @@ tests:
       TEST_STEPS: e2e-test
     post:
     - ref: medik8s-analyze-e2e-failure
+    - chain: ipi-aws-post
     test:
     - ref: medik8s-upstream-bundle-install
     - as: build-and-install-nhc
@@ -477,7 +479,7 @@ tests:
           test -n "$CANDIDATE_VERSION"
           printf 'Candidate VERSION from Makefile: %s\n' "$CANDIDATE_VERSION"
 
-          prefix="ttl.sh/nhc-prow-$(date +%Y%m%d-%H%M%S)-${revision:0:7}"
+          prefix="ttl.sh/nhc-prow-${BUILD_ID}-${revision:0:7}"
           operator_tag="${prefix}:3h"
           bundle_tag="${prefix}-bundle:3h"
           catalog_tag="${prefix}-catalog:3h"
@@ -504,6 +506,7 @@ tests:
             DEV_REGISTRY=ttl.sh \
             TTL_SH_TTL=3h \
             CONTAINER_TOOL=podman \
+            DEV_OLM_PREVIOUS_BUNDLE_IMAGE= \
             DEV_IMG="$operator_tag" \
             VERSION="$CANDIDATE_VERSION" \
             CONSOLE_PLUGIN_IMAGE="$CONSOLE_PLUGIN_IMAGE" \

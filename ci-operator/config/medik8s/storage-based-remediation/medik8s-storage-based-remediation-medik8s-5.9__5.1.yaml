@@ -108,6 +108,7 @@ tests:
       TEST_STEPS: e2e-test
     post:
     - ref: medik8s-analyze-e2e-failure
+    - chain: ipi-aws-post
     test:
     - as: build-and-install-sbr
       cli: latest
@@ -181,7 +182,7 @@ tests:
           test "$SBR_VERSION" != "$SBR_PREVIOUS_VERSION"
           printf 'Candidate: %s; latest GA: %s\n' "$SBR_VERSION" "$SBR_PREVIOUS_VERSION"
 
-          prefix="ttl.sh/sbr-prow-$(date +%Y%m%d-%H%M%S)-${revision:0:7}"
+          prefix="ttl.sh/sbr-prow-${BUILD_ID}-${revision:0:7}"
           operator_tag="${prefix}:3h"
           agent_tag="${prefix}-agent:3h"
           bundle_tag="${prefix}-bundle:3h"
@@ -192,6 +193,7 @@ tests:
             DEV_REGISTRY=ttl.sh \
             TTL_SH_TTL=3h \
             CONTAINER_TOOL=podman \
+            DEV_OLM_PREVIOUS_BUNDLE_IMAGE= \
             DEV_IMG="$operator_tag" \
             VERSION="$SBR_VERSION" PREVIOUS_VERSION="$SBR_PREVIOUS_VERSION"
 
@@ -342,6 +344,7 @@ tests:
       TEST_STEPS: e2e-test
     post:
     - ref: medik8s-analyze-e2e-failure
+    - chain: ipi-aws-post
     test:
     - as: build-and-install-sbr
       cli: latest
@@ -412,7 +415,7 @@ tests:
           test -n "$SBR_VERSION"
           printf 'Candidate VERSION from Makefile: %s\n' "$SBR_VERSION"
 
-          prefix="ttl.sh/sbr-prow-$(date +%Y%m%d-%H%M%S)-${revision:0:7}"
+          prefix="ttl.sh/sbr-prow-${BUILD_ID}-${revision:0:7}"
           operator_tag="${prefix}:3h"
           agent_tag="${prefix}-agent:3h"
           bundle_tag="${prefix}-bundle:3h"
@@ -423,6 +426,7 @@ tests:
             DEV_REGISTRY=ttl.sh \
             TTL_SH_TTL=3h \
             CONTAINER_TOOL=podman \
+            DEV_OLM_PREVIOUS_BUNDLE_IMAGE= \
             DEV_IMG="$operator_tag" \
             VERSION="$SBR_VERSION"
 

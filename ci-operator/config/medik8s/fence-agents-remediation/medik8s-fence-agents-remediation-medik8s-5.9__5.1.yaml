@@ -186,7 +186,7 @@ tests:
           test "$FAR_VERSION" != "$FAR_PREVIOUS_VERSION"
           printf 'Candidate: %s; latest GA: %s\n' "$FAR_VERSION" "$FAR_PREVIOUS_VERSION"
 
-          prefix="ttl.sh/far-prow-$(date +%Y%m%d-%H%M%S)-${revision:0:7}"
+          prefix="ttl.sh/far-prow-${BUILD_ID}-${revision:0:7}"
           operator_tag="${prefix}:3h"
           bundle_tag="${prefix}-bundle:3h"
           catalog_tag="${prefix}-catalog:3h"
@@ -196,6 +196,7 @@ tests:
             DEV_REGISTRY=ttl.sh \
             TTL_SH_TTL=3h \
             CONTAINER_TOOL=podman \
+            DEV_OLM_PREVIOUS_BUNDLE_IMAGE= \
             DEV_IMG="$operator_tag" \
             VERSION="$FAR_VERSION" PREVIOUS_VERSION="$FAR_PREVIOUS_VERSION"
 
@@ -350,6 +351,7 @@ tests:
       TEST_STEPS: e2e-test
     post:
     - ref: medik8s-analyze-e2e-failure
+    - chain: ipi-aws-post
     test:
     - as: build-and-install-far
       cli: latest
@@ -420,7 +422,7 @@ tests:
           test -n "$CANDIDATE_VERSION"
           printf 'Candidate VERSION from Makefile: %s\n' "$CANDIDATE_VERSION"
 
-          prefix="ttl.sh/far-prow-$(date +%Y%m%d-%H%M%S)-${revision:0:7}"
+          prefix="ttl.sh/far-prow-${BUILD_ID}-${revision:0:7}"
           operator_tag="${prefix}:3h"
           bundle_tag="${prefix}-bundle:3h"
           catalog_tag="${prefix}-catalog:3h"
@@ -430,6 +432,7 @@ tests:
             DEV_REGISTRY=ttl.sh \
             TTL_SH_TTL=3h \
             CONTAINER_TOOL=podman \
+            DEV_OLM_PREVIOUS_BUNDLE_IMAGE= \
             DEV_IMG="$operator_tag" \
             VERSION="$CANDIDATE_VERSION"
 
