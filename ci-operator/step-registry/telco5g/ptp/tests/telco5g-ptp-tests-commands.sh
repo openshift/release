@@ -424,8 +424,11 @@ RELAY
   # v18 scans the GNSS stream for GNRMC instead of only the first line, so
   # IfPTPCaps.GnssDevice is populated even when UBX binary records come first.
   export L2_DISCOVERY_IMAGE="${L2_DISCOVERY_IMAGE:-quay.io/redhat-cne/l2discovery:v18}"
+  # Keep the Ginkgo suite timeout below the step timeout so a hung suite fails
+  # with a stack trace instead of being killed by ci-operator.
+  export GINKGO_TIMEOUT="${GINKGO_TIMEOUT:-2h30m}"
   {
-    for var in T5CI_VERSION T5CI_JOB_TYPE T5CI_DEPLOY_UPSTREAM E2E_TESTS_CONFIG L2_DISCOVERY_IMAGE PTP_OPERATOR_IMAGE LINUXPTP_DAEMON_IMAGE KUBE_RBAC_PROXY_IMAGE SIDECAR_EVENT_IMAGE TEST_REPO TEST_BRANCH PTP_REPO PTP_UNDER_TEST_BRANCH DAEMON_REPO DAEMON_BRANCH CEP_REPO CEP_BRANCH SKIP_INTERFACES COLLECT_POD_LOGS PTP_LOG_LEVEL PTP_TEST_MODES NAMESPACE JOB_NAME JOB_SPEC BUILD_ID PROW_JOB_ID; do
+    for var in T5CI_VERSION T5CI_JOB_TYPE T5CI_DEPLOY_UPSTREAM E2E_TESTS_CONFIG L2_DISCOVERY_IMAGE PTP_OPERATOR_IMAGE LINUXPTP_DAEMON_IMAGE KUBE_RBAC_PROXY_IMAGE SIDECAR_EVENT_IMAGE TEST_REPO TEST_BRANCH PTP_REPO PTP_UNDER_TEST_BRANCH DAEMON_REPO DAEMON_BRANCH CEP_REPO CEP_BRANCH SKIP_INTERFACES COLLECT_POD_LOGS PTP_LOG_LEVEL PTP_TEST_MODES PTP_TEST_KIND GINKGO_TIMEOUT NAMESPACE JOB_NAME JOB_SPEC BUILD_ID PROW_JOB_ID; do
       if [[ -n "${!var:-}" ]]; then
         printf 'export %s=%q\n' "$var" "${!var}"
       fi
@@ -533,7 +536,7 @@ fi
 #   4.13-4.15| Y  | Y  | Y         |             |              |     |     |       |
 #   4.16-4.18| Y  | Y  | Y         | Y           |              |     |     |       |
 #   4.19     | Y  | Y  | Y         | Y           | Y            |     | Y   |       |
-#   4.20+    | Y  | Y  | Y         | Y           | Y            | Y   | Y   | Y     | Y
+#   4.20+    |    |    | Y         | Y           | Y            | Y   | Y   | Y     | Y
 if [[ "$T5CI_VERSION" == 4.12 ]]; then
   export CONSUMER_IMG="${CONSUMER_IMG:-quay.io/redhat-cne/cloud-event-consumer:release-4.18}"
   TEST_MODES=("bc" "oc")
@@ -547,11 +550,9 @@ elif [[ "$T5CI_VERSION" == 4.19 ]]; then
   export CONSUMER_IMG="${CONSUMER_IMG:-quay.io/redhat-cne/cloud-event-consumer:latest}"
   TEST_MODES=("tgm" "dualfollower" "dualnicbc" "dualnicbcha" "bc" "oc")
 else
-  # 4.20+
+  # 4.20+: tbc and tgmbc cover the bc and oc scenarios.
   export CONSUMER_IMG="${CONSUMER_IMG:-quay.io/redhat-cne/cloud-event-consumer:latest}"
-  # tbc is supported on 4.20+ but is not part of the default CI run; select it
-  # explicitly with PTP_TEST_MODES when needed.
-  TEST_MODES=("tgm" "tgmoc" "tgmbc" "dualfollower" "dualnicbc" "dualnicbcha" "bc" "oc")
+  TEST_MODES=("tgm" "tgmoc" "tgmbc" "tbc" "dualfollower" "dualnicbc" "dualnicbcha")
 fi
 
 # Allow a caller (local run or a targeted debug job) to restrict the modes.
@@ -1184,7 +1185,7 @@ for mode in "${TEST_MODES[@]}"; do
 
   temp_status="temp_status_${mode}" # Convert to lowercase for variable naming
   exit_code=0
-  ./scripts/run-tests.sh --kind both --mode "${mode}" || exit_code=$?
+  ./scripts/run-tests.sh --kind "${PTP_TEST_KIND:-both}" --mode "${mode}" || exit_code=$?
   declare "$temp_status=$exit_code"
 
   # Get RTC logs
@@ -1281,7 +1282,24 @@ TEST_SCRIPT
   hv_ssh "cd ~/runner && nohup bash -c 'podman run --rm --replace --name telco5g-ptp-tests --net=host --userns=keep-id --entrypoint /bin/bash -v ~/runner/output:/output:Z -v ~/runner:/runner:Z -e RUN_ON_HYPERVISOR=true -e SHARED_DIR=/runner/shared -e ARTIFACT_DIR=/runner/artifacts -w /runner registry.ci.openshift.org/ci/telco-runner:latest /runner/shared/telco5g-ptp-tests-commands.sh; rc=\$?; echo \$rc > ~/runner/test.exitcode; rm -f ~/runner/test.pid' > ~/runner/tests-output.log 2>&1 & echo \$! > ~/runner/test.pid"
 
   step_marker "Wait for the PTP test run to finish"
+  # Mirror the container output into the step log while the run is in progress;
+  # otherwise the step stays silent for hours and a hang is hard to place.
+  log_lines=0
   while hv_ssh "test -e ~/runner/test.pid"; do
+    # Read the count of complete (newline-terminated) lines first, then print
+    # only the lines up to that count. Anything appended after the count is read
+    # stays for the next poll, so the cursor can never skip an incomplete record.
+    line_count="$(hv_ssh "wc -l < ~/runner/tests-output.log 2>/dev/null || echo 0" | tr -d '[:space:]' || true)"
+    if [[ "${line_count}" =~ ^[0-9]+$ ]] && (( line_count > log_lines )); then
+      # Advance the cursor only when the chunk request succeeds, so a failed
+      # SSH read is retried from the same range instead of being skipped.
+      if chunk="$(hv_ssh "sed -n '$((log_lines + 1)),${line_count}p' ~/runner/tests-output.log 2>/dev/null")"; then
+        if [[ -n "${chunk}" ]]; then
+          printf '%s\n' "${chunk}"
+        fi
+        log_lines="${line_count}"
+      fi
+    fi
     echo "Waiting for the hypervisor test run..."
     sleep 30
   done
