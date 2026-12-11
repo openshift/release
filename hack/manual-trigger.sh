@@ -27,4 +27,5 @@ docker run -it -v "$(pwd)/$BASE/../core-services/prow/02_config:/prow:z" \
   --base-ref "$BRANCH" \
   --base-sha "$SHA" \
   --config-path /prow/_config.yaml \
+  --supplemental-prow-config-dir /prow \
   --job-config-path "/jobs/$ORG-$REPO-$BRANCH-$JOBTYPE.yaml" | oc create -f -
