@@ -119,6 +119,7 @@ case "$CONFIG_TYPE" in
 				| .networking.clusterNetwork = (.networking.clusterNetwork | reverse)
 				| .networking.serviceNetwork = (.networking.serviceNetwork | reverse)
 			" "$INSTALL_CONFIG"
+			# Debug
 		fi
 		;;
 	singlestackv6*)
