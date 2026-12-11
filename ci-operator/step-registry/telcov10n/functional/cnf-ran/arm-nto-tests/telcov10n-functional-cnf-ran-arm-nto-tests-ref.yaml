@@ -60,5 +60,12 @@ ref:
     Run the NTO (cluster-node-tuning-operator) functional tests against the ARM
     MNO spoke cluster. Connects to the hub bastion, extracts the spoke
     kubeconfig from the hub ACM clusterdeployment, clones the NTO repository
-    and runs the ginkgo performance-profile functests (tier-0). Test reports
-    (JUnit/HTML) are copied back to the step artifacts directory.
+    and runs the ginkgo performance-profile functests (tier-0). A podman
+    authfile is staged on the bastion from the hub's pull secret so the
+    performance-profile-creator specs can pull the release payload NTO image
+    from quay.io. Test reports (JUnit/HTML) are copied back to the step
+    artifacts directory. The step exits 0 even when ginkgo fails: the known
+    aarch64 TuneD degradation (kvm built into the kernel, so modinfo fails in
+    the TuneD container; tracked upstream) must not block the later PTP go
+    tests in the workflow — ci-operator aborts the remaining test steps when
+    one fails. Failures stay visible in the step log and JUnit artifacts.
