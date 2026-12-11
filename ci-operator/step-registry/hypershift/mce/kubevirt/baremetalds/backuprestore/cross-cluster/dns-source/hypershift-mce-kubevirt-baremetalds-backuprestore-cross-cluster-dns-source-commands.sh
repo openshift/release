@@ -11,7 +11,7 @@
 # the target virthost, where the source's records do not exist. The guest API
 # endpoint also changes: the kube-apiserver is published through a MetalLB
 # LoadBalancer whose IP is allocated per management cluster, while
-# the apply-source step sets spec.kubeAPIServerDNSName and the serving certificate
+# hypershift-kubevirt-create-source sets spec.kubeAPIServerDNSName and the serving certificate
 # to retain api.<cluster>.apps.<management-base-domain> across restore. This step
 # maps that stable name to the current virthost's LoadBalancer IP.
 #
