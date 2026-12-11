@@ -136,7 +136,7 @@ def _add_hypershift_resources(gendoc):
                 "namespace": "ci",
             },
             "spec": {
-                "replicas": 0,
+                "replicas": 1,
                 "selector": {
                     "matchLabels": {
                         "app": "release-controller-hypershift"
@@ -267,7 +267,7 @@ def _add_hypershift_resources(gendoc):
                 "namespace": "ci",
             },
             "spec": {
-                "replicas": 0,
+                "replicas": 3,
                 "selector": {
                     "matchLabels": {
                         "app": "release-controller-api-hypershift"
