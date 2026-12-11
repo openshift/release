@@ -37,7 +37,7 @@ chmod 600 "${overrides}"
   echo "NODES_MTU=1500"
   echo "OVN_MTU=1400"
   # Clear of the VPC (10.0.0.0/16) and the simulators' LAN.
-  echo "VTEP_CIDR=10.250.120.0/22"
+  echo "VTEP_CIDR=${VTEP_CIDR:-10.250.120.0/22}"
   echo "DPU_HOST_CIDR=10.250.110.0/24"
   echo "HOSTED_CONTROL_PLANE_AVAILABILITY=SingleReplica"
   echo "HOSTED_CLUSTER_VIP="

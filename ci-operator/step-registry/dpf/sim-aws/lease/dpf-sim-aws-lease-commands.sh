@@ -45,4 +45,11 @@ for n in $(seq "${DPF_SIM_WORKERS}"); do
   jq -r '"  sim-\(.id): BMC \(.ip), boot MAC \(.host.boot_mac), DPU \(.serial), state \(.state)"' <<< "${lease}"
 done
 jq 'map(del(.bmc_password, .ipmi_password))' "${leases}" > "${ARTIFACT_DIR}/leases.json"
-api 'localhost/v1/fabric?cluster=ci'
+fabric=$(api 'localhost/v1/fabric?cluster=ci')
+printf '%s\n' "$fabric"
+leaf=$(jq -er .gateway <<< "$fabric")
+[[ $leaf =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]
+[[ $VTEP_CIDR =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$ ]]
+# VPC route tables send simulator tunnel traffic to this Arm instance. Send it
+# on to the simulated leaf, which owns the route to each DPU's VTEP.
+ssh "${SSH_OPTS[@]}" "root@${ARM_PUBLIC_IP}" "ip route add ${VTEP_CIDR} via ${leaf} dev mgmt-br" </dev/null

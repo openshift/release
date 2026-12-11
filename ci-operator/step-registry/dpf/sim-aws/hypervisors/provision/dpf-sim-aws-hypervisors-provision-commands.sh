@@ -23,6 +23,16 @@ record() {
 record REGION "${REGION}"
 record VPC_CIDR "${VPC_CIDR}"
 record PRIVATE_LAN_CIDR "${DPF_SIM_PRIVATE_LAN_CIDR}"
+record VTEP_CIDR "${DPF_SIM_VTEP_CIDR}"
+
+# Both hypervisors use the same absolute deadline, even across host reboots.
+TTL_HOURS=${DPF_SIM_HYPERVISOR_TTL_HOURS:-8}
+[[ ${TTL_HOURS} =~ ^([1-9]|1[0-2])$ ]] || { echo 'Expected a hypervisor TTL from 1 to 12 hours'; exit 1; }
+expires_epoch=$(( $(date +%s) + TTL_HOURS * 3600 ))
+expires_at=$(date -u -d "@${expires_epoch}" +%Y-%m-%dT%H:%M:%SZ)
+shutdown_at=$(date -u -d "@${expires_epoch}" '+%Y-%m-%d %H:%M:%S UTC')
+record HYPERVISOR_EXPIRES_AT "${expires_at}"
+echo "Simulator hypervisors expire at ${expires_at}"
 
 # Root SSH into both, with a key of this job's own.
 ssh-keygen -q -t ed25519 -N "" -C "dpf-sim-${INFRA_ID}" -f "${SHARED_DIR}/dpf-sim-ssh-key"
@@ -32,6 +42,30 @@ cat > "${user_data}" <<CLOUDCONFIG
 disable_root: false
 ssh_authorized_keys:
 - $(cat "${SHARED_DIR}/dpf-sim-ssh-key.pub")
+write_files:
+- path: /etc/systemd/system/dpf-sim-expire.service
+  content: |
+    [Unit]
+    Description=Power off expired DPF CI hypervisor (EC2 terminates on shutdown)
+
+    [Service]
+    Type=oneshot
+    ExecStart=/usr/bin/systemctl --no-block poweroff
+- path: /etc/systemd/system/dpf-sim-expire.timer
+  content: |
+    [Unit]
+    Description=DPF CI hypervisor expiration deadline
+
+    [Timer]
+    OnCalendar=${shutdown_at}
+    AccuracySec=1s
+    Persistent=true
+
+    [Install]
+    WantedBy=timers.target
+runcmd:
+- [systemctl, daemon-reload]
+- [systemctl, enable, --now, dpf-sim-expire.timer]
 CLOUDCONFIG
 
 newest_centos_ami() {
@@ -77,6 +111,12 @@ for sg in "${groups[@]}"; do
     --query 'SecurityGroupRules[0].SecurityGroupRuleId' --output text)
   [[ ${rule} == sgr-* ]]
   printf '%s %s\n' "${sg}" "${rule}" >> "${SHARED_DIR}/dpf-sim-nodeport-rules"
+  # Simulated OVN chassis source Geneve from their separate VTEP addresses.
+  rule=$(aws ec2 authorize-security-group-ingress --group-id "${sg}" --ip-permissions \
+    "IpProtocol=udp,FromPort=6081,ToPort=6081,IpRanges=[{CidrIp=${DPF_SIM_VTEP_CIDR},Description=dpf-simulator-geneve}]" \
+    --query 'SecurityGroupRules[0].SecurityGroupRuleId' --output text)
+  [[ ${rule} == sgr-* ]]
+  printf '%s %s\n' "${sg}" "${rule}" >> "${SHARED_DIR}/dpf-sim-nodeport-rules"
 done
 
 # The API servers call the host-network DPU resource injector on port 19443.
@@ -111,8 +151,9 @@ launch() {
     --block-device-mappings "DeviceName=${root_device},Ebs={VolumeSize=${DPF_SIM_ROOT_VOLUME_GB},VolumeType=gp3,DeleteOnTermination=true}" \
     --user-data "file://${user_data}" \
     --metadata-options HttpTokens=required \
+    --instance-initiated-shutdown-behavior terminate \
     --tag-specifications \
-      "ResourceType=instance,Tags=[{${CLUSTER_TAG}},{Key=Name,Value=${INFRA_ID}-dpf-sim-${role}}]" \
+      "ResourceType=instance,Tags=[{${CLUSTER_TAG}},{Key=Name,Value=${INFRA_ID}-dpf-sim-${role}},{Key=DpfSimExpiresAt,Value=${expires_at}}]" \
       "ResourceType=volume,Tags=[{${CLUSTER_TAG}},{Key=Name,Value=${INFRA_ID}-dpf-sim-${role}}]" \
     --query 'Instances[0].InstanceId' --output text
 }
@@ -144,12 +185,15 @@ echo "Waiting for both to pass their status checks (bare metal boots slowly)"
 aws ec2 wait instance-running --instance-ids "${ARM_ID}" "${X86_ID}"
 aws ec2 wait instance-status-ok --instance-ids "${ARM_ID}" "${X86_ID}"
 
-# The aarch64 one routes the private LAN.
+# The aarch64 one routes the private LAN and the routed simulator VTEPs.
 aws ec2 modify-instance-attribute --instance-id "${ARM_ID}" --no-source-dest-check
 for rt in $(aws ec2 describe-route-tables --filters "Name=vpc-id,Values=${VPC_ID}" \
     --query 'RouteTables[].RouteTableId' --output text); do
-  aws ec2 create-route --route-table-id "${rt}" --destination-cidr-block "${DPF_SIM_PRIVATE_LAN_CIDR}" \
-    --instance-id "${ARM_ID}" >/dev/null
+  for cidr in "${DPF_SIM_PRIVATE_LAN_CIDR}" "${DPF_SIM_VTEP_CIDR}"; do
+    aws ec2 create-route --route-table-id "${rt}" --destination-cidr-block "${cidr}" \
+      --instance-id "${ARM_ID}" >/dev/null
+    printf '%s %s %s\n' "${rt}" "${cidr}" "${ARM_ID}" >> "${SHARED_DIR}/dpf-sim-routes"
+  done
 done
 
 addresses() {
@@ -170,6 +214,6 @@ for ip in "${ARM_PUBLIC_IP}" "${X86_PUBLIC_IP}"; do
     ssh "${SSH_OPTS[@]}" "root@${ip}" true && break
     sleep 10
   done
-  ssh "${SSH_OPTS[@]}" "root@${ip}" 'uname -m; nproc; free -g | head -2; ls -l /dev/kvm'
+  ssh "${SSH_OPTS[@]}" "root@${ip}" 'cloud-init status --wait && systemctl is-active dpf-sim-expire.timer && uname -m && nproc && free -g && ls -l /dev/kvm'
 done
 cat "${ENV_FILE}"

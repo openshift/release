@@ -14,6 +14,17 @@ export AWS_DEFAULT_REGION="${REGION}"
 export AWS_SHARED_CREDENTIALS_FILE="${CLUSTER_PROFILE_DIR}/.awscred"
 mapfile -t instances < <(sed -n 's/^[A-Z0-9]*_INSTANCE_ID=//p' "${ENV_FILE}")
 
+if [[ -f ${SHARED_DIR}/dpf-sim-routes ]]; then
+  while read -r table cidr arm; do
+    [[ $table =~ ^rtb-[0-9a-f]+$ && $cidr =~ ^[0-9.]+/[0-9]+$ && $arm =~ ^i-[0-9a-f]+$ ]] || continue
+    target=$(aws ec2 describe-route-tables --route-table-ids "$table" \
+      --query "RouteTables[0].Routes[?DestinationCidrBlock=='$cidr'].InstanceId | [0]" --output text) || continue
+    if [[ $target == "$arm" ]]; then
+      aws ec2 delete-route --route-table-id "$table" --destination-cidr-block "$cidr"
+    fi
+  done < "${SHARED_DIR}/dpf-sim-routes"
+fi
+
 if [[ ${#instances[@]} -gt 0 ]]; then
   echo "Terminating ${instances[*]}"
   aws ec2 terminate-instances --instance-ids "${instances[@]}" >/dev/null
