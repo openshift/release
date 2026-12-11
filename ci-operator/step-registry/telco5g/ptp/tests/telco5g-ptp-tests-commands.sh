@@ -1286,10 +1286,18 @@ TEST_SCRIPT
   # otherwise the step stays silent for hours and a hang is hard to place.
   log_lines=0
   while hv_ssh "test -e ~/runner/test.pid"; do
-    new_lines="$(hv_ssh "tail -n +$((log_lines + 1)) ~/runner/tests-output.log 2>/dev/null" || true)"
+    # Fetch the new output and the count of complete (newline-terminated) lines
+    # in one guarded SSH call. The count excludes a line still being written, so
+    # the cursor never advances past an incomplete record.
+    chunk="$(hv_ssh "tail -n +$((log_lines + 1)) ~/runner/tests-output.log 2>/dev/null; echo __PTP_CURSOR__; wc -l < ~/runner/tests-output.log 2>/dev/null" || true)"
+    new_lines="${chunk%%__PTP_CURSOR__*}"
+    next_cursor="${chunk##*__PTP_CURSOR__}"
     if [[ -n "${new_lines}" ]]; then
       printf '%s\n' "${new_lines}"
-      log_lines=$((log_lines + $(printf '%s\n' "${new_lines}" | wc -l)))
+    fi
+    next_cursor="${next_cursor//[[:space:]]/}"
+    if [[ "${next_cursor}" =~ ^[0-9]+$ ]]; then
+      log_lines="${next_cursor}"
     fi
     echo "Waiting for the hypervisor test run..."
     sleep 30
