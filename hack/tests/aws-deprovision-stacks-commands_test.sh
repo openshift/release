@@ -527,7 +527,11 @@ assert_emulated_rows_are_well_formed() {
 #                                  the above with the trailing newline that
 #                                  command substitution strips removed
 #   <state>/jq-stdout              what jq must print for that input
-#   <state>/jq-exit                the status jq must exit with
+#   <state>/jq-exit                the status jq exits with. A valid payload is
+#                                  pinned to 0; a malformed one only has to be
+#                                  rejected, so the value is some nonzero status
+#                                  and the conformance check compares only
+#                                  zero against nonzero for it.
 build_payload() {
   local state="$1" scenario="$2"
   local payload='' row index field
@@ -540,7 +544,11 @@ build_payload() {
       printf '0' > "${state}/jq-exit"
       ;;
     diag_malformed)
-      # The CLI emitted something unparseable. Real jq exits 5 with no output.
+      # The CLI emitted something unparseable. Real jq prints nothing and fails,
+      # but which nonzero status it reports is version-specific: jq 1.6 exits 4
+      # (src/main.c sets ret = 4 on a parse error) and jq 1.8 exits 5. The step
+      # only tests success or failure, so the stand-in replays a nonzero status
+      # and the conformance check below requires nonzero rather than this value.
       payload='not json at all'
       : > "${state}/jq-stdout"
       printf '5' > "${state}/jq-exit"
@@ -884,8 +892,18 @@ test_emulated_tsv_matches_real_jq() {
       || real_status=$?
     expected_status=$(cat "${dir}/jq-exit")
 
-    [[ "${real_status}" == "${expected_status}" ]] \
-      || fail "real jq exited ${real_status} for scenario ${scenario}, emulation expected ${expected_status}"
+    # A valid payload has to parse cleanly, so its status is pinned to 0. A
+    # malformed payload only has to be rejected, and jq's parse-error status is
+    # version-specific, so requiring a particular value there would fail the
+    # suite on whichever jq the developer happens to have rather than on a real
+    # defect. Both runs must still agree on rejecting the input.
+    if [[ "${expected_status}" == "0" ]]; then
+      [[ "${real_status}" == "0" ]] \
+        || fail "real jq exited ${real_status} for scenario ${scenario}, expected 0"
+    else
+      [[ "${real_status}" != "0" ]] \
+        || fail "real jq accepted the payload for scenario ${scenario}, expected it to be rejected"
+    fi
     files_are_identical "${dir}/jq-real-stdout" "${dir}/jq-stdout" \
       || fail "the @tsv emulation does not match real jq for scenario ${scenario}"
     checked=$(( checked + 1 ))
