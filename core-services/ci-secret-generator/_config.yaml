@@ -119,7 +119,7 @@
 - fields:
   - cmd: oc --kubeconfig /tmp/build-farm-credentials/sa.config-updater.$(cluster).config
       create token -n ci $(service_account) --duration=2419200s --bound-object-kind=Secret
-      --bound-object-name=token-bound-object-0
+      --bound-object-name=release-controller-token-bound-object-0
     name: sa.$(service_account).$(cluster).token.txt
   - cmd: /usr/bin/oc_create_kubeconfig.sh /tmp/build-farm-credentials $(cluster) $(service_account)
       ci
@@ -182,8 +182,21 @@
     - build11
     - build12
     - build13
-    - core-ci
     - vsphere02
+    service_account:
+    - ci-chat-bot
+- fields:
+  - cmd: oc --kubeconfig /tmp/build-farm-credentials/sa.config-updater.$(cluster).config
+      create token -n ci $(service_account) --duration=2419200s --bound-object-kind=Secret
+      --bound-object-name=ci-chat-bot-token-bound-object-0
+    name: sa.$(service_account).$(cluster).token.txt
+  - cmd: /usr/bin/oc_create_kubeconfig.sh /tmp/build-farm-credentials $(cluster) $(service_account)
+      ci
+    name: sa.$(service_account).$(cluster).config
+  item_name: ci-chat-bot
+  params:
+    cluster:
+    - core-ci
     service_account:
     - ci-chat-bot
 - fields:
