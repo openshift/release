@@ -20,12 +20,27 @@ for n in $(seq "${DPF_SIM_WORKERS}"); do
   echo "Leasing DPU host ${n}"
   lease=$(api -X POST -H 'Content-Type: application/json' -d "${request}" localhost/v1/dpus)
   jq --argjson lease "${lease}" '. + [$lease]' "${leases}" > "${leases}.new" && mv "${leases}.new" "${leases}"
-  jq -r --arg n "${n}" '
+  # DHCP can supply a different node name. Join the lease to the Node by
+  # SMBIOS UUID, as exported by both Redfish and the kubelet.
+  uuid=$(jq -c '{ip, user: .ipmi_user, password: .ipmi_password}' <<< "$lease" |
+    ssh "${SSH_OPTS[@]}" "root@${ARM_PUBLIC_IP}" 'bash -c '\''
+      set -euo pipefail
+      read -r lease
+      ip=$(jq -er .ip <<< "$lease")
+      auth=$(jq -er "[.user,.password]|join(\":\")" <<< "$lease")
+      redfish() { curl -kfSs --max-time 30 --retry 3 --user "$auth" "https://$ip$1"; }
+      system=$(redfish /redfish/v1/Systems | jq -er ".Members | select(length == 1) | .[0][\"@odata.id\"]")
+      [[ $system == /redfish/v1/Systems/* ]]
+      redfish "$system" | jq -er .UUID
+    '\''')
+  [[ $uuid =~ ^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$ ]]
+  jq -r --arg n "${n}" --arg uuid "$uuid" '
     "SIM_WORKER_\($n)_NAME=sim-\(.id)",
     "SIM_WORKER_\($n)_BMC_IP=\(.ip)",
     "SIM_WORKER_\($n)_BMC_USER=\(.ipmi_user)",
     "SIM_WORKER_\($n)_BMC_PASSWORD=\(.ipmi_password)",
     "SIM_WORKER_\($n)_BOOT_MAC=\(.host.boot_mac)",
+    "SIM_WORKER_\($n)_SYSTEM_UUID=\($uuid)",
     "SIM_WORKER_\($n)_ROOT_DEVICE=\(.host.root_device)"' <<< "${lease}" >> "${workers}"
   jq -r '"  sim-\(.id): BMC \(.ip), boot MAC \(.host.boot_mac), DPU \(.serial), state \(.state)"' <<< "${lease}"
 done

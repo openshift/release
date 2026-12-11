@@ -55,11 +55,12 @@ chmod 600 "${overrides}"
   for n in $(seq "${WORKER_COUNT}"); do
     prefix=""
     if [[ "${n}" -gt 1 ]]; then prefix="WORKER_${n}_"; fi
-    for field in NAME BMC_IP BMC_USER BMC_PASSWORD ROOT_DEVICE; do
+    for field in NAME BMC_IP BMC_USER BMC_PASSWORD ROOT_DEVICE SYSTEM_UUID; do
       var="SIM_WORKER_${n}_${field}"
       key="${prefix}${field}"
       if [[ "${n}" -eq 1 && "${field}" == NAME ]]; then key=WORKER_NAME; fi
-      echo "${key}=${!var}"
+      if [[ "${n}" -eq 1 && "${field}" == SYSTEM_UUID ]]; then key=WORKER_SYSTEM_UUID; fi
+      echo "${key}=${!var:-}"
     done
   done
   override_file="${SHARED_DIR}/dpf-hcp-provisioner-operator-override"
