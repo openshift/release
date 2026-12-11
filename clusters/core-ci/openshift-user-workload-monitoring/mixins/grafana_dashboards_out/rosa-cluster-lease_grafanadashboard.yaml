@@ -1,0 +1,586 @@
+apiVersion: grafana.integreatly.org/v1beta1
+kind: GrafanaDashboard
+metadata:
+  labels:
+    app: grafana
+    ci.openshift.io/gitops-managed: "true"
+  name: rosa-cluster-lease
+  namespace: ci-grafana
+spec:
+  instanceSelector:
+    matchLabels:
+      dashboards: grafana
+  json: |
+    {
+       "__inputs": [ ],
+       "__requires": [ ],
+       "annotations": {
+          "list": [ ]
+       },
+       "editable": false,
+       "gnetId": null,
+       "graphTooltip": 0,
+       "hideControls": false,
+       "id": null,
+       "links": [ ],
+       "panels": [
+          {
+             "datasource": "prometheus-k8s-on-hive",
+             "description": "Total number of managed lease ConfigMaps matching the selected filters.",
+             "fieldConfig": {
+                "defaults": {
+                   "links": [ ],
+                   "mappings": [ ],
+                   "thresholds": {
+                      "mode": "absolute",
+                      "steps": [ ]
+                   },
+                   "unit": "short"
+                }
+             },
+             "gridPos": {
+                "h": 6,
+                "w": 6,
+                "x": 0,
+                "y": 0
+             },
+             "id": 2,
+             "links": [ ],
+             "options": {
+                "colorMode": "value",
+                "graphMode": "none",
+                "justifyMode": "auto",
+                "orientation": "auto",
+                "reduceOptions": {
+                   "calcs": [
+                      "lastNotNull"
+                   ],
+                   "fields": "",
+                   "values": false
+                }
+             },
+             "pluginVersion": "7",
+             "targets": [
+                {
+                   "expr": "((count(max by (configmap) (kube_configmap_labels{namespace=\"rosa-cluster-lease\", label_rosa_cluster_lease_managed=\"true\", label_rosa_cluster_lease_status=~\".*\", label_rosa_cluster_lease_type=~\"$type\", label_rosa_cluster_lease_env=~\"$env\", label_rosa_cluster_lease_region=~\"$region\", label_rosa_cluster_lease_version=~\"$version\"}))) or (count(max by (configmap) (kube_configmap_labels{namespace=\"rosa-cluster-lease\", label_rosa_cluster_lease_managed=\"true\", label_rosa_cluster_lease_status=~\".*\", label_rosa_cluster_lease_type=~\"$type\", label_rosa_cluster_lease_env=~\"$env\", label_rosa_cluster_lease_region=~\"$region\", label_rosa_cluster_lease_version=~\"$version\"})) * 0))",
+                   "format": "time_series",
+                   "instant": true,
+                   "intervalFactor": 2,
+                   "legendFormat": "",
+                   "refId": "A"
+                }
+             ],
+             "title": "Managed clusters",
+             "transparent": false,
+             "type": "stat"
+          },
+          {
+             "datasource": "prometheus-k8s-on-hive",
+             "description": "Clusters immediately available for checkout.",
+             "fieldConfig": {
+                "defaults": {
+                   "links": [ ],
+                   "mappings": [ ],
+                   "thresholds": {
+                      "mode": "absolute",
+                      "steps": [ ]
+                   },
+                   "unit": "short"
+                }
+             },
+             "gridPos": {
+                "h": 6,
+                "w": 6,
+                "x": 6,
+                "y": 0
+             },
+             "id": 3,
+             "links": [ ],
+             "options": {
+                "colorMode": "value",
+                "graphMode": "none",
+                "justifyMode": "auto",
+                "orientation": "auto",
+                "reduceOptions": {
+                   "calcs": [
+                      "lastNotNull"
+                   ],
+                   "fields": "",
+                   "values": false
+                }
+             },
+             "pluginVersion": "7",
+             "targets": [
+                {
+                   "expr": "((count(max by (configmap) (kube_configmap_labels{namespace=\"rosa-cluster-lease\", label_rosa_cluster_lease_managed=\"true\", label_rosa_cluster_lease_status=~\"available\", label_rosa_cluster_lease_type=~\"$type\", label_rosa_cluster_lease_env=~\"$env\", label_rosa_cluster_lease_region=~\"$region\", label_rosa_cluster_lease_version=~\"$version\"}))) or (count(max by (configmap) (kube_configmap_labels{namespace=\"rosa-cluster-lease\", label_rosa_cluster_lease_managed=\"true\", label_rosa_cluster_lease_status=~\".*\", label_rosa_cluster_lease_type=~\"$type\", label_rosa_cluster_lease_env=~\"$env\", label_rosa_cluster_lease_region=~\"$region\", label_rosa_cluster_lease_version=~\"$version\"})) * 0))",
+                   "format": "time_series",
+                   "instant": true,
+                   "intervalFactor": 2,
+                   "legendFormat": "",
+                   "refId": "A"
+                }
+             ],
+             "title": "Available",
+             "transparent": false,
+             "type": "stat"
+          },
+          {
+             "datasource": "prometheus-k8s-on-hive",
+             "description": "Clusters currently checked out by jobs.",
+             "fieldConfig": {
+                "defaults": {
+                   "links": [ ],
+                   "mappings": [ ],
+                   "thresholds": {
+                      "mode": "absolute",
+                      "steps": [ ]
+                   },
+                   "unit": "short"
+                }
+             },
+             "gridPos": {
+                "h": 6,
+                "w": 6,
+                "x": 12,
+                "y": 0
+             },
+             "id": 4,
+             "links": [ ],
+             "options": {
+                "colorMode": "value",
+                "graphMode": "none",
+                "justifyMode": "auto",
+                "orientation": "auto",
+                "reduceOptions": {
+                   "calcs": [
+                      "lastNotNull"
+                   ],
+                   "fields": "",
+                   "values": false
+                }
+             },
+             "pluginVersion": "7",
+             "targets": [
+                {
+                   "expr": "((count(max by (configmap) (kube_configmap_labels{namespace=\"rosa-cluster-lease\", label_rosa_cluster_lease_managed=\"true\", label_rosa_cluster_lease_status=~\"in-use\", label_rosa_cluster_lease_type=~\"$type\", label_rosa_cluster_lease_env=~\"$env\", label_rosa_cluster_lease_region=~\"$region\", label_rosa_cluster_lease_version=~\"$version\"}))) or (count(max by (configmap) (kube_configmap_labels{namespace=\"rosa-cluster-lease\", label_rosa_cluster_lease_managed=\"true\", label_rosa_cluster_lease_status=~\".*\", label_rosa_cluster_lease_type=~\"$type\", label_rosa_cluster_lease_env=~\"$env\", label_rosa_cluster_lease_region=~\"$region\", label_rosa_cluster_lease_version=~\"$version\"})) * 0))",
+                   "format": "time_series",
+                   "instant": true,
+                   "intervalFactor": 2,
+                   "legendFormat": "",
+                   "refId": "A"
+                }
+             ],
+             "title": "In use",
+             "transparent": false,
+             "type": "stat"
+          },
+          {
+             "datasource": "prometheus-k8s-on-hive",
+             "description": "Clusters that are provisioning, under maintenance, or in an error state.",
+             "fieldConfig": {
+                "defaults": {
+                   "links": [ ],
+                   "mappings": [ ],
+                   "thresholds": {
+                      "mode": "absolute",
+                      "steps": [ ]
+                   },
+                   "unit": "short"
+                }
+             },
+             "gridPos": {
+                "h": 6,
+                "w": 6,
+                "x": 18,
+                "y": 0
+             },
+             "id": 5,
+             "links": [ ],
+             "options": {
+                "colorMode": "value",
+                "graphMode": "none",
+                "justifyMode": "auto",
+                "orientation": "auto",
+                "reduceOptions": {
+                   "calcs": [
+                      "lastNotNull"
+                   ],
+                   "fields": "",
+                   "values": false
+                }
+             },
+             "pluginVersion": "7",
+             "targets": [
+                {
+                   "expr": "((count(max by (configmap) (kube_configmap_labels{namespace=\"rosa-cluster-lease\", label_rosa_cluster_lease_managed=\"true\", label_rosa_cluster_lease_status=~\"provisioning|maintenance|error\", label_rosa_cluster_lease_type=~\"$type\", label_rosa_cluster_lease_env=~\"$env\", label_rosa_cluster_lease_region=~\"$region\", label_rosa_cluster_lease_version=~\"$version\"}))) or (count(max by (configmap) (kube_configmap_labels{namespace=\"rosa-cluster-lease\", label_rosa_cluster_lease_managed=\"true\", label_rosa_cluster_lease_status=~\".*\", label_rosa_cluster_lease_type=~\"$type\", label_rosa_cluster_lease_env=~\"$env\", label_rosa_cluster_lease_region=~\"$region\", label_rosa_cluster_lease_version=~\"$version\"})) * 0))",
+                   "format": "time_series",
+                   "instant": true,
+                   "intervalFactor": 2,
+                   "legendFormat": "",
+                   "refId": "A"
+                }
+             ],
+             "title": "Non-ready",
+             "transparent": false,
+             "type": "stat"
+          },
+          {
+             "aliasColors": { },
+             "bars": false,
+             "dashLength": 10,
+             "dashes": false,
+             "datasource": "prometheus-k8s-on-hive",
+             "description": "Number of managed clusters in each state over the selected time range. Max values show peak occupancy.",
+             "fill": 1,
+             "fillGradient": 0,
+             "gridPos": {
+                "h": 12,
+                "w": 24,
+                "x": 0,
+                "y": 6
+             },
+             "id": 6,
+             "legend": {
+                "alignAsTable": true,
+                "avg": false,
+                "current": true,
+                "max": true,
+                "min": true,
+                "rightSide": true,
+                "show": true,
+                "sideWidth": 420,
+                "sortDesc": true,
+                "total": false,
+                "values": true
+             },
+             "lines": true,
+             "linewidth": 1,
+             "links": [ ],
+             "nullPointMode": "null",
+             "percentage": false,
+             "pointradius": 5,
+             "points": false,
+             "renderer": "flot",
+             "repeat": null,
+             "seriesOverrides": [ ],
+             "spaceLength": 10,
+             "stack": true,
+             "steppedLine": false,
+             "targets": [
+                {
+                   "expr": "(((count by (label_rosa_cluster_lease_type, label_rosa_cluster_lease_env, label_rosa_cluster_lease_status) (max by (configmap, label_rosa_cluster_lease_type, label_rosa_cluster_lease_env, label_rosa_cluster_lease_region, label_rosa_cluster_lease_version, label_rosa_cluster_lease_status) (kube_configmap_labels{namespace=\"rosa-cluster-lease\", label_rosa_cluster_lease_managed=\"true\", label_rosa_cluster_lease_status=~\"available\", label_rosa_cluster_lease_type=~\"$type\", label_rosa_cluster_lease_env=~\"$env\", label_rosa_cluster_lease_region=~\"$region\", label_rosa_cluster_lease_version=~\"$version\"}))) or (label_replace((count by (label_rosa_cluster_lease_type, label_rosa_cluster_lease_env) (max by (configmap, label_rosa_cluster_lease_type, label_rosa_cluster_lease_env, label_rosa_cluster_lease_region, label_rosa_cluster_lease_version, label_rosa_cluster_lease_status) (kube_configmap_labels{namespace=\"rosa-cluster-lease\", label_rosa_cluster_lease_managed=\"true\", label_rosa_cluster_lease_status=~\".*\", label_rosa_cluster_lease_type=~\"$type\", label_rosa_cluster_lease_env=~\"$env\", label_rosa_cluster_lease_region=~\"$region\", label_rosa_cluster_lease_version=~\"$version\"})) * 0), \"label_rosa_cluster_lease_status\", \"available\", \"label_rosa_cluster_lease_type\", \".*\"))) or ((count by (label_rosa_cluster_lease_type, label_rosa_cluster_lease_env, label_rosa_cluster_lease_status) (max by (configmap, label_rosa_cluster_lease_type, label_rosa_cluster_lease_env, label_rosa_cluster_lease_region, label_rosa_cluster_lease_version, label_rosa_cluster_lease_status) (kube_configmap_labels{namespace=\"rosa-cluster-lease\", label_rosa_cluster_lease_managed=\"true\", label_rosa_cluster_lease_status=~\"in-use\", label_rosa_cluster_lease_type=~\"$type\", label_rosa_cluster_lease_env=~\"$env\", label_rosa_cluster_lease_region=~\"$region\", label_rosa_cluster_lease_version=~\"$version\"}))) or (label_replace((count by (label_rosa_cluster_lease_type, label_rosa_cluster_lease_env) (max by (configmap, label_rosa_cluster_lease_type, label_rosa_cluster_lease_env, label_rosa_cluster_lease_region, label_rosa_cluster_lease_version, label_rosa_cluster_lease_status) (kube_configmap_labels{namespace=\"rosa-cluster-lease\", label_rosa_cluster_lease_managed=\"true\", label_rosa_cluster_lease_status=~\".*\", label_rosa_cluster_lease_type=~\"$type\", label_rosa_cluster_lease_env=~\"$env\", label_rosa_cluster_lease_region=~\"$region\", label_rosa_cluster_lease_version=~\"$version\"})) * 0), \"label_rosa_cluster_lease_status\", \"in-use\", \"label_rosa_cluster_lease_type\", \".*\"))) or ((count by (label_rosa_cluster_lease_type, label_rosa_cluster_lease_env, label_rosa_cluster_lease_status) (max by (configmap, label_rosa_cluster_lease_type, label_rosa_cluster_lease_env, label_rosa_cluster_lease_region, label_rosa_cluster_lease_version, label_rosa_cluster_lease_status) (kube_configmap_labels{namespace=\"rosa-cluster-lease\", label_rosa_cluster_lease_managed=\"true\", label_rosa_cluster_lease_status=~\"provisioning\", label_rosa_cluster_lease_type=~\"$type\", label_rosa_cluster_lease_env=~\"$env\", label_rosa_cluster_lease_region=~\"$region\", label_rosa_cluster_lease_version=~\"$version\"}))) or (label_replace((count by (label_rosa_cluster_lease_type, label_rosa_cluster_lease_env) (max by (configmap, label_rosa_cluster_lease_type, label_rosa_cluster_lease_env, label_rosa_cluster_lease_region, label_rosa_cluster_lease_version, label_rosa_cluster_lease_status) (kube_configmap_labels{namespace=\"rosa-cluster-lease\", label_rosa_cluster_lease_managed=\"true\", label_rosa_cluster_lease_status=~\".*\", label_rosa_cluster_lease_type=~\"$type\", label_rosa_cluster_lease_env=~\"$env\", label_rosa_cluster_lease_region=~\"$region\", label_rosa_cluster_lease_version=~\"$version\"})) * 0), \"label_rosa_cluster_lease_status\", \"provisioning\", \"label_rosa_cluster_lease_type\", \".*\"))) or ((count by (label_rosa_cluster_lease_type, label_rosa_cluster_lease_env, label_rosa_cluster_lease_status) (max by (configmap, label_rosa_cluster_lease_type, label_rosa_cluster_lease_env, label_rosa_cluster_lease_region, label_rosa_cluster_lease_version, label_rosa_cluster_lease_status) (kube_configmap_labels{namespace=\"rosa-cluster-lease\", label_rosa_cluster_lease_managed=\"true\", label_rosa_cluster_lease_status=~\"maintenance\", label_rosa_cluster_lease_type=~\"$type\", label_rosa_cluster_lease_env=~\"$env\", label_rosa_cluster_lease_region=~\"$region\", label_rosa_cluster_lease_version=~\"$version\"}))) or (label_replace((count by (label_rosa_cluster_lease_type, label_rosa_cluster_lease_env) (max by (configmap, label_rosa_cluster_lease_type, label_rosa_cluster_lease_env, label_rosa_cluster_lease_region, label_rosa_cluster_lease_version, label_rosa_cluster_lease_status) (kube_configmap_labels{namespace=\"rosa-cluster-lease\", label_rosa_cluster_lease_managed=\"true\", label_rosa_cluster_lease_status=~\".*\", label_rosa_cluster_lease_type=~\"$type\", label_rosa_cluster_lease_env=~\"$env\", label_rosa_cluster_lease_region=~\"$region\", label_rosa_cluster_lease_version=~\"$version\"})) * 0), \"label_rosa_cluster_lease_status\", \"maintenance\", \"label_rosa_cluster_lease_type\", \".*\"))) or ((count by (label_rosa_cluster_lease_type, label_rosa_cluster_lease_env, label_rosa_cluster_lease_status) (max by (configmap, label_rosa_cluster_lease_type, label_rosa_cluster_lease_env, label_rosa_cluster_lease_region, label_rosa_cluster_lease_version, label_rosa_cluster_lease_status) (kube_configmap_labels{namespace=\"rosa-cluster-lease\", label_rosa_cluster_lease_managed=\"true\", label_rosa_cluster_lease_status=~\"error\", label_rosa_cluster_lease_type=~\"$type\", label_rosa_cluster_lease_env=~\"$env\", label_rosa_cluster_lease_region=~\"$region\", label_rosa_cluster_lease_version=~\"$version\"}))) or (label_replace((count by (label_rosa_cluster_lease_type, label_rosa_cluster_lease_env) (max by (configmap, label_rosa_cluster_lease_type, label_rosa_cluster_lease_env, label_rosa_cluster_lease_region, label_rosa_cluster_lease_version, label_rosa_cluster_lease_status) (kube_configmap_labels{namespace=\"rosa-cluster-lease\", label_rosa_cluster_lease_managed=\"true\", label_rosa_cluster_lease_status=~\".*\", label_rosa_cluster_lease_type=~\"$type\", label_rosa_cluster_lease_env=~\"$env\", label_rosa_cluster_lease_region=~\"$region\", label_rosa_cluster_lease_version=~\"$version\"})) * 0), \"label_rosa_cluster_lease_status\", \"error\", \"label_rosa_cluster_lease_type\", \".*\"))))",
+                   "format": "time_series",
+                   "intervalFactor": 2,
+                   "legendFormat": "{{label_rosa_cluster_lease_type}} / {{label_rosa_cluster_lease_env}} / {{label_rosa_cluster_lease_status}}",
+                   "refId": "A"
+                }
+             ],
+             "thresholds": [ ],
+             "timeFrom": null,
+             "timeShift": null,
+             "title": "Lease pool occupancy by state",
+             "tooltip": {
+                "shared": true,
+                "sort": 0,
+                "value_type": "individual"
+             },
+             "type": "graph",
+             "xaxis": {
+                "buckets": null,
+                "mode": "time",
+                "name": null,
+                "show": true,
+                "values": [ ]
+             },
+             "yaxes": [
+                {
+                   "format": "short",
+                   "label": null,
+                   "logBase": 1,
+                   "max": null,
+                   "min": "0",
+                   "show": true
+                },
+                {
+                   "format": "short",
+                   "label": null,
+                   "logBase": 1,
+                   "max": null,
+                   "min": "0",
+                   "show": true
+                }
+             ]
+          },
+          {
+             "aliasColors": { },
+             "bars": false,
+             "dashLength": 10,
+             "dashes": false,
+             "datasource": "prometheus-k8s-on-hive",
+             "description": "In-use clusters as a percentage of available plus in-use clusters. Provisioning, maintenance, and error states are excluded from usable capacity.",
+             "fill": 1,
+             "fillGradient": 0,
+             "gridPos": {
+                "h": 12,
+                "w": 16,
+                "x": 0,
+                "y": 18
+             },
+             "id": 7,
+             "legend": {
+                "alignAsTable": true,
+                "avg": false,
+                "current": true,
+                "max": true,
+                "min": true,
+                "rightSide": true,
+                "show": true,
+                "sideWidth": 420,
+                "sortDesc": true,
+                "total": false,
+                "values": true
+             },
+             "lines": true,
+             "linewidth": 1,
+             "links": [ ],
+             "nullPointMode": "null",
+             "percentage": false,
+             "pointradius": 5,
+             "points": false,
+             "renderer": "flot",
+             "repeat": null,
+             "seriesOverrides": [ ],
+             "spaceLength": 10,
+             "stack": false,
+             "steppedLine": false,
+             "targets": [
+                {
+                   "expr": "100 * ((count by (label_rosa_cluster_lease_type, label_rosa_cluster_lease_env) (max by (configmap, label_rosa_cluster_lease_type, label_rosa_cluster_lease_env, label_rosa_cluster_lease_region, label_rosa_cluster_lease_version, label_rosa_cluster_lease_status) (kube_configmap_labels{namespace=\"rosa-cluster-lease\", label_rosa_cluster_lease_managed=\"true\", label_rosa_cluster_lease_status=~\"in-use\", label_rosa_cluster_lease_type=~\"$type\", label_rosa_cluster_lease_env=~\"$env\", label_rosa_cluster_lease_region=~\"$region\", label_rosa_cluster_lease_version=~\"$version\"}))) or (count by (label_rosa_cluster_lease_type, label_rosa_cluster_lease_env) (max by (configmap, label_rosa_cluster_lease_type, label_rosa_cluster_lease_env, label_rosa_cluster_lease_region, label_rosa_cluster_lease_version, label_rosa_cluster_lease_status) (kube_configmap_labels{namespace=\"rosa-cluster-lease\", label_rosa_cluster_lease_managed=\"true\", label_rosa_cluster_lease_status=~\"available|in-use\", label_rosa_cluster_lease_type=~\"$type\", label_rosa_cluster_lease_env=~\"$env\", label_rosa_cluster_lease_region=~\"$region\", label_rosa_cluster_lease_version=~\"$version\"})) * 0)) / count by (label_rosa_cluster_lease_type, label_rosa_cluster_lease_env) (max by (configmap, label_rosa_cluster_lease_type, label_rosa_cluster_lease_env, label_rosa_cluster_lease_region, label_rosa_cluster_lease_version, label_rosa_cluster_lease_status) (kube_configmap_labels{namespace=\"rosa-cluster-lease\", label_rosa_cluster_lease_managed=\"true\", label_rosa_cluster_lease_status=~\"available|in-use\", label_rosa_cluster_lease_type=~\"$type\", label_rosa_cluster_lease_env=~\"$env\", label_rosa_cluster_lease_region=~\"$region\", label_rosa_cluster_lease_version=~\"$version\"}))",
+                   "format": "time_series",
+                   "intervalFactor": 2,
+                   "legendFormat": "{{label_rosa_cluster_lease_type}} / {{label_rosa_cluster_lease_env}}",
+                   "refId": "A"
+                }
+             ],
+             "thresholds": [ ],
+             "timeFrom": null,
+             "timeShift": null,
+             "title": "Lease pool utilization",
+             "tooltip": {
+                "shared": true,
+                "sort": 0,
+                "value_type": "individual"
+             },
+             "type": "graph",
+             "xaxis": {
+                "buckets": null,
+                "mode": "time",
+                "name": null,
+                "show": true,
+                "values": [ ]
+             },
+             "yaxes": [
+                {
+                   "format": "percent",
+                   "label": null,
+                   "logBase": 1,
+                   "max": "100",
+                   "min": "0",
+                   "show": true
+                },
+                {
+                   "format": "short",
+                   "label": null,
+                   "logBase": 1,
+                   "max": "100",
+                   "min": "0",
+                   "show": true
+                }
+             ]
+          },
+          {
+             "datasource": "prometheus-k8s-on-hive",
+             "description": "Maximum sampled concurrent in-use clusters during the selected dashboard time range, including the range-end value.",
+             "fieldConfig": {
+                "defaults": {
+                   "links": [ ],
+                   "mappings": [ ],
+                   "thresholds": {
+                      "mode": "absolute",
+                      "steps": [ ]
+                   },
+                   "unit": "short"
+                }
+             },
+             "gridPos": {
+                "h": 12,
+                "w": 8,
+                "x": 16,
+                "y": 18
+             },
+             "id": 8,
+             "links": [ ],
+             "options": {
+                "colorMode": "value",
+                "graphMode": "none",
+                "justifyMode": "auto",
+                "orientation": "auto",
+                "reduceOptions": {
+                   "calcs": [
+                      "lastNotNull"
+                   ],
+                   "fields": "",
+                   "values": false
+                }
+             },
+             "pluginVersion": "7",
+             "targets": [
+                {
+                   "expr": "max by (label_rosa_cluster_lease_type, label_rosa_cluster_lease_env) ((max_over_time((((count by (label_rosa_cluster_lease_type, label_rosa_cluster_lease_env) (max by (configmap, label_rosa_cluster_lease_type, label_rosa_cluster_lease_env, label_rosa_cluster_lease_region, label_rosa_cluster_lease_version, label_rosa_cluster_lease_status) (kube_configmap_labels{namespace=\"rosa-cluster-lease\", label_rosa_cluster_lease_managed=\"true\", label_rosa_cluster_lease_status=~\"in-use\", label_rosa_cluster_lease_type=~\"$type\", label_rosa_cluster_lease_env=~\"$env\", label_rosa_cluster_lease_region=~\"$region\", label_rosa_cluster_lease_version=~\"$version\"}))) or (count by (label_rosa_cluster_lease_type, label_rosa_cluster_lease_env) (max by (configmap, label_rosa_cluster_lease_type, label_rosa_cluster_lease_env, label_rosa_cluster_lease_region, label_rosa_cluster_lease_version, label_rosa_cluster_lease_status) (kube_configmap_labels{namespace=\"rosa-cluster-lease\", label_rosa_cluster_lease_managed=\"true\", label_rosa_cluster_lease_status=~\".*\", label_rosa_cluster_lease_type=~\"$type\", label_rosa_cluster_lease_env=~\"$env\", label_rosa_cluster_lease_region=~\"$region\", label_rosa_cluster_lease_version=~\"$version\"})) * 0)))[$__range:30s])) or label_replace((((count by (label_rosa_cluster_lease_type, label_rosa_cluster_lease_env) (max by (configmap, label_rosa_cluster_lease_type, label_rosa_cluster_lease_env, label_rosa_cluster_lease_region, label_rosa_cluster_lease_version, label_rosa_cluster_lease_status) (kube_configmap_labels{namespace=\"rosa-cluster-lease\", label_rosa_cluster_lease_managed=\"true\", label_rosa_cluster_lease_status=~\"in-use\", label_rosa_cluster_lease_type=~\"$type\", label_rosa_cluster_lease_env=~\"$env\", label_rosa_cluster_lease_region=~\"$region\", label_rosa_cluster_lease_version=~\"$version\"}))) or (count by (label_rosa_cluster_lease_type, label_rosa_cluster_lease_env) (max by (configmap, label_rosa_cluster_lease_type, label_rosa_cluster_lease_env, label_rosa_cluster_lease_region, label_rosa_cluster_lease_version, label_rosa_cluster_lease_status) (kube_configmap_labels{namespace=\"rosa-cluster-lease\", label_rosa_cluster_lease_managed=\"true\", label_rosa_cluster_lease_status=~\".*\", label_rosa_cluster_lease_type=~\"$type\", label_rosa_cluster_lease_env=~\"$env\", label_rosa_cluster_lease_region=~\"$region\", label_rosa_cluster_lease_version=~\"$version\"})) * 0))), \"sample\", \"range-end\", \"label_rosa_cluster_lease_type\", \".*\"))",
+                   "format": "time_series",
+                   "instant": true,
+                   "intervalFactor": 2,
+                   "legendFormat": "{{label_rosa_cluster_lease_type}} / {{label_rosa_cluster_lease_env}}",
+                   "refId": "A"
+                }
+             ],
+             "title": "Peak in-use clusters",
+             "transparent": false,
+             "type": "stat"
+          }
+       ],
+       "refresh": "1m",
+       "rows": [ ],
+       "schemaVersion": 18,
+       "style": "dark",
+       "tags": [ ],
+       "templating": {
+          "list": [
+             {
+                "allValue": ".*",
+                "current": {
+                   "text": "all",
+                   "value": "$__all"
+                },
+                "datasource": "prometheus-k8s-on-hive",
+                "hide": 0,
+                "includeAll": true,
+                "label": "Cluster type",
+                "multi": true,
+                "name": "type",
+                "options": [ ],
+                "query": "label_values(kube_configmap_labels{namespace=\"rosa-cluster-lease\", label_rosa_cluster_lease_managed=\"true\"}, label_rosa_cluster_lease_type)",
+                "refresh": 2,
+                "regex": "",
+                "sort": 0,
+                "tagValuesQuery": "",
+                "tags": [ ],
+                "tagsQuery": "",
+                "type": "query",
+                "useTags": false
+             },
+             {
+                "allValue": ".*",
+                "current": {
+                   "text": "all",
+                   "value": "$__all"
+                },
+                "datasource": "prometheus-k8s-on-hive",
+                "hide": 0,
+                "includeAll": true,
+                "label": "OCM environment",
+                "multi": true,
+                "name": "env",
+                "options": [ ],
+                "query": "label_values(kube_configmap_labels{namespace=\"rosa-cluster-lease\", label_rosa_cluster_lease_managed=\"true\"}, label_rosa_cluster_lease_env)",
+                "refresh": 2,
+                "regex": "",
+                "sort": 0,
+                "tagValuesQuery": "",
+                "tags": [ ],
+                "tagsQuery": "",
+                "type": "query",
+                "useTags": false
+             },
+             {
+                "allValue": ".*",
+                "current": {
+                   "text": "all",
+                   "value": "$__all"
+                },
+                "datasource": "prometheus-k8s-on-hive",
+                "hide": 0,
+                "includeAll": true,
+                "label": "Cloud region",
+                "multi": true,
+                "name": "region",
+                "options": [ ],
+                "query": "label_values(kube_configmap_labels{namespace=\"rosa-cluster-lease\", label_rosa_cluster_lease_managed=\"true\"}, label_rosa_cluster_lease_region)",
+                "refresh": 2,
+                "regex": "",
+                "sort": 0,
+                "tagValuesQuery": "",
+                "tags": [ ],
+                "tagsQuery": "",
+                "type": "query",
+                "useTags": false
+             },
+             {
+                "allValue": ".*",
+                "current": {
+                   "text": "all",
+                   "value": "$__all"
+                },
+                "datasource": "prometheus-k8s-on-hive",
+                "hide": 0,
+                "includeAll": true,
+                "label": "OCP version",
+                "multi": true,
+                "name": "version",
+                "options": [ ],
+                "query": "label_values(kube_configmap_labels{namespace=\"rosa-cluster-lease\", label_rosa_cluster_lease_managed=\"true\"}, label_rosa_cluster_lease_version)",
+                "refresh": 2,
+                "regex": "",
+                "sort": 0,
+                "tagValuesQuery": "",
+                "tags": [ ],
+                "tagsQuery": "",
+                "type": "query",
+                "useTags": false
+             }
+          ]
+       },
+       "time": {
+          "from": "now-1d",
+          "to": "now"
+       },
+       "timepicker": {
+          "refresh_intervals": [
+             "5s",
+             "10s",
+             "30s",
+             "1m",
+             "5m",
+             "15m",
+             "30m",
+             "1h",
+             "2h",
+             "1d"
+          ],
+          "time_options": [
+             "5m",
+             "15m",
+             "1h",
+             "6h",
+             "12h",
+             "24h",
+             "2d",
+             "7d",
+             "30d"
+          ]
+       },
+       "timezone": "browser",
+       "title": "ROSA Cluster Lease Pool",
+       "uid": "rosa-cluster-lease-pool",
+       "version": 0
+    }
