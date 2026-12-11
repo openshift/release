@@ -128,3 +128,51 @@ subjects:
 - apiGroup: rbac.authorization.k8s.io
   kind: Group
   name: hp-sre-rosa-ci
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
+  name: rosa-cluster-lease-manager-cluster-monitoring-view
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-monitoring-view
+subjects:
+- kind: ServiceAccount
+  name: rosa-cluster-lease-manager
+  namespace: rosa-cluster-lease
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
+  name: rosa-cluster-lease-manager-route-reader
+  namespace: openshift-monitoring
+rules:
+- apiGroups:
+  - route.openshift.io
+  resources:
+  - routes
+  resourceNames:
+  - thanos-querier
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
+  name: rosa-cluster-lease-manager-route-reader
+  namespace: openshift-monitoring
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: rosa-cluster-lease-manager-route-reader
+subjects:
+- kind: ServiceAccount
+  name: rosa-cluster-lease-manager
+  namespace: rosa-cluster-lease
