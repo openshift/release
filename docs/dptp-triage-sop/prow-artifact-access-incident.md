@@ -39,7 +39,7 @@ This is configured by three Deck flags, not by the shared Prow config:
 
 ```
 --history-bucket=test-platform-results
---history-bucket-browser-prefix=https://gcsweb-test-platform-results-ci.apps.ci.l2s4.p1.openshiftapps.com/gcs/
+--history-bucket-browser-prefix=https://gcsweb-test-platform-results-ci.apps.master.ci.devcluster.openshift.com/gcs/
 --history-bucket-banner=<optional override>
 ```
 
@@ -52,7 +52,7 @@ The by-bucket browser prefix in `core-services/prow/02_config/_config.yaml`
 
 ```yaml
 gcs_browser_prefixes_by_bucket:
-  test-platform-results: https://gcsweb-test-platform-results-ci.apps.ci.l2s4.p1.openshiftapps.com/gcs/
+  test-platform-results: https://gcsweb-test-platform-results-ci.apps.master.ci.devcluster.openshift.com/gcs/
 ```
 
 is what sends archived Artifacts links to the OAuth-protected browser. Deck
