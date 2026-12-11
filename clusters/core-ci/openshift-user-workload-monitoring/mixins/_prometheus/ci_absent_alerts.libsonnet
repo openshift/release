@@ -28,10 +28,7 @@ local coreCIServiceDown(name) = |||
         ]+[
           {
             alert: '%s-Singleton-Down' % name,
-            // ghproxy still runs on both clusters, so keep its existing scrape check.
-            expr: if name == 'ghproxy' then |||
-              absent(up{job="%s"} == 1)
-            ||| % name else coreCIServiceDown(name),
+            expr: coreCIServiceDown(name),
             'for': '10m',
             // ghproxy is a hard singleton (replicas:1, Recreate strategy, 30Gi RWO cache):
             // every rollout/restart leaves a >10m scrape gap while the new pod attaches the
@@ -40,14 +37,17 @@ local coreCIServiceDown(name) = |||
             // within the hour instead of re-notifying on each, while the rest of the family
             // keeps 10m. A genuinely distinct outage (healthy >1h, then down >10m again)
             // still re-pages; the detection window (for:10m) is unchanged.
+            // The scrape itself is still scoped to core-ci. A healthy app.ci ghproxy must
+            // not hide a dead core-ci one.
             'keep_firing_for': if name == 'ghproxy' then '1h' else '10m',
             labels: {
+              clusterName: 'core-ci',
               severity: 'critical',
-            } + (if name == 'ghproxy' then {} else { clusterName: 'core-ci' }),
+            },
             annotations: {
               ops_color: if std.member(['crier', 'ghproxy', 'tide'], name) then 'red' else 'orange',
               ops_category: 'ci_platform',
-              message: if name == 'ghproxy' then 'The service ghproxy has been down for 10 minutes.' else 'The metrics endpoint for ci/%s has had no successful scrapes on core-ci for 10 minutes.' % name,
+              message: 'The metrics endpoint for ci/%s has had no successful scrapes on core-ci for 10 minutes.' % name,
             },
           }
           for name in ["crier", 'ghproxy', 'prow-controller-manager', 'sinker', 'tide', "dptp-controller-manager", 'retester']

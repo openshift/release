@@ -20,6 +20,9 @@ tests:
         values: '1x10'
       - series: 'up{clusterName="core-ci",namespace="ci",job="tide",instance="two"}'
         values: '0x10'
+      # A healthy app.ci ghproxy scrape cannot mask a missing core-ci ghproxy scrape.
+      - series: 'up{clusterName="app.ci",namespace="ci",job="ghproxy"}'
+        values: '1x15'
       # A healthy app.ci counter cannot satisfy the core-ci Sinker activity rule.
       - series: 'sinker_pods_removed{clusterName="app.ci",namespace="ci",job="sinker"}'
         values: '0+1x10'
@@ -52,6 +55,16 @@ tests:
       - eval_time: 10m
         alertname: tide-Singleton-Down
         exp_alerts: []
+      - eval_time: 10m
+        alertname: ghproxy-Singleton-Down
+        exp_alerts:
+          - exp_labels:
+              clusterName: core-ci
+              severity: critical
+            exp_annotations:
+              message: The metrics endpoint for ci/ghproxy has had no successful scrapes on core-ci for 10 minutes.
+              ops_category: ci_platform
+              ops_color: red
       - eval_time: 5m
         alertname: SinkerNotRemovingPods
         exp_alerts:

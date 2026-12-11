@@ -84,14 +84,15 @@ spec:
         severity: critical
     - alert: ghproxy-Singleton-Down
       annotations:
-        message: The service ghproxy has been down for 10 minutes.
+        message: The metrics endpoint for ci/ghproxy has had no successful scrapes on core-ci for 10 minutes.
         ops_category: ci_platform
         ops_color: red
       expr: |
-        absent(up{job="ghproxy"} == 1)
+        absent(up{job="ghproxy",clusterName="core-ci",namespace="ci"} == 1)
       for: 10m
       keep_firing_for: 1h
       labels:
+        clusterName: core-ci
         severity: critical
     - alert: prow-controller-manager-Singleton-Down
       annotations:
