@@ -62,13 +62,44 @@ if [[ -n "${unexpected_infra_vcenters}" ]]; then
   fail_with_details "infrastructure still references non-target vCenters"
 fi
 
-unexpected_machine_servers="$(oc -n openshift-machine-api get machines -o json | jq -r --arg server "${target_vcenter}" '
-  [.items[]
-   | select(.metadata.deletionTimestamp == null)
-   | select((.spec.providerSpec.value.workspace.server // "") != $server)
-   | .metadata.name] | join(",")')"
-if [[ -n "${unexpected_machine_servers}" ]]; then
-  fail_with_details "machines still reference non-target vCenters: ${unexpected_machine_servers}"
+if [[ "${VCF_MIGRATION_NODE_MIGRATION_TYPE:-}" == "VMotion" ]]; then
+  # BIOS UUID survives relocation and does not depend on VM inventory names.
+  if ! node_identities="$(oc get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.providerID}{"\n"}{end}')"; then
+    fail_with_details "could not read node identities"
+  fi
+  [[ -n "${node_identities}" ]] || fail_with_details "no nodes found"
+  while IFS=$'\t' read -r node_name provider_id; do
+    provider_id="${provider_id,,}"
+    if [[ ! "${provider_id}" =~ ^vsphere://[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
+      fail_with_details "node ${node_name} has no valid vSphere providerID"
+    fi
+    vm_uuid="${provider_id#vsphere://}"
+    # shellcheck source=/dev/null
+    source "${SHARED_DIR}/govc_target.sh"
+    if ! target_vm="$(govc find / -type m -config.uuid "${vm_uuid}")"; then
+      fail_with_details "target inventory query failed for node ${node_name}"
+    fi
+    if [[ -z "${target_vm}" || "${target_vm}" == *$'\n'* ]]; then
+      fail_with_details "node ${node_name} must have exactly one VM on target vCenter"
+    fi
+    # shellcheck source=/dev/null
+    source "${SHARED_DIR}/govc.sh"
+    if ! source_vm="$(govc find / -type m -config.uuid "${vm_uuid}")"; then
+      fail_with_details "source inventory query failed for node ${node_name}"
+    fi
+    if [[ -n "${source_vm}" ]]; then
+      fail_with_details "node ${node_name} VM still present on source vCenter"
+    fi
+  done <<< "${node_identities}"
+else
+  unexpected_machine_servers="$(oc -n openshift-machine-api get machines -o json | jq -r --arg server "${target_vcenter}" '
+    [.items[]
+     | select(.metadata.deletionTimestamp == null)
+     | select((.spec.providerSpec.value.workspace.server // "") != $server)
+     | .metadata.name] | join(",")')"
+  if [[ -n "${unexpected_machine_servers}" ]]; then
+    fail_with_details "machines still reference non-target vCenters: ${unexpected_machine_servers}"
+  fi
 fi
 
 migration_ready="$(oc -n "${MIGRATION_NAMESPACE}" get "vmwarecloudfoundationmigration/${MIGRATION_NAME}" -o json | jq -r '
@@ -77,8 +108,11 @@ if [[ "${migration_ready}" != "True" ]]; then
   fail_with_details "migration resource Ready condition is ${migration_ready:-unset}"
 fi
 
-# Verify node region/zone labels match target failure domain tags
-if [[ -f "${SHARED_DIR}/vcf-migration-target-fds.json" ]]; then
+# Verify node region/zone labels match target failure domain tags.
+# VMotion preserves Node objects; post-migration zone labels follow the
+# cloud provider, not the target FD set. Revisit if the operator relabels.
+if [[ "${VCF_MIGRATION_NODE_MIGRATION_TYPE:-}" != "VMotion" ]] \
+  && [[ -f "${SHARED_DIR}/vcf-migration-target-fds.json" ]]; then
   log "verifying node region/zone labels match target failure domains"
 
   # Build a list of valid target region/zone pairs

@@ -106,6 +106,13 @@ if [[ ! -f "${SHARED_DIR}/govc_target.sh" ]]; then
   exit 1
 fi
 
+readonly node_migration_type="${VCF_MIGRATION_NODE_MIGRATION_TYPE:-}"
+readonly vmotion_mode="${VCF_MIGRATION_VMOTION_MODE:-Hot}"
+if [[ "${node_migration_type}" == "VMotion" && "${vmotion_mode}" != "Hot" && "${vmotion_mode}" != "Cold" ]]; then
+  log "invalid VCF_MIGRATION_VMOTION_MODE '${vmotion_mode}', must be Hot or Cold"
+  exit 1
+fi
+
 target_vcenter="$(<"${SHARED_DIR}/vcf-migration-target-vcenter.txt")"
 target_username="$(jq -r '.username' < "${SHARED_DIR}/vcf-migration-target-creds.json")"
 target_password="$(jq -r '.password' < "${SHARED_DIR}/vcf-migration-target-creds.json")"
@@ -194,10 +201,14 @@ oc -n "${MIGRATION_NAMESPACE}" create secret generic target-vcenter-creds \
 
 oc wait --for=condition=Established --timeout=2m "crd/${MIGRATION_CRD}"
 
+# The merge below must stay inside the parentheses: jq 1.6, which the step
+# image ships, rejects an unparenthesized object followed by "+" as a value.
 jq -n \
   --arg name "${MIGRATION_NAME}" \
   --arg namespace "${MIGRATION_NAMESPACE}" \
   --argjson failureDomains "$(<"${rendered_fds}")" \
+  --arg nodeMigrationType "${node_migration_type}" \
+  --arg vmotionMode "${vmotion_mode}" \
   '{
     apiVersion: "migration.openshift.io/v1alpha1",
     kind: "VmwareCloudFoundationMigration",
@@ -205,7 +216,7 @@ jq -n \
       name: $name,
       namespace: $namespace
     },
-    spec: {
+    spec: ({
       state: "Running",
       targetVCenterCredentialsSecret: {
         name: "target-vcenter-creds",
@@ -213,6 +224,12 @@ jq -n \
       },
       failureDomains: $failureDomains
     }
+    + (if $nodeMigrationType == "VMotion" then
+        {nodeMigration: {
+          workers: {type: "VMotion", vmotion: {mode: $vmotionMode}},
+          controlPlane: {type: "VMotion", vmotion: {mode: $vmotionMode}}
+        }}
+      else {} end))
   }' | tee "${ARTIFACT_DIR}/vcf-migration-cr.json" | oc apply -f -
 
 timeout_seconds="${VCF_MIGRATION_TIMEOUT}"
