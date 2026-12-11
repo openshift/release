@@ -1,0 +1,33 @@
+build_root:
+  project_image:
+    dockerfile_literal: |
+      FROM registry.access.redhat.com/hi/go:1.27.4-builder@sha256:d13bab862a001b80130e837be57ae574b24ba8d8b31f178074c7c08877f63967 AS go-builder
+      FROM registry.access.redhat.com/ubi9/python-311@sha256:a0bdb55576fc5b8d6704279307817828ef027e1065533ceba133fe9516003a6c
+      # ci-operator's source build must read its root-owned OAuth credential.
+      USER 0
+      COPY --from=go-builder /usr/local/go /usr/local/go
+      ENV PATH=/usr/local/go/bin:$PATH
+prowgen:
+  expose: true
+resources:
+  '*':
+    requests:
+      cpu: "1"
+      memory: 4Gi
+tests:
+- as: unchecked-errors
+  commands: |
+    set -euo pipefail
+    # The src image sets GOPATH=/go; keep build and tool caches writable.
+    export HOME="$(mktemp -d)"
+    export GOPATH="${HOME}/go"
+    python3 scripts/errcheck_changed.py --prow
+  container:
+    from: src
+  optional: true
+  run_if_changed: \.go$
+zz_generated_metadata:
+  branch: main
+  org: openshift-online
+  repo: rosa-boundary
+  variant: go-checks
