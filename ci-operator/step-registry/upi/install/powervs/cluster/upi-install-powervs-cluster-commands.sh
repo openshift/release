@@ -219,21 +219,24 @@ function cleanup_prior() {
         do
             ibmcloud is load-balancer-delete "${LB}" --force --vpc "${VPC_NAME}" || true
         done
-        sleep 60
+    done
+
+    # Security groups cannot be deleted while a load balancer still uses them; wait (bounded) for the LBs to go
+    echo "Waiting for the VPC Load Balancers to be deleted - $(date)"
+    # Load balancer records carry their subnets, not a VPC: match on the subnets of this VPC
+    VPC_SUBNET_IDS=$(ibmcloud is subnets --output json | jq -c --arg vpc "${VPC_NAME}" '[.[] | select(.vpc.name | contains($vpc)) | .id]')
+    for _ in $(seq 1 60)
+    do
+        REMAINING_LBS=$(ibmcloud is load-balancers --output json | jq -r --argjson ids "${VPC_SUBNET_IDS}" '[.[] | select(any(.subnets[]?; .id | IN($ids[])))] | length')
+        [ "${REMAINING_LBS}" = "0" ] && break
+        sleep 10
     done
 
     echo "Cleaning up the Security Groups - $(date)"
     ibmcloud is security-groups --vpc "${VPC_NAME}" --resource-group-name "${RESOURCE_GROUP}" --output json \
         | jq -r '[.[] | select(.name | contains("ocp-sec-group"))] | .[]?.name' \
         | xargs -t --no-run-if-empty -I {} ibmcloud is security-group-delete {} --vpc "${VPC_NAME}" --force \
-        || true
-    sleep 120
-
-    echo "Re-Running clean security groups - $(date)"
-    ibmcloud is security-groups --vpc "${VPC_NAME}" --resource-group-name "${RESOURCE_GROUP}" --output json \
-        | jq -r '[.[] | select(.name | contains("ocp-sec-group"))] | .[]?.name' \
-        | xargs -t --no-run-if-empty -I {} ibmcloud is security-group-delete {} --vpc "${VPC_NAME}" --force \
-        || true
+        || echo "WARNING: some prior security groups could not be deleted"
     echo "Done cleaning up prior runs"
 }
 
@@ -300,8 +303,6 @@ service_instance_id = "${POWERVS_SERVICE_INSTANCE_ID}"
 rhel_image_name     = "CentOS-Stream-9"
 rhcos_image_name                = "${COREOS_NAME}"
 rhcos_import_image              = false
-rhcos_import_image_filename     = "${COREOS_NAME}"
-rhcos_import_image_storage_type = "tier0"
 system_type         = "s1022"
 cluster_domain      = "${CLUSTER_DOMAIN}"
 cluster_id_prefix   = "p-px"
@@ -314,10 +315,8 @@ openshift_client_tarball  = "https://openshift-mirror-list.ci-systems.workers.de
 release_image_override    = "${TARGET_VERSION}"
 qe_only_disable_image_policy = true
 
-use_zone_info_for_names    = true
 use_ibm_cloud_services     = true
 ibm_cloud_vpc_name         = "${VPC_NAME}"
-private_network_mtu        = 1450
 ibm_cloud_vpc_subnet_name  = "sn01"
 ibm_cloud_resource_group   = "${RESOURCE_GROUP}"
 iaas_vpc_region            = "${VPC_REGION}"
@@ -327,7 +326,6 @@ connection_timeout         = 90
 
 dns_forwarders = "161.26.0.10; 161.26.0.11"
 
-kdump_enable = false
 rhcos_pre_kernel_options   =  ["loglevel=7"]
 EOF
 
@@ -360,51 +358,28 @@ function build_upi_cluster() {
                     OUTPUT="yes"
                     fi
                 done
-    echo "Running apply - will attempt up to 3 times until successful"
-
-    MAX_ATTEMPTS=3
-    ATTEMPT=1
-    APPLY_SUCCESS=false
-    while [ $ATTEMPT -le $MAX_ATTEMPTS ] && [ "$APPLY_SUCCESS" != "true" ]; do
-        echo "Terraform apply attempt $ATTEMPT of $MAX_ATTEMPTS"
-        set +e  # Don't exit on error
-        "${IBMCLOUD_HOME_FOLDER}"/ocp-install-dir/terraform -chdir="${IBMCLOUD_HOME}"/ocp4-upi-powervs/ apply \
-            -var-file="${SHARED_DIR}"/var-multi-arch-upi.tfvars -auto-approve -no-color \
-            -state="${SHARED_DIR}"/terraform.tfstate \
-            | sed '/.client-certificate-data/d; /.token/d; /.client-key-data/d; /- name: /d; /Login to the console with user/d' | \
-                    while read LINE
-                    do
-                        if [[ "${LINE}" == "BEGIN RSA PRIVATE KEY" ]]
-                        then
-                        OUTPUT=""
-                        fi
-                        if [ ! -z "${OUTPUT}" ]
-                        then
-                            echo "${LINE}"
-                        fi
-                        if [[ "${LINE}" == "END RSA PRIVATE KEY" ]]
-                        then
-                        OUTPUT="yes"
-                        fi
-                    done
-        APPLY_EXIT_CODE=$?
-        set -e  # Re-enable exit on error
-
-        if [ $APPLY_EXIT_CODE -eq 0 ]; then
-            echo "Terraform apply succeeded on attempt $ATTEMPT"
-            APPLY_SUCCESS=true
-        else
-            echo "Terraform apply failed on attempt $ATTEMPT with exit code $APPLY_EXIT_CODE"
-            if [ $ATTEMPT -lt $MAX_ATTEMPTS ]; then
-                echo "Waiting 60 seconds before next attempt..."
-                sleep 60
-            else
-                echo "All $MAX_ATTEMPTS attempts failed. Exiting with error."
-                exit $APPLY_EXIT_CODE
-            fi
-        fi
-        ATTEMPT=$((ATTEMPT+1))
-    done
+    # Provisioning is attempted exactly once. With errexit + pipefail a failed apply
+    # fails this step; the post steps then destroy whatever was created.
+    echo "Running apply"
+    "${IBMCLOUD_HOME_FOLDER}"/ocp-install-dir/terraform -chdir="${IBMCLOUD_HOME}"/ocp4-upi-powervs/ apply \
+        -var-file="${SHARED_DIR}"/var-multi-arch-upi.tfvars -auto-approve -no-color \
+        -state="${SHARED_DIR}"/terraform.tfstate \
+        | sed '/.client-certificate-data/d; /.token/d; /.client-key-data/d; /- name: /d; /Login to the console with user/d' | \
+                while read LINE
+                do
+                    if [[ "${LINE}" == "BEGIN RSA PRIVATE KEY" ]]
+                    then
+                    OUTPUT=""
+                    fi
+                    if [ ! -z "${OUTPUT}" ]
+                    then
+                        echo "${LINE}"
+                    fi
+                    if [[ "${LINE}" == "END RSA PRIVATE KEY" ]]
+                    then
+                    OUTPUT="yes"
+                    fi
+                done
     echo "Finished Running"
 
     echo "Build finished: $(date)"
