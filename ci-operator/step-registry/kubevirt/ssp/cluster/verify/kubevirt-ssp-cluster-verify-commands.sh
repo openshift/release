@@ -127,7 +127,7 @@ operators_ready() {
 # 2. Poll the live cluster. Identity mismatch fails immediately; other readiness
 # checks may settle over time, so they keep polling within the same deadline.
 while (( SECONDS - started < budget )); do
-  if oc --request-timeout=30s get clusterversion version -o json > "$tmp/version" 2>/dev/null; then
+  if oc --request-timeout=30s get clusterversion version -o json > "$tmp/version" 2>"$tmp/oc-error"; then
     if [[ $mode == connectivity ]]; then
       jq -e '.spec.clusterID | strings | length > 0' "$tmp/version" >/dev/null 2>&1 || fail 'Invalid ClusterVersion response'
       outcome=connected
@@ -147,7 +147,17 @@ while (( SECONDS - started < budget )); do
       exit 0
     fi
   else
-    reason="Cluster API is not reachable"
+    # oc errors can include the private API address. Publish only a fixed category.
+    case "$(cat "$tmp/oc-error")" in
+      *"no such host"*|*"server misbehaving"*) reason="Cluster API DNS lookup failed" ;;
+      *"connection refused"*) reason="Cluster API connection refused" ;;
+      *"timeout"*|*"deadline exceeded"*|*"timed out"*) reason="Cluster API request timed out" ;;
+      *"x509:"*|*"tls:"*) reason="Cluster API TLS verification or handshake failed" ;;
+      *"Unauthorized"*|*"logged in"*) reason="Cluster API authentication failed" ;;
+      *"Forbidden"*|*"is forbidden"*) reason="ClusterVersion read forbidden" ;;
+      *) reason="ClusterVersion request failed; oc error unclassified" ;;
+    esac
+    echo "$reason" >&2
   fi
   (( SECONDS - started + 15 < budget )) || break
   sleep 15

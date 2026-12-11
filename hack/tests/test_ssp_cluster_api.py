@@ -37,7 +37,8 @@ if pathlib.Path(sys.argv[0]).name == 'curl':
     headers = [a[i+1] for i, arg in enumerate(a) if arg in ('--header', '-H')]
     if a[-1] == 'https://192.0.2.10:8000/kubeconfig':
         assert method == 'GET' and headers == ['Accept: text/plain']
-        assert (p/'posted').exists() and (p/'observed').exists()
+        if os.environ['CLUSTER_API_ACTION'] == 'rebuild':
+            assert (p/'posted').exists() and (p/'observed').exists()
         (p/'downloaded').touch()
         pathlib.Path(value('--output')).write_bytes(b'' if scenario == 'empty-config' else (p/'kubeconfig').read_bytes())
         print('404' if scenario == 'missing-config' else '200', end='')
@@ -94,7 +95,9 @@ else:
         print(pathlib.Path(path).read_text())
     elif 'clusterversion' in a:
         assert pathlib.Path(os.environ['KUBECONFIG']) == p/'shared/kubeconfig'
-        if scenario == 'unreachable': sys.exit(1)
+        if scenario == 'unreachable':
+            print('lookup private-cluster.example.test: no such host', file=sys.stderr)
+            sys.exit(1)
         emit({'spec':{'clusterID':'wrong' if scenario=='wrong-cluster' else cid},'status':{'desired':{'version':version,'image':release},'history':[{'state':'Completed'}],'conditions':[{'type':k,'status':v} for k,v in [('Available','True'),('Progressing','False'),('Failing','False')]]}})
     elif 'nodes' in a:
         emit({'items':[{'metadata':{'labels':{'node-role.kubernetes.io/master' if n<3 else 'node-role.kubernetes.io/worker':''}},'status':{'nodeInfo':{'architecture':'amd64' if scenario=='wrong-arch' else 's390x'},'conditions':[{'type':'Ready','status':'True'}]}} for n in range(5)]})
@@ -181,6 +184,13 @@ class ProvisioningTests(unittest.TestCase):
                 self.assertNotEqual(self.run_step('provision').returncode, 0)
         self.assertEqual(self.calls(), [])
 
+    def test_existing_cluster_handoff_only_reads(self):
+        result = self.run_step('provision', CLUSTER_API_ACTION='reuse')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([call[-1].rsplit('/', 1)[-1] for call in self.calls()], ['status', 'kubeconfig', 'status'])
+        self.assertEqual(self.post_count(), 0)
+        self.assertEqual((self.root/'shared/kubeconfig').read_bytes(), (self.root/'kubeconfig').read_bytes())
+
     def test_installer_lifecycle(self):
         for scenario in ('normal', 'first', 'transient', 'early-ready', 'defer'):
             with self.subTest(scenario=scenario):
@@ -217,7 +227,7 @@ class ProvisioningTests(unittest.TestCase):
         (self.root/'shared/kubeconfig').write_bytes((self.root/'kubeconfig').read_bytes())
         result = self.run_step('verify', CLUSTER_API_VERIFY_MODE='connectivity', SCENARIO='unreachable')
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('Cluster API is not reachable', result.stderr)
+        self.assertIn('Cluster API DNS lookup failed', result.stderr)
 
     def test_embedded_client_certificate_is_accepted_without_token(self):
         # Certificate authentication is an alternative to a token, not an extra

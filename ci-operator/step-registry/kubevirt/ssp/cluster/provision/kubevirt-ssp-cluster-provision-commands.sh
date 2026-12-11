@@ -8,8 +8,8 @@ export LC_ALL=C
 fail() { echo "$1" >&2; exit 1; }
 action=${CLUSTER_API_ACTION:-disabled}
 case "$action" in
-  status|rebuild) ;;
-  disabled) fail 'API step disabled. Select status or rebuild for the provisioning rehearsal.' ;;
+  status|reuse|rebuild) ;;
+  disabled) fail 'API step disabled. Select status, reuse or rebuild for the provisioning rehearsal.' ;;
   *) fail 'Unknown API action' ;;
 esac
 [[ ${CLUSTER_TYPE:-} == libvirt-s390x-vpn-virt ]] || fail 'Unexpected cluster profile'
@@ -108,9 +108,27 @@ read_status() {
   echo "Installer status: state=$state phase=$public_phase startedTimestamp=${start:-unset}"
 }
 
+save_kubeconfig() {
+  # Fetch privately and confirm the installer still reports the same completed run.
+  local completed_start=$start
+  request GET kubeconfig 200 text/plain
+  [[ -s $tmp/response ]] || fail 'Installer returned an empty kubeconfig'
+  mv "$tmp/response" "$tmp/kubeconfig"
+  read_status
+  [[ $state == READY && $phase == complete && $start == "$completed_start" ]] || fail 'Installer run changed during kubeconfig handoff'
+  install -m 600 "$tmp/kubeconfig" "${SHARED_DIR:?}/kubeconfig"
+  echo 'Kubeconfig received and saved for the cluster connection check.'
+}
+
 read_status
 if [[ $action == status ]]; then
   outcome=status_read
+  exit 0
+fi
+if [[ $action == reuse ]]; then
+  [[ $state == READY && $phase == complete && -n $start ]] || fail 'Existing installation is not complete'
+  save_kubeconfig
+  outcome=existing_cluster
   exit 0
 fi
 case "$state" in
@@ -148,13 +166,5 @@ while true; do
   sleep "$poll"
 done
 
-# Fetch privately and confirm the installer still reports the same completed run.
-completed_start=$start
-request GET kubeconfig 200 text/plain
-[[ -s $tmp/response ]] || fail 'Installer returned an empty kubeconfig'
-mv "$tmp/response" "$tmp/kubeconfig"
-read_status
-[[ $state == READY && $phase == complete && $start == "$completed_start" ]] || fail 'Installer run changed during kubeconfig handoff'
-install -m 600 "$tmp/kubeconfig" "${SHARED_DIR:?}/kubeconfig"
+save_kubeconfig
 outcome=installer_complete
-echo 'Kubeconfig received and saved for the cluster connection check.'
