@@ -110,6 +110,79 @@ cat > gather_logs.yaml <<-'EOF'
         args:
           chdir: /home/assisted
 
+      - name: Find spoke cluster kubeconfig files
+        ansible.builtin.find:
+          paths: "{{ LOGS_DIR }}"
+          patterns: "*_kubeconfig.yaml"
+          recurse: true
+        register: spoke_kubeconfig_files
+
+      - name: Collect spoke cluster operator logs
+        ansible.builtin.shell: |
+          set +e
+          KUBECONFIG="{{ item.path }}"
+          CLUSTER_NAME=$(basename "{{ item.path }}" _kubeconfig.yaml)
+          DEST="{{ LOGS_DIR }}/spoke_logs_${CLUSTER_NAME}"
+          mkdir -p "${DEST}"
+          echo "=== Collecting operator logs for ${CLUSTER_NAME} ==="
+
+          # ClusterVersion status (the primary indicator of install health)
+          kubectl --kubeconfig="${KUBECONFIG}" get clusterversion version -o yaml \
+            > "${DEST}/clusterversion.yaml" 2>&1 || true
+
+          # All ClusterOperator statuses
+          kubectl --kubeconfig="${KUBECONFIG}" get co -o yaml \
+            > "${DEST}/clusteroperators.yaml" 2>&1 || true
+
+          # All routes across namespaces (useful for ingress debugging)
+          kubectl --kubeconfig="${KUBECONFIG}" get routes -A -o wide \
+            > "${DEST}/routes.txt" 2>&1 || true
+
+          # IngressController resources
+          kubectl --kubeconfig="${KUBECONFIG}" get ingresscontroller -n openshift-ingress-operator -o yaml \
+            > "${DEST}/ingresscontrollers.yaml" 2>&1 || true
+
+          # Collect pods, events, and logs from key operator namespaces
+          for ns in openshift-ingress \
+                    openshift-ingress-operator \
+                    openshift-console \
+                    openshift-console-operator \
+                    openshift-cluster-version \
+                    openshift-authentication \
+                    openshift-monitoring; do
+            ns_dest="${DEST}/${ns}"
+            mkdir -p "${ns_dest}"
+
+            kubectl --kubeconfig="${KUBECONFIG}" get pods -n "${ns}" -o wide \
+              > "${ns_dest}/pods.txt" 2>&1 || true
+
+            kubectl --kubeconfig="${KUBECONFIG}" get events -n "${ns}" --sort-by='.lastTimestamp' \
+              > "${ns_dest}/events.txt" 2>&1 || true
+
+            # Collect logs from each pod (all containers, last 5000 lines)
+            for pod in $(kubectl --kubeconfig="${KUBECONFIG}" get pods -n "${ns}" -o jsonpath='{.items[*].metadata.name}' 2>/dev/null); do
+              kubectl --kubeconfig="${KUBECONFIG}" logs "${pod}" -n "${ns}" \
+                --all-containers --tail=5000 \
+                > "${ns_dest}/${pod}.log" 2>&1 || true
+              # Also get previous container logs if any
+              kubectl --kubeconfig="${KUBECONFIG}" logs "${pod}" -n "${ns}" \
+                --all-containers --tail=2000 --previous \
+                > "${ns_dest}/${pod}_previous.log" 2>/dev/null || true
+            done
+          done
+
+          # Nodes status (scheduling issues can prevent router pods from starting)
+          kubectl --kubeconfig="${KUBECONFIG}" get nodes -o wide \
+            > "${DEST}/nodes.txt" 2>&1 || true
+          kubectl --kubeconfig="${KUBECONFIG}" describe nodes \
+            > "${DEST}/nodes_describe.txt" 2>&1 || true
+
+          echo "=== Done collecting logs for ${CLUSTER_NAME} ==="
+        loop: "{{ spoke_kubeconfig_files.files }}"
+        loop_control:
+          label: "{{ item.path }}"
+        ignore_errors: true
+
       - name: Find kubeconfig files
         ansible.builtin.find:
           paths: /home/assisted/build/kubeconfig
