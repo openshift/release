@@ -151,33 +151,27 @@ Resolve the merge in a new branch from ${cut_point} and push it as ${target}."
   git worktree remove --force "${worktree}"
 }
 
-# check_proxy_tip fails, reporting why, unless the midstream y-stream tip can
-# become the z-stream branch for the tag: it must contain every commit of the tag
-# and no upstream commit made after the tag's branch point. Midstream commits are
-# allowed. Tag commits cherry-picked to the tip with new SHAs, as security fixes
-# are, count as present.
-check_proxy_tip() {
-  local target=$1 tag=$2 tag_commit=$3 tip=$4 first_after=$5 problem label commits
-  if [[ -n ${first_after} ]] && is_ancestor "${first_after}" "${tip}"; then
-    problem="already contains upstream commits made after tag ${tag}"
-    label="First upstream commit after the tag"
-    commits=$(git log -1 --oneline "${first_after}")
-  else
-    commits=$(git rev-list --cherry-pick --right-only --no-merges --oneline "${tip}...${tag_commit}")
-    [[ -z ${commits} ]] && return
-    problem="is missing commits of upstream tag ${tag}"
-    label="Missing commits"
+# check_tag_contained fails, reporting the missing commits, unless every commit
+# of the tag is on the midstream y-stream tip. Commits cherry-picked there with
+# new SHAs, as security fixes are, count as present. It runs in a || list, where
+# set -e is ignored, so a git failure must not read as nothing missing.
+check_tag_contained() {
+  local target=$1 tag=$2 tag_commit=$3 tip=$4 missing
+  if ! missing=$(git rev-list --cherry-pick --right-only --no-merges --oneline "${tip}...${tag_commit}"); then
+    echo "ERROR: listing commits of ${tag} missing from ${tip} failed, so ${target} was not created" >&2
+    return 1
   fi
-  echo "The ${y_branch} tip ${tip} ${problem}, so ${target} was not created. ${label}:" >&2
-  echo "${commits}" >&2
-  report_failure "${target}" "${tag}" "The ${y_branch} tip ${tip} ${problem}, \
-so ${target} was not created. ${label}:
+  [[ -z ${missing} ]] && return
+  echo "Upstream tag ${tag} has commits missing from ${tip}, so ${target} was not created:" >&2
+  echo "${missing}" >&2
+  report_failure "${target}" "${tag}" "Upstream tag ${tag} has commits missing from the \
+y-stream tip ${tip}, so ${target} was not created. Missing commits:
 
 \`\`\`
-${commits}
+${missing}
 \`\`\`
 
-Push ${target} by hand."
+Bring them into the y-stream branch, or push ${target} by hand."
   return 1
 }
 
@@ -213,19 +207,19 @@ for release_line in "${supported_versions[@]}"; do
     echo "Waiting for ${y_branch} to sync upstream ${branch_point} before creating ${target}"
     continue
   fi
-  # Upstream release branches are linear, so a midstream commit containing any
-  # upstream change made after the branch point also contains the first one.
-  first_after=$(git rev-list --reverse --first-parent "${upstream_ref}" "^${branch_point}" | sed -n 1p)
   if [[ ${component} == proxy ]]; then
     # Proxy release branches carry little beyond dependency bumps, and merging a
     # tag always conflicts on the Envoy pin in WORKSPACE, so the z-stream branch
-    # starts from the y-stream tip when that tip matches the tag upstream.
+    # starts from the y-stream tip once it has every commit of the tag.
     cut_point=$(git rev-parse "${midstream_ref}")
-    check_proxy_tip "${target}" "${tag}" "${tag_commit}" "${cut_point}" "${first_after}" || {
+    check_tag_contained "${target}" "${tag}" "${tag_commit}" "${cut_point}" || {
       failed=1
       continue
     }
   else
+    # Upstream release branches are linear, so a midstream commit containing any
+    # upstream change made after the branch point also contains the first one.
+    first_after=$(git rev-list --reverse --first-parent "${upstream_ref}" "^${branch_point}" | sed -n 1p)
     cut_point=$(find_cut_point "${midstream_ref}" "${first_after}")
   fi
 
