@@ -28,32 +28,49 @@ images:
   - build_args:
     - name: GOTAGS
       value: distro
+    - name: GOMAXPROCS
+      value: "16"
     dockerfile_path: Dockerfile
     from: ubi_minimal
     to: kserve-controller
   - build_args:
     - name: GOTAGS
       value: distro
+    - name: GOMAXPROCS
+      value: "16"
     dockerfile_path: llmisvc-controller.Dockerfile
     from: ubi_minimal
     to: llmisvc-controller
-  - dockerfile_path: agent.Dockerfile
+  - build_args:
+    - name: GOMAXPROCS
+      value: "16"
+    dockerfile_path: agent.Dockerfile
     from: ubi_minimal
     to: kserve-agent
-  - context_dir: .
+  - build_args:
+    - name: GOMAXPROCS
+      value: "16"
+    context_dir: .
     dockerfile_path: router.Dockerfile
     to: kserve-router
-  - dockerfile_path: kserve-module-controller.Dockerfile
+  - build_args:
+    - name: GOMAXPROCS
+      value: "16"
+    dockerfile_path: kserve-module-controller.Dockerfile
     to: kserve-module-controller
   - build_args:
     - name: GOTAGS
       value: distro
+    - name: GOMAXPROCS
+      value: "16"
     dockerfile_path: localmodel.Dockerfile
     from: ubi_minimal
     to: kserve-localmodel-controller
   - build_args:
     - name: GOTAGS
       value: distro
+    - name: GOMAXPROCS
+      value: "16"
     dockerfile_path: localmodel-agent.Dockerfile
     from: ubi_minimal
     to: kserve-localmodelnode-agent
@@ -118,6 +135,48 @@ resources:
     requests:
       cpu: 100m
       memory: 200Mi
+  kserve-agent:
+    limits:
+      memory: 4Gi
+    requests:
+      cpu: 100m
+      memory: 3Gi
+  kserve-controller:
+    limits:
+      memory: 4Gi
+    requests:
+      cpu: 100m
+      memory: 3Gi
+  kserve-localmodel-controller:
+    limits:
+      memory: 4Gi
+    requests:
+      cpu: 100m
+      memory: 3Gi
+  kserve-localmodelnode-agent:
+    limits:
+      memory: 4Gi
+    requests:
+      cpu: 100m
+      memory: 3Gi
+  kserve-module-controller:
+    limits:
+      memory: 4Gi
+    requests:
+      cpu: 100m
+      memory: 3Gi
+  kserve-router:
+    limits:
+      memory: 4Gi
+    requests:
+      cpu: 100m
+      memory: 3Gi
+  llmisvc-controller:
+    limits:
+      memory: 4Gi
+    requests:
+      cpu: 100m
+      memory: 3Gi
 tests:
 - always_run: false
   as: e2e-graph
