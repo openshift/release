@@ -1183,6 +1183,68 @@ fi
 #     autoscale; without it the pinned quay replica is authoritative) ---
 if oc get quayregistries.quay.redhat.com registry -n "${INTEROP__OPP__QUAY__NAMESPACE}" >/dev/null 2>&1; then
   _prop "quay_registry" "adopted"
+  # Adopted-path sizing: the interop lane's ACM policy installs a
+  # default-footprint QuayRegistry (~11 CPU requested across quay-app 2xHPA,
+  # clair-app 2xHPA, mirror 2, three 500m datastores) which cannot schedule
+  # on the standard 3-worker cluster beside ACM/ODF/ACS/compliance.
+  # quay-operator v5 (quay-operator.v5.0.0) provably honors
+  # spec.components[].overrides.resources and
+  # spec.components[].overrides.replicas (when HPA is unmanaged) for the
+  # shapes used here. Verified in the OSS quay-operator source that backs
+  # the Red Hat release:
+  #   - apis/quay/v1/quayregistry_types.go@master: supportsResourceOverrides
+  #     includes ComponentQuay, ComponentClair, ComponentMirror,
+  #     ComponentPostgres, ComponentClairPostgres, ComponentRedis; and
+  #     supportsReplicasOverride includes ComponentQuay, ComponentClair,
+  #     ComponentMirror.
+  #   - pkg/middleware/middleware.go@master: Process() applies
+  #     GetResourceOverridesForComponent -> container Resources and
+  #     GetReplicasOverrideForComponent -> Deployment.Spec.Replicas (the
+  #     latter only when ComponentHPA is unmanaged; otherwise rejected with
+  #     "cannot override replicas with managed HPA").
+  # So we patch the adopted QuayRegistry in place to bound requests and to
+  # drop the heavy optional components (clair + mirror managed:false) which
+  # are not exercised downstream (OPP smoke checks operator CSV + registry
+  # reachability only; no step asserts Clair SecurityScanner; ACS smoke is
+  # a separate stackrox lane).
+  # Precondition: the merge patch below replaces the whole spec.components
+  # array, and an adopted registry with externally-managed objectstorage,
+  # tls, postgres, or clairpostgres would be broken by flipping them to
+  # managed. Only rewrite the components on an operator-managed registry
+  # (the ACM-policy install shape); otherwise hold the spec patch and rely
+  # on the imperative sizing fallback, which never touches storage or the
+  # datastores. The reads fail closed: an unreadable component state skips
+  # the rewrite rather than risking the flip.
+  # One read covers every component the rewrite pins to managed:true ---
+  # an externally-managed entry of any of them (objectstorage, tls, quay,
+  # postgres, clairpostgres, redis, cache, route) is skipped, not flipped.
+  _adopt_all=$(oc get quayregistries.quay.redhat.com registry -n "${INTEROP__OPP__QUAY__NAMESPACE}" -o jsonpath='{range .spec.components[*]}{.kind}={.managed}{"\n"}{end}' 2>/dev/null || echo unreadable)
+  _adopted_patch_rc=0
+  _adopt_foreign=""
+  for _is_kind in objectstorage tls quay postgres clairpostgres redis cache route; do
+    if printf '%s\n' "${_adopt_all}" | grep -qx "${_is_kind}=true"; then continue; fi
+    _adopt_foreign="${_adopt_foreign} ${_is_kind}"
+  done
+  if [[ -n "${_adopt_foreign}" || "${_adopt_all}" == "unreadable" ]]; then
+    echo ">>> NOTE: adopted QuayRegistry is not fully operator-managed or its state is unreadable (unmanaged-or-absent:${_adopt_foreign:- unreadable}); skipping the components rewrite to avoid flipping managed states; the imperative sizing fallback below stays active"
+    _prop "quay_registry_sized" "skipped-foreign-managed"
+    _adopted_patch_rc=3
+  fi
+  _adopted_patch_out=""
+  if (( _adopted_patch_rc == 0 )); then
+    _adopted_patch_out=$(oc patch quayregistries.quay.redhat.com registry -n "${INTEROP__OPP__QUAY__NAMESPACE}" --type=merge -p '{"spec":{"components":[{"kind":"objectstorage","managed":true},{"kind":"tls","managed":true},{"kind":"quay","managed":true,"overrides":{"replicas":1,"resources":{"requests":{"cpu":"1000m","memory":"2Gi"}}}},{"kind":"postgres","managed":true,"overrides":{"resources":{"requests":{"cpu":"250m","memory":"1Gi"}}}},{"kind":"clair","managed":false},{"kind":"clairpostgres","managed":true,"overrides":{"resources":{"requests":{"cpu":"250m","memory":"1Gi"}}}},{"kind":"redis","managed":true,"overrides":{"resources":{"requests":{"cpu":"200m","memory":"512Mi"}}}},{"kind":"cache","managed":true},{"kind":"horizontalpodautoscaler","managed":false},{"kind":"route","managed":true},{"kind":"mirror","managed":false},{"kind":"monitoring","managed":false}]}}' 2>&1) || _adopted_patch_rc=$?
+  fi
+  if (( _adopted_patch_rc == 0 )); then
+    _prop "quay_registry_sized" "adopted-patched"
+    echo ">>> patched adopted QuayRegistry to interop-sized footprint (quay 1000m/2Gix1, postgres 250m/1Gi, clair+mirror unmanaged, HPA unmanaged)"
+  else
+    if (( _adopted_patch_rc == 3 )); then
+      echo ">>> NOTE: components rewrite skipped for the foreign-managed registry above; the imperative sizing fallback below (it runs on both the success and the failed-wait paths) bounds the live workloads"
+    else
+      echo ">>> NOTE: adopted QuayRegistry patch failed (rc=${_adopted_patch_rc}): $(printf '%s' "${_adopted_patch_out}" | head -1); continuing; the imperative sizing fallback below (it runs on both the success and the failed-wait paths) bounds the live workloads if the patch did not take effect"
+    fi
+    if (( _adopted_patch_rc != 3 )); then _prop "quay_registry_patch" "failed:${_adopted_patch_rc}"; fi
+  fi
 else
   if ! cat <<EOF | oc create -f - 2>&1
 apiVersion: quay.redhat.com/v1
@@ -1255,28 +1317,275 @@ EOF
   fi
 fi
 
+# --- Imperative sizing fallback (function; bounded to a 90s clamp inside the
+#     shared work budget; touches no exit-code, JUnit, or classification
+#     contract). Runs on both the Available and the failed-wait paths: if the
+#     QuayRegistry spec patch above was reverted by ACM governance or has not
+#     yet reconciled, bound the live Deployments and HPAs so the workload can
+#     schedule beside the ODF/ACM/ACS/compliance stack on the 3-worker
+#     interop cluster. Every step re-checks the window and skips the rest
+#     once spent; all operations are idempotent best-effort, logged, never
+#     fatal.
+_imperative_quay_sizing() {
+  # The full fallback window holds the post-Available verification reserve
+  # (P6-F1's cap) in addition to the diagnostics reserve; when even that is
+  # spent, the 30s minimal recovery allotment below still runs.
+  _is_deadline=$(( $(date +%s) + 90 ))
+  _is_cap=$(( _work_deadline - _diag_reserve - _oc_overrun_reserve ))
+  if (( _is_cap > _reg_verify_cap )); then _is_cap=${_reg_verify_cap}; fi
+  if (( _is_deadline > _is_cap )); then _is_deadline=${_is_cap}; fi
+  _isz_in_window() { (( $(date +%s) < _is_deadline )); }
+  _is_skip_waits=0
+  if ! _isz_in_window; then
+    # Work-budget clamp already spent: still attempt a bounded recovery,
+    # but skip the slow appearance-wait loops -- the scale/patch calls and
+    # the single-shot re-check below are what can unblock the cluster.
+    # The minimal allotment is capped at the admin ceiling (the admin Job
+    # cap minus its 45s floor): sizing must not push the surviving budget
+    # past the point where a healthy admin phase degenerates to its
+    # now+1 clamp and misclassifies as job timeout. When the ceiling is
+    # already spent, skip instead of borrowing past it.
+    _is_min_cap=$(( _work_deadline - _diag_reserve - _oc_overrun_reserve - _verify_reserve - 45 ))
+    _is_min_want=$(( $(date +%s) + 30 ))
+    if (( _is_min_want > _is_min_cap )); then _is_deadline=${_is_min_cap}; else _is_deadline=${_is_min_want}; fi
+    if (( _is_deadline <= $(date +%s) )); then
+      echo ">>> fallback: admin/verification ceiling already spent; skipping minimal sizing so the admin Job keeps its window"
+      _prop "quay_imperative_fallback" "skipped-admin-ceiling"
+      return 0
+    fi
+    echo ">>> fallback: work-budget clamp spent; running minimal bounded sizing (no appearance waits)"
+    _is_skip_waits=1
+  fi
+  # Wait briefly (inside the window) for operator Deployments to appear
+  # (they arrive after ComponentsCreated). Non-fatal if one never appears
+  # (e.g. clair/mirror now unmanaged); skipped under the spent clamp.
+  if (( _is_skip_waits == 0 )); then
+    # Unmanaged components never produce deployments: do not spend the
+    # window waiting for them (the post-patch spec is live by now, so one
+    # read settles which kinds can appear at all).
+    _is_spec=$(oc get quayregistries.quay.redhat.com registry -n "${INTEROP__OPP__QUAY__NAMESPACE}" -o jsonpath='{range .spec.components[*]}{.kind}={.managed}{"\n"}{end}' 2>/dev/null || echo unreadable)
+    for _is_pair in "quay-app:quay" "clair-app:clair" "quay-mirror:mirror"; do
+      _isz_in_window || break
+      if printf '%s\n' "${_is_spec}" | grep -qx "${_is_pair##*:}=false"; then continue; fi
+      _is_dep="registry-${_is_pair%%:*}"
+      for _is_try in 1 2 3; do
+        oc get deployment "${_is_dep}" -n "${INTEROP__OPP__QUAY__NAMESPACE}" >/dev/null 2>&1 && break
+        _isz_in_window || break
+        sleep 5
+      done
+    done
+  fi
+  # HPAs first, regardless of the QuayRegistry spec: a live HPA (min 2)
+  # reverts any scale-down, including in the path where the spec patch
+  # failed and the operator still owns the HPA. Bounding minReplicas keeps
+  # the safeguard effective on both paths; the operator reconciles it back
+  # only if its spec still says managed (the documented ACM-revert race).
+  for _is_hpa in registry-quay-app registry-clair-app registry-quay-mirror; do
+    _isz_in_window || break
+    if oc get hpa "${_is_hpa}" -n "${INTEROP__OPP__QUAY__NAMESPACE}" >/dev/null 2>&1; then
+      echo ">>> fallback: bounding live HPA ${_is_hpa} to minReplicas=1 maxReplicas=1"
+      _isz_in_window && oc patch hpa "${_is_hpa}" -n "${INTEROP__OPP__QUAY__NAMESPACE}" --type=merge -p '{"spec":{"minReplicas":1,"maxReplicas":1}}' 2>&1 | head -2 || true
+    fi
+  done
+  # quay-app: single replica, 1000m/2Gi requests+limits (replace, then add
+  # as fallback when the requests paths are absent).
+  if _isz_in_window && oc get deployment registry-quay-app -n "${INTEROP__OPP__QUAY__NAMESPACE}" >/dev/null 2>&1; then
+    echo ">>> fallback: scaling registry-quay-app to 1 replica and bounding resources (1000m/2Gi)"
+    _isz_in_window && oc scale deployment registry-quay-app -n "${INTEROP__OPP__QUAY__NAMESPACE}" --replicas=1 2>&1 | head -2 || true
+    if _isz_in_window; then
+      # Each call rechecks the window: a get started near its timeout can
+      # finish past the deadline, and an unguarded follow-up would overrun
+      # into the admin Job's floor. The whole-object add runs only when the
+      # replace failed: per RFC 6902 an add onto an existing member
+      # replaces it, so an unconditional add after a successful replace
+      # would drop unrelated resource fields (e.g. ephemeral-storage).
+      _rep_out=""
+      _rep_rc=0
+      _rep_out=$(oc patch deployment registry-quay-app -n "${INTEROP__OPP__QUAY__NAMESPACE}" --type=json -p '[{"op":"replace","path":"/spec/template/spec/containers/0/resources/requests/cpu","value":"1000m"},{"op":"replace","path":"/spec/template/spec/containers/0/resources/requests/memory","value":"2Gi"},{"op":"replace","path":"/spec/template/spec/containers/0/resources/limits/cpu","value":"1000m"},{"op":"replace","path":"/spec/template/spec/containers/0/resources/limits/memory","value":"2Gi"}]' 2>&1) || _rep_rc=$?
+      if (( _rep_rc == 0 )); then
+        echo ">>> fallback: registry-quay-app requests/limits replaced ($(printf '%s' "${_rep_out}" | head -1))"
+      elif _isz_in_window; then
+        echo ">>> fallback: replace patch failed (rc=${_rep_rc}); trying the whole-object add"
+        _isz_in_window && oc patch deployment registry-quay-app -n "${INTEROP__OPP__QUAY__NAMESPACE}" --type=json -p '[{"op":"add","path":"/spec/template/spec/containers/0/resources","value":{"requests":{"cpu":"1000m","memory":"2Gi"},"limits":{"cpu":"1000m","memory":"2Gi"}}}]' 2>&1 | head -1 || true
+      fi
+      echo ">>> fallback: registry-quay-app container resources now:"
+      _isz_in_window && oc get deployment registry-quay-app -n "${INTEROP__OPP__QUAY__NAMESPACE}" -o jsonpath='{.spec.template.spec.containers[0].resources}' 2>&1 | head -c 600 || true
+      echo
+    fi
+  fi
+  # clair-app: unmanaged in the live spec -> scale to 0 (never schedules);
+  # otherwise keep at 1 replica with bounded requests (500m/1Gi).
+  if _isz_in_window && oc get deployment registry-clair-app -n "${INTEROP__OPP__QUAY__NAMESPACE}" >/dev/null 2>&1; then
+    _clair_spec=true
+    _isz_in_window && _clair_spec=$(oc get quayregistries.quay.redhat.com registry -n "${INTEROP__OPP__QUAY__NAMESPACE}" -o jsonpath='{.spec.components[?(@.kind=="clair")].managed}' 2>/dev/null || echo true) || true
+    if [[ "${_clair_spec}" == "false" ]]; then
+      echo ">>> fallback: clair unmanaged in spec -- scaling registry-clair-app to 0"
+      _isz_in_window && oc scale deployment registry-clair-app -n "${INTEROP__OPP__QUAY__NAMESPACE}" --replicas=0 2>&1 | head -2 || true
+    else
+      echo ">>> fallback: scaling registry-clair-app to 1 replica and bounding requests (500m/1Gi)"
+      _isz_in_window && oc scale deployment registry-clair-app -n "${INTEROP__OPP__QUAY__NAMESPACE}" --replicas=1 2>&1 | head -2 || true
+      _isz_in_window && oc patch deployment registry-clair-app -n "${INTEROP__OPP__QUAY__NAMESPACE}" --type=json -p '[{"op":"replace","path":"/spec/template/spec/containers/0/resources/requests/cpu","value":"500m"},{"op":"replace","path":"/spec/template/spec/containers/0/resources/requests/memory","value":"1Gi"}]' 2>&1 | head -1 || true
+    fi
+  fi
+  if _isz_in_window && oc get deployment registry-quay-mirror -n "${INTEROP__OPP__QUAY__NAMESPACE}" >/dev/null 2>&1; then
+    _mirror_spec=true
+    _isz_in_window && _mirror_spec=$(oc get quayregistries.quay.redhat.com registry -n "${INTEROP__OPP__QUAY__NAMESPACE}" -o jsonpath='{.spec.components[?(@.kind=="mirror")].managed}' 2>/dev/null || echo true) || true
+    if [[ "${_mirror_spec}" == "false" ]]; then
+      echo ">>> fallback: mirror unmanaged in spec -- scaling registry-quay-mirror to 0"
+      _isz_in_window && oc scale deployment registry-quay-mirror -n "${INTEROP__OPP__QUAY__NAMESPACE}" --replicas=0 2>&1 | head -2 || true
+    else
+      echo ">>> fallback: scaling registry-quay-mirror to 1 replica (already light: 500m/512Mi)"
+      _isz_in_window && oc scale deployment registry-quay-mirror -n "${INTEROP__OPP__QUAY__NAMESPACE}" --replicas=1 2>&1 | head -2 || true
+    fi
+  fi
+  if _isz_in_window; then
+    echo ">>> fallback: quay namespace deployments after sizing:"
+    oc get deployments -n "${INTEROP__OPP__QUAY__NAMESPACE}" -o custom-columns='NAME:.metadata.name,REPLICAS:.spec.replicas,AVAIL:.status.availableReplicas,REQ_CPU:.spec.template.spec.containers[0].resources.requests.cpu,REQ_MEM:.spec.template.spec.containers[0].resources.requests.memory' 2>&1 | head -20 || \
+      oc get deployments -n "${INTEROP__OPP__QUAY__NAMESPACE}" 2>&1 | head -20 || true
+  fi
+  _prop "quay_imperative_fallback" "done"
+}
+
 # --- Wait for QuayRegistry Available=True ---
 echo ">>> PHASE: waiting for QuayRegistry registry Available (timeout: ${INTEROP__OPP__QUAY__REGISTRY_TIMEOUT}s)"
+# Hold the post-Available verification reserve here too (the admin Job wait
+# cap below uses the same subtraction): a late-Available registry must not
+# spend the budget the verification checks need, or they are skipped.
+_reg_verify_cap=$(( _work_deadline - _diag_reserve - _oc_overrun_reserve - _verify_reserve - 90 ))
 _reg_want=$(( $(date +%s) + INTEROP__OPP__QUAY__REGISTRY_TIMEOUT ))
 _poll_deadline=$(_clamp_deadline "${_reg_want}")
+if (( _poll_deadline > _reg_verify_cap )); then _poll_deadline=${_reg_verify_cap}; fi
 if (( _poll_deadline < _reg_want )); then
   echo ">>> NOTE: QuayRegistry wait clamped to $(( _poll_deadline - $(date +%s) ))s (requested ${INTEROP__OPP__QUAY__REGISTRY_TIMEOUT}s) to stay inside the shared ${_work_budget}s work budget"
 fi
+_reg_available=0
 if _poll_jsonpath quayregistries.quay.redhat.com registry "${INTEROP__OPP__QUAY__NAMESPACE}" \
     '{range .status.conditions[*]}{.type}={.status}{"\n"}{end}' '@contains:Available=True' '' "QuayRegistry registry conditions"; then
+  _reg_available=1
   _prop "quay_registry_available" "True"
 else
   _prc=$?
   if (( _prc == 2 )); then
     _classify "quay-registry-query-failed" "3 consecutive QuayRegistry queries failed (API/RBAC error, not absence)"
+    echo "ERROR: ${_class_detail}"
+    _dump_diagnostics
+    exit 1
   else
-    _classify "quay-registry-timeout" "QuayRegistry registry never reported Available=True within ${INTEROP__OPP__QUAY__REGISTRY_TIMEOUT}s (last: $(printf '%s' "${_poll_last:-absent}" | tr '\n' ' '))"
+    echo ">>> Available wait elapsed without success; running the imperative sizing fallback and re-checking once (bounded)"
+    _imperative_quay_sizing
+    _rw_want=$(( $(date +%s) + 300 ))
+    _rw_deadline=$(_clamp_deadline "${_rw_want}")
+    # The re-check is the registry phase's last recovery shot, and when it
+    # fails the reserved verification budget dies with the classification
+    # anyway (the admin and verify phases never run), so allow it to borrow
+    # down to a 45s admin-job floor instead of the registry cap the first
+    # wait already consumed.
+    _rw_allow=$(( _work_deadline - _diag_reserve - _oc_overrun_reserve - _verify_reserve - 45 ))
+    if (( _rw_deadline > _rw_allow )); then _rw_deadline=${_rw_allow}; fi
+    _poll_deadline="${_rw_deadline}"
+    _rw_rc=0
+    if (( _rw_deadline > $(date +%s) )); then
+      _poll_jsonpath quayregistries.quay.redhat.com registry "${INTEROP__OPP__QUAY__NAMESPACE}" \
+        '{range .status.conditions[*]}{.type}={.status}{"\n"}{end}' '@contains:Available=True' '' "QuayRegistry registry conditions (post-sizing re-check)" || _rw_rc=$?
+      if (( _rw_rc == 2 )); then
+        _classify "quay-registry-query-failed" "3 consecutive QuayRegistry queries failed during the post-sizing re-check (API/RBAC error, not absence)"
+        echo "ERROR: ${_class_detail}"
+        _dump_diagnostics
+        exit 1
+      fi
+      if (( _rw_rc == 0 )); then
+        _reg_available=1
+        _prop "quay_registry_available" "True-after-sizing"
+      fi
+    else
+      # No budget left for a poll loop; one immediate single-shot check so
+      # the recovery attempt still gets its re-evaluation.
+      if _rw_out=$(oc get quayregistries.quay.redhat.com registry -n "${INTEROP__OPP__QUAY__NAMESPACE}" -o jsonpath='{range .status.conditions[*]}{.type}={.status}{"\n"}{end}' 2>&1); then
+        _poll_last="${_rw_out}"
+        if [[ "${_rw_out}" == *"Available=True"* ]]; then
+          _reg_available=1
+          _prop "quay_registry_available" "True-after-sizing"
+        fi
+      else
+        _poll_last=""
+        if grep -qF '(NotFound)' <<<"${_rw_out}"; then
+          echo ">>> post-sizing single-shot conditions query: registry absent (NotFound); treating as not-yet-available"
+        else
+          _classify "quay-registry-query-failed" "post-sizing single-shot conditions query failed (not a NotFound absence): $(printf '%s' "${_rw_out}" | head -3 | tr '\n' ' ')"
+          echo "ERROR: ${_class_detail}"
+          _dump_diagnostics
+          exit 1
+        fi
+      fi
+    fi
+    if (( _reg_available == 0 )); then
+      _classify "quay-registry-timeout" "QuayRegistry registry never reported Available=True within ${INTEROP__OPP__QUAY__REGISTRY_TIMEOUT}s (last: $(printf '%s' "${_poll_last:-absent}" | tr '\n' ' '))"
+      echo "ERROR: ${_class_detail}"
+      _dump_diagnostics
+      exit 1
+    fi
   fi
-  echo "ERROR: ${_class_detail}"
-  _dump_diagnostics
-  exit 1
 fi
 echo ">>> QuayRegistry registry Available"
+# Post-Available assurance: keep the footprint bounded even when the spec
+# patch landed late or ACM governance reverts it, before the admin-user and
+# config phases arrive and put more load on the workers.
+_imperative_quay_sizing
+# Rollout settle: the sizing above may roll quay-app (replicas or resource
+# changes); the admin Job that follows waits only on the QuayRegistry CR
+# condition and has no deployment RBAC, so settle the rollout here, in the
+# step, before that Job starts. Bounded by the same registry cap; a spent
+# settle window skips with a disclosed note rather than failing a registry
+# that is Available and healthy.
+if oc get deployment registry-quay-app -n "${INTEROP__OPP__QUAY__NAMESPACE}" >/dev/null 2>&1; then
+  _ro_want=$(( $(date +%s) + 240 ))
+  _ro_deadline=$(_clamp_deadline "${_ro_want}")
+  if (( _ro_deadline > _reg_verify_cap )); then _ro_deadline=${_reg_verify_cap}; fi
+  if (( _ro_deadline <= $(date +%s) )); then
+    echo ">>> NOTE: no budget left for a post-sizing rollout settle (cap at $(date +%s)); quay-app may briefly roll while the admin Job starts"
+    _prop "quay_rollout_settle" "skipped-no-budget"
+  else
+    _poll_deadline="${_ro_deadline}"
+    # True rollout completion: during a rolling update the old pods can keep
+    # the Available condition True (availableReplicas stays above
+    # spec.replicas - maxUnavailable) and updatedReplicas reaches
+    # spec.replicas while the extra surge pod still makes status.replicas
+    # exceed spec.replicas (replicas=1 gives maxSurge=1/maxUnavailable=0:
+    # old pod Ready + new pod pending). Settled only when the old replica
+    # set has drained and the new one is fully live:
+    # observedGeneration == generation AND updatedReplicas == spec.replicas
+    # AND availableReplicas == spec.replicas AND status.replicas ==
+    # spec.replicas. One oc get per 10s cycle.
+    _ro_settled=0
+    _ro_state=""
+    while :; do
+      (( $(date +%s) < _ro_deadline )) || break
+      _ro_state=$(oc get deployment registry-quay-app -n "${INTEROP__OPP__QUAY__NAMESPACE}" -o jsonpath='{.spec.replicas} {.status.replicas} {.status.updatedReplicas} {.status.availableReplicas} {.status.observedGeneration} {.metadata.generation}' 2>&1) || _ro_state=""
+      read -r _ro_spec_rp _ro_tot_rp _ro_upd_rp _ro_avail_rp _ro_obs _ro_gen <<<"$(printf '%s' "${_ro_state}" | head -1)"
+      if [[ -n "${_ro_gen}" && "${_ro_gen}" == "${_ro_obs}" && -n "${_ro_spec_rp}" && "${_ro_tot_rp}" == "${_ro_spec_rp}" && "${_ro_upd_rp}" == "${_ro_spec_rp}" && "${_ro_avail_rp}" == "${_ro_spec_rp}" ]]; then
+        _ro_settled=1
+        break
+      fi
+      sleep 10
+    done
+    if (( _ro_settled == 1 )); then
+      _prop "quay_rollout_settle" "true"
+    else
+      # The registry itself reported Available above; an unsettled rollout
+      # here means the operator or ACM governance is still converging the
+      # workload. Do not fail an Available registry: surface the settle
+      # loop's own last read and let the admin Job's own CR re-wait stand
+      # as the backstop.
+      echo ">>> NOTE: quay-app rollout did not reach full availability after post-sizing sizing (spec/total/updated/available/observedGen/gen: $(printf '%s' "${_ro_state:-absent}")); continuing, the admin Job re-verifies the registry condition"
+      _prop "quay_rollout_settle" "unsettled"
+    fi
+  fi
+else
+  # Absent or unreadable deployment (unmanaged flip or API trouble): no
+  # rollout to settle; disclose instead of skipping silently.
+  echo ">>> NOTE: registry-quay-app deployment absent or unreadable; nothing to settle"
+  _prop "quay_rollout_settle" "deployment-absent-or-unreadable"
+fi
 
 # --- create-admin-user machinery: SA/Role/RoleBinding (policy-install-quay)
 #     and the Job (policy-config-quay) that initializes the Quay DB and creates
