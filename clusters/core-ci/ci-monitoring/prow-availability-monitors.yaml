@@ -1,0 +1,77 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: custom-prometheus-operator
+    ci.openshift.io/gitops-managed: 'true'
+  name: prow-availability
+  namespace: ci
+spec:
+  jobLabel: component
+  selector:
+    matchLabels:
+      app: prow
+    matchExpressions:
+    - key: component
+      operator: In
+      values:
+      - crier
+      - deck
+      - deck-internal
+      - hook-apps
+      - pj-rehearse-plugin
+      - prow-controller-manager
+      - qe-private-deck
+      - sinker
+      - tide
+  endpoints:
+  - interval: 30s
+    port: metrics
+    # Keep the automatic scrape series used by the availability alerts.
+    metricRelabelings:
+    - action: drop
+      sourceLabels: [__name__]
+      regex: .+
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: custom-prometheus-operator
+    ci.openshift.io/gitops-managed: 'true'
+  name: dptp-controller-manager-availability
+  namespace: ci
+spec:
+  jobLabel: app
+  selector:
+    matchLabels:
+      app: dptp-controller-manager
+  podMetricsEndpoints:
+  - port: metrics
+    scrapeTimeout: 20s
+    metricRelabelings:
+    - action: drop
+      sourceLabels: [__name__]
+      regex: .+
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: custom-prometheus-operator
+    ci.openshift.io/gitops-managed: 'true'
+  name: retester-availability
+  namespace: ci
+spec:
+  jobLabel: component
+  selector:
+    matchLabels:
+      app: prow
+      component: retester
+  podMetricsEndpoints:
+  - port: metrics
+    scrapeTimeout: 20s
+    metricRelabelings:
+    - action: drop
+      sourceLabels: [__name__]
+      regex: .+
