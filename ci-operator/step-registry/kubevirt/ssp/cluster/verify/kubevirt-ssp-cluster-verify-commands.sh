@@ -79,6 +79,79 @@ if ! jq -e '.users[0].user.token | type == "string" and length > 0' \
     '.users[0].user["client-key-data"] | type == "string" and length > 0'
 fi
 
+# The leased address fronts both the API and ingress. Keep their original names
+# so TLS verifies the intended endpoint and the router can select the right Route.
+add_hosts_entry() {
+  local host=$1 label='[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?' existing
+  [[ ${#host} -le 253 && $host =~ ^$label(\.$label)*$ ]] || fail 'Invalid hostname for the verify pod hosts file'
+  if [[ $host =~ ^[0-9.]+$ ]]; then
+    [[ $host == "$internal_ip" ]] || fail 'Endpoint IP differs from the leased address'
+    return
+  fi
+  existing=$(awk -v host="$host" '{
+    sub(/#.*/, "")
+    for (i = 2; i <= NF; i++) if (tolower($i) == tolower(host)) print $1
+  }' "$hosts_file" | sort -u) || fail 'Could not read the verify pod hosts file'
+  if [[ -n $existing ]]; then
+    [[ $existing == "$internal_ip" ]] || fail 'Verify pod hosts entry conflicts with the leased address'
+  else
+    [[ -w $hosts_file ]] || fail "Verify container (UID $EUID) cannot write /etc/hosts to add the leased address"
+    printf '%s\t%s\n' "$internal_ip" "$host" >> "$hosts_file" || fail 'Could not append to the verify pod hosts file'
+  fi
+}
+
+if [[ $mode == connectivity ]]; then
+  # The cluster profile mounts leases/internal_ip as internal_ip in each step.
+  hosts_file=${CLUSTER_API_HOSTS_FILE:-/etc/hosts}
+  ip_file=${CLUSTER_PROFILE_DIR:?Missing cluster profile directory}/internal_ip
+  [[ -s $ip_file ]] || fail 'Missing cluster profile field: internal_ip'
+  internal_ip=$(cat "$ip_file")
+  [[ $internal_ip =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || fail 'Expected an IPv4 address in internal_ip'
+  IFS=. read -ra octets <<< "$internal_ip"
+  for octet in "${octets[@]}"; do
+    [[ $octet != 0?* ]] || fail 'Unexpected leading zero in internal_ip'
+    (( 10#$octet <= 255 )) || fail 'Invalid IPv4 address in internal_ip'
+  done
+
+  server=$(jq -r '.clusters[0].cluster.server' "$tmp/config.json")
+  [[ $server =~ ^https://([^/:?#]+)(:[0-9]+)?(/.*)?$ ]] || fail 'Could not extract the cluster API hostname'
+  api_host=${BASH_REMATCH[1]}
+  add_hosts_entry "$api_host"
+  export NO_PROXY="${NO_PROXY:-${no_proxy:-}},$api_host"
+  export no_proxy="$NO_PROXY"
+  echo 'Configured the cluster API hostname in the verify pod.'
+fi
+
+verify_prometheus_route() {
+  local host token code
+  # SSP reads this Route's first ingress hostname. Discover it after API access
+  # works so the rehearsal tests the same address as the monitoring functest.
+  host=$(oc --request-timeout=30s -n openshift-monitoring get route prometheus-k8s \
+    -o jsonpath='{.status.ingress[0].host}' 2>/dev/null) || fail 'Could not read the prometheus-k8s Route'
+  [[ -n $host ]] || fail 'The prometheus-k8s Route has no ingress hostname'
+  add_hosts_entry "$host"
+  echo 'Configured the Prometheus Route hostname in the verify pod.'
+
+  oc --request-timeout=30s -n openshift-config-managed get configmap default-ingress-cert \
+    -o jsonpath='{.data.ca-bundle\.crt}' > "$tmp/ingress-ca.pem" 2>/dev/null || fail 'Could not read the default ingress CA bundle'
+  [[ -s $tmp/ingress-ca.pem ]] || fail 'The default ingress CA bundle is empty'
+  token=$(oc --request-timeout=30s -n openshift-monitoring create token prometheus-k8s --duration=10m 2>/dev/null) \
+    || fail 'Could not obtain the Prometheus service account token'
+  [[ -n $token ]] || fail 'The Prometheus service account token is empty'
+  printf 'Authorization: Bearer %s\n' "$token" > "$tmp/prometheus-header"
+
+  # Go through the router with its real TLS hostname. A login page or redirect
+  # does not prove that the service account can execute a Prometheus query.
+  code=$(curl -q --silent --proto '=https' --noproxy '*' --cacert "$tmp/ingress-ca.pem" \
+    --header "@$tmp/prometheus-header" --connect-timeout 10 --max-time 30 \
+    --output "$tmp/query.json" --write-out '%{http_code}' \
+    "https://$host/api/v1/query?query=vector%281%29") || fail "Prometheus Route HTTPS request failed (curl exit $?)"
+  [[ $code == 200 ]] || fail "Prometheus Route query returned HTTP $code (expected 200)"
+  jq -e '.status == "success" and .data.resultType == "vector" and .data.result[0].value[1] == "1"' \
+    "$tmp/query.json" >/dev/null 2>&1 || fail 'Prometheus Route returned an unexpected query result'
+  echo 'Prometheus Route connection verified: vector(1) returned 1.'
+}
+
 # Readiness failures are retryable. Remember a fixed, non-sensitive explanation
 # for the deadline message; never include node names or raw API responses.
 reason="Cluster API is not reachable"
@@ -130,8 +203,9 @@ while (( SECONDS - started < budget )); do
   if oc --request-timeout=30s get clusterversion version -o json > "$tmp/version" 2>"$tmp/oc-error"; then
     if [[ $mode == connectivity ]]; then
       jq -e '.spec.clusterID | strings | length > 0' "$tmp/version" >/dev/null 2>&1 || fail 'Invalid ClusterVersion response'
-      outcome=connected
       echo 'Cluster API connection verified: read ClusterVersion using the downloaded kubeconfig.'
+      verify_prometheus_route
+      outcome=connected
       exit 0
     fi
     # Wrong-cluster access is terminal, not something to poll until it looks ready.
