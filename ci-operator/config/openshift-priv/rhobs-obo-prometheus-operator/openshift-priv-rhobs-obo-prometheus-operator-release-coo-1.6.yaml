@@ -1,0 +1,26 @@
+build_root:
+  image_stream_tag:
+    name: release
+    namespace: openshift
+    tag: rhel-9-release-golang-1.26-openshift-5.0
+canonical_go_repository: github.com/rhobs/obo-prometheus-operator
+prowgen:
+  private: true
+resources:
+  '*':
+    requests:
+      cpu: 100m
+      memory: 200Mi
+tests:
+- as: build
+  commands: GOFLAGS='-mod=readonly' make build
+  container:
+    from: src
+- as: test-unit
+  commands: GOFLAGS='-mod=readonly' make test-unit
+  container:
+    from: src
+zz_generated_metadata:
+  branch: release-coo-1.6
+  org: openshift-priv
+  repo: rhobs-obo-prometheus-operator
