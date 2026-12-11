@@ -18,7 +18,7 @@ echo "HyperShift repo commit id"
 oc logs -n hypershift -l app=operator --tail=-1 | head -1
 
 echo "HyperShift install args"
-oc logs -n open-cluster-management-agent-addon -l app=hypershift-addon-agent -c hypershift-addon-agent --tail=-1 | grep "HyperShift install args"
+oc logs -n open-cluster-management-agent-addon -l app=hypershift-addon-agent -c hypershift-addon-agent --tail=-1 | grep "HyperShift install args" || true
 
 echo "cluster architecture"
 oc get node -ojsonpath='{.items[*].status.nodeInfo.architecture}'
