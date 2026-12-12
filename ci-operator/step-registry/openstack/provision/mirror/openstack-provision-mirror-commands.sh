@@ -31,6 +31,7 @@ export OS_CLIENT_CONFIG_FILE="${SHARED_DIR}/clouds.yaml"
 WORK_DIR=${WORK_DIR:-$(mktemp -d -t shiftstack-ci-XXXXXXXXXX)}
 CLUSTER_NAME=$(<"${SHARED_DIR}"/CLUSTER_NAME)
 CONTROL_PLANE_NETWORK="${CONTROL_PLANE_NETWORK:-$(<"${SHARED_DIR}/CONTROL_PLANE_NETWORK")}"
+CONTROL_PLANE_SUBNET_V6="${CONTROL_PLANE_SUBNET_V6:-$(<"${SHARED_DIR}/CONTROL_PLANE_SUBNET_V6")}"
 BASTION_FLAVOR="${BASTION_FLAVOR:-$(<"${SHARED_DIR}/BASTION_FLAVOR")}"
 BASTION_USER=${BASTION_USER:-cloud-user}
 
@@ -44,6 +45,14 @@ if ! openstack flavor show $BASTION_FLAVOR >/dev/null; then
 		exit 1
 fi
 
+# The cluster nodes live on this IPv6 subnet, which has no route to a public
+# NTP server.
+MACHINES_SUBNET_V6_CIDR="$(openstack subnet show -f value -c cidr "${CONTROL_PLANE_SUBNET_V6}")"
+if [[ -z "${MACHINES_SUBNET_V6_CIDR}" ]]; then
+		echo "ERROR: Could not find the CIDR of subnet ${CONTROL_PLANE_SUBNET_V6}"
+		exit 1
+fi
+
 openstack keypair create --public-key ${CLUSTER_PROFILE_DIR}/ssh-publickey mirror-${CLUSTER_NAME}-${CONFIG_TYPE} >/dev/null
 >&2 echo "Created keypair: mirror-${CLUSTER_NAME}-${CONFIG_TYPE}"
 
@@ -52,6 +61,7 @@ sg_id="$(openstack security group create -f value -c id mirror-${CLUSTER_NAME}-$
 >&2 echo "Created mirror security group for ${CLUSTER_NAME}: ${sg_id}"
 openstack security group rule create --ingress --protocol tcp --dst-port 22 --description "${CLUSTER_NAME} SSH" "$sg_id" >/dev/null
 openstack security group rule create --ingress --protocol tcp --ethertype IPv6 --remote-ip "::/0" --dst-port 5000 --description "${CLUSTER_NAME} mirror registry" "$sg_id" >/dev/null
+openstack security group rule create --ingress --protocol udp --ethertype IPv6 --remote-ip "${MACHINES_SUBNET_V6_CIDR}" --dst-port 123 --description "${CLUSTER_NAME} NTP" "$sg_id" >/dev/null
 >&2 echo "Created necessary security group rules in ${sg_id}"
 
 server_params="--network $CONTROL_PLANE_NETWORK --image $BASTION_IMAGE --flavor $BASTION_FLAVOR \
@@ -128,6 +138,28 @@ sudo podman create --name registry -p 5000:5000 --net host \
     quay.io/libpod/registry:2.8.2
 sudo podman start registry
 curl -u "$MIRROR_REGISTRY_CREDENTIALS" --connect-timeout 5 --max-time 10 --retry 5 --retry-delay 0 --retry-max-time 40 https://mirror-$CLUSTER_NAME-${CONFIG_TYPE}:5000/v2/_catalog
+
+# Serve NTP to the cluster nodes: they are IPv6-only and the IPv6 network has no
+# route to a public NTP server, so chrony on the nodes never synchronises and
+# NodeClockNotSynchronising fires. The mirror also has IPv4 egress, so it syncs
+# from the public pool over IPv4 only. If even that is unreachable, "local
+# stratum 10" still lets it serve its own (hypervisor-backed) clock, so the nodes
+# stay synchronised to a common source.
+sudo dnf install -y chrony
+sudo tee /etc/chrony.conf >/dev/null << 'CHRONY'
+pool 2.rhel.pool.ntp.org iburst ipv4
+driftfile /var/lib/chrony/drift
+makestep 1.0 3
+rtcsync
+allow ${MACHINES_SUBNET_V6_CIDR}
+local stratum 10
+logdir /var/log/chrony
+CHRONY
+sudo systemctl enable chronyd
+sudo systemctl restart chronyd
+
+chronyc -n sources || true
+chronyc -n tracking || true
 EOF
 
 scp_via_proxy $WORK_DIR/deploy_mirror.sh $BASTION_USER@$mirror_ipv4:/tmp
@@ -138,5 +170,39 @@ echo "${MIRROR_REGISTRY_DNS_NAME}:5000" >"${SHARED_DIR}/mirror_registry_url"
 scp_via_proxy $BASTION_USER@$mirror_ipv4:/opt/registry/certs/domain.crt ${SHARED_DIR}/additional_trust_bundle
 echo $mirror_ipv4 > "${SHARED_DIR}/MIRROR_SSH_IP"
 echo $mirror_ipv6 > "${SHARED_DIR}/MIRROR_REGISTRY_IP"
+
+# Point the cluster nodes' chrony at the mirror. ipi-install-install copies
+# ${SHARED_DIR}/manifest_*.yml into the install manifests, so this applies from
+# the nodes' first boot.
+chrony_conf_b64="$(base64 -w0 << EOF
+server ${mirror_ipv6} iburst
+driftfile /var/lib/chrony/drift
+makestep 1.0 3
+rtcsync
+logdir /var/log/chrony
+EOF
+)"
+for role in master worker; do
+  cat > "${SHARED_DIR}/manifest_99-${role}-chrony-mirror.yml" << EOF
+apiVersion: machineconfiguration.openshift.io/v1
+kind: MachineConfig
+metadata:
+  name: 99-${role}-chrony-mirror
+  labels:
+    machineconfiguration.openshift.io/role: ${role}
+spec:
+  config:
+    ignition:
+      version: 3.2.0
+    storage:
+      files:
+      - path: /etc/chrony.conf
+        mode: 420
+        overwrite: true
+        contents:
+          source: data:text/plain;charset=utf-8;base64,${chrony_conf_b64}
+EOF
+done
+echo "Configured the cluster nodes to use NTP server ${mirror_ipv6}"
 
 echo "Mirror is ready!"
