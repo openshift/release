@@ -177,6 +177,10 @@ new-repo:
 test-tls-scanner:
 	python3 hack/test_tls_scanner.py
 
+.PHONY: test-hypershift-conformance-failure-timeline
+test-hypershift-conformance-failure-timeline:
+	python3 hack/test_hypershift_conformance_failure_timeline.py
+
 # Use the same local config and registry validation as make jobs.
 validate-step-registry: ci-operator-checkconfig
 
