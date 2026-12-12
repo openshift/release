@@ -13,6 +13,12 @@ HOSTED_CLUSTER_NS=$(oc get hostedcluster -A -o=jsonpath="{.items[?(@.metadata.na
 if [[ -z ${AGENT_NAMESPACE} ]] ; then
   AGENT_NAMESPACE=${HOSTED_CLUSTER_NS}"-"${CLUSTER_NAME}
 fi
+resource_jira=${HYPERSHIFT_AGENT_RESOURCE_JIRA:-}
+trace_job_id=none
+if [[ -n "${resource_jira}" ]]; then
+  [[ "${resource_jira}" =~ ^[A-Z]+-[0-9]+$ && "${PROW_JOB_ID}" =~ ^[[:alnum:]._-]+$ ]]
+  trace_job_id=${PROW_JOB_ID}
+fi
 
 function gather() {
   set +e
@@ -79,27 +85,77 @@ EOF
 
 trap gather EXIT
 
-ssh "${SSHOPTS[@]}" "root@${IP}" bash -s -- "$CLUSTER_NAME" "$AGENT_NAMESPACE" "$EXTRA_BAREMETALHOSTS_FILE" << 'EOF' |& sed -e 's/.*auths\{0,1\}".*/*** PULL_SECRET ***/g' &
+ssh "${SSHOPTS[@]}" "root@${IP}" bash -s -- "$CLUSTER_NAME" "$AGENT_NAMESPACE" "$EXTRA_BAREMETALHOSTS_FILE" "${resource_jira:-none}" "${trace_job_id}" << 'EOF' |& sed -e 's/.*auths\{0,1\}".*/*** PULL_SECRET ***/g' &
 # prepending each printed line with a timestamp
 exec > >(awk '{ print strftime("[%Y-%m-%d %H:%M:%S]"), $0 }') 2>&1
 set -xeo pipefail
 CLUSTER_NAME="${1}"
 AGENT_NAMESPACE="${2}"
 EXTRA_BAREMETALHOSTS_FILE="${3}"
+RESOURCE_JIRA="${4}"
+PROW_JOB_ID="${5}"
+ownership_labels=''
+ownership_annotation=''
+ownership_metadata=''
+agent_selector=()
+agent_wait_selector=(--all=true)
+if [[ "${RESOURCE_JIRA}" != none ]]; then
+    owner=$(oc get "namespace/${AGENT_NAMESPACE}" -o jsonpath='{.metadata.labels.hypershift\.openshift\.io/e2e-run}')
+    if [[ "${owner}" != "${CLUSTER_NAME}" ]]; then
+        echo 'The Agent namespace is not owned by this CI run.' >&2
+        exit 1
+    fi
+    ownership_labels=$(printf '    hypershift.openshift.io/e2e-run: "%s"\n    hypershift.openshift.io/e2e-jira: "%s"' "${CLUSTER_NAME}" "${RESOURCE_JIRA}")
+    ownership_annotation=$(printf '    hypershift.openshift.io/prow-job-id: "%s"' "${PROW_JOB_ID}")
+    ownership_metadata=$(printf '  labels:\n%s\n  annotations:\n%s' "${ownership_labels}" "${ownership_annotation}")
+    agent_selector=(--selector="infraenvs.agent-install.openshift.io=${CLUSTER_NAME}")
+    agent_wait_selector=("${agent_selector[@]}")
+else
+    oc get ns "${AGENT_NAMESPACE}" || oc create namespace "${AGENT_NAMESPACE}"
+fi
 
-oc get ns "${AGENT_NAMESPACE}" || oc create namespace "${AGENT_NAMESPACE}"
+tag_resource() {
+    oc -n "${AGENT_NAMESPACE}" label --overwrite "$@" \
+        "hypershift.openshift.io/e2e-run=${CLUSTER_NAME}" "hypershift.openshift.io/e2e-jira=${RESOURCE_JIRA}"
+    oc -n "${AGENT_NAMESPACE}" annotate --overwrite "$@" "hypershift.openshift.io/prow-job-id=${PROW_JOB_ID}"
+}
+
+confirm_ownership_if_present() {
+    if [[ "${RESOURCE_JIRA}" == none ]]; then
+        return 0
+    fi
+    local identity
+    identity=$(oc -n "${AGENT_NAMESPACE}" get "$1" --ignore-not-found \
+        -o jsonpath='{.metadata.name}{"\t"}{.metadata.labels.hypershift\.openshift\.io/e2e-run}')
+    if [[ -n "${identity}" && "${identity#*$'\t'}" != "${CLUSTER_NAME}" ]]; then
+        echo "Refusing to modify $1: it is not owned by this CI run." >&2
+        return 1
+    fi
+}
+
+confirm_ownership_if_present secret/pull-secret
 if ! oc get secret pull-secret -n "${AGENT_NAMESPACE}"; then
     oc extract secret/pull-secret -n openshift-config --to=/tmp --confirm
-    oc create secret generic pull-secret --from-file=.dockerconfigjson=/tmp/.dockerconfigjson --type=kubernetes.io/dockerconfigjson -n "${AGENT_NAMESPACE}"
+    secret_args=(secret generic pull-secret --from-file=.dockerconfigjson=/tmp/.dockerconfigjson --type=kubernetes.io/dockerconfigjson -n "${AGENT_NAMESPACE}")
+    if [[ "${RESOURCE_JIRA}" == none ]]; then
+        oc create "${secret_args[@]}"
+    else
+        oc create "${secret_args[@]}" --dry-run=client -o json |
+            jq --arg run "${CLUSTER_NAME}" --arg jira "${RESOURCE_JIRA}" --arg job "${PROW_JOB_ID}" \
+                '.metadata.labels = {"hypershift.openshift.io/e2e-run": $run, "hypershift.openshift.io/e2e-jira": $jira} |
+                 .metadata.annotations = {"hypershift.openshift.io/prow-job-id": $job}' | oc create -f -
+    fi
 fi
 
 SSH_PUB_KEY=$(cat /root/.ssh/id_rsa.pub)
+confirm_ownership_if_present "infraenv/${CLUSTER_NAME}"
 cat <<END | oc apply -f -
 apiVersion: agent-install.openshift.io/v1beta1
 kind: InfraEnv
 metadata:
   name: ${CLUSTER_NAME}
   namespace: ${AGENT_NAMESPACE}
+${ownership_metadata}
 spec:
   ignitionConfigOverride: |
     {
@@ -121,8 +177,12 @@ spec:
 END
 oc wait --for=condition=ImageCreated infraenv/${CLUSTER_NAME} -n ${AGENT_NAMESPACE} --timeout=5m
 
+# The extra-host inventory and BMC variables contain credentials.
+set +x
 while IFS= read -r host; do
     host_name=$(echo "$host" | jq -r '.name')
+    confirm_ownership_if_present "baremetalhost/${host_name}"
+    confirm_ownership_if_present "secret/${host_name}-bmc-secret"
     driver_info_username=$(echo "$host" | jq -r '.driver_info.username' | base64)
     driver_info_password=$(echo "$host" | jq -r '.driver_info.password' | base64)
     driver_info_address=$(echo "$host" | jq -r '.driver_info.address')
@@ -133,6 +193,7 @@ kind: Secret
 metadata:
   name: '${host_name}-bmc-secret'
   namespace: '${AGENT_NAMESPACE}'
+${ownership_metadata}
 type: Opaque
 data:
   username: '${driver_info_username}'
@@ -145,8 +206,10 @@ metadata:
   namespace: '${AGENT_NAMESPACE}'
   labels:
     infraenvs.agent-install.openshift.io: '${CLUSTER_NAME}'
+${ownership_labels}
   annotations:
     bmac.agent-install.openshift.io/hostname: '${host_name}'
+${ownership_annotation}
 spec:
   online: true
   bootMACAddress: '${bootMACAddress}'
@@ -156,11 +219,12 @@ spec:
     disableCertificateVerification: true
 END
 done < <(jq -c '.[]' ${EXTRA_BAREMETALHOSTS_FILE})
+set -x
 
 source ~/dev-scripts-additional-config
 set +e
 while true; do
-    count=$(oc get agent -n ${AGENT_NAMESPACE} --no-headers --ignore-not-found | wc -l)
+    count=$(oc get agent -n "${AGENT_NAMESPACE}" ${agent_selector[@]+"${agent_selector[@]}"} --no-headers --ignore-not-found | wc -l)
     if [ ${count} == ${NUM_EXTRA_WORKERS} ] ; then
         echo "agent resources already exist"
         break
@@ -169,16 +233,20 @@ while true; do
     sleep 60
 done
 set -e
-oc wait --all=true agent -n ${AGENT_NAMESPACE}  --for=condition=RequirementsMet
+if [[ "${RESOURCE_JIRA}" != none ]]; then
+    tag_resource agent "${agent_selector[@]}"
+fi
+oc wait "${agent_wait_selector[@]}" agent -n "${AGENT_NAMESPACE}" --for=condition=RequirementsMet
 
 echo "scale nodepool replicas => $NUM_EXTRA_WORKERS"
 oc scale nodepool ${CLUSTER_NAME} -n $(oc get hostedcluster -A -o=jsonpath="{.items[?(@.metadata.name=='$CLUSTER_NAME')].metadata.namespace}") --replicas ${NUM_EXTRA_WORKERS}
 echo "wait agent ready"
-oc wait --all=true agent -n ${AGENT_NAMESPACE} --for=jsonpath='{.status.debugInfo.state}'=added-to-existing-cluster --timeout=30m
+oc wait "${agent_wait_selector[@]}" agent -n "${AGENT_NAMESPACE}" --for=jsonpath='{.status.debugInfo.state}'=added-to-existing-cluster --timeout=30m
 EOF
+provision_pid=$!
 
 # Running the previous ssh command in background and waiting for it here
 # allows catching the SIGTERM signal immediately, even if the ssh command
 # runs indefinitely.
 # See https://pubs.opengroup.org/onlinepubs/9699919799/utilities/V3_chap02.html#tag_18_11
-wait
+wait "${provision_pid}"

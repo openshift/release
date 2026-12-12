@@ -1,0 +1,69 @@
+workflow:
+  as: hypershift-agent-e2e-v2-cilium-deterministic-lb
+  documentation: |-
+    Verifies Agent Cilium LB IPAM (TC-028, CNTRLPLANE-5199) using the management
+    and guest Cilium installation steps from Agent Metal3 Cilium conformance.
+    A dedicated pool and L2 advertisement on the isolated management network
+    provide the reserved KAS IPv4, distinct from the pool's default allocation.
+    The guest uses its existing MetalLB ingress.
+  steps:
+    allow_best_effort_post_steps: true
+    pre:
+    - ref: cilium-conf
+    - chain: baremetalds-ofcir-pre
+    - ref: enable-qe-catalogsource
+    - ref: deploy-konflux-operator
+    - chain: hypershift-mce-agent-lvm
+    - ref: hypershift-mce-install
+    - ref: hypershift-install
+    - ref: hypershift-mce-agent-create-agentserviceconfig
+    - ref: hypershift-agent-create-config-dns
+    - ref: hypershift-agent-cilium-deterministic-lb-create
+    - ref: hypershift-agent-create-proxy
+    - ref: cucushift-hypershift-extended-cilium
+    - ref: hypershift-agent-create-add-worker-metal3
+    - ref: cucushift-hypershift-extended-cilium-network-policies
+    - ref: cucushift-hypershift-extended-enable-qe-catalogsource
+    - ref: hypershift-agent-create-metallb-catalogsource
+    - ref: hypershift-agent-create-metallb
+    test:
+    - ref: hypershift-agent-cilium-deterministic-lb-run
+    post:
+    - chain: cilium-dump
+    - ref: hypershift-agent-cilium-deterministic-lb-destroy
+    - chain: baremetalds-ofcir-post
+    env:
+      AGENT_NAMESPACE: cilium-ipam-agents
+      CILIUM_L2_ANNOUNCEMENTS_API_HOST: api-int.ostest.test.metalkube.org
+      CLUSTERTYPE: host_384gb_el9
+      CLOUD_PROVIDER: BareMetal
+      HYPERSHIFT_AGENT_RESOURCE_JIRA: CNTRLPLANE-5199
+      IP_STACK: v4
+      KONFLUX_DEPLOY_CATALOG_SOURCE: "true"
+      KONFLUX_DEPLOY_OPERATORS: "true"
+      KONFLUX_DEPLOY_SUBSCRIPTION: "false"
+      KONFLUX_TARGET_OPERATORS: metallb
+      LVM_OPERATOR_SUB_CHANNEL: stable-5.2
+      LVM_OPERATOR_SUB_SOURCE: lvm-catalogsource
+      MCE_INSTALL_HYPERSHIFT: "false"
+      MCE_VERSION: "5.2"
+      METALLB_OPERATOR_SUB_SOURCE: metallb-konflux
+      OFCIR_VERIFY_RELEASE: "true"
+      SKIP_QE_APP_REGISTRY: "true"
+      TECH_PREVIEW_NO_UPGRADE: "true"
+      DEVSCRIPTS_CONFIG: |
+        IP_STACK=v4
+        CLUSTER_NAME=ostest
+        BASE_DOMAIN=test.metalkube.org
+        NUM_WORKERS=4
+        NETWORK_TYPE=Cilium
+        MASTER_MEMORY=32768
+        WORKER_MEMORY=32768
+        WORKER_VCPU=16
+        VM_EXTRADISKS=true
+        VM_EXTRADISKS_LIST=vda
+        VM_EXTRADISKS_SIZE=500G
+        NUM_EXTRA_WORKERS=3
+        ENABLE_LOCAL_REGISTRY=
+        PROVISIONING_NETWORK_PROFILE=Disabled
+        REDFISH_EMULATOR_IGNORE_BOOT_DEVICE=True
