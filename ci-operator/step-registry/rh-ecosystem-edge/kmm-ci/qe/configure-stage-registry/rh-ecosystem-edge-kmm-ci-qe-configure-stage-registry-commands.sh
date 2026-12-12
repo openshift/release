@@ -2,6 +2,15 @@
 
 set -euo pipefail
 
+if [[ "${KMM_USE_MANAGED_CLUSTER_KUBECONFIG:-false}" == "true" ]]; then
+  export KUBECONFIG="${SHARED_DIR}/managed-cluster-kubeconfig"
+  if [[ ! -r "${KUBECONFIG}" ]]; then
+    echo "Managed cluster kubeconfig is not readable: ${KUBECONFIG}" >&2
+    exit 1
+  fi
+  echo "Configuring the managed spoke cluster from ${KUBECONFIG}"
+fi
+
 stage_registry="${KMM_STAGE_REGISTRY:-registry.stage.redhat.io}"
 mirror_name="${KMM_IMAGE_MIRROR_NAME:-kmm-stage-registry}"
 ca_configmap_name="${KMM_STAGE_CA_CONFIGMAP_NAME:-kmm-stage-registry-ca}"
