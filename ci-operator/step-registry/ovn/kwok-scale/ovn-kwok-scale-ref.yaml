@@ -1,0 +1,30 @@
+ref:
+  as: ovn-kwok-scale
+  from_image:
+    namespace: ocp
+    name: "4.22"
+    tag: upi-installer
+  cli: latest
+  commands: ovn-kwok-scale-commands.sh
+  env:
+  - name: OVERRIDE_ITERATIONS
+    default: ""
+    documentation: Required total namespace count for the CUDN density benchmark.
+  - name: OVN_KWOK_REAL_NAMESPACES
+    default: ""
+    documentation: |-
+      Override the number of evenly spaced benchmark namespaces that run on real workers.
+      By default, the share of real namespaces matches the share of real workers, rounded to the nearest namespace with a minimum of one.
+  - name: OVN_KWOK_WORKERS
+    default: "120"
+    documentation: Total workload worker count, including the kubelet-backed workers.
+  timeout: 30m0s
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  documentation: |-
+    Add KWOK workers before the CUDN density workload. Place the workload for each
+    benchmark namespace on either real or KWOK workers. Use OVN-assigned IPs for
+    simulated pod status on KWOK workers.
+    The AWS IPI post steps destroy the test cluster and its temporary resources.

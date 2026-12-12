@@ -22,6 +22,11 @@ ref:
     default: ""
     documentation: |-
       The number of iterations per worker nodes to create for cudn-density workload
+  - name: CUDN_VALIDATE_REAL_PODS
+    default: "false"
+    documentation: |-
+      Record Pod Ready latency and require cross-worker HTTP success at each tested scale.
+      Use with the KWOK step, which provides the list of namespaces placed on real workers.
   - name: ITERATION_MULTIPLIER_ENV
     default: ""
     documentation: |-
@@ -62,12 +67,17 @@ ref:
     default: ""
     documentation: |-
       Override elasticsearch secrets path.
+  - name: ENABLE_REMOTE_INDEX
+    default: "true"
+    documentation: |-
+      Publish workload metrics and job metadata to OpenSearch. Local metrics are collected in both modes.
   - name: ENABLE_LAYER_3
     default: "false"
     documentation: |-
       Defaults to false (Layer2 topology). When true, switches to --layer3
   commands: openshift-qe-cudn-density-commands.sh
   timeout: 12h
+  grace_period: 30s
   credentials:
   - collection: ocp-perfscale-cpt
     group: ocp-qe-perfscale-es-creds

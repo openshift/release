@@ -1006,6 +1006,36 @@ tests:
     - ref: openshift-qe-cudn-density
   timeout: 16h0m0s
 - always_run: false
+  as: cudn-density-1000-120nodes-kwok
+  optional: true
+  steps:
+    cluster_profile: aws-perfscale-qe
+    env:
+      BASE_DOMAIN: qe.devcluster.openshift.com
+      COMPUTE_NODE_TYPE: m5.4xlarge
+      CONTROL_PLANE_INSTANCE_TYPE: m7a.8xlarge
+      CUDN_VALIDATE_REAL_PODS: "true"
+      ENABLE_REMOTE_INDEX: "false"
+      # Skip PodLatency, which waits for kubelet Started events. The CUDN
+      # measurement and Deployment readiness checks still run.
+      EXTRA_FLAGS: --log-level=debug --qps=20 --burst=20 --timeout=10h --incremental-step-size=0
+        --set=jobs.0.objects.10.replicas=0 --set=jobs.0.measurements.1.name=
+      NAMESPACES_PER_CUDN: "1"
+      OPENSHIFT_INFRA_NODE_INSTANCE_TYPE: r7a.8xlarge
+      OVERRIDE_ITERATIONS: "1000"
+      OVN_KWOK_WORKERS: "120"
+      SET_ENV_BY_PLATFORM: custom
+      ZONES_COUNT: "1"
+    post:
+    - chain: ipi-aws-post
+    pre:
+    - chain: ipi-aws-pre
+    - chain: create-infra-move-ingress-monitoring-registry
+    - ref: ovn-kwok-scale
+    test:
+    - ref: openshift-qe-cudn-density
+  timeout: 16h0m0s
+- always_run: false
   as: e2e-aws-ovn-techpreview
   optional: true
   steps:
