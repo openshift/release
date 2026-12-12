@@ -69,12 +69,80 @@ EOF
 	fi
 }
 
+# Extra IAM actions requested through AWS_INSTALL_MINIMAL_PERMISSIONS_EXTRA_ACTIONS,
+# validated and de-duplicated by parse_extra_installer_actions.
+EXTRA_INSTALLER_ACTIONS=()
+
+# Parse AWS_INSTALL_MINIMAL_PERMISSIONS_EXTRA_ACTIONS (a whitespace- and/or
+# comma-separated list) into EXTRA_INSTALLER_ACTIONS. Every entry must be an
+# explicit IAM action in service:Action form, e.g. ec2:CreatePlacementGroup.
+# Wildcards are rejected so the installer user stays least-privilege.
+function parse_extra_installer_actions()
+{
+	local action i prefix
+	local action_re='^[a-z0-9]+(-[a-z0-9]+)*:[A-Za-z0-9]+$'
+	local -a entries=() invalid=()
+
+	EXTRA_INSTALLER_ACTIONS=()
+	mapfile -t entries < <(printf '%s' "${AWS_INSTALL_MINIMAL_PERMISSIONS_EXTRA_ACTIONS:-}" | tr ',[:space:]' '\n' | sed '/^$/d')
+	for i in "${!entries[@]}"; do
+		action="${entries[i]}"
+		# IAM service prefixes are case-insensitive: normalize them to lowercase
+		# (EC2:CreatePlacementGroup becomes ec2:CreatePlacementGroup) so they
+		# validate and de-duplicate like their lowercase form.
+		if [[ "${action}" == *:* ]]; then
+			prefix="${action%%:*}"
+			entries[i]="${prefix,,}:${action#*:}"
+		fi
+		if [[ ! "${entries[i]}" =~ ${action_re} ]]; then
+			invalid+=("${action}")
+		fi
+	done
+	if [[ ${#invalid[@]} -gt 0 ]]; then
+		echo "ERROR: AWS_INSTALL_MINIMAL_PERMISSIONS_EXTRA_ACTIONS contains invalid IAM action(s):$(printf " '%s'" "${invalid[@]}")"
+		echo "ERROR: Each entry must be an explicit IAM action in service:Action form (for example ec2:CreatePlacementGroup); wildcards are not allowed."
+		return 1
+	fi
+	if [[ ${#entries[@]} -gt 0 ]]; then
+		mapfile -t EXTRA_INSTALLER_ACTIONS < <(printf '%s\n' "${entries[@]}" | sort -u)
+	fi
+}
+
+# Append EXTRA_INSTALLER_ACTIONS to the installer action list file $1 and log
+# which actions were added and which the generated policy already grants.
+function append_extra_installer_actions()
+{
+	local list_file="$1"
+	local action
+	local -a added=() present=()
+
+	if [[ ${#EXTRA_INSTALLER_ACTIONS[@]} -eq 0 ]]; then
+		return 0
+	fi
+	for action in "${EXTRA_INSTALLER_ACTIONS[@]}"; do
+		# IAM action names are case-insensitive.
+		if grep -qixF -e "${action}" "${list_file}"; then
+			present+=("${action}")
+		else
+			added+=("${action}")
+			echo "${action}" >>"${list_file}"
+		fi
+	done
+	echo "Added ${#added[@]} extra IAM action(s) from AWS_INSTALL_MINIMAL_PERMISSIONS_EXTRA_ACTIONS to the installer policy: ${added[*]:-none}"
+	if [[ ${#present[@]} -gt 0 ]]; then
+		echo "Already granted by the generated installer policy, not added again: ${present[*]}"
+	fi
+}
+
 if [ "${FIPS_ENABLED:-false}" = "true" ]; then
     export OPENSHIFT_INSTALL_SKIP_HOSTCRYPT_VALIDATION=true
 fi
 
 
 if [[ "${AWS_INSTALL_USE_MINIMAL_PERMISSIONS}" == "yes" ]]; then
+
+	# Validate the requested extra actions before doing any expensive work.
+	parse_extra_installer_actions
 
 	# Prefer ci-operator STS credentials when present. Setting both
 	# AWS_SHARED_CREDENTIALS_FILE (.awscred) and AWS_CONFIG_FILE (STS role
@@ -439,6 +507,10 @@ EOF
 		rm -rf "${dir}"
 	fi
 
+	# Both paths above wrote PERMISION_LIST. Append the caller-requested actions
+	# before the list is sorted, de-duplicated and rendered into the policy.
+	append_extra_installer_actions "${PERMISION_LIST}"
+
 	create_jsoner_py
 	
 	# generate policy file and save it to shared dir so later steps have access to it.
@@ -450,6 +522,9 @@ EOF
 
 else
 	echo "Custom AWS user with minimal permissions is disabled for installer. Using AWS user from cluster profile."
+	if [[ -n "${AWS_INSTALL_MINIMAL_PERMISSIONS_EXTRA_ACTIONS:-}" ]]; then
+		echo "AWS_INSTALL_MINIMAL_PERMISSIONS_EXTRA_ACTIONS is ignored because AWS_INSTALL_USE_MINIMAL_PERMISSIONS is not \"yes\"."
+	fi
 fi
 
 
