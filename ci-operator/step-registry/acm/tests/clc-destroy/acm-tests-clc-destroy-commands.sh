@@ -54,10 +54,8 @@ except Exception:
 _count_cases() {
     typeset _dir="$1" _f='' _root='' _n=''
     typeset -i _total=0
-    # Residual asymmetry: publication counts root-classified JUnit docs
-    # irrespective of extension, while this verdict helper counts only
-    # *.xml (case-insensitive) files; non-xml JUnit docs would be
-    # published but not counted here (rare, noted for consistency).
+    # Counts the same JUnit documents publication accepts: root
+    # classification, regardless of the file-name extension.
     if [[ -d "${_dir}" ]]; then
         typeset _tmpFind=""
         _tmpFind="$(mktemp)"
