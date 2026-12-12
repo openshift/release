@@ -237,11 +237,25 @@ fi
 
 typeset clcStatus=0
 
-CYPRESS_BASE_URL="${cypressBaseUrl}" \
-CYPRESS_HUB_API_URL="${cypressHubApiUrl}" \
-CYPRESS_CLC_OCP_IMAGE_VERSION="${cypressOcpVersion}" \
-CLOUD_PROVIDERS="${cloudProviders}" \
-bash +x ./execute_clc_interop_commands.sh || clcStatus=$?
+# INTEROP-9708: bound the entrypoint so a hang regains control before the
+# 5400s step timeout (TERM then 1m grace). 4800s (80m) sits comfortably
+# inside the step budget so the merged 9722 EXIT trap publishes its summary
+# row and the failure propagates instead of the step being SIGKILLed with no
+# JUnit (deep fix owned by ACM-50798 on the consumed image).
+typeset _clcWatchdogSec=4800
+if command -v timeout >/dev/null 2>&1; then
+    CYPRESS_BASE_URL="${cypressBaseUrl}" \
+    CYPRESS_HUB_API_URL="${cypressHubApiUrl}" \
+    CYPRESS_CLC_OCP_IMAGE_VERSION="${cypressOcpVersion}" \
+    CLOUD_PROVIDERS="${cloudProviders}" \
+    timeout --foreground --kill-after=60s "${_clcWatchdogSec}s" bash +x ./execute_clc_interop_commands.sh || clcStatus=$?
+else
+    CYPRESS_BASE_URL="${cypressBaseUrl}" \
+    CYPRESS_HUB_API_URL="${cypressHubApiUrl}" \
+    CYPRESS_CLC_OCP_IMAGE_VERSION="${cypressOcpVersion}" \
+    CLOUD_PROVIDERS="${cloudProviders}" \
+    bash +x ./execute_clc_interop_commands.sh || clcStatus=$?
+fi
 set -x
 _runnerStatus="${clcStatus}"
 
