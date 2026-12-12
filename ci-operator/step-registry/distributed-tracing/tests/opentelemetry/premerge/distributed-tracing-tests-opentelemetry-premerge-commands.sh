@@ -147,23 +147,47 @@ oc get nodes -l node-role.kubernetes.io/worker -o jsonpath='{range .items[*]}{.m
 
 # The tests are only meaningful if the installed operator is the image built from the PR. The bundle references it
 # through the ci-operator substitution, so fail loudly when the substitution did not apply.
-# For multi-arch images OPERATOR_IMG is a manifest list digest while OLM resolves it to the per-arch member digest
-# in the deployment. Collect all valid digests (the manifest list itself and every per-arch member) so the check
-# works regardless of whether OLM kept the manifest list digest or resolved it.
-valid_digests="${OPERATOR_IMG##*@}"
-if resolved_digest=$(oc image info "${OPERATOR_IMG}" -o json 2>/dev/null | jq -r '.digest // empty' 2>/dev/null) && [[ -n "${resolved_digest}" ]]; then
-  valid_digests+=$'\n'"${resolved_digest}"
-else
-  echo "WARNING: could not resolve OPERATOR_IMG via oc image info; multi-arch digest check may fail"
-fi
+# An image built for more than one architecture is a manifest list. Every ci-operator run that shares the test
+# namespace pushes that list again, and the pushes can get different digests for the same per-architecture images, so
+# the bundle can reference another list digest than OPERATOR_IMG. When the digests differ, every per-architecture
+# image of the installed image must be one of OPERATOR_IMG. Reading the build farm registry needs a login: with an
+# empty KUBECONFIG, oc logs in to the registry of OPERATOR_IMG with the service account of this step.
+
+# Prints the digests of the per-architecture images of an image: the members of a manifest list, or the image itself.
+image_digests() {
+  oc image info --registry-config "${registry_config}" --show-multiarch -o json "$1" |
+    jq -r 'if type == "array" then .[].digest // empty else .digest // empty end' | sort -u
+}
+
+registry_config=""
+operator_digests=""
 for deployment in "${OPERATOR_DEPLOYMENT}" "${WEBHOOK_DEPLOYMENT}"; do
   installed_image=$(oc -n "${OPERATOR_NAMESPACE}" get deployment "${deployment}" -o jsonpath='{.spec.template.spec.containers[0].image}')
   echo "Image of ${deployment}: ${installed_image}"
-  if ! grep -qF "${installed_image##*@}" <<< "${valid_digests}"; then
+  if [[ "${installed_image##*@}" == "${OPERATOR_IMG##*@}" ]]; then
+    continue
+  fi
+  if [[ -z "${registry_config}" ]]; then
+    registry_config=$(mktemp)
+    if ! KUBECONFIG="" oc registry login --registry "${OPERATOR_IMG%%/*}" --to "${registry_config}"; then
+      echo "ERROR: could not log in to the build farm registry to compare ${installed_image} with ${OPERATOR_IMG}."
+      exit 1
+    fi
+    if ! operator_digests=$(image_digests "${OPERATOR_IMG}") || [[ -z "${operator_digests}" ]]; then
+      echo "ERROR: could not read the per-architecture images of ${OPERATOR_IMG}."
+      exit 1
+    fi
+  fi
+  if ! installed_digests=$(image_digests "${installed_image}") || [[ -z "${installed_digests}" ]] ||
+    [[ -n "$(comm -23 <(echo "${installed_digests}") <(echo "${operator_digests}"))" ]]; then
     echo "ERROR: ${deployment} does not run the operator image built from the PR (${OPERATOR_IMG})."
     exit 1
   fi
+  echo "The per-architecture images of ${deployment} are images of ${OPERATOR_IMG}."
 done
+if [[ -n "${registry_config}" ]]; then
+  rm -f "${registry_config}"
+fi
 
 # If cert-manager CRDs are installed (from install-operators), grant the operator cert-manager RBAC and restart it
 # so it detects cert-manager at startup. The operator checks for cert-manager CRDs only once, at startup.
