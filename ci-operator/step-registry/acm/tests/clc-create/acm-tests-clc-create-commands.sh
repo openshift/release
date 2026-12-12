@@ -339,13 +339,16 @@ def _l(t):
 try:
     root = ET.parse(sys.argv[1]).getroot()
     if mode == "true":
-        # Visible only when the merge surface is unqualified: a qualified
-        # root or any qualified testsuite/testsuites wrapper merges to zero
-        # cases in the pinned helper (qualified metadata merges fine).
-        if "}" in root.tag or any(
-            "}" in e.tag and _l(e.tag) in ("testsuite", "testsuites")
-            for e in root.iter()
-        ):
+        # Doc-level visibility, deliberately simple and monotone: a
+        # document with any qualified element anywhere is invisible
+        # (the assertive floor errs loud on namespace mixes rather
+        # than mirroring the shape-specific merge behavior of the helper
+        # on malformed JUnit: bare root-level cases, wrapped bare
+        # cases, and nested-suite rewrites each behave differently
+        # in the helper and none are shapes a producer emits). A
+        # fully-unqualified document counts all its cases; the
+        # floor then decides on real evidence, not helper quirks.
+        if any("}" in e.tag for e in root.iter()):
             print(0)
         else:
             print(sum(1 for _ in root.iter("testcase")))

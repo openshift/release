@@ -61,10 +61,13 @@ _count_cases() {
     if [[ -d "${_dir}" ]]; then
         typeset _tmpFind=""
         _tmpFind="$(mktemp)"
-        if ! find "${_dir}" -type f -iname '*.xml' -print0 | LC_ALL=C sort -z > "${_tmpFind}"; then
+        if ! find "${_dir}" -type f -print0 | LC_ALL=C sort -z > "${_tmpFind}"; then
             echo "WARNING: failed to list reports in ${_dir}" >&2
             rm -f "${_tmpFind}"
         else
+            # Count the JUnit documents publication accepts: root
+            # classification, regardless of the file-name extension
+            # (publishing already normalizes extensionless JUnit names).
             while IFS= read -r -d '' _f; do
                 _root="$(_xml_root "${_f}")"
                 case "${_root}" in
