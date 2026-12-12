@@ -59,6 +59,10 @@ base_images:
     name: "5.0"
     namespace: ocp
     tag: openstack-installer
+  tls-scanner-tool:
+    name: tls-scanner
+    namespace: tls-scanner
+    tag: tls-scanner-tool
   upi-installer:
     name: "5.0"
     namespace: ocp
@@ -934,6 +938,30 @@ tests:
         requests:
           cpu: 100m
           memory: 100Mi
+    workflow: openshift-e2e-libvirt-vpn
+- as: ocp-pqc-readiness-ovn-remote-libvirt-s390x
+  capabilities:
+  - intranet
+  cron: 0 14 * * 0
+  steps:
+    cluster_profile: libvirt-s390x-vpn
+    dependencies:
+      OPENSHIFT_INSTALL_TARGET: release:s390x-latest
+    env:
+      ARCH: s390x
+      BRANCH: "5.0"
+      ETCD_DISK_SPEED: slow
+      PQC_CHECK: "true"
+      SCANNER_CPU_LIMIT: "4"
+      SCANNER_CPU_REQUEST: 500m
+      SCANNER_MEM_LIMIT: 4Gi
+      SCANNER_MEM_REQUEST: 1Gi
+      # Temporary s390x override until tls-scanner-tool is promoted with s390x in CI.
+      TLS_SCANNER_IMAGE: quay.io/rh-ee-dveerabh/cluster-api-provider-zkvm:v0.15.0
+      USE_EXTERNAL_DNS: "true"
+    test:
+    - ref: tls-13
+    - ref: tls-scanner-run
     workflow: openshift-e2e-libvirt-vpn
 zz_generated_metadata:
   branch: main
