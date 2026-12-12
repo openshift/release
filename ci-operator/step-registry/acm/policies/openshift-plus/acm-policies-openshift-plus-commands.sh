@@ -285,6 +285,15 @@ if (( ${#skipPoliciesArr[@]} > 0 )); then
   # counts <skipped> (not failures); propagating failure rows would
   # inflate the gate denominator and mask real skip-ratio breaches.
   # Policy skips are counted via this per-step artifact instead.
+  #
+  # The artifact filename deliberately avoids the "junit" token: the
+  # BigQuery junit ingestion harvests junit-named XML documents from
+  # step artifact directories regardless of ${SHARED_DIR} propagation,
+  # so a junit-named file publishes these rows into the Component
+  # Readiness pipeline as permanent unmapped failures under the
+  # Unknown component.  skip-ratio-gate.xml is the working precedent
+  # for a JUnit-shaped artifact whose non-junit name keeps it out of
+  # BigQuery while leaving it countable in the step artifacts.
   _skipXmlEscape() {
     # Same idiom as interop-tests-opp-quay-smoke (& first)
     sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' <<< "${1}"
@@ -293,7 +302,7 @@ if (( ${#skipPoliciesArr[@]} > 0 )); then
     # Subshell body: set +e is scoped here so emission trouble can never
     # change the step's exit semantics.
     set +e
-    typeset _f="${ARTIFACT_DIR}/junit_skip_policies.xml"
+    typeset _f="${ARTIFACT_DIR}/skip-policies.xml"
     # Pre-seed a distinct evidence-incomplete failing case first so a
     # crash mid-emission leaves a red artifact, never nothing.
     printf '<?xml version="1.0" encoding="UTF-8"?>\n<testsuite name="lp-interop--OPP--policies" tests="1" failures="1" skipped="0">\n  <testcase classname="lp-interop--OPP--policies" name="[sig-interop][Jira:INTEROP][Feature:OPP] EVIDENCE-INCOMPLETE: junit emission aborted" time="0">\n    <failure message="evidence-incomplete">skip-visibility JUnit emission did not complete</failure>\n  </testcase>\n</testsuite>\n' > "${_f}" || {
