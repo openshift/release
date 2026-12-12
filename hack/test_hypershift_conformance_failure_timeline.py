@@ -361,6 +361,111 @@ class FailureTimelineProjectionTests(TimelineFixture):  # pylint: disable=too-ma
         self.assertEqual([entry["name"] for entry in document["tests"]],
                          ["[sig-network] bravo"])
 
+    def test_impossible_calendar_dates_are_dropped_not_projected(self):
+        # Each of these has the digit shape of an RFC3339 UTC timestamp and an
+        # ordered pair, so a shape-only check would emit every one of them and
+        # would also take the suite window from them: month 13 sorts after
+        # every real timestamp of its year, and would push the window end past
+        # the end of the run.
+        self.write_source([
+            interval("[sig-network] bravo", "Failed",
+                     "2025-06-10T12:01:00Z", "2025-06-10T12:02:00Z"),
+            # There is no thirteenth month, and no zeroth month or day.
+            interval("[sig-node] month-13", "Failed",
+                     "2025-13-01T12:00:00Z", "2025-13-01T12:01:00Z"),
+            interval("[sig-node] month-00", "Failed",
+                     "2025-00-10T12:00:00Z", "2025-00-10T12:01:00Z"),
+            interval("[sig-node] day-00", "Failed",
+                     "2025-06-00T12:00:00Z", "2025-06-00T12:01:00Z"),
+            # April is a thirty-day month.
+            interval("[sig-node] april-31", "Failed",
+                     "2025-04-31T12:00:00Z", "2025-04-31T12:01:00Z"),
+            # 2025 is not a leap year.
+            interval("[sig-node] non-leap", "Failed",
+                     "2025-02-29T12:00:00Z", "2025-02-29T12:01:00Z"),
+            # 1900 is divisible by four but not by four hundred, so it is a
+            # common year: the century rule has to be applied, not skipped.
+            interval("[sig-node] non-leap-century", "Failed",
+                     "1900-02-29T12:00:00Z", "1900-02-29T12:01:00Z"),
+            # Both endpoints are checked, not just the one the entry sorts on.
+            interval("[sig-node] impossible-end", "Failed",
+                     "2025-06-10T12:20:00Z", "2025-13-10T12:21:00Z"),
+        ])
+        document = self.publish()
+        self.assertEqual(document["coverage"], "partial")
+        self.assertEqual(document["reason"], "entries-dropped")
+        self.assertEqual(document["counts"]["nonPassingObserved"], 8)
+        self.assertEqual(document["counts"]["droppedInvalid"], 7)
+        self.assertEqual(document["counts"]["emitted"], 1)
+        self.assertEqual(document["counts"]["unparsableIntervals"], 0)
+        self.assertEqual([entry["name"] for entry in document["tests"]],
+                         ["[sig-network] bravo"])
+        # Only the one real interval bounds the suite.
+        self.assertEqual(document["window"]["start"], "2025-06-10T12:01:00Z")
+        self.assertEqual(document["window"]["end"], "2025-06-10T12:02:00Z")
+
+    def test_impossible_clock_fields_are_dropped_not_projected(self):
+        # The same holds for the time of day. Hour 24 and minute or second 60
+        # pass a digit-shape check and sort after every real time of their day.
+        self.write_source([
+            interval("[sig-network] bravo", "Failed",
+                     "2025-06-10T12:01:00Z", "2025-06-10T12:02:00Z"),
+            interval("[sig-node] hour-24", "Failed",
+                     "2025-06-10T24:00:00Z", "2025-06-10T24:00:01Z"),
+            interval("[sig-node] minute-60", "Failed",
+                     "2025-06-10T12:60:00Z", "2025-06-10T12:60:01Z"),
+            # A positive leap second is representable in RFC3339, but the
+            # producer serializes metav1.Time, which never emits one.
+            interval("[sig-node] second-60", "Failed",
+                     "2025-06-10T12:59:60Z", "2025-06-10T13:00:00Z"),
+        ])
+        document = self.publish()
+        self.assertEqual(document["coverage"], "partial")
+        self.assertEqual(document["reason"], "entries-dropped")
+        self.assertEqual(document["counts"]["nonPassingObserved"], 4)
+        self.assertEqual(document["counts"]["droppedInvalid"], 3)
+        self.assertEqual(document["counts"]["emitted"], 1)
+        # A rejected field has to come back as a dropped entry, never as an
+        # error inside the projection, which would be counted here instead.
+        self.assertEqual(document["counts"]["unparsableIntervals"], 0)
+        self.assertEqual([entry["name"] for entry in document["tests"]],
+                         ["[sig-network] bravo"])
+        self.assertEqual(document["window"]["start"], "2025-06-10T12:01:00Z")
+        self.assertEqual(document["window"]["end"], "2025-06-10T12:02:00Z")
+
+    def test_real_leap_days_and_equal_endpoints_stay_projected(self):
+        # The counterpart to the two cases above: calendar validation must not
+        # cost a single real timestamp. Both leap-year branches are exercised,
+        # and an instantaneous case keeps its equal endpoints.
+        self.write_source([
+            # Divisible by four: a leap year.
+            interval("[sig-node] leap-day", "Failed",
+                     "2024-02-29T23:59:59Z", "2024-02-29T23:59:59Z"),
+            # Divisible by four hundred: a leap year despite the century rule.
+            interval("[sig-node] leap-century", "Failed",
+                     "2000-02-29T00:00:00Z", "2000-02-29T00:00:01Z"),
+            # The last day of a common February, which pins the other side of
+            # the same rule: a shorter month would drop this one.
+            interval("[sig-node] common-february", "Failed",
+                     "2025-02-28T12:00:00Z", "2025-02-28T12:00:01Z"),
+            # The last second of a year, and the first of the next.
+            interval("[sig-node] year-end", "Flaked",
+                     "2025-12-31T23:59:59Z", "2026-01-01T00:00:00Z"),
+        ])
+        document = self.publish()
+        self.assertEqual(document["coverage"], "full")
+        self.assertEqual(document["reason"], "complete")
+        self.assertEqual(document["counts"]["droppedInvalid"], 0)
+        self.assertEqual(document["counts"]["emitted"], 4)
+        self.assertEqual([entry["name"] for entry in document["tests"]],
+                         ["[sig-node] leap-century", "[sig-node] leap-day",
+                          "[sig-node] common-february", "[sig-node] year-end"])
+        # An equal-endpoint interval is a real instant, not a dropped pair.
+        self.assertEqual(document["tests"][1]["start"], "2024-02-29T23:59:59Z")
+        self.assertEqual(document["tests"][1]["end"], "2024-02-29T23:59:59Z")
+        self.assertEqual(document["window"]["start"], "2000-02-29T00:00:00Z")
+        self.assertEqual(document["window"]["end"], "2026-01-01T00:00:00Z")
+
     def test_concatenated_documents_yield_exactly_one_artifact_document(self):
         payload = json.dumps({"items": [
             interval("[sig-network] bravo", "Failed", "2025-06-10T12:01:00Z", "2025-06-10T12:02:00Z"),

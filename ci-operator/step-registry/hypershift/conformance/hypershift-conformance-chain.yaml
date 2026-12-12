@@ -178,9 +178,34 @@ chain:
           # The producer serializes k8s metav1.Time, which is always whole
           # seconds in UTC. Anything else is counted as dropped rather than
           # compared, because these strings are ordered lexically below.
+          #
+          # The shape alone is not enough: "2025-13-01T12:00:00Z" is six runs
+          # of digits in the right places, yet it is not a date, and comparing
+          # it lexically would place it after every real timestamp of that
+          # year. So the captured fields are range checked against the
+          # Gregorian calendar, February included, before the string is
+          # accepted. The arithmetic is deliberate rather than a
+          # strptime/mktime round trip: strptime refuses some out-of-range
+          # fields but hands a day overflow to mktime, which rolls
+          # "2025-04-31" forward into May instead of rejecting it, and which
+          # fields are refused at all is libc behaviour rather than something
+          # this step can pin down.
           def validtime:
-            if type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
-            then . else null end;
+            if type != "string" then null
+            else
+              (capture("^(?<y>[0-9]{4})-(?<mo>[0-9]{2})-(?<d>[0-9]{2})T(?<h>[0-9]{2}):(?<mi>[0-9]{2}):(?<s>[0-9]{2})Z$") // null) as $field
+              | if $field == null then null
+                else
+                  ($field | map_values(tonumber)) as $n
+                  | (if ($n.y % 4 == 0 and $n.y % 100 != 0) or $n.y % 400 == 0
+                     then 29 else 28 end) as $february
+                  | if $n.mo >= 1 and $n.mo <= 12
+                       and $n.d >= 1
+                       and $n.d <= ([31,$february,31,30,31,30,31,31,30,31,30,31][$n.mo - 1])
+                       and $n.h <= 23 and $n.mi <= 59 and $n.s <= 59
+                    then . else null end
+                end
+            end;
           def project:
             {
               name: .locator.keys["e2e-test"],
