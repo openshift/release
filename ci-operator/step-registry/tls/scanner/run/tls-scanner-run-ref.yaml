@@ -89,6 +89,31 @@ ref:
         HyperShift scan target label. Set to "management" to scan the shared
         management cluster hosted control plane namespace, or "guest" to scan the
         hosted cluster. Empty uses the step KUBECONFIG and scans all namespaces.
+    - name: CI_ALLOW_METRICS_8443
+      default: "false"
+      documentation: |-
+        When "true", create a per-run CI-owned NetworkPolicy in openshift-nmstate
+        allowing TCP 8443 to app=kubernetes-nmstate, component=kubernetes-nmstate-metrics
+        only from app=tls-scanner pods in namespace tls-scanner (namespaceSelector
+        + podSelector in same peer). For nmstate main tls-adherence only; default
+        off (false). Requires SCANNER_POD_MODE true, no SCANNER_NAMESPACE override,
+        and no TLS_SCANNER_CLUSTER_LABEL; incompatible settings fail before any
+        cluster write. Policy is created per-run with a unique name and deleted
+        after the scan (success or failure) without masking the scan result.
+    - name: TARGETS
+      default: ""
+      documentation: |-
+        Comma-separated list of host:port targets for explicit scan mode. When set,
+        the scanner runs with --targets <value> instead of discovering pod endpoints
+        via --all-pods. Each entry must be a host:port pair where host is a DNS name
+        (letters, digits, hyphens, dots, underscores; e.g. my-svc.my-ns.svc:443) and
+        port is 1-65535. The list is validated strictly and passed as a single
+        --targets argument without shell or YAML interpretation; any shell metacharacters
+        or malformed entries fail the step before scanning. TLS compliance is enforced
+        via --tls-profile-type when set (use Modern for explicit nmstate Service scan);
+        the explicit scan must have an OK Modern-compliant result for every listed target
+        and preserves result artifacts on failure. Empty (default) preserves legacy
+        discovery for existing callers.
     - name: TLS_PROFILE_TYPE
       default: ""
       documentation: |-
