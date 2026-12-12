@@ -70,10 +70,14 @@ except Exception:
 _count_cases() {
     typeset _dir="$1" _f='' _root='' _n=''
     typeset -i _total=0
+    # Residual asymmetry: publication counts root-classified JUnit docs
+    # irrespective of extension, while this helper counts only *.xml
+    # (case-insensitive); non-xml JUnit docs publish but are not counted
+    # here (rare, noted for consistency).
     if [[ -d "${_dir}" ]]; then
         typeset _tmpFind=""
         _tmpFind="$(mktemp)"
-        if ! find "${_dir}" -type f -name '*.xml' -print0 | LC_ALL=C sort -z > "${_tmpFind}"; then
+        if ! find "${_dir}" -type f -iname '*.xml' -print0 | LC_ALL=C sort -z > "${_tmpFind}"; then
             echo "WARNING: failed to list reports in ${_dir}" >&2
             rm -f "${_tmpFind}"
         else
@@ -106,7 +110,12 @@ try:
     tree = ET.parse(sys.argv[1])
     root = tree.getroot()
     try:
-        if int(root.get("failures", "0")) > 0 or int(root.get("errors", "0")) > 0:
+        if int(root.get("failures", "0")) > 0:
+            sys.exit(0)
+    except ValueError:
+        pass
+    try:
+        if int(root.get("errors", "0")) > 0:
             sys.exit(0)
     except ValueError:
         pass
@@ -124,7 +133,12 @@ try:
                 suites.append(elem)
     for s in suites:
         try:
-            if int(s.get("failures", "0")) > 0 or int(s.get("errors", "0")) > 0:
+            if int(s.get("failures", "0")) > 0:
+                sys.exit(0)
+        except ValueError:
+            pass
+        try:
+            if int(s.get("errors", "0")) > 0:
                 sys.exit(0)
         except ValueError:
             pass
@@ -136,7 +150,12 @@ try:
                     sys.exit(0)
     if _l(root.tag) == "testsuites":
         try:
-            if int(root.get("failures", "0")) > 0 or int(root.get("errors", "0")) > 0:
+            if int(root.get("failures", "0")) > 0:
+                sys.exit(0)
+        except ValueError:
+            pass
+        try:
+            if int(root.get("errors", "0")) > 0:
                 sys.exit(0)
         except ValueError:
             pass
@@ -165,7 +184,7 @@ _published_has_failures() {
                         fi
                         ;;
                 esac
-            done < <(find "${_base}" -type f -name '*.xml' -print0 2>/dev/null | LC_ALL=C sort -z)
+            done < <(find "${_base}" -type f -iname '*.xml' -print0 2>/dev/null | LC_ALL=C sort -z)
         fi
     done
     return 1
@@ -472,13 +491,16 @@ fi
 : "Published ${_published_junit} unique JUnit document(s) carrying ${_published_cases} test case(s)."
 
 # Rewrite JUnit classname to step name (INTEROP-9729): preserve name and suite
-python3 <<'PYEOF' 2>/dev/null || true
+# Coherent split: namespaced JUnit docs publish as-is (classified, counted,
+# never renamed, never remapped); see create for MAP_TESTS floor.
+python3 <<'PYEOF' 2>/dev/null || reportStatus=1
 import os, pathlib, xml.etree.ElementTree as ET
 artifact_dir = os.environ.get("ARTIFACT_DIR", "/tmp/artifacts")
+_publish_failed = False
 candidates = []
 for base in ["reports", f"{artifact_dir}/reports", f"{artifact_dir}/junit"]:
     try:
-        candidates.extend(pathlib.Path(base).rglob("*.xml"))
+        candidates.extend(p for p in pathlib.Path(base).rglob("*") if p.suffix.lower() == ".xml")
     except Exception:
         continue
 seen = set()
@@ -489,6 +511,9 @@ for jf in candidates:
     try:
         tree = ET.parse(str(jf))
         root = tree.getroot()
+        # Coherent split: namespaced JUnit docs publish as-is
+        if any("}" in elem.tag for elem in root.iter()):
+            continue
         # Rewrite unqualified testcase elements only; namespaced documents
         # are left untouched so re-serialization cannot emit ns0: prefixes
         # the pinned downstream remapper rejects.
@@ -502,23 +527,31 @@ for jf in candidates:
                 tree.write(_tmp, encoding="utf-8", xml_declaration=True)
                 pathlib.Path(_tmp).replace(jf)
             except Exception:
-                pathlib.Path(_tmp).unlink(missing_ok=True)
-                raise
+                _publish_failed = True
+                try:
+                    pathlib.Path(_tmp).unlink(missing_ok=True)
+                except Exception:
+                    pass
+                continue
     except Exception:
         continue
+if _publish_failed:
+    raise SystemExit(1)
 PYEOF
 
 # Component-first suite naming for spec carriers (INTEROP-9665c): prefix suites when MAP_TESTS true
-python3 <<'PYEOF' 2>/dev/null || true
+# Coherent split: namespaced JUnit docs publish as-is (see above)
+python3 <<'PYEOF' 2>/dev/null || reportStatus=1
 import os, pathlib, xml.etree.ElementTree as ET
 artifact_dir = os.environ.get("ARTIFACT_DIR", "/tmp/artifacts")
+_prefix_failed = False
 prefix = os.environ.get("LP_QE__CR__TS_NAME__PFX__ACM", "")
 if os.environ.get("MAP_TESTS", "false") == "true" and prefix:
     want = f"{prefix}--"
     candidates = []
     for base in ["reports", f"{artifact_dir}/reports", f"{artifact_dir}/junit"]:
         try:
-            candidates.extend(pathlib.Path(base).rglob("*.xml"))
+            candidates.extend(p for p in pathlib.Path(base).rglob("*") if p.suffix.lower() == ".xml")
         except Exception:
             continue
     seen = set()
@@ -531,9 +564,12 @@ if os.environ.get("MAP_TESTS", "false") == "true" and prefix:
             root = tree.getroot()
             def _local(t):
                 return t.rsplit("}", 1)[-1] if "}" in t else t
-            if root.tag not in ("testsuite", "testsuites"):
+            if _local(root.tag) not in ("testsuite", "testsuites"):
                 continue
-            suites = list(root.iter("testsuite"))
+            # Coherent split: namespaced JUnit docs never remapped
+            if any("}" in elem.tag for elem in root.iter()):
+                continue
+            suites = [e for e in root.iter() if _local(e.tag) == "testsuite"]
             changed = 0
             for suite in suites:
                 name = suite.get("name", "")
@@ -549,10 +585,16 @@ if os.environ.get("MAP_TESTS", "false") == "true" and prefix:
                     tree.write(_tmp, encoding="utf-8", xml_declaration=True)
                     pathlib.Path(_tmp).replace(jf)
                 except Exception:
-                    pathlib.Path(_tmp).unlink(missing_ok=True)
-                    raise
+                    _prefix_failed = True
+                    try:
+                        pathlib.Path(_tmp).unlink(missing_ok=True)
+                    except Exception:
+                        pass
+                    continue
         except Exception:
             continue
+if _prefix_failed:
+    raise SystemExit(1)
 PYEOF
 
 # Carrier decision (INTEROP-9722). The EXIT trap publishes the row; this only
