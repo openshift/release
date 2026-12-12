@@ -3,6 +3,25 @@ base_images:
     name: rebasebot
     namespace: ci
     tag: latest
+build_root:
+  image_stream_tag:
+    name: release
+    namespace: openshift
+    tag: rhel-9-release-golang-1.26-openshift-5.0
+images:
+  items:
+  - dockerfile_literal: |
+      FROM src
+      RUN dnf install -y skopeo && \
+          make operator-sdk && \
+          chmod -R a+rwX bin && \
+          curl -sL https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64 -o /usr/local/bin/yq && \
+          chmod +x /usr/local/bin/yq
+    inputs:
+      src:
+        as:
+        - src
+    to: verify-release-tools
 resources:
   '*':
     limits:
@@ -43,6 +62,93 @@ tests:
         requests:
           cpu: 400m
           memory: 1Gi
+- as: verify-release-staged
+  cluster_claim:
+    architecture: amd64
+    cloud: aws
+    owner: serverless-ci
+    product: ocp
+    timeout: 2h0m0s
+    version: "4.22"
+  cron: 0 4 29 2 *
+  max_concurrency: 1
+  reporter_config:
+    channel: '#serverless-ci'
+    job_states_to_report:
+    - success
+    - failure
+    - error
+    report_template: '{{if eq .Status.State "success"}} :rainbow: Job *{{.Spec.Job}}*
+      ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs> :rainbow: {{else}}
+      :volcano: Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View
+      logs> :volcano: {{end}}'
+  steps:
+    allow_best_effort_post_steps: true
+    allow_skip_on_success: true
+    post:
+    - as: openshift-must-gather
+      best_effort: true
+      cli: latest
+      commands: oc adm must-gather --dest-dir "${ARTIFACT_DIR}/gather-openshift"
+      from: src
+      optional_on_success: true
+      resources:
+        requests:
+          cpu: 100m
+      timeout: 20m0s
+    - as: openshift-gather-extra
+      best_effort: true
+      cli: latest
+      commands: curl -sSL https://raw.githubusercontent.com/openshift/release/main/ci-operator/step-registry/gather/extra/gather-extra-commands.sh
+        | /bin/bash -s
+      from: src
+      grace_period: 1m0s
+      optional_on_success: true
+      resources:
+        requests:
+          cpu: 300m
+          memory: 300Mi
+      timeout: 20m0s
+    test:
+    - as: install
+      cli: latest
+      commands: |
+        ./hack/openshift/install-release.sh --mode staged \
+          --registry-authfile /var/run/secrets/ci-pull-credentials/.dockerconfigjson \
+          --fail-if-installed
+      credentials:
+      - bundle: ci-pull-credentials
+        mount_path: /var/run/secrets/ci-pull-credentials
+        namespace: ci
+      from: verify-release-tools
+      resources:
+        requests:
+          cpu: 100m
+      timeout: 30m0s
+    - as: verify
+      cli: latest
+      commands: |
+        ln -s "$(command -v oc)" "$(dirname "$(command -v oc)")/kubectl"
+        GOFLAGS="" ./hack/openshift/verify-release.sh run \
+          --mode staged \
+          --registry-authfile /var/run/secrets/ci-pull-credentials/.dockerconfigjson \
+          --stages a,c,d \
+          --github-token-file /var/run/secrets/github/github-pat \
+          --report "${ARTIFACT_DIR}/verify-release-report.json" \
+          --junit "${ARTIFACT_DIR}/junit-verify-release.xml"
+      credentials:
+      - bundle: ci-pull-credentials
+        mount_path: /var/run/secrets/ci-pull-credentials
+        namespace: ci
+      - collection: openshift-knative
+        group: functions-operator-testing
+        mount_path: /var/run/secrets/github
+      from: verify-release-tools
+      resources:
+        requests:
+          cpu: 100m
+      timeout: 1h30m0s
+    workflow: generic-claim
 zz_generated_metadata:
   branch: main
   org: openshift
