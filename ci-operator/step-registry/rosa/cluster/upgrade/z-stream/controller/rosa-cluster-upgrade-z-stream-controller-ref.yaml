@@ -1,0 +1,50 @@
+ref:
+  as: rosa-cluster-upgrade-z-stream-controller
+  from: rosa-aws-cli
+  commands: rosa-cluster-upgrade-z-stream-controller-commands.sh
+  timeout: 20m0s
+  grace_period: 1m0s
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  credentials:
+  - namespace: test-credentials
+    bundle: rosa-z-stream-upgrade-controller
+    mount_path: /etc/rosa-z-stream-upgrade-controller
+  env:
+  - name: SUPPORTED_STREAMS
+    default: 4.19 4.20 4.21 4.22 5.0
+    documentation: Space-separated OCP Y-streams reconciled independently by the controller.
+  - name: OCM_LOGIN_ENV
+    default: staging
+    documentation: ROSA environment whose HCP version catalog is queried.
+  - name: CHANNEL_GROUP
+    default: stable
+    documentation: ROSA version channel whose HCP versions are considered.
+  - name: Z_STREAM_RELEASE_MAX_AGE_SECONDS
+    default: "86400"
+    documentation: Only releases younger than this age are eligible for a new worker job.
+  - name: RELEASE_CONTROLLER_BASE_URL
+    default: https://amd64.ocp.releases.ci.openshift.org
+    documentation: OCP release-controller base URL used to discover accepted stable releases.
+  - name: PROW_KUBECONFIG
+    default: /etc/rosa-z-stream-upgrade-controller/kubeconfig
+    documentation: Kubeconfig with read/create access to ProwJobs in PROW_NAMESPACE.
+  - name: PROW_NAMESPACE
+    default: ci
+    documentation: Namespace containing ProwJob resources.
+  - name: WORKER_TARGET
+    default: rosa-hcp-z-stream-upgrade-worker
+    documentation: Generic ci-operator target used for dynamically created worker jobs.
+  - name: MAX_TRIGGERS_PER_RUN
+    default: "5"
+    documentation: Maximum number of new worker jobs created by one reconciliation.
+  documentation: |-
+    Reconciles every supported OCP Y-stream against the release controller and
+    the ROSA HCP stable catalog. For each accepted release younger than 24 hours,
+    it selects the immediately preceding patch and verifies that ROSA advertises
+    the exact source-to-target upgrade. It then clones its generated ProwJob as
+    one generic worker target and injects the Y-stream, source and target through
+    ci-operator multi-stage parameters. A deterministic ProwJob name makes
+    reconciliation idempotent without a database or artifact-history lookup.
