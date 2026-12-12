@@ -1,4 +1,8 @@
 base_images:
+  dev-scripts:
+    name: test
+    namespace: ocp-kni
+    tag: dev-scripts
   lightspeed-service-api:
     name: lightspeed-service-api
     namespace: ols
@@ -49,7 +53,7 @@ releases:
     release:
       architecture: multi
       channel: stable
-      version: "4.16"
+      version: "4.22"
 resources:
   '*':
     limits:
@@ -573,6 +577,106 @@ tests:
         requests:
           cpu: 100m
     workflow: generic-claim
+- as: bundle-e2e-metal-ipv6
+  capabilities:
+  - intranet
+  cluster: build10
+  cron: 40 4 * * *
+  steps:
+    cluster_profile: equinix-ocp-metal
+    dependencies:
+      OO_BUNDLE: lightspeed-bundle-test
+    env:
+      DEVSCRIPTS_CONFIG: |
+        IP_STACK=v6
+        ENABLE_LOCAL_REGISTRY=true
+    post:
+    - chain: baremetalds-ofcir-post
+    pre:
+    - chain: baremetalds-ofcir-pre
+    test:
+    - as: e2e-install
+      cli: latest
+      commands: |
+        set -o errexit
+        set -o pipefail
+        if test -f "${SHARED_DIR}/proxy-conf.sh"; then
+          source "${SHARED_DIR}/proxy-conf.sh"
+        fi
+
+        echo "== Assert the cluster is IPv6-only"
+        for cidr in $(oc get network.config.openshift.io cluster -o jsonpath='{.spec.serviceNetwork[*]}'); do
+          echo "serviceNetwork: $cidr"
+          if [[ "$cidr" != *:* ]]; then
+            echo "FAIL: service network $cidr is not IPv6"; exit 1
+          fi
+        done
+        for cidr in $(oc get network.config.openshift.io cluster -o jsonpath='{.spec.clusterNetwork[*].cidr}'); do
+          echo "clusterNetwork: $cidr"
+          if [[ "$cidr" != *:* ]]; then
+            echo "FAIL: pod network $cidr is not IPv6"; exit 1
+          fi
+        done
+        node_ips=$(oc get nodes -o jsonpath='{range .items[*].status.addresses[?(@.type=="InternalIP")]}{.address}{"\n"}{end}')
+        echo "Node internal IPs:"; echo "$node_ips"
+        if echo "$node_ips" | grep -qv ':'; then
+          echo "FAIL: expected all node internal IPs to be IPv6"; exit 1
+        fi
+        svc_ip=$(oc get svc kubernetes -n default -o jsonpath='{.spec.clusterIP}')
+        echo "kubernetes service clusterIP: $svc_ip"
+        if [[ "$svc_ip" != *:* ]]; then
+          echo "FAIL: service network is not IPv6"; exit 1
+        fi
+        echo "Cluster is IPv6-only."
+
+        oc create namespace openshift-lightspeed
+        oc label namespaces openshift-lightspeed openshift.io/cluster-monitoring=true --overwrite=true
+        operator-sdk run bundle --timeout=10m -n openshift-lightspeed "$OO_BUNDLE"
+        oc wait --for condition=Available -n openshift-lightspeed deployment lightspeed-operator-controller-manager
+      dependencies:
+      - env: OO_BUNDLE
+        name: lightspeed-bundle-test
+      from: operator-sdk
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
+    - as: e2e-test
+      cli: latest
+      commands: |
+        export GOFLAGS="-mod=readonly"
+
+        export LLM_PROVIDER=openai
+        export LLM_MODEL=gpt-6-luna
+        export LLM_TOKEN=$(cat /var/run/openai/token)
+        export CONDITION_TIMEOUT=600
+        echo "starting tests for $LLM_PROVIDER $LLM_MODEL"
+        make test-e2e
+
+        export AZUREOPENAI_PROVIDER_KEY_PATH=/var/run/azure_openai/token
+        export AZUREOPENAI_ENTRA_ID_TENANT_ID=$(cat /var/run/azureopenai-entra-id/tenant_id)
+        export AZUREOPENAI_ENTRA_ID_CLIENT_ID=$(cat /var/run/azureopenai-entra-id/client_id)
+        export AZUREOPENAI_ENTRA_ID_CLIENT_SECRET=$(cat /var/run/azureopenai-entra-id/client_secret)
+        export LLM_TOKEN=$(cat ${AZUREOPENAI_PROVIDER_KEY_PATH})
+        export LLM_PROVIDER="azure_openai"
+        export LLM_MODEL="gpt-6-luna"
+        echo "starting tests for $LLM_PROVIDER $LLM_MODEL"
+        make test-e2e
+      credentials:
+      - collection: openshift-lightspeed-service-creds
+        group: openai
+        mount_path: /var/run/openai
+      - collection: openshift-lightspeed-service-creds
+        group: azureopenai-apitoken
+        mount_path: /var/run/azure_openai
+      - collection: openshift-lightspeed-service-creds
+        group: azureopenai-entra-id
+        mount_path: /var/run/azureopenai-entra-id
+      from: src
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
 - as: security
   skip_if_only_changed: ^docs/|\.md$|lightspeed-catalog.*|^\.tekton/|^\.github/|^hack/|^\.ai/|^(?:.*/)?(?:\.gitignore|\.snyk|\.dockerignore|OWNERS|PROJECT|LICENSE)$
   steps:
