@@ -38,6 +38,120 @@ collect_operator_logs() {
     fi
 }
 
+# Row bound for a diagnostic section, and the per-query wait cap. Readiness
+# diagnostics run on paths where the API may already be unresponsive, so each
+# query caps its own wait instead of eating the step's remaining runtime and
+# the TERM grace period that collect_operator_logs needs to write artifacts.
+PKO_DIAG_MAX_ROWS=10
+PKO_DIAG_REQUEST_TIMEOUT=10s
+
+# Print at most PKO_DIAG_MAX_ROWS indented rows of an already-sanitized
+# diagnostic section, always stating how many rows existed so a truncated
+# section is never mistaken for a complete one.
+log_bounded_rows() {
+    local heading="$1"
+    local rows="$2"
+    local total=0
+
+    if [[ -z "${rows}" ]]; then
+        log "  ${heading}: no rows returned"
+        return 0
+    fi
+    total=$(printf '%s\n' "${rows}" | wc -l)
+    log "  ${heading}; showing up to ${PKO_DIAG_MAX_ROWS} of ${total}:"
+    printf '%s\n' "${rows}" | awk -v bound="${PKO_DIAG_MAX_ROWS}" 'NR <= bound { print "    " $0 }' >&2
+    return 0
+}
+
+# Print a bounded, sanitized summary of Package Operator state when the
+# readiness gate fails, so the build log explains WHY readiness could not be
+# confirmed without having to download artifacts.
+#
+#   collect_pko_readiness_diagnostics <context> [clusterpackage-name ...]
+#
+# This complements collect_operator_logs (which runs on EXIT and writes the
+# full PKO logs and events to ARTIFACT_DIR); it deliberately does not repeat
+# that collection. Everything printed here is derived data — resource names,
+# phases, replica counts, condition types/statuses/reasons and event reason
+# counts. Raw objects, specs, condition messages, oc stderr and node/host
+# identifiers are never printed: this output lands in publicly retained Prow
+# build logs, and those fields carry image pullspecs, registry hostnames and
+# the API server URL.
+#
+# Every lookup is best-effort. The function never fails and never alters the
+# caller's exit status, so a failure path can call it immediately before
+# exiting with its own status.
+collect_pko_readiness_diagnostics() {
+    local context="${1:-unspecified}"
+    if [[ "$#" -gt 0 ]]; then
+        shift
+    fi
+    local pko_ns="openshift-package-operator"
+    local summary=""
+    local ns_status=0
+    local ns_found=""
+
+    log "PKO readiness diagnostics (${context}):"
+
+    # Probe the namespace first, the way collect_operator_logs does. "Package
+    # Operator is not installed" and "the query failed" are different answers
+    # for a triager, and neither is worth three more queries. The status/output
+    # split is the same one the readiness gate itself relies on.
+    ns_found=$(oc get namespace "${pko_ns}" --ignore-not-found -o name \
+        --request-timeout="${PKO_DIAG_REQUEST_TIMEOUT}" 2>/dev/null) || ns_status=$?
+    if [[ "${ns_status}" -ne 0 ]]; then
+        log "  Namespace ${pko_ns}: query failed (oc exit status ${ns_status}); skipping PKO workload state"
+    elif [[ -z "${ns_found}" ]]; then
+        log "  Namespace ${pko_ns}: not present; skipping PKO workload state"
+    else
+        # `|| true` sits inside each substitution so the assignment's own
+        # status is always 0 and errexit can never fire on a best-effort probe.
+        summary=$(oc get deployment -n "${pko_ns}" --no-headers \
+            -o custom-columns=':metadata.name,:status.replicas,:status.readyReplicas,:status.availableReplicas' \
+            --request-timeout="${PKO_DIAG_REQUEST_TIMEOUT}" 2>/dev/null || true)
+        log_bounded_rows "PKO deployments (name replicas ready available)" "${summary}"
+
+        summary=$(oc get pods -n "${pko_ns}" --no-headers \
+            -o custom-columns=':metadata.name,:status.phase,:status.containerStatuses[*].ready,:status.containerStatuses[*].restartCount' \
+            --request-timeout="${PKO_DIAG_REQUEST_TIMEOUT}" 2>/dev/null || true)
+        log_bounded_rows "PKO pods (name phase ready restarts)" "${summary}"
+
+        # Scheduling and workload events reduced to reason counts. Messages are
+        # dropped on purpose: they routinely carry node names and image
+        # references. Pod events are not selected on their own because a
+        # restart that never completes usually surfaces as a Deployment or
+        # ReplicaSet reason (ProgressDeadlineExceeded, FailedCreate).
+        summary=$(oc get events -n "${pko_ns}" --no-headers -o custom-columns=':reason' \
+            --request-timeout="${PKO_DIAG_REQUEST_TIMEOUT}" 2>/dev/null \
+            | sort | uniq -c | sort -rn || true)
+        log_bounded_rows "PKO namespace event reasons (count reason)" "${summary}"
+    fi
+
+    # Condition type/status/reason/lastTransitionTime for the ClusterPackages
+    # the gate inspected. lastTransitionTime is the value the gate compares
+    # against its restart baseline, so it is the field that explains the
+    # verdict. Condition messages are excluded; they embed image pullspecs.
+    local cp=""
+    local shown=0
+    local row=""
+    for cp in "$@"; do
+        if [[ "${shown}" -ge "${PKO_DIAG_MAX_ROWS}" ]]; then
+            log "  ClusterPackage conditions: showed ${PKO_DIAG_MAX_ROWS} of $#, remainder omitted"
+            break
+        fi
+        shown=$((shown + 1))
+        row=$(oc get clusterpackage "${cp}" --no-headers \
+            -o custom-columns=':status.conditions[*].type,:status.conditions[*].status,:status.conditions[*].reason,:status.conditions[*].lastTransitionTime' \
+            --request-timeout="${PKO_DIAG_REQUEST_TIMEOUT}" 2>/dev/null || true)
+        if [[ -z "${row}" ]]; then
+            row="no condition data available"
+        fi
+        log "  ClusterPackage ${cp} conditions (types statuses reasons transitions): ${row}"
+    done
+
+    return 0
+}
+
 trap 'collect_operator_logs; CHILDREN=$(jobs -p); if test -n "${CHILDREN}"; then kill ${CHILDREN} && wait; fi' TERM EXIT
 
 log(){
@@ -127,42 +241,64 @@ if [[ -s /tmp/ci-registry-creds.json ]]; then
     # post-restart by checking that at least one existing ClusterPackage has
     # a condition lastTransitionTime newer than our pre-restart baseline.
     # This proves controllers are processing, not just showing stale state.
-    EXISTING_CPS=$(oc get clusterpackage --no-headers -o custom-columns=':metadata.name' 2>/dev/null || true)
+    #
+    # Keep the list exit status separate from the list output: a query that
+    # failed and a cluster that genuinely has no ClusterPackages both leave the
+    # output empty, but only the first means the gate never learned anything
+    # about the cluster. Both still fail closed; they just need different error
+    # messages so triage does not chase a missing-ClusterPackage theory when
+    # the query itself was the problem. Only the numeric status is kept; see
+    # collect_pko_readiness_diagnostics for why oc stderr is never logged.
+    CP_LIST_STATUS=0
+    EXISTING_CPS=$(oc get clusterpackage --no-headers -o custom-columns=':metadata.name' 2>/dev/null) || CP_LIST_STATUS=$?
     BASELINE_EPOCH=$(date -d "${PKO_RESTART_BASELINE}" +%s 2>/dev/null || true)
-    if [[ -n "${EXISTING_CPS}" && -n "${BASELINE_EPOCH}" ]]; then
-        log "Waiting for PKO to reconcile post-restart (baseline: ${PKO_RESTART_BASELINE})..."
-        PKO_READY=""
-        for i in $(seq 1 12); do
-            for cp in ${EXISTING_CPS}; do
-                # Get all lastTransitionTime values from status conditions
-                TIMESTAMPS=$(oc get clusterpackage "${cp}" \
-                    -o jsonpath='{.status.conditions[*].lastTransitionTime}' 2>/dev/null || true)
-                for ts in ${TIMESTAMPS}; do
-                    TS_EPOCH=$(date -d "${ts}" +%s 2>/dev/null || true)
-                    if [[ -n "${TS_EPOCH}" && "${TS_EPOCH}" -gt "${BASELINE_EPOCH}" ]]; then
-                        log "PKO is active post-restart: ClusterPackage ${cp} has condition updated at ${ts} (after baseline ${PKO_RESTART_BASELINE})"
-                        PKO_READY=1
-                        break 2
-                    fi
-                done
-            done
-            if [[ -n "${PKO_READY}" ]]; then
-                break
-            fi
-            log "  PKO readiness check attempt ${i}/12: no post-restart condition timestamps yet"
-            sleep 5
-        done
-        if [[ -z "${PKO_READY}" ]]; then
-            log "ERROR: PKO readiness could not be verified — no ClusterPackage condition was updated after restart baseline ${PKO_RESTART_BASELINE}"
-            log "ERROR: PKO controllers may not be reconciling. Check PKO pod logs for errors."
-            for cp in ${EXISTING_CPS}; do
-                oc get clusterpackage "${cp}" -o yaml 2>/dev/null || true
-            done
-            exit 1
-        fi
-    else
-        log "ERROR: PKO readiness could not be verified — no existing ClusterPackages found to validate post-restart reconciliation"
+    if [[ "${CP_LIST_STATUS}" -ne 0 ]]; then
+        log "ERROR: PKO readiness could not be verified — the ClusterPackage list query failed (oc exit status ${CP_LIST_STATUS})"
+        log "ERROR: Package Operator CRDs may be absent, access may be denied, or the API may be unreachable; PKO reconciliation state is unknown"
+        collect_pko_readiness_diagnostics "clusterpackage-list-failed"
+        exit 1
+    fi
+    if [[ -z "${EXISTING_CPS}" ]]; then
+        log "ERROR: PKO readiness could not be verified — the ClusterPackage list succeeded but returned no ClusterPackages"
         log "ERROR: At least one ClusterPackage must exist on the cluster for the readiness gate to confirm PKO is operational"
+        collect_pko_readiness_diagnostics "no-clusterpackages"
+        exit 1
+    fi
+    if [[ -z "${BASELINE_EPOCH}" ]]; then
+        log "ERROR: PKO readiness could not be verified — restart baseline could not be converted to epoch seconds"
+        exit 1
+    fi
+    log "Waiting for PKO to reconcile post-restart (baseline: ${PKO_RESTART_BASELINE})..."
+    PKO_READY=""
+    for i in $(seq 1 12); do
+        for cp in ${EXISTING_CPS}; do
+            # Get all lastTransitionTime values from status conditions
+            TIMESTAMPS=$(oc get clusterpackage "${cp}" \
+                -o jsonpath='{.status.conditions[*].lastTransitionTime}' 2>/dev/null || true)
+            for ts in ${TIMESTAMPS}; do
+                TS_EPOCH=$(date -d "${ts}" +%s 2>/dev/null || true)
+                if [[ -n "${TS_EPOCH}" && "${TS_EPOCH}" -gt "${BASELINE_EPOCH}" ]]; then
+                    log "PKO is active post-restart: ClusterPackage ${cp} has condition updated at ${ts} (after baseline ${PKO_RESTART_BASELINE})"
+                    PKO_READY=1
+                    break 2
+                fi
+            done
+        done
+        if [[ -n "${PKO_READY}" ]]; then
+            break
+        fi
+        log "  PKO readiness check attempt ${i}/12: no post-restart condition timestamps yet"
+        sleep 5
+    done
+    if [[ -z "${PKO_READY}" ]]; then
+        log "ERROR: PKO readiness could not be verified — no ClusterPackage condition was updated after restart baseline ${PKO_RESTART_BASELINE}"
+        log "ERROR: PKO controllers may not be reconciling. Check PKO pod logs for errors."
+        # Word splitting is intended: EXISTING_CPS is a newline-separated list.
+        # Only sanitized condition columns go to the public build log here;
+        # collect_operator_logs writes the full objects for the operator and
+        # e2e ClusterPackages to ARTIFACT_DIR on exit.
+        # shellcheck disable=SC2086
+        collect_pko_readiness_diagnostics "no-post-restart-reconciliation" ${EXISTING_CPS}
         exit 1
     fi
 
