@@ -129,9 +129,15 @@ class TimelineFixture(unittest.TestCase):
         self.artifact = self.directory / "conformance-failure-timeline.json"
         self.snippet = self.directory / "snippet.sh"
         self.snippet.write_text(timeline_snippet() + "\n", encoding="utf-8")
+        # Set by publish(); declared here so the attribute always exists.
+        self.completed = None
 
     def write_source(self, items, name="e2e-events_20250610-120000.json"):
         (self.junit / name).write_text(json.dumps({"items": items}), encoding="utf-8")
+
+    def write_raw_source(self, text, name="e2e-events_20250610-120000.json"):
+        """Write an intervals file verbatim, envelope and all."""
+        (self.junit / name).write_text(text, encoding="utf-8")
 
     def restricted_path(self, without):
         """A PATH holding only the tools the projection uses, minus one."""
@@ -159,6 +165,11 @@ class TimelineFixture(unittest.TestCase):
     def publish(self, path=None, **environment):
         body = f'publish_failure_timeline "{self.junit}" "{self.artifact}"\n'
         completed = self.run_snippet(body, path=path, **environment)
+        # Kept so a test can assert on the shell trace. The entry cap and the
+        # size limit are both observable in the artifact itself, but the
+        # normalized processing timeout is only ever visible as an argument to
+        # the timeout binary, which the step traces.
+        self.completed = completed
         # The projection is diagnostic: it must never report failure, because
         # the caller reuses the suite exit code immediately afterwards.
         self.assertEqual(completed.returncode, 0, completed.stderr)
@@ -176,10 +187,23 @@ class TimelineFixture(unittest.TestCase):
         self.assertEqual(set(document["window"]), {"start", "end"})
         for entry in document["tests"]:
             self.assertEqual(set(entry), ENTRY_KEYS)
+        # Invariants every projection owes its reader, asserted for each
+        # fixture rather than restated case by case: the window is ordered,
+        # and it contains every entry the artifact lists.
+        start, end = document["window"]["start"], document["window"]["end"]
+        if start is not None and end is not None:
+            self.assertLessEqual(start, end)
+        for entry in document["tests"]:
+            self.assertLessEqual(entry["start"], entry["end"])
+            self.assertLessEqual(start, entry["start"])
+            self.assertLessEqual(entry["end"], end)
+        # The temp file lands next to the artifact in ${ARTIFACT_DIR}; a
+        # leftover would be published as a stray file of its own.
+        self.assertEqual(list(self.artifact.parent.glob("*.tmp")), [])
         return document
 
 
-class FailureTimelineProjectionTests(TimelineFixture):
+class FailureTimelineProjectionTests(TimelineFixture):  # pylint: disable=too-many-public-methods
     """What the projection writes for full, partial, capped and broken inputs."""
 
     def test_full_input_projects_every_non_passing_case(self):
@@ -245,6 +269,12 @@ class FailureTimelineProjectionTests(TimelineFixture):
         self.assertEqual(document["counts"]["droppedInvalid"], 5)
         self.assertEqual(document["counts"]["unparsableIntervals"], 0)
         self.assertEqual([entry["name"] for entry in document["tests"]], ["[sig-network] bravo"])
+        # Only the two intervals with ordered, non-null pairs reach the window:
+        # bravo and the unnamed 12:11-12:12 case. The reversed 12:10-12:09 pair
+        # is excluded, so the window cannot start later than it ends.
+        self.assertEqual(document["window"]["start"], "2025-06-10T12:01:00Z")
+        self.assertEqual(document["window"]["end"], "2025-06-10T12:12:00Z")
+        self.assertLessEqual(document["window"]["start"], document["window"]["end"])
 
     def test_unprojectable_interval_is_counted_not_silently_dropped(self):
         self.write_source([
@@ -272,6 +302,64 @@ class FailureTimelineProjectionTests(TimelineFixture):
         self.assertEqual(document["reason"], "intervals-unparsable")
         self.assertEqual(document["counts"]["unparsableIntervals"], 1)
         self.assertEqual(document["tests"], [])
+
+    def test_unusable_envelope_is_not_reported_as_full_coverage(self):
+        # An absent or non-array items collection is a broken source, not a
+        # suite that ran zero tests, and must not be reported as complete.
+        for raw in ('{}', '{"items":null}', '{"items":"nope"}', '{"items":{}}',
+                    '[1,2]', '"just a string"', 'null'):
+            with self.subTest(source=raw):
+                self.write_raw_source(raw)
+                document = self.publish()
+                self.assertEqual(document["coverage"], "missing")
+                self.assertEqual(document["reason"], "source-invalid")
+                self.assertEqual(document["tests"], [])
+                self.assertIsNone(document["window"]["start"])
+                self.assertIsNone(document["window"]["end"])
+
+    def test_empty_items_collection_is_a_valid_complete_projection(self):
+        # The counterpart to the case above: an empty array really is an empty
+        # suite, and must keep reporting full coverage.
+        self.write_raw_source('{"items":[]}')
+        document = self.publish()
+        self.assertEqual(document["coverage"], "full")
+        self.assertEqual(document["reason"], "complete")
+        self.assertEqual(document["tests"], [])
+        self.assertEqual(document["counts"]["e2eTestIntervalsScanned"], 0)
+        self.assertEqual(document["counts"]["emitted"], 0)
+        self.assertIsNone(document["window"]["start"])
+        self.assertIsNone(document["window"]["end"])
+
+    def test_window_ignores_intervals_without_an_ordered_timestamp_pair(self):
+        # A reversed range is dropped from the entries, so it must not survive
+        # in the window either and invert it.
+        self.write_source([
+            interval("[sig-node] reversed", "Failed",
+                     "2025-06-10T12:10:00Z", "2025-06-10T12:09:00Z"),
+        ])
+        document = self.publish()
+        self.assertEqual(document["counts"]["emitted"], 0)
+        self.assertIsNone(document["window"]["start"])
+        self.assertIsNone(document["window"]["end"])
+
+    def test_window_uses_only_valid_pairs_including_passing_tests(self):
+        self.write_source([
+            # A valid passing case bounds the suite just as a failure does.
+            interval("[sig-arch] alpha", "Passed",
+                     "2025-06-10T12:00:00Z", "2025-06-10T12:05:00Z"),
+            # Reversed: neither bound may be taken from it.
+            interval("[sig-node] reversed", "Failed",
+                     "2025-06-10T23:00:00Z", "2025-06-10T01:00:00Z"),
+            # Half-null: contributes no bound at all.
+            interval("[sig-node] no-end", "Failed", "2025-06-10T00:30:00Z", None),
+            interval("[sig-network] bravo", "Failed",
+                     "2025-06-10T12:30:00Z", "2025-06-10T12:40:00Z"),
+        ])
+        document = self.publish()
+        self.assertEqual(document["window"]["start"], "2025-06-10T12:00:00Z")
+        self.assertEqual(document["window"]["end"], "2025-06-10T12:40:00Z")
+        self.assertEqual([entry["name"] for entry in document["tests"]],
+                         ["[sig-network] bravo"])
 
     def test_concatenated_documents_yield_exactly_one_artifact_document(self):
         payload = json.dumps({"items": [
@@ -329,6 +417,86 @@ class FailureTimelineProjectionTests(TimelineFixture):
         self.assertEqual(document["coverage"], "full")
         self.assertEqual(document["counts"]["emitted"], 1)
 
+    def test_invalid_octal_source_cap_still_rejects_an_oversized_source(self):
+        # "08" is a digit string but not a valid octal literal. Left
+        # unnormalized it makes the size comparison error out, and the guard
+        # then waves an arbitrarily large source straight through to jq.
+        self.write_source([
+            interval("[sig-network] bravo", "Failed", "2025-06-10T12:01:00Z", "2025-06-10T12:02:00Z"),
+        ])
+        document = self.publish(FAILURE_TIMELINE_MAX_SOURCE_BYTES="08")
+        self.assertEqual(document["coverage"], "missing")
+        self.assertEqual(document["reason"], "source-too-large")
+        self.assertEqual(document["tests"], [])
+
+    def test_leading_zero_source_cap_is_read_as_decimal_not_octal(self):
+        # A source of 120 bytes against a cap of "0144": 144 decimal admits it,
+        # 144 octal is 100 and would reject it. The digits are all valid octal,
+        # so only the base decides the outcome.
+        padded = '{"items":[]}'.ljust(120)
+        self.assertEqual(len(padded.encode("utf-8")), 120)
+        self.write_raw_source(padded)
+        document = self.publish(FAILURE_TIMELINE_MAX_SOURCE_BYTES="0144")
+        self.assertEqual(document["coverage"], "full")
+        self.assertEqual(document["reason"], "complete")
+
+    def test_leading_zero_entry_cap_is_read_as_decimal(self):
+        # A contract check rather than a regression: the entry cap reaches jq
+        # through --argjson, whose parser already reads "009" as 9, so this
+        # holds either side of the normalization. It is pinned because the cap
+        # is user-facing and the two paths must not drift apart.
+        self.write_source([
+            interval(f"[sig-node] case-{index:02d}", "Failed",
+                     f"2025-06-10T12:{index:02d}:00Z", f"2025-06-10T12:{index:02d}:30Z")
+            for index in range(10)
+        ])
+        document = self.publish(FAILURE_TIMELINE_MAX_ENTRIES="009")
+        self.assertEqual(document["maxEntries"], 9)
+        self.assertEqual(document["counts"]["emitted"], 9)
+        self.assertEqual(document["counts"]["omittedByCap"], 1)
+
+    def test_zero_source_cap_rejects_a_nonempty_source(self):
+        # Zero stays a meaningful limit; only an empty source could satisfy it,
+        # and an empty source is already reported as missing beforehand.
+        self.write_source([
+            interval("[sig-network] bravo", "Failed", "2025-06-10T12:01:00Z", "2025-06-10T12:02:00Z"),
+        ])
+        document = self.publish(FAILURE_TIMELINE_MAX_SOURCE_BYTES="0")
+        self.assertEqual(document["coverage"], "missing")
+        self.assertEqual(document["reason"], "source-too-large")
+
+    def test_digit_length_bounds_are_applied_at_the_documented_boundary(self):
+        # The documented widths are 6 digits for the entry cap and 15 for the
+        # size limit. One digit either side of each must land on the right
+        # side of the guard, or the bound is off by one.
+        self.write_source([
+            interval("[sig-network] bravo", "Failed", "2025-06-10T12:01:00Z", "2025-06-10T12:02:00Z"),
+        ])
+        self.assertEqual(self.publish(FAILURE_TIMELINE_MAX_ENTRIES="999999")["maxEntries"], 999999)
+        self.assertEqual(self.publish(FAILURE_TIMELINE_MAX_ENTRIES="1000000")["maxEntries"], 200)
+        # Both of these spell the value 8, padded to 15 and 16 digits. At 15
+        # the limit is accepted and rejects the source; at 16 it is discarded
+        # for the 256 MiB default, which admits it. The outcome therefore
+        # changes on the digit count alone.
+        self.assertEqual(
+            self.publish(FAILURE_TIMELINE_MAX_SOURCE_BYTES="0" * 14 + "8")["reason"],
+            "source-too-large")
+        self.assertEqual(
+            self.publish(FAILURE_TIMELINE_MAX_SOURCE_BYTES="0" * 15 + "8")["coverage"],
+            "full")
+
+    def test_unbounded_digit_settings_fall_back_to_their_defaults(self):
+        # A digit string long enough to overflow shell arithmetic is rejected
+        # outright rather than silently wrapping into a nonsense limit.
+        self.write_source([
+            interval("[sig-network] bravo", "Failed", "2025-06-10T12:01:00Z", "2025-06-10T12:02:00Z"),
+        ])
+        document = self.publish(FAILURE_TIMELINE_MAX_SOURCE_BYTES="9" * 25,
+                                FAILURE_TIMELINE_MAX_ENTRIES="9" * 25)
+        self.assertEqual(document["coverage"], "full")
+        self.assertEqual(document["maxEntries"], 200)
+        self.assertEqual(document["counts"]["emitted"], 1)
+
     def test_unreadable_source_is_reported_without_parsing(self):
         # A directory in the intervals file's place: present and non-empty to
         # the file tests, but its size cannot be read.
@@ -369,13 +537,38 @@ class FailureTimelineProjectionTests(TimelineFixture):
         self.assertEqual(document["reason"], "source-too-large")
         self.assertEqual(document["tests"], [])
 
-    def test_projection_runs_without_a_timeout_binary(self):
+    def test_missing_timeout_binary_skips_the_projection_not_the_ceiling(self):
+        # The processing ceiling is part of the contract, so losing the binary
+        # that enforces it has to cost coverage rather than the bound. The step
+        # still exits normally; only the projection is given up.
         self.write_source([
             interval("[sig-network] bravo", "Failed", "2025-06-10T12:01:00Z", "2025-06-10T12:02:00Z"),
         ])
         document = self.publish(path=self.restricted_path("timeout"))
+        self.assertEqual(document["coverage"], "missing")
+        self.assertEqual(document["reason"], "timeout-unavailable")
+        self.assertEqual(document["tests"], [])
+
+    def test_zero_timeout_falls_back_to_the_default_ceiling(self):
+        # "timeout 0" means "no timeout", so a zero setting must not reach it.
+        self.write_source([
+            interval("[sig-network] bravo", "Failed", "2025-06-10T12:01:00Z", "2025-06-10T12:02:00Z"),
+        ])
+        document = self.publish(FAILURE_TIMELINE_TIMEOUT_SECONDS="0")
         self.assertEqual(document["coverage"], "full")
-        self.assertEqual([entry["name"] for entry in document["tests"]], ["[sig-network] bravo"])
+        self.assertIn("timeout 120 jq", self.completed.stderr)
+        self.assertNotIn("timeout 0 jq", self.completed.stderr)
+
+    def test_timeout_setting_is_normalized_rather_than_passed_through(self):
+        self.write_source([
+            interval("[sig-network] bravo", "Failed", "2025-06-10T12:01:00Z", "2025-06-10T12:02:00Z"),
+        ])
+        for setting, expected in (("030", "timeout 30 jq"), ("00", "timeout 120 jq"),
+                                  ("9" * 7, "timeout 120 jq"), ("-5", "timeout 120 jq")):
+            with self.subTest(timeout=setting):
+                document = self.publish(FAILURE_TIMELINE_TIMEOUT_SECONDS=setting)
+                self.assertEqual(document["coverage"], "full")
+                self.assertIn(expected, self.completed.stderr)
 
     def test_shell_options_are_left_as_they_were_found(self):
         self.write_source([
@@ -405,6 +598,18 @@ class FailureTimelineProjectionTests(TimelineFixture):
         document = self.publish()
         self.assertEqual(document["coverage"], "missing")
         self.assertEqual(document["reason"], "projection-failed")
+
+    def test_empty_projection_output_means_a_bad_envelope_and_nothing_else(self):
+        # The projection signals an unusable envelope by emitting no document
+        # at all, which the shell reads off the empty temp file. That
+        # inference is only sound while no other input reaches the same state,
+        # so pin the neighbouring failures to their own distinct reason.
+        for raw in ('   \n\t  ', '{"items": [', '{"items": [}', 'not json at all'):
+            with self.subTest(source=raw):
+                self.write_raw_source(raw)
+                document = self.publish()
+                self.assertEqual(document["coverage"], "missing")
+                self.assertEqual(document["reason"], "projection-failed")
 
     def test_newest_intervals_file_wins(self):
         self.write_source([

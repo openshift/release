@@ -96,12 +96,33 @@ chain:
         local junit_dir="$1" out_file="$2"
         # Guards against a pathological input. Every one of them falls back to
         # its default rather than failing the projection.
+        #
+        # Each setting is accepted only as a bounded run of digits, which keeps
+        # an overlong value from overflowing the arithmetic below or reaching
+        # jq as an absurd cap. The accepted digits are then read with an
+        # explicit base, which matters for the size limit in particular: "08"
+        # is a digit string but an invalid octal literal, so without 10# the
+        # comparison below errors out and lets an oversized source through.
         local max_entries="${FAILURE_TIMELINE_MAX_ENTRIES:-}"
         local max_source_bytes="${FAILURE_TIMELINE_MAX_SOURCE_BYTES:-}"
         local timeout_seconds="${FAILURE_TIMELINE_TIMEOUT_SECONDS:-}"
-        [[ "${max_entries}" =~ ^[0-9]+$ ]] || max_entries=200
-        [[ "${max_source_bytes}" =~ ^[0-9]+$ ]] || max_source_bytes=268435456
-        [[ "${timeout_seconds}" =~ ^[0-9]+$ ]] || timeout_seconds=120
+        if [[ "${max_entries}" =~ ^[0-9]{1,6}$ ]]; then
+          max_entries=$(( 10#${max_entries} ))
+        else
+          max_entries=200
+        fi
+        if [[ "${max_source_bytes}" =~ ^[0-9]{1,15}$ ]]; then
+          max_source_bytes=$(( 10#${max_source_bytes} ))
+        else
+          max_source_bytes=268435456
+        fi
+        # Zero is rejected along with the rest: "timeout 0" means "no timeout",
+        # so accepting it would remove the ceiling instead of tightening it.
+        if [[ "${timeout_seconds}" =~ ^[0-9]{1,6}$ ]] && (( 10#${timeout_seconds} > 0 )); then
+          timeout_seconds=$(( 10#${timeout_seconds} ))
+        else
+          timeout_seconds=120
+        fi
 
         mkdir -p "$(dirname "${out_file}")" || return 0
 
@@ -143,15 +164,17 @@ chain:
 
         # Bound the projection itself so a pathological input cannot extend the
         # step; this is a ceiling on diagnostic work, not a wait or a retry.
-        local -a runner=()
-        if command -v timeout >/dev/null 2>&1; then
-          runner=(timeout "${timeout_seconds}")
+        # Without timeout there is no ceiling, so report the coverage as
+        # missing rather than run the projection unbounded.
+        if ! command -v timeout >/dev/null 2>&1; then
+          failure_timeline_unavailable "${out_file}" "timeout-unavailable"
+          return 0
         fi
 
         local tmp_file="${out_file}.tmp"
         # -n plus a single "input" keeps the output to exactly one document even
         # if the source file holds concatenated JSON values.
-        if ! "${runner[@]}" jq -n --argjson maxEntries "${max_entries}" '
+        if ! timeout "${timeout_seconds}" jq -n --argjson maxEntries "${max_entries}" '
           # The producer serializes k8s metav1.Time, which is always whole
           # seconds in UTC. Anything else is counted as dropped rather than
           # compared, because these strings are ordered lexically below.
@@ -165,14 +188,31 @@ chain:
               start: (.from | validtime),
               end: (.to | validtime)
             };
+          # One complete, correctly ordered timestamp pair. Both the emitted
+          # entries and the suite window require it, and they have to agree on
+          # it: sharing the definition is what keeps every emitted entry inside
+          # the window the artifact reports.
+          def orderedpair:
+            .start != null and .end != null and .start <= .end;
           input
-          | [ (.items // [])[]
+          # An envelope that is not an object carrying an items array is
+          # unusable, not an empty suite. Emitting nothing here leaves the
+          # caller an empty file, which it reports as missing coverage rather
+          # than as a complete projection of zero tests. "and" short-circuits,
+          # so .items is only read once the document is known to be an object.
+          | select(type == "object" and (.items | type) == "array")
+          | [ .items[]
               | select(type == "object")
               | select(.source == "E2ETest")
             ] as $e2e
           | [ $e2e[] | (try project catch empty) ] as $scanned
           | (($e2e | length) - ($scanned | length)) as $unparsable
           | ($scanned | map(select((.outcome | type) == "string"))) as $finished
+          # The suite window is built only from finished cases that carry an
+          # ordered pair, so a reversed or half-null range cannot widen or
+          # invert it. Passing cases are included: they bound the suite just as
+          # well as the failures do.
+          | ($finished | map(select(orderedpair))) as $bounding
           | ($finished | map(select(
               .outcome as $o
               | ["Failed", "Flaked", "DidNotFinish", "Unknown"] | index($o)
@@ -181,9 +221,7 @@ chain:
               (.name | type) == "string"
               and (.name | length) > 0
               and (.name | length) <= 1024
-              and .start != null
-              and .end != null
-              and .start <= .end
+              and orderedpair
             ))) as $valid
           | ($valid | sort_by(.start, .end, .name)) as $sorted
           | ($sorted[0:$maxEntries]) as $emitted
@@ -209,14 +247,24 @@ chain:
                 omittedByCap: $omitted
               },
               window: {
-                start: ($finished | map(.start) | map(select(. != null)) | min),
-                end: ($finished | map(.end) | map(select(. != null)) | max)
+                start: ($bounding | map(.start) | min),
+                end: ($bounding | map(.end) | max)
               },
               tests: $emitted
             }
         ' "${source_file}" > "${tmp_file}" 2>/dev/null; then
           rm -f "${tmp_file}"
           failure_timeline_unavailable "${out_file}" "projection-failed"
+          return 0
+        fi
+
+        # The projection deliberately emits nothing for a source that is not an
+        # object carrying an items array. Reporting that as missing coverage
+        # keeps an unusable envelope distinguishable from a genuinely empty
+        # suite, which projects to a document with zero counts.
+        if [[ ! -s "${tmp_file}" ]]; then
+          rm -f "${tmp_file}"
+          failure_timeline_unavailable "${out_file}" "source-invalid"
           return 0
         fi
 
@@ -557,10 +605,17 @@ chain:
         already records in ${ARTIFACT_DIR}/junit/e2e-events_<stamp>.json: the
         stable test name, the outcome and validated RFC3339 start/end times for
         every test case reported as Failed, Flaked, DidNotFinish or Unknown,
-        plus the overall suite window and counts. It exists so suite failures
+        plus counts and the suite window. It exists so suite failures
         can still be correlated with the node and worker health timeline
         collected by the gather steps when the much larger JUnit and interval
         artifacts are dropped by the artifact censor.
+
+        The window spans the finished test cases that carry both a start and
+        an end in the correct order, passing cases included; a case missing
+        one of the two, or reporting them reversed, is left out of it. The
+        window therefore never inverts and always contains every entry listed,
+        but it does not extend to a test that started and never recorded
+        an end.
 
         No test output, event message, node name, kubeconfig or environment
         value is written to the artifact, and the usual artifact censoring
@@ -571,6 +626,13 @@ chain:
         "full", "partial" or "missing"; "reason" names the most significant
         cause, and the "counts" object is the authoritative record of how much
         of the suite the artifact actually covers.
+
+        "reason" is "complete" for full coverage; "entries-capped",
+        "entries-dropped" or "intervals-unparsable" for partial coverage; and
+        for missing coverage one of "source-missing", "source-unreadable",
+        "source-too-large", "source-invalid" (the intervals file parsed but is
+        not an object carrying an "items" array), "jq-unavailable",
+        "timeout-unavailable" or "projection-failed".
     - name: FAILURE_TIMELINE_MAX_ENTRIES
       default: "200"
       documentation: |-
@@ -578,22 +640,26 @@ chain:
         earliest entries are kept, and the artifact reports coverage "partial",
         reason "entries-capped" and the number omitted. "0" keeps the counts
         and the suite window but writes no entries. A value that is not a
-        non-negative integer falls back to 200.
+        non-negative integer of at most 6 digits falls back to 200.
     - name: FAILURE_TIMELINE_MAX_SOURCE_BYTES
       default: "268435456"
       documentation: |-
         PUBLISH_FAILURE_TIMELINE skips an intervals file larger than this and
         reports coverage "missing", reason "source-too-large", rather than
-        parsing an unbounded input. A value that is not a non-negative integer
-        falls back to 268435456 (256 MiB).
+        parsing an unbounded input. "0" rejects every nonempty intervals file.
+        A value that is not a non-negative integer of at most 15 digits falls
+        back to 268435456 (256 MiB).
     - name: FAILURE_TIMELINE_TIMEOUT_SECONDS
       default: "120"
       documentation: |-
         Ceiling on the time PUBLISH_FAILURE_TIMELINE may spend projecting the
         intervals file. Exceeding it reports coverage "missing", reason
         "projection-failed". This bounds diagnostic work only; it is not a wait
-        or a retry. A value that is not a non-negative integer falls back
-        to 120.
+        or a retry. A value that is not a positive integer of at most 6 digits
+        falls back to 120; "0" is rejected with the rest, because "timeout 0"
+        would mean no ceiling at all. Where the timeout binary itself is
+        unavailable the projection is skipped and reports coverage "missing",
+        reason "timeout-unavailable", rather than running unbounded.
     resources:
       requests:
         cpu: "3"
