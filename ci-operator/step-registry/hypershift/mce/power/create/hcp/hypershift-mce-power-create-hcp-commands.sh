@@ -228,8 +228,9 @@ ${HYPERSHIFT_CLI_NAME} create cluster agent ${ICSP_COMMAND} \
     --node-pool-replicas -1 \
     ${extra_flags} > /tmp/hc-manifests/cluster-agent.yaml
 
+## Testing
 # Split the manifest to replace routing strategy of various services
-csplit -f /tmp/hc-manifests/manifest_ -k /tmp/hc-manifests/cluster-agent.yaml /---/ "{5}"
+csplit -z -k -f /tmp/hc-manifests/manifest_ /tmp/hc-manifests/cluster-agent.yaml '/^---[[:space:]]*$/' '{*}'
 
 # Service strategy to replace
 printf "  - service: APIServer
