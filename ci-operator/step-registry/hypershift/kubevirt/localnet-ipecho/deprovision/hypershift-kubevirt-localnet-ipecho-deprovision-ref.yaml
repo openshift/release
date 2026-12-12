@@ -1,0 +1,24 @@
+ref:
+  as: hypershift-kubevirt-localnet-ipecho-deprovision
+  from: dev-scripts
+  commands: hypershift-kubevirt-localnet-ipecho-deprovision-commands.sh
+  resources:
+    requests:
+      cpu: 100m
+      memory: 100Mi
+  best_effort: true
+  timeout: 5m0s
+  grace_period: 5m0s
+  documentation: |-
+    Removes what hypershift-kubevirt-localnet-ipecho-provision left on the
+    Equinix/dev-scripts provisioning host: the echo container and any VLAN
+    subinterface it created. The container's last 50 log lines are printed first,
+    since this necessarily runs before the dump step inside the deprovision chain.
+
+    Run it after hypershift-kubevirt-debug-wait, so the echo stays up for the whole
+    job including the debug hold, and before the baremetalds deprovision chain that
+    releases the host.
+
+    All errors are absorbed so this never blocks the remaining post steps. It is a
+    no-op when the provision step did not run, since it keys off the files that step
+    writes to ${SHARED_DIR}.

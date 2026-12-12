@@ -1,0 +1,126 @@
+ref:
+  as: hypershift-kubevirt-localnet-ipecho-provision
+  from: dev-scripts
+  commands: hypershift-kubevirt-localnet-ipecho-provision-commands.sh
+  resources:
+    requests:
+      cpu: 100m
+      memory: 100Mi
+  env:
+  - name: IPECHO_PORT
+    default: "9095"
+    documentation: "Host TCP port the echo container publishes, mapped to 80 inside."
+  - name: IPECHO_IMAGE
+    default: "quay.io/openshifttest/ip-echo:1.2.0"
+    documentation: |-
+      Echo image to run on the provisioning host. The default is the image the OCP
+      networking tests are written against: it answers on / with the caller's address
+      as the entire body, no path and no trailing newline. That exact-match contract
+      matters - verifyEgressIPWithIPEcho compares the unmodified stdout of curl against
+      the expected EgressIP, so an image that returns "address:port" (agnhost
+      netexec /clientip, for instance) fails every comparison. The default is also in
+      the CI mirror list, mirror-images/qe-test-images, so disconnected lanes have it.
+  - name: IPECHO_HOST_IP
+    default: "192.168.111.1"
+    documentation: |-
+      Address the guest cluster should use to reach the echo server. Defaults to the
+      baremetal bridge (ostestbm, 192.168.111.1), which is correct for the
+      multinet-localnet topology where the guest VMs sit on 192.168.111.0/24 and
+      already use .1 as their gateway.
+
+      Set it to the extra network's gateway (192.168.221.1 for secondary-localnet, the
+      .1 of EXTRANET_NETWORK_SUBNET_V4) when the guests egress over a secondary OVS
+      bridge, so the echo is reached over that NIC rather than over br-ex. The address
+      must already exist on the dev-scripts host; the step fails loudly if not.
+  - name: IPECHO_VLAN_ID
+    default: ""
+    documentation: |-
+      802.1Q tag. When set, the step creates <bridge>.<tag> on the bridge holding
+      IPECHO_HOST_IP and advertises the VLAN address instead. Required when the guest
+      nodes egress over a VLAN, because a tagged frame is only delivered to a host
+      netdev carrying the same tag. Must be set together with IPECHO_VLAN_CIDR.
+  - name: IPECHO_VLAN_CIDR
+    default: ""
+    documentation: |-
+      Address and prefix for the VLAN subinterface, e.g. 192.168.222.1/24. It has to be
+      inside the subnet the guest nodes are given on the same VLAN, and it is the
+      address their egress route points at as a next hop.
+  - name: IPECHO_EXTRA_HOST_IPS
+    default: ""
+    documentation: |-
+      Space-separated bridge addresses of any FURTHER guest-facing networks that must
+      reach the echo, e.g. "192.168.224.1" for a second localnet. Nothing is created
+      for them; the port is only opened in each one's firewalld zone.
+
+      Needed because the server already answers on every host address - it binds
+      0.0.0.0 - but firewalld zones are per interface, so opening the port on the first
+      bridge does nothing for the second. Without this one network reaches the echo and
+      the other times out, which downstream looks like an EgressIP failure.
+  timeout: 10m0s
+  grace_period: 5m0s
+  documentation: |-
+    Runs an ipecho container on the Equinix/dev-scripts provisioning host, published on
+    IPECHO_PORT. It returns the caller's source address in the response body, and is
+    used as an off-cluster destination for OVN-Kubernetes EgressIP verification from
+    inside the KubeVirt hosted cluster.
+
+    It is a podman container rather than a service installed on the host, which is how
+    the other host-side services in this registry are run - baremetalds-e2e-ovn-bgp-pre
+    runs FRR, baremetalds-devscripts-proxy runs squid, and
+    openshift-qe-egress-ip-bastion-echo-deploy runs its own echo the same way. Rootful
+    podman DNATs inbound connections to the published port without masquerading them,
+    so the body is the guest's EgressIP and not a bridge address.
+
+    The provisioning host is the right place for it. The earlier attempt put the echo
+    on the management cluster, attached to the guest's localnet through a NAD of its
+    own, which cannot work: ovnkube-control-plane rejects a second NAD naming an OVN
+    network that already has one ("CNI config does not match that of network
+    <physnet>"), and Multus namespaceIsolation forbids referencing the original NAD
+    from another namespace, so those pods never got an OVN annotation. Running on the
+    host removes the NAD, the namespace, PodSecurity and scheduling entirely, and the
+    host outlives the hosted cluster, so the echo is up for the whole job - it is
+    torn down by hypershift-kubevirt-localnet-ipecho-deprovision in post.
+
+    Reachability needs no extra routing on either topology, because the host already
+    owns an address on the guest's L2 segment:
+
+      * multinet-localnet: the guests are on 192.168.111.0/24 (OVN IPAM restricted to
+        .128-.254) over br-ex, and 192.168.111.1 is the ostestbm bridge on this host,
+        which is also their gateway.
+      * secondary-localnet: the guests are on 192.168.221.128/25 over br-localnet,
+        which is bridged to the management nodes' extra NIC and therefore to the
+        libvirt extranet bridge on this host, which holds 192.168.221.1. The guests'
+        DHCP gateway is the management node's own address on that bridge, so traffic
+        to .1 is forwarded by the node out br-localnet. It is NOT source-NATted on the
+        way: hypershift-kubevirt-localnet-secondary-bridge only masquerades
+        "-s <subnet> -o br-ex", and this leaves by the secondary bridge, so the pod's
+        EgressIP survives to the echo server.
+
+    What the step does add on the host is firewall permission: libvirt places NAT
+    network bridges in the "libvirt" firewalld zone, which otherwise permits only
+    DHCP/DNS/SSH/TFTP, so without opening IPECHO_PORT in the zone owning each
+    guest-facing interface the connection simply times out.
+
+    Setting IPECHO_VLAN_ID and IPECHO_VLAN_CIDR additionally builds an 802.1Q
+    subinterface on that bridge and advertises its address instead, for the VLAN
+    topologies where the untagged bridge address is unreachable from a tagged egress
+    path. It relies on the bridge having vlan_filtering=0, which is how libvirt
+    creates NAT network bridges, and the step fails loudly rather than silently
+    blackholing if that is not the case.
+
+    Outputs saved to ${SHARED_DIR}:
+    - ipecho_host_ip: Address of the echo server (the VLAN address when tagged)
+    - ipecho_url: Full URL, http://<address>:<port>
+    - ipecho_vlan_id: Written only when tagged, so deprovision can remove the link
+
+    Consuming it from a test step: read ${SHARED_DIR}/ipecho_url and curl it from a
+    pod in the hosted cluster, comparing the body against the expected EgressIP. That
+    is the pattern openshift-qe/egress-ip/tests and hypershift-agent-ovn-egressip-
+    multinic-verify already follow. The hypershift-conformance chain does not read
+    these files and openshift-tests takes no echo-target argument, so a suite that
+    needs one has to be given a step of its own. Note that the ovn-kubernetes OTE
+    suites cannot stand up an external endpoint by themselves here: their baremetal
+    infraprovider only initialises when infrastructure/cluster reports the BareMetal
+    platform, and a KubeVirt hosted cluster reports KubeVirt, so every external
+    container call panics with "not implemented". A pre-provisioned echo like this one
+    is the only off-cluster target available on these lanes.
