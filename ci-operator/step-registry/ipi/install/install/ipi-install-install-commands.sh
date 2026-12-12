@@ -1343,7 +1343,13 @@ azurestack)
     ;;
 gcp)
     export GOOGLE_CLOUD_KEYFILE_JSON=${CLUSTER_PROFILE_DIR}/gce.json
-    if [ -f "${SHARED_DIR}/gcp_min_permissions.json" ]; then
+    if [[ "${GCP_INSTALLER_WIF:-false}" == true ]]; then
+      export INSTALLER_BINARY=/usr/local/bin/installer-with-hub
+      unset GOOGLE_CREDENTIALS GCLOUD_KEYFILE_JSON
+      export GOOGLE_APPLICATION_CREDENTIALS="${SHARED_DIR}/installer-wif.json"
+      export GOOGLE_CLOUD_KEYFILE_JSON="$GOOGLE_APPLICATION_CREDENTIALS"
+      [[ -s "$GOOGLE_APPLICATION_CREDENTIALS" ]]
+    elif [ -f "${SHARED_DIR}/gcp_min_permissions.json" ]; then
       echo "$(date -u --rfc-3339=seconds) - Using the IAM service account for the minimum permissions testing on GCP..."
       export GOOGLE_CLOUD_KEYFILE_JSON="${SHARED_DIR}/gcp_min_permissions.json"
     elif [ -f "${SHARED_DIR}/user_tags_sa.json" ]; then
@@ -1625,6 +1631,10 @@ echo "$(date +%s)" > "${SHARED_DIR}/TEST_TIME_INSTALL_END"
 date "+%F %X" > "${SHARED_DIR}/CLUSTER_INSTALL_END_TIME"
 
 if test "${ret}" -eq 0 ; then
+  if [[ "${GCP_INSTALLER_WIF:-false}" == true ]]; then
+    grep -Eq 'Credentials loaded from .*installer-wif\.json' "${dir}/.openshift_install.log" || { echo "Missing installer WIF credential evidence" >&2; exit 1; }
+    echo "Verified openshift-install create cluster used WIF."
+  fi
   touch  "${SHARED_DIR}/success"
   # Save console URL in `console.url` file so that ci-chat-bot could report success
   echo "https://$(env KUBECONFIG=${dir}/auth/kubeconfig oc -n openshift-console get routes console -o=jsonpath='{.spec.host}')" > "${SHARED_DIR}/console.url"
