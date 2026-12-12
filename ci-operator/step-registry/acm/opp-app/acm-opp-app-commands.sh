@@ -176,6 +176,7 @@ function RunTestCase1 () {
         : "ERROR: e2e-opp namespace was not created within 20m of deploy"
         : "=== Policy Status ==="
         oc get policies -n policies | sed -n '/example/p' || true
+        _collect_deploy_fail_detail || true
         return 1
     fi
 
@@ -194,6 +195,7 @@ function RunTestCase1 () {
         : "ERROR: buildconfig httpd-example was not created within 20m of deploy"
         : "=== Policy Status ==="
         oc get policies -n policies | sed -n '/example/p' || true
+        _collect_deploy_fail_detail || true
         return 1
     fi
 
@@ -281,6 +283,26 @@ json.dump(bc,sys.stdout,indent=2)
 # make them local and silently empty the channel.
 typeset _acs_skip_reason=""
 typeset _acs_fail_reason=""
+# INTEROP-9771: pending-policy detail for deploy-opp-application failure.
+# Cheap oc queries only; never changes timing, masking, or best_effort.
+typeset _deploy_fail_detail=""
+function _collect_deploy_fail_detail () {
+    typeset _policies=""
+    _policies=$(oc get policies -n policies 2>&1 | grep -E 'policy-build-example-httpd|policy-example-httpd' || true)
+    if [[ -n "${_policies}" ]]; then
+        _policies=$(echo "${_policies}" | tr '\n' ';' | tr -s ' ' | head -c 600)
+        _deploy_fail_detail="pending policies after 1200s budget: ${_policies}"
+        typeset _p1_detail="" _p2_detail=""
+        _p1_detail=$(oc get policy policy-build-example-httpd -n policies -o jsonpath='{.status.complianceState} {.status.details[0].history[0].message} {.status.conditions[0].message}' 2>&1 | head -c 300 || true)
+        _p2_detail=$(oc get policy policy-example-httpd -n policies -o jsonpath='{.status.complianceState} {.status.details[0].history[0].message} {.status.conditions[0].message}' 2>&1 | head -c 300 || true)
+        [[ -n "${_p1_detail// }" ]] && _deploy_fail_detail="${_deploy_fail_detail}; policy-build-example-httpd: ${_p1_detail}"
+        [[ -n "${_p2_detail// }" ]] && _deploy_fail_detail="${_deploy_fail_detail}; policy-example-httpd: ${_p2_detail}"
+        _deploy_fail_detail=$(echo "${_deploy_fail_detail}" | tr -s ' ' | head -c 900)
+    else
+        _deploy_fail_detail="buildconfig httpd-example not created within 1200s; policies policy-build-example-httpd and policy-example-httpd still Pending (oc get policies returned empty)"
+    fi
+    : "deploy fail detail: ${_deploy_fail_detail}"
+}
 function RunTestCase2 () {
     : "====== Test Case 2: Test ACS Integration ======"
     : "NOTE: Waiting for ACS to scan the httpd-example image built in Test Case 1."
@@ -522,7 +544,17 @@ else
     case1Duration=$(( $(date +%s) - case1Start ))
     : "Test Case 1 (Deploy OPP Application) Result: FAILED"
     : "Test Case 1 failed, skipping remaining test cases..."
-    RecordTestResult "deploy-opp-application" "failed" "OPP application deployment failed" "${case1Duration}"
+    typeset _deploy_msg="OPP application deployment failed"
+    if [[ -n "${_deploy_fail_detail:-}" ]]; then
+        _deploy_msg="${_deploy_msg}: ${_deploy_fail_detail}"
+    else
+        typeset _fallback=""
+        _fallback=$(oc get policies -n policies 2>&1 | grep -E 'policy-build-example-httpd|policy-example-httpd' | head -c 400 || true)
+        if [[ -n "${_fallback}" ]]; then
+            _deploy_msg="${_deploy_msg}; pending policies: $(echo "${_fallback}" | tr '\n' ';' | head -c 500)"
+        fi
+    fi
+    RecordTestResult "deploy-opp-application" "failed" "${_deploy_msg}" "${case1Duration}"
     RecordTestResult "test-acs-integration" "skipped" "Skipped: prerequisite Test Case 1 (deploy) failed" "0"
 fi
 
