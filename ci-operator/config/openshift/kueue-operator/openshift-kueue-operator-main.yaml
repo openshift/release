@@ -613,6 +613,35 @@ tests:
     - chain: kueue-operator-post
     test:
     - chain: kueue-operator-test-e2e-upstream
+- as: test-e2e-techpreview-4-20
+  capabilities:
+  - arm64
+  cluster_claim:
+    architecture: amd64
+    cloud: aws
+    owner: openshift-ci
+    product: ocp
+    timeout: 1h0m0s
+    version: "4.20"
+  interval: 48h
+  reporter_config:
+    channel: '#forum-node-jira'
+    job_states_to_report:
+    - failure
+    - error
+    report_template: ':failed: Job *{{.Spec.Job}}* ended with *{{.Status.State}}*.
+      <{{.Status.URL}}|View logs>'
+  steps:
+    env:
+      BUNDLE_COMPONENT: kueue-bundle-main
+      OPERAND_COMPONENT: kueue-operand-main
+      OPERATOR_COMPONENT: kueue-operator-main
+      POST_FEATURE_SET: TechPreviewNoUpgrade
+    post:
+    - chain: kueue-operator-post
+    test:
+    - ref: ipi-install-post-featureset
+    - chain: kueue-operator-test-e2e
 - as: test-e2e-downstream-4-21
   capabilities:
   - arm64
