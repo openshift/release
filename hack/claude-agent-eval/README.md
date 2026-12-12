@@ -380,7 +380,7 @@ They cover the distributed manifest entry point, eval/case selection,
 per-eval setup, and failure reporting. These offline tests do not establish
 that the workflow works end to end in Prow with the real harness and models.
 
-For a fast local run (Python 3.9+ and PyYAML):
+For a fast local run (Python 3.9+, PyYAML, and `jq` on `PATH`):
 `python3 -m unittest discover -s hack/claude-agent-eval -p 'test_*.py' -v`.
 Run pylint against all of `hack`, as CI does. The separate Python validation
 image currently uses Python 3.14 and unpinned pylint; older local versions

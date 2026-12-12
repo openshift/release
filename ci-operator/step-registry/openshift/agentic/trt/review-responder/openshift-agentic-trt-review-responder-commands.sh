@@ -6,6 +6,21 @@ set -o pipefail
 
 echo "=== TRT Review Responder ==="
 
+if [[ "${TRT_STANDALONE_PR_FOLLOWUP:-}" == true && -f "${SHARED_DIR}/planning-issue-key" ]]; then
+    plan_review=/opt/ai-helpers/plugins/openshift-developer/skills/address-review-pr/scripts/plan_review.py
+    if [[ $(python3 -I "${plan_review}" --contract 2>/dev/null) != trt-plan-review-v1 ]]; then
+        echo "ERROR: The agentic-dev image does not have the required planning review contract."
+        exit 1
+    fi
+    # Planning mode avoids repo setup scripts, transcript artifacts and the ordinary CI/autofix workers.
+    # shellcheck source=/dev/null
+    source "${SHARED_DIR}/github-app-auth.sh"
+    refresh_github_tokens || { echo "ERROR: Failed to refresh GitHub App tokens"; exit 1; }
+    configure_github_git_credentials
+    exec python3 -I "${plan_review}" respond \
+        --model="${MULTISTAGE_PARAM_OVERRIDE_AGENT_MODEL:-${AGENT_MODEL:-}}"
+fi
+
 # Token helpers live on SHARED_DIR (step-registry refs cannot share extra files).
 [[ -f "${SHARED_DIR}/github-app-auth.sh" ]] || {
     echo "ERROR: ${SHARED_DIR}/github-app-auth.sh not found — github-app-auth step must run first"

@@ -10,6 +10,17 @@ export PYTHONDONTWRITEBYTECODE=1
 python3 hack/claude-agent-eval/sync_commands.py --check
 python3 -m unittest discover -s hack/claude-agent-eval -p "test_*.py" -v
 
+# The release checkout tests both planning dispatch and the old-image rejection.
+# When the image provides the companion contract, exercise its synthetic
+# publication scenarios in the same offline eval.
+plan_scripts="${TRT_EVAL_AI_HELPERS_ROOT:-/opt/ai-helpers}/plugins/openshift-developer/skills/address-review-pr/scripts"
+if [[ -f "${plan_scripts}/plan_review.py" ]]; then
+    test "$(python3 -I "${plan_scripts}/plan_review.py" --contract)" = trt-plan-review-v1
+    python3 "${plan_scripts}/test_plan_review.py"
+else
+    echo "Planning helper tests require a companion ai-helpers checkout or a promoted image."
+fi
+
 # Run the distributed entry point as Prow does: a checkout with no .git (no
 # Git history), changed files from JOB_SPEC, and the GitHub API faked by the
 # test-only sitecustomize on PYTHONPATH (test-container.sh also disables the

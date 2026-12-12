@@ -3,9 +3,15 @@
 import contextlib
 import dataclasses
 import json
+import os
 from pathlib import Path
+import shlex
+import shutil
+import subprocess
 import sys
 import tarfile
+import tempfile
+import unittest
 from unittest import mock
 
 import yaml
@@ -679,3 +685,117 @@ class CaseSubsetIdentityTests(support.Fixture):
         self.assertEqual(self.claude_calls()[0]["cases"], ["case-001", "case-003"])
         failure = self.junit().find("testcase/failure").attrib["message"]
         self.assertIn("missing ['case-003'], unexpected []", failure)
+
+
+class PlanningFollowupWiringTests(unittest.TestCase):
+    """Exercise the production shell entry points with synthetic CI inputs."""
+
+    def setUp(self):
+        caller_path = os.environ.get("PATH", os.defpath)
+        jq = shutil.which("jq", path=caller_path)
+        if jq is None:
+            self.fail("Planning follow-up wiring tests require jq on PATH.")
+
+        self.temp = tempfile.TemporaryDirectory()  # pylint: disable=consider-using-with
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.shared = self.root / "shared"
+        self.shared.mkdir()
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        # Let jq wrappers find their dependencies while the steps keep the fixture PATH.
+        self.stub("jq", f'PATH={shlex.quote(caller_path)} exec {shlex.quote(str(Path(jq).absolute()))} "$@"\n')
+        for filename in ("gh-fork-token", "gh-upstream-token", "github-app-token-outputs"):
+            (self.shared / filename).touch()
+        (self.shared / "github-app-auth.sh").write_text(
+            "load_github_tokens() { :; }\nconfigure_github_git_credentials() { :; }\n"
+            "refresh_github_tokens() { :; }\n"
+        )
+        self.env = {
+            "PATH": f"{self.bin}:/usr/bin:/bin", "SHARED_DIR": str(self.shared),
+            "TRT_STANDALONE_PR_FOLLOWUP": "true", "JIRA_ISSUE_KEY": "SYN-11",
+            "UPSTREAM_REPO": "openshift/sippy", "FORK_REPO": "example/sippy",
+            "AGENT_MODEL": "claude-example", "WORKDIR": str(self.root),
+            "FIXTURE_TRACE": str(self.root / "trace"), "FIXTURE_CONTRACT": "trt-plan-review-v1",
+        }
+        self.stub("curl", """\
+printf 'curl %s\\n' "$1" >> "$FIXTURE_TRACE"
+printf '%s\\n' '{"fields":{"summary":"synthetic summary"}}'
+""")
+        self.stub("python3", """\
+[[ "$1" == -I && "$2" == /opt/ai-helpers/*/plan_review.py ]] || exit 90
+if [[ "$3" == --contract ]]; then
+    printf '%s\\n' "$FIXTURE_CONTRACT"
+else
+    printf 'helper %s %s\\n' "$3" "$4" >> "$FIXTURE_TRACE"
+fi
+""")
+        self.stub("gh", """\
+printf 'gh %s %s\\n' "$1" "$2" >> "$FIXTURE_TRACE"
+printf '%s\\n' '{}'
+""")
+
+    def stub(self, name, body):
+        path = self.bin / name
+        path.write_text("#!/bin/bash\nset -eu\n" + body)
+        path.chmod(0o755)
+
+    def step(self, name, **overrides):
+        repo = Path(__file__).resolve().parents[2]
+        script = (
+            repo / "ci-operator/step-registry/openshift/agentic/trt" / name
+            / f"openshift-agentic-trt-{name}-commands.sh"
+        )
+        return subprocess.run(
+            ["bash", str(script)], cwd=self.root, env=dict(self.env, **overrides),
+            text=True, capture_output=True, timeout=20, check=False,
+        )
+
+    def trace(self):
+        return (self.root / "trace").read_text().splitlines()
+
+    def test_opt_in_passes_both_contexts_and_explicit_override_to_the_responder(self):
+        result = self.step("init", PLANNING_ISSUE_KEY="SYN-12")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.shared / "jira-issue-key").read_text().strip(), "SYN-11")
+        self.assertEqual((self.shared / "planning-issue-key").read_text().strip(), "SYN-12")
+        self.assertNotIn("synthetic summary", result.stdout)
+        for issue in ("jira-issue.json", "planning-issue.json"):
+            self.assertTrue((self.shared / issue).is_file())
+        select = self.step("pr-followup", PR_NUMBER="14", MULTISTAGE_PARAM_OVERRIDE_PR_NUMBER="15")
+        self.assertEqual(select.returncode, 0, select.stderr)
+        respond = self.step("review-responder")
+        self.assertEqual(respond.returncode, 0, respond.stderr)
+        self.assertEqual(self.trace(), [
+            "curl --disable", "curl --disable", "helper select --pr=15",
+            "helper respond --model=claude-example",
+        ])
+
+    def test_old_helper_contract_aborts_both_steps_without_ordinary_fallback(self):
+        result = self.step("init", PLANNING_ISSUE_KEY="SYN-12")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name in ("pr-followup", "review-responder"):
+            with self.subTest(name=name):
+                result = self.step(name, FIXTURE_CONTRACT="older")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("does not have the required planning review contract", result.stdout)
+        self.assertEqual(self.trace(), ["curl --disable", "curl --disable"])
+
+    def test_no_key_uses_existing_pr_lookup_and_review_responder(self):
+        result = self.step("init")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Summary: synthetic summary", result.stdout)
+        self.assertFalse((self.shared / "planning-issue-key").exists())
+        result = self.step("pr-followup")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Searching for PR associated with SYN-11", result.stdout)
+        result = self.step("review-responder")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("trt-telemetry.sh not found", result.stdout)
+        self.assertEqual(self.trace(), ["curl -sf", "gh pr list", "gh pr list"])
+
+    def test_initial_planner_keeps_its_existing_shared_init(self):
+        result = self.step("init", PLANNING_ISSUE_KEY="SYN-12", TRT_STANDALONE_PR_FOLLOWUP="false")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Planning summary: synthetic summary", result.stdout)
+        self.assertEqual(self.trace(), ["curl -sf", "curl -sf"])
