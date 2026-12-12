@@ -181,7 +181,8 @@ _publish_junit_carrier() {
         _publishFailed=1
         return 0
     fi
-    if ! cp -f "${_out}" "${SHARED_DIR}/${_carrierFile}"; then
+    if ! cp -f "${_out}" "${SHARED_DIR}/${_carrierFile}.tmp.$$" || ! mv -f "${SHARED_DIR}/${_carrierFile}.tmp.$$" "${SHARED_DIR}/${_carrierFile}"; then
+        rm -f "${SHARED_DIR}/${_carrierFile}.tmp.$$"
         echo "WARNING: could not copy the JUnit carrier into ${SHARED_DIR}/${_carrierFile}" >&2
         # Record delivery failure into carrier without changing exit status
         _carrierCondition="${_carrierCondition:+${_carrierCondition}; }shared copy to ${SHARED_DIR}/${_carrierFile} failed"
@@ -419,7 +420,7 @@ _publish_failed = False
 candidates = []
 for base in ["reports", f"{artifact_dir}/reports", f"{artifact_dir}/junit"]:
     try:
-        candidates.extend(p for p in pathlib.Path(base).rglob("*") if p.suffix.lower() == ".xml")
+        candidates.extend(p for p in pathlib.Path(base).rglob("*") if p.name.lower().endswith('.xml'))
     except Exception:
         continue
 seen = set()
@@ -435,7 +436,7 @@ for jf in candidates:
         if _local(root.tag) not in ("testsuite", "testsuites"):
             continue
         # Coherent split: namespaced JUnit docs publish as-is
-        if any("}" in elem.tag or any("}" in k for k in elem.attrib) for elem in root.iter()):
+        if any("}" in elem.tag or any("}" in k and not k.startswith("{http://www.w3.org/XML/1998/namespace}") for k in elem.attrib) for elem in root.iter()):
             continue
         # Rewrite unqualified testcase elements only; namespaced documents
         # are left untouched so re-serialization cannot emit ns0: prefixes
@@ -474,7 +475,7 @@ if os.environ.get("MAP_TESTS", "false") == "true" and prefix:
     candidates = []
     for base in ["reports", f"{artifact_dir}/reports", f"{artifact_dir}/junit"]:
         try:
-            candidates.extend(p for p in pathlib.Path(base).rglob("*") if p.suffix.lower() == ".xml")
+            candidates.extend(p for p in pathlib.Path(base).rglob("*") if p.name.lower().endswith('.xml'))
         except Exception:
             continue
     seen = set()
@@ -490,7 +491,7 @@ if os.environ.get("MAP_TESTS", "false") == "true" and prefix:
             if _local(root.tag) not in ("testsuite", "testsuites"):
                 continue
             # Coherent split: namespaced JUnit docs never remapped
-            if any("}" in elem.tag or any("}" in k for k in elem.attrib) for elem in root.iter()):
+            if any("}" in elem.tag or any("}" in k and not k.startswith("{http://www.w3.org/XML/1998/namespace}") for k in elem.attrib) for elem in root.iter()):
                 continue
             suites = [e for e in root.iter() if _local(e.tag) == "testsuite"]
             changed = 0

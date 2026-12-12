@@ -524,7 +524,7 @@ artifact_dir = os.environ.get("ARTIFACT_DIR", "/tmp/artifacts")
 candidates = []
 for base in ["reports", f"{artifact_dir}/reports", f"{artifact_dir}/junit"]:
     try:
-        candidates.extend(p for p in pathlib.Path(base).rglob("*") if p.suffix.lower() == ".xml")
+        candidates.extend(p for p in pathlib.Path(base).rglob("*") if p.name.lower().endswith('.xml'))
     except Exception:
         continue
 seen = set()
@@ -541,7 +541,7 @@ for jf in candidates:
             continue
         # Coherent split: namespaced JUnit docs publish as-is (classified,
         # counted, never renamed, never remapped); see _junit_visible_cases.
-        if any("}" in elem.tag or any("}" in k for k in elem.attrib) for elem in root.iter()):
+        if any("}" in elem.tag or any("}" in k and not k.startswith("{http://www.w3.org/XML/1998/namespace}") for k in elem.attrib) for elem in root.iter()):
             continue
         # Rewrite unqualified testcase elements only, leaving namespaced
         # documents byte-untouched (re-serialization would emit ns0:
