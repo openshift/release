@@ -3,6 +3,8 @@ set -o errexit
 set -o nounset
 set -o pipefail
 
+export HYPERSHIFT_V2_LABEL_FILTER="${HYPERSHIFT_V2_LABEL_FILTER:-}"
+
 env_file="${SHARED_DIR}/aro-hcp-slot.env"
 if [[ ! -f "${env_file}" ]]; then
     printf 'Missing runtime lease export file: %s\n' "${env_file}" >&2
@@ -58,10 +60,11 @@ if [[ -n "${HYPERSHIFT_V2_BINARY:-}" ]]; then
       --arg test_runner_image "${ARO_HCP_TEST_RUNNER_IMAGE}" \
       --arg upstream_test_image "${HYPERSHIFT_V2_TEST_IMAGE}" \
       --arg test_binary_sha256 "$(sha256sum "${HYPERSHIFT_V2_BINARY}" | cut -d ' ' -f 1)" \
+      --arg label_filter "${HYPERSHIFT_V2_LABEL_FILTER}" \
       --arg pull_refs "${PULL_REFS:-}" \
       --arg ho_image "${ho_image}" \
       --arg cpo_image "${CPO_IMAGE_OVERRIDE:?CPO image override is required for HyperShift v2}" \
-      '{test_runner_image: $test_runner_image, upstream_test_image: $upstream_test_image, test_binary_sha256: $test_binary_sha256, pull_refs: $pull_refs, ho_image: $ho_image, cpo_image: $cpo_image}' \
+      '{test_runner_image: $test_runner_image, upstream_test_image: $upstream_test_image, test_binary_sha256: $test_binary_sha256, label_filter: $label_filter, pull_refs: $pull_refs, ho_image: $ho_image, cpo_image: $cpo_image}' \
       > "${ARTIFACT_DIR}/hypershift-v2-provenance.json"
 fi
 make -C dev-infrastructure/ svc.aks.kubeconfig.pipeline SVC_KUBECONFIG_FILE=../kubeconfig DEPLOY_ENV="${DEPLOY_ENV}"
@@ -87,26 +90,109 @@ make e2e-local/run -o test/aro-hcp-tests \
   ARO_HCP_E2E_SUITE="${ARO_HCP_E2E_SUITE:-rp-api-compat-all/parallel}"
 
 if [[ -n "${HYPERSHIFT_V2_BINARY:-}" ]]; then
-    # An older promoted ARO-HCP image can ignore the v2 opt-in. Require evidence
-    # independently so that rollout cannot silently pass with smoke checks only.
-    python3 - "${ARTIFACT_DIR}" "${v2_run_marker}" <<'PY'
+    # An older promoted ARO-HCP image can ignore the v2 opt-in or label filter.
+    # Require fresh reports with non-empty target.json labelFilter metadata
+    # (matching HYPERSHIFT_V2_LABEL_FILTER when explicitly overridden), at least
+    # one passing testcase, and zero blocking failures.
+    # BEGIN HYPERSHIFT_V2_JUNIT_VALIDATION
+    python3 - "${ARTIFACT_DIR}" "${v2_run_marker}" "${HYPERSHIFT_V2_LABEL_FILTER}" <<'PY'
+import json
 from pathlib import Path
 import sys
 import xml.etree.ElementTree as ET
 
-root, marker = map(Path, sys.argv[1:])
-reports = [p for p in root.rglob("junit_hypershift_v2.xml")
-           if p.stat().st_mtime_ns > marker.stat().st_mtime_ns]
-if len(reports) != 1:
-    sys.exit(f"Expected one fresh HyperShift v2 JUnit report, found {len(reports)}. "
-             "Verify that the ARO-HCP runner image contains the v2 adapter.")
-cases = list(ET.parse(reports[0]).getroot().iter("testcase"))
-expected = "should have all expected conditions with correct status"
-if (len(cases) != 1 or not cases[0].get("name", "").endswith(expected)
-        or any(cases[0].find(tag) is not None for tag in ("skipped", "failure", "error"))):
-    sys.exit(f"Expected one passing HyperShift v2 conditions testcase in {reports[0]}")
-print(f"Verified HyperShift v2 execution: {reports[0]}")
+if len(sys.argv) not in (3, 4):
+    sys.exit("Usage: junit-validator.py ARTIFACT_DIR RUN_MARKER [HYPERSHIFT_V2_LABEL_FILTER]")
+root = Path(sys.argv[1])
+marker = Path(sys.argv[2])
+expected_filter = (sys.argv[3] if len(sys.argv) == 4 else "").strip()
+
+try:
+    marker_mtime_ns = marker.stat().st_mtime_ns
+except OSError as exc:
+    sys.exit(f"Missing HyperShift v2 run marker {marker}: {exc}")
+
+def is_informing(case):
+    if case.get("lifecycle") == "informing":
+        return True
+    for prop in case.findall("./properties/property"):
+        if prop.get("name") == "lifecycle" and prop.get("value") == "informing":
+            return True
+    return False
+
+def verify_target_metadata(report):
+    target_path = report.parent / "target.json"
+    try:
+        metadata = json.loads(target_path.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        sys.exit(f"Missing or malformed target.json alongside {report}: {exc}")
+    if not isinstance(metadata, dict):
+        sys.exit(f"Malformed target.json alongside {report}: expected JSON object")
+    actual_filter = metadata.get("labelFilter")
+    if not isinstance(actual_filter, str) or not actual_filter.strip():
+        sys.exit(
+            f"Missing or empty target.json labelFilter alongside {report}. "
+            "Verify that the ARO-HCP runner image supports HYPERSHIFT_V2_LABEL_FILTER."
+        )
+    actual_filter = actual_filter.strip()
+    if expected_filter and actual_filter != expected_filter:
+        sys.exit(
+            f"Expected target.json labelFilter {expected_filter!r} alongside {report}, "
+            f"found {actual_filter!r}. Verify that the ARO-HCP runner image supports HYPERSHIFT_V2_LABEL_FILTER."
+        )
+    return actual_filter
+
+def verify_junit_report(report, actual_filter):
+    try:
+        report_root = ET.parse(report).getroot()
+    except (ET.ParseError, OSError) as exc:
+        sys.exit(f"Malformed HyperShift v2 JUnit report {report}: {exc}")
+    if report_root.tag not in ("testsuite", "testsuites"):
+        sys.exit(f"Malformed HyperShift v2 JUnit report {report}: unexpected root element {report_root.tag!r}")
+    if report_root.tag == "testsuites" and not report_root.findall("testsuite"):
+        sys.exit(f"Malformed HyperShift v2 JUnit report {report}: no testsuite elements")
+    cases = list(report_root.iter("testcase"))
+    if not cases:
+        sys.exit(f"Empty HyperShift v2 JUnit report {report}")
+
+    passed = 0
+    skipped = 0
+    informing_failed = 0
+    for case in cases:
+        name = case.get("name", "")
+        if not name.strip():
+            sys.exit(f"Malformed HyperShift v2 testcase without a name in {report}")
+        if case.find("failure") is not None or case.find("error") is not None:
+            if not is_informing(case):
+                sys.exit(f"Blocking HyperShift v2 testcase {name!r} failed in {report}")
+            informing_failed += 1
+        elif case.find("skipped") is not None:
+            skipped += 1
+        else:
+            passed += 1
+
+    if passed == 0:
+        sys.exit(f"No passing HyperShift v2 testcases in {report}")
+    print(
+        f"Verified HyperShift v2 JUnit report {report} "
+        f"(labelFilter={actual_filter}, passed={passed}, skipped={skipped}, informing_failed={informing_failed})"
+    )
+
+reports = sorted(
+    p for p in root.rglob("junit_hypershift_v2.xml")
+    if p.is_file() and p.stat().st_mtime_ns > marker_mtime_ns
+)
+if not reports:
+    sys.exit(
+        "Expected at least one fresh HyperShift v2 JUnit report, found 0. "
+        "Verify that the ARO-HCP runner image contains the v2 adapter."
+    )
+
+for report in reports:
+    actual_filter = verify_target_metadata(report)
+    verify_junit_report(report, actual_filter)
 PY
+    # END HYPERSHIFT_V2_JUNIT_VALIDATION
 fi
 
 # the make target produces a junit.xml in ARTIFACT_DIR.  We want to copy to SHARED_DIR so we can create
