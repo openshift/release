@@ -32,8 +32,8 @@ ResolveSpokeInputs() {
     typeset -i i
     typeset mcList
 
-    if [[ -n "${MTV_SPOKE_CLUSTER_NAMES}" ]]; then
-        mcList="${MTV_SPOKE_CLUSTER_NAMES}"
+    if [[ -n "${MTV__SPOKE_CLUSTER_NAMES}" ]]; then
+        mcList="${MTV__SPOKE_CLUSTER_NAMES}"
         IFS=',' read -r -a managedClusterNamesArr <<< "${mcList}"
         for ((i = 0; i < ${#managedClusterNamesArr[@]}; i++)); do
             managedClusterNamesArr[i]="$(tr -d '[:space:]' <<< "${managedClusterNamesArr[i]}")"
@@ -45,7 +45,7 @@ ResolveSpokeInputs() {
 
     [[ -n "${SHARED_DIR}" ]]
 
-    typeset -i spokeCount="${MTV_SPOKE_CLUSTER_COUNT}"
+    typeset -i spokeCount="${MTV__SPOKE_CLUSTER_COUNT}"
     ((spokeCount >= 1))
 
     for ((i = 1; i <= spokeCount; i++)); do
@@ -65,22 +65,22 @@ WaitManagedClusterAvailable() {
     typeset mcName="${1:?}"
     oc wait "managedcluster/${mcName}" \
         --for=condition=ManagedClusterConditionAvailable \
-        --timeout="${MTV_MANAGED_CLUSTER_WAIT_TIMEOUT}"
+        --timeout="${MTV__MANAGED_CLUSTER_WAIT_TIMEOUT}"
 }
 
 # WaitProviderCreated — poll until ACM's mtv-integrations controller has reconciled the
 # Provider object for this managed cluster (reconciliation can lag the CNV add-on label).
 WaitProviderCreated() {
     typeset providerName="${1:?}"
-    oc wait "provider/${providerName}" -n "${MTV_PROVIDER_NAMESPACE}" \
-        --for=create --timeout="${MTV_PROVIDER_DISCOVERY_TIMEOUT}"
+    oc wait "provider/${providerName}" -n "${MTV__PROVIDER_NAMESPACE}" \
+        --for=create --timeout="${MTV__PROVIDER_DISCOVERY_TIMEOUT}"
 }
 
 # WaitProviderReady — gate until the discovered Provider's inventory connection is Ready.
 WaitProviderReady() {
     typeset providerName="${1:?}"
-    oc wait "provider/${providerName}" -n "${MTV_PROVIDER_NAMESPACE}" \
-        --for=condition=Ready --timeout="${MTV_PROVIDER_READY_TIMEOUT}"
+    oc wait "provider/${providerName}" -n "${MTV__PROVIDER_NAMESPACE}" \
+        --for=condition=Ready --timeout="${MTV__PROVIDER_READY_TIMEOUT}"
 }
 
 # AssertProviderUrlMatchesManagedCluster — remote ACM MTV Providers must inventory the spoke,
@@ -103,9 +103,9 @@ AssertProviderUrlMatchesManagedCluster() {
         return 1
     }
 
-    providerUrl="$(oc get "provider/${providerName}" -n "${MTV_PROVIDER_NAMESPACE}" \
+    providerUrl="$(oc get "provider/${providerName}" -n "${MTV__PROVIDER_NAMESPACE}" \
         -o jsonpath='{.spec.url}')"
-    secretUrl="$(oc get "secret/${providerName}" -n "${MTV_PROVIDER_NAMESPACE}" -o json |
+    secretUrl="$(oc get "secret/${providerName}" -n "${MTV__PROVIDER_NAMESPACE}" -o json |
         jq -r '.data.url // "" | if . == "" then "" else @base64d end')"
 
     if [[ -z "${providerUrl}" || -z "${secretUrl}" ]]; then
@@ -131,7 +131,7 @@ AssertProviderUrlMatchesManagedCluster() {
 DiscoverOneSpoke() {
     typeset index="${1:?}"
     typeset managedClusterName="${2:?}"
-    typeset providerName="${managedClusterName}${MTV_ACM_PROVIDER_SUFFIX}"
+    typeset providerName="${managedClusterName}${MTV__ACM__PROVIDER_SUFFIX}"
 
     WaitManagedClusterAvailable "${managedClusterName}"
     WaitProviderCreated "${providerName}"
@@ -147,10 +147,10 @@ DumpDiagnostics() {
     [[ -n "${ARTIFACT_DIR}" ]] || return 0
     typeset diagDir="${ARTIFACT_DIR}/mtv-wait-acm-providers-diagnostics"
     mkdir -p "${diagDir}"
-    oc get provider -n "${MTV_PROVIDER_NAMESPACE}" -o wide \
+    oc get provider -n "${MTV__PROVIDER_NAMESPACE}" -o wide \
         > "${diagDir}/providers.txt" 2>&1 || true
     # URL column catches the empty-url/hub-inventory failure mode (no secrets dumped).
-    oc get provider -n "${MTV_PROVIDER_NAMESPACE}" \
+    oc get provider -n "${MTV__PROVIDER_NAMESPACE}" \
         -o custom-columns=NAME:.metadata.name,URL:.spec.url,READY:.status.phase \
         > "${diagDir}/provider-urls.txt" 2>&1 || true
     oc get managedserviceaccount -A \
@@ -166,7 +166,7 @@ trap DumpDiagnostics EXIT
 
 ResolveSpokeInputs
 
-oc get ns "${MTV_PROVIDER_NAMESPACE}" 1>/dev/null
+oc get ns "${MTV__PROVIDER_NAMESPACE}" 1>/dev/null
 
 typeset -i stepRc=0
 set +e
@@ -185,6 +185,6 @@ if (( stepRc != 0 )); then
 fi
 
 mkdir -p "${ARTIFACT_DIR}"
-oc get providers -n "${MTV_PROVIDER_NAMESPACE}" \
+oc get providers -n "${MTV__PROVIDER_NAMESPACE}" \
     > "${ARTIFACT_DIR}/mtv-acm-providers-status.txt"
 true
