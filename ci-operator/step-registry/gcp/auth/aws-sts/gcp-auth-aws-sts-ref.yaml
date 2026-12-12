@@ -1,0 +1,23 @@
+ref:
+  as: gcp-auth-aws-sts
+  from_image:
+    namespace: ocp
+    name: "4.20"
+    tag: upi-installer
+  commands: gcp-auth-aws-sts-commands.sh
+  resources:
+    requests:
+      cpu: 10m
+      memory: 100Mi
+  env:
+  - name: GCP_WIF_PROVIDER
+    default: ""
+    documentation: Full Google workload identity provider resource name for the AWS hub.
+  documentation: |-
+    Source ${SHARED_DIR}/gcp-aws-sts-login.sh in each Bash step that runs gcloud.
+    With a provider and AWS STS mounts, the helper uses the leased project's
+    service account and requires gcloud, jq, and AWS CLI v2 with export-credentials.
+    Otherwise it uses the profile's gce.json. Set GCP_REQUIRE_WIF=true before
+    sourcing to reject static credentials. Treat a nonzero return as a failure.
+    For a stock installer call, require WIF and run prepare_gcp_installer_credentials
+    immediately before openshift-install in the same shell.
