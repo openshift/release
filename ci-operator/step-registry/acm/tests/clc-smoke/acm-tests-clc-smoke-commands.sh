@@ -8,7 +8,7 @@ set -euxo pipefail; shopt -s inherit_errexit
 # EXIT trap, so early exits are covered as well:
 #
 #   ${ARTIFACT_DIR}/junit_acm-tests-clc-smoke.xml         one summary test case
-#   ${SHARED_DIR}/junit/junit_acm-tests-clc-smoke.xml     one copy, as before
+#   ${SHARED_DIR}/junit_acm-tests-clc-smoke.xml            one flat copy (SHARED_DIR is flat-files-only)
 #
 # The row passes only when the runner exited 0 and the reports directory carries
 # at least one test case; every other outcome publishes a failing row whose
@@ -26,6 +26,7 @@ typeset _carrierSuite="acm-tests-clc-smoke"
 typeset _runnerStatus=''
 typeset _carrierCondition=''
 typeset _carrierCases=0
+typeset _publishedScanFailed=0
 
 # _xml_escape STRING: escape STRING for XML text and attribute content.
 _xml_escape() {
@@ -37,7 +38,7 @@ _xml_escape() {
 # 'mochawesome', ...), skipping the XML declaration, comments and doctype.
 _xml_root() {
     python3 -c '
-import sys, xml.etree.ElementTree as ET
+import os, sys, xml.etree.ElementTree as ET
 try:
     tag = ET.parse(sys.argv[1]).getroot().tag
     if "}" in tag:
@@ -52,10 +53,12 @@ except Exception:
 # not parse as XML. Uses the same parser as the classname rewrite.
 _junit_cases() {
     python3 -c '
-import sys, xml.etree.ElementTree as ET
+import os, sys, xml.etree.ElementTree as ET
 try:
     root = ET.parse(sys.argv[1]).getroot()
-    print(sum(1 for _ in root.iter("testcase")))
+    def _l(t):
+        return t.rsplit("}", 1)[-1] if "}" in t else t
+    print(sum(1 for e in root.iter() if _l(e.tag) == "testcase"))
 except Exception:
     print(0)
 ' "$1" 2>/dev/null || true
@@ -68,20 +71,133 @@ except Exception:
 _count_cases() {
     typeset _dir="$1" _f='' _root='' _n=''
     typeset -i _total=0
+    # Counts the same JUnit documents publication accepts: root
+    # classification, regardless of the file-name extension.
     if [[ -d "${_dir}" ]]; then
-        while IFS= read -r -d '' _f; do
-            _root="$(_xml_root "${_f}")"
-            case "${_root}" in
-                (testsuite|testsuites)
-                    _n="$(_junit_cases "${_f}")"
-                    _n="${_n//[^0-9]/}"
-                    [[ -n "${_n}" ]] || _n=0
-                    _total+=${_n}
-                    ;;
-            esac
-        done < <(find "${_dir}" -type f -name '*.xml' -print0 | LC_ALL=C sort -z)
+        typeset _tmpFind=""
+        _tmpFind="$(mktemp)"
+        if ! find "${_dir}" -type f -iname '*.xml' -print0 | LC_ALL=C sort -z > "${_tmpFind}"; then
+            echo "WARNING: failed to list reports in ${_dir}" >&2
+            rm -f "${_tmpFind}"
+        else
+            while IFS= read -r -d '' _f; do
+                _root="$(_xml_root "${_f}")"
+                case "${_root}" in
+                    (testsuite|testsuites)
+                        _n="$(_junit_cases "${_f}")"
+                        _n="${_n//[^0-9]/}"
+                        [[ -n "${_n}" ]] || _n=0
+                        _total+=${_n}
+                        ;;
+                esac
+            done < "${_tmpFind}"
+            rm -f "${_tmpFind}"
+        fi
     fi
     printf '%s' "${_total}"
+}
+
+# _junit_has_failures FILE: true (0) when FILE's JUnit reports failures>0
+# or errors>0 or a testcase carries <failure> or <error>. Not a parser for
+# non-JUnit XML: root check is done by the caller.
+_junit_has_failures() {
+    python3 -c '
+import sys, xml.etree.ElementTree as ET
+def _l(t):
+    return t.rsplit("}", 1)[-1] if "}" in t else t
+try:
+    tree = ET.parse(sys.argv[1])
+    root = tree.getroot()
+    try:
+        if int(root.get("failures", "0")) > 0:
+            sys.exit(0)
+    except ValueError:
+        pass
+    try:
+        if int(root.get("errors", "0")) > 0:
+            sys.exit(0)
+    except ValueError:
+        pass
+    # Namespace-tolerant detection matches the count helper: a failing
+    # namespaced testcase must fail the step, never count green.
+    suites = []
+    if _l(root.tag) in ("testsuite", "testsuites"):
+        suites = [root] if _l(root.tag) == "testsuite" else []
+        for elem in root.iter():
+            if _l(elem.tag) == "testsuite":
+                suites.append(elem)
+    else:
+        for elem in root.iter():
+            if _l(elem.tag) == "testsuite":
+                suites.append(elem)
+    for s in suites:
+        try:
+            if int(s.get("failures", "0")) > 0:
+                sys.exit(0)
+        except ValueError:
+            pass
+        try:
+            if int(s.get("errors", "0")) > 0:
+                sys.exit(0)
+        except ValueError:
+            pass
+        for tc in s.iter():
+            if _l(tc.tag) != "testcase":
+                continue
+            for child in tc:
+                if _l(child.tag) in ("failure", "error"):
+                    sys.exit(0)
+    if _l(root.tag) == "testsuites":
+        try:
+            if int(root.get("failures", "0")) > 0:
+                sys.exit(0)
+        except ValueError:
+            pass
+        try:
+            if int(root.get("errors", "0")) > 0:
+                sys.exit(0)
+        except ValueError:
+            pass
+    sys.exit(1)
+except SystemExit:
+    raise
+except Exception:
+    sys.exit(1)
+' "$1" 2>/dev/null
+}
+
+# _published_has_failures: true (0) when any published JUnit carrier under
+# ${ARTIFACT_DIR}/junit, ${ARTIFACT_DIR}/reports or reports carries a failure.
+# Published carriers are the single-copy outputs (INTEROP-9665); reports/ is
+# also checked for the pre-publication case.
+_published_has_failures() {
+    typeset _base="" _f="" _root=""
+    _publishedScanFailed=0
+    for _base in "${ARTIFACT_DIR:-/tmp/artifacts}/junit" "${ARTIFACT_DIR:-/tmp/artifacts}/reports" "reports"; do
+        if [[ -d "${_base}" ]]; then
+            typeset _tmpFind=""
+            _tmpFind="$(mktemp)"
+            if ! find "${_base}" -type f -iname '*.xml' -print0 | LC_ALL=C sort -z > "${_tmpFind}"; then
+                echo "WARNING: failed to list reports in ${_base}" >&2
+                rm -f "${_tmpFind}"
+                _publishedScanFailed=1
+                return 0
+            fi
+            while IFS= read -r -d '' _f; do
+                _root="$(_xml_root "${_f}")"
+                case "${_root}" in
+                    (testsuite|testsuites)
+                        if _junit_has_failures "${_f}"; then
+                            rm -f "${_tmpFind}"
+                            return 0
+                        fi
+                        ;;
+                esac
+            done < "${_tmpFind}"
+            rm -f "${_tmpFind}"
+        fi
+    done
+    return 1
 }
 
 # _carrier_evaluate: set _carrierCondition (empty only when the run passed) and
@@ -138,6 +254,16 @@ _publish_junit_carrier() {
     typeset -i _exitRc=$?
     set +ex
     _carrier_evaluate
+    # Failing testcase inside a spec carrier also marks the summary carrier failed.
+    # The trap runs after publication, so the published junit/ and reports/ trees
+    # are available here; check them and set a descriptive condition.
+    if [[ -z "${_carrierCondition}" ]] && _published_has_failures; then
+        if (( _publishedScanFailed )); then
+            _carrierCondition="the published JUnit scan failed"
+        else
+            _carrierCondition="one or more published JUnit carriers contain failing test cases"
+        fi
+    fi
     # A nonzero step exit with a clean runner verdict (for example a failed
     # report copy) must still mark the carrier failed, never green.
     if (( _exitRc != 0 )) && [[ -z "${_carrierCondition}" ]]; then
@@ -164,11 +290,11 @@ _publish_junit_carrier() {
     if ! _carrier_document "${_escapedName}" "${_failed}" "${_escapedMessage}" > "${_out}"
     then
         echo "WARNING: could not write the JUnit carrier ${_out}" >&2
+        _publishFailed=1
         return 0
     fi
-    if ! { mkdir -p "${SHARED_DIR}/junit" && cp -f "${_out}" "${SHARED_DIR}/junit/"; }
-    then
-        echo "WARNING: could not copy the JUnit carrier into ${SHARED_DIR}/junit" >&2
+    if ! cp -f "${_out}" "${SHARED_DIR}/${_carrierFile}"; then
+        echo "WARNING: could not copy the JUnit carrier into ${SHARED_DIR}/${_carrierFile}" >&2
     fi
     return 0
 }
@@ -247,19 +373,157 @@ _runnerStatus="${clcStatus}"
 
 unset CYPRESS_OPTIONS_HUB_PASSWORD
 
-# The report tree copy stays a plain tree copy: its dedup and naming are the
-# INTEROP-9665 slice, not this one. It doubles as triage evidence for the run.
+# Single-copy publication (INTEROP-9665): publish each unique report document once
+# JUnit documents (root testsuite/testsuites) -> ${ARTIFACT_DIR}/junit/ ; others -> ${ARTIFACT_DIR}/reports/
 typeset reportStatus=0
-cp -r reports "${ARTIFACT_DIR}/" || reportStatus=$?
+: "Publishing artifacts (one copy per unique report document)..."
+typeset _reportsDir="reports"
+typeset _junitDir="${ARTIFACT_DIR}/junit"
+typeset _triageDir="${ARTIFACT_DIR}/reports"
+typeset -i _published_cases=0
+typeset -i _published_junit=0
+typeset -A _seenContent=()
+typeset -A _seenDest=()
+typeset -i _seq=0
+mkdir -p "${_junitDir}" "${_triageDir}"
+_relname() {
+    typeset _r="${1#"${_reportsDir}"/}"
+    # Keep the flattened name within the 255-byte component limit measured
+    # in bytes, at a UTF-8 character boundary, leaving room for suffixes.
+    printf '%s' "${_r//\//__}" | python3 -c '
+import sys
+name = sys.stdin.buffer.read()
+if len(name) > 200:
+    head, ext = name, b""
+    if b"." in name and len(name.split(b".")[-1]) <= 11:
+        ext = b"." + name.split(b".")[-1]
+        head = name[: name.rfind(b".")]
+    budget = 200 - len(ext)
+    if budget < 40:
+        budget, ext = 200, b""
+    head = head[:budget]
+    # drop any trailing partial UTF-8 sequence, then orphaned lead bytes
+    while True:
+        try:
+            head.decode("utf-8")
+            break
+        except UnicodeDecodeError as e:
+            head = head[: e.start]
+    if not head:
+        # invalid-byte names must still publish to a unique nonempty file
+        import hashlib
+        head = b"report-" + hashlib.sha256(name).hexdigest()[:8].encode()
+    name = head + ext
+sys.stdout.buffer.write(name)
+'
+}
+if [[ -d "${_reportsDir}" ]]; then
+    typeset _tmpFind=""
+    _tmpFind="$(mktemp)"
+    if ! find "${_reportsDir}" -type f -print0 | LC_ALL=C sort -z > "${_tmpFind}"; then
+        echo "WARNING: failed to list reports in ${_reportsDir}" >&2
+        reportStatus=1
+        rm -f "${_tmpFind}"
+    else
+        while IFS= read -r -d '' _f; do
+            if ! _sum="$(sha256sum < "$_f" 2>/dev/null)"; then
+                echo "WARNING: failed to hash ${_f}" >&2
+                reportStatus=1
+                continue
+            fi
+            _sum="${_sum%% *}"
+            if [[ -n "${_seenContent[${_sum}]:-}" ]]; then
+                : "Skipping duplicate report document ${_f}"
+                continue
+            fi
+            _root="$(_xml_root "$_f")"
+            case "${_root}" in
+                (testsuite|testsuites)
+                    _base="$(_relname "$_f")"
+                    # Normalize extensionless JUnit destinations to end in .xml so every
+                    # downstream *.xml filter (pinned helper, prow lens, _count_cases, _published_has_failures) coheres
+                    if [[ "${_base,,}" != *.xml ]]; then
+                        _base="${_base}.junit.xml"
+                    fi
+                    _out="${_junitDir}/${_base}"
+                    if [[ -n "${_seenDest[${_out}]:-}" ]]; then
+                        _suffix="${_sum:0:7}"
+                        _seq=1
+                        if [[ "${_base}" == *.* ]]; then
+                            _out="${_junitDir}/${_base%.*}-${_suffix}.${_base##*.}"
+                        else
+                            _out="${_junitDir}/${_base}-${_suffix}"
+                        fi
+                        while [[ -n "${_seenDest[${_out}]:-}" ]]; do
+                            if [[ "${_base}" == *.* ]]; then
+                                _out="${_junitDir}/${_base%.*}-${_suffix}-${_seq}.${_base##*.}"
+                            else
+                                _out="${_junitDir}/${_base}-${_suffix}-${_seq}"
+                            fi
+                            _seq+=1
+                        done
+                    fi
+                    _seenDest["${_out}"]=1
+                    if ! cp -f -- "$_f" "${_out}"; then
+                        reportStatus=1
+                        continue
+                    fi
+                    _seenContent["${_sum}"]=1
+                    _cnt="$(_junit_cases "${_out}")"
+                    _cnt="${_cnt//[^0-9]/}"
+                    [[ -n "${_cnt}" ]] || _cnt=0
+                    _published_cases+=${_cnt}
+                    _published_junit+=1
+                    ;;
+                (*)
+                    _base="$(_relname "$_f")"
+                    _out="${_triageDir}/${_base}"
+                    if [[ -n "${_seenDest[${_out}]:-}" ]]; then
+                        _suffix="${_sum:0:7}"
+                        _seq=1
+                        if [[ "${_base}" == *.* ]]; then
+                            _out="${_triageDir}/${_base%.*}-${_suffix}.${_base##*.}"
+                        else
+                            _out="${_triageDir}/${_base}-${_suffix}"
+                        fi
+                        while [[ -n "${_seenDest[${_out}]:-}" ]]; do
+                            if [[ "${_base}" == *.* ]]; then
+                                _out="${_triageDir}/${_base%.*}-${_suffix}-${_seq}.${_base##*.}"
+                            else
+                                _out="${_triageDir}/${_base}-${_suffix}-${_seq}"
+                            fi
+                            _seq+=1
+                        done
+                    fi
+                    _seenDest["${_out}"]=1
+                    mkdir -p -- "$(dirname -- "${_out}")"
+                    if ! cp -f -- "$_f" "${_out}"; then
+                        reportStatus=1
+                        continue
+                    fi
+                    _seenContent["${_sum}"]=1
+                    ;;
+            esac
+        done < "${_tmpFind}"
+        rm -f "${_tmpFind}"
+    fi
+else
+    echo "WARNING: no ${_reportsDir}/ directory present; publishing zero test cases" >&2
+    reportStatus=1
+fi
+: "Published ${_published_junit} unique JUnit document(s) carrying ${_published_cases} test case(s)."
 
 # Rewrite JUnit classname to step name (INTEROP-9729): preserve name and suite
-python3 <<'PYEOF' 2>/dev/null || true
+# Coherent split: namespaced JUnit docs publish as-is (classified, counted,
+# never renamed, never remapped); see create for MAP_TESTS floor.
+python3 <<'PYEOF' 2>/dev/null || reportStatus=1
 import os, pathlib, xml.etree.ElementTree as ET
 artifact_dir = os.environ.get("ARTIFACT_DIR", "/tmp/artifacts")
+_publish_failed = False
 candidates = []
-for base in ["reports", f"{artifact_dir}/reports"]:
+for base in ["reports", f"{artifact_dir}/reports", f"{artifact_dir}/junit"]:
     try:
-        candidates.extend(pathlib.Path(base).rglob("*.xml"))
+        candidates.extend(p for p in pathlib.Path(base).rglob("*") if p.name.lower().endswith('.xml'))
     except Exception:
         continue
 seen = set()
@@ -270,26 +534,114 @@ for jf in candidates:
     try:
         tree = ET.parse(str(jf))
         root = tree.getroot()
+        def _local(t):
+            return t.rsplit("}", 1)[-1] if "}" in t else t
+        if _local(root.tag) not in ("testsuite", "testsuites"):
+            continue
+        # Coherent split: namespaced JUnit docs publish as-is
+        if any("}" in elem.tag or any("}" in k and not k.startswith("{http://www.w3.org/XML/1998/namespace}") for k in elem.attrib) for elem in root.iter()):
+            continue
+        # Rewrite unqualified testcase elements only; namespaced documents
+        # are left untouched so re-serialization cannot emit ns0: prefixes
+        # the pinned downstream remapper rejects.
         changed = 0
         for tc in root.iter("testcase"):
             tc.set("classname", "acm-tests-clc-smoke")
             changed += 1
         if changed:
-            tree.write(str(jf), encoding="utf-8", xml_declaration=True)
+            _tmp = jf.with_name(f".rt-{os.urandom(4).hex()}.tmp")
+            try:
+                tree.write(_tmp, encoding="utf-8", xml_declaration=True)
+                pathlib.Path(_tmp).replace(jf)
+            except Exception:
+                _publish_failed = True
+                try:
+                    pathlib.Path(_tmp).unlink(missing_ok=True)
+                except Exception:
+                    pass
+                continue
     except Exception:
         continue
+if _publish_failed:
+    raise SystemExit(1)
+PYEOF
+
+# Component-first suite naming for spec carriers (INTEROP-9665c): prefix suites when MAP_TESTS true
+# Coherent split: namespaced JUnit docs publish as-is (see above)
+python3 <<'PYEOF' 2>/dev/null || reportStatus=1
+import os, pathlib, xml.etree.ElementTree as ET
+artifact_dir = os.environ.get("ARTIFACT_DIR", "/tmp/artifacts")
+_prefix_failed = False
+prefix = os.environ.get("LP_QE__CR__TS_NAME__PFX__ACM", "")
+if os.environ.get("MAP_TESTS", "false") == "true" and prefix:
+    want = f"{prefix}--"
+    candidates = []
+    for base in ["reports", f"{artifact_dir}/reports", f"{artifact_dir}/junit"]:
+        try:
+            candidates.extend(p for p in pathlib.Path(base).rglob("*") if p.name.lower().endswith('.xml'))
+        except Exception:
+            continue
+    seen = set()
+    for jf in candidates:
+        if str(jf) in seen:
+            continue
+        seen.add(str(jf))
+        try:
+            tree = ET.parse(str(jf))
+            root = tree.getroot()
+            def _local(t):
+                return t.rsplit("}", 1)[-1] if "}" in t else t
+            if _local(root.tag) not in ("testsuite", "testsuites"):
+                continue
+            # Coherent split: namespaced JUnit docs never remapped
+            if any("}" in elem.tag or any("}" in k and not k.startswith("{http://www.w3.org/XML/1998/namespace}") for k in elem.attrib) for elem in root.iter()):
+                continue
+            suites = [e for e in root.iter() if _local(e.tag) == "testsuite"]
+            changed = 0
+            for suite in suites:
+                name = suite.get("name", "")
+                if not name:
+                    continue
+                if name.startswith("lp-interop--"):
+                    continue
+                suite.set("name", f"{want}{name}")
+                changed += 1
+            if changed:
+                _tmp = jf.with_name(f".rt-{os.urandom(4).hex()}.tmp")
+                try:
+                    tree.write(_tmp, encoding="utf-8", xml_declaration=True)
+                    pathlib.Path(_tmp).replace(jf)
+                except Exception:
+                    _prefix_failed = True
+                    try:
+                        pathlib.Path(_tmp).unlink(missing_ok=True)
+                    except Exception:
+                        pass
+                    continue
+        except Exception:
+            continue
+if _prefix_failed:
+    raise SystemExit(1)
 PYEOF
 
 # Carrier decision (INTEROP-9722). The EXIT trap publishes the row; this only
 # decides the exit status, so a run that carries no parseable test case can no
-# longer stay green.
+# longer stay green, and a run whose published carriers contain failures can
+# no longer stay green (masked-failure fix: step must fail when spec JUnit
+# carries failures>0 or errors>0).
 _carrier_evaluate
+typeset _specFailed=0
+if _published_has_failures; then
+    _specFailed=1
+fi
 typeset stepStatus=0
 if (( clcStatus != 0 )); then
     stepStatus="${clcStatus}"
 elif (( reportStatus != 0 )); then
     stepStatus="${reportStatus}"
 elif [[ -n "${_carrierCondition}" ]]; then
+    stepStatus=1
+elif (( _specFailed != 0 )); then
     stepStatus=1
 fi
 exit "${stepStatus}"
