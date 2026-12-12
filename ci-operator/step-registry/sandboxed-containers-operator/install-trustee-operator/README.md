@@ -37,7 +37,7 @@ charts/
 | `TRUSTEE_NAMESPACE` | `trustee-operator-system` | Namespace for the operator and operands. |
 | `TRUSTEE_CHARTS_REPO` | `https://github.com/confidential-devhub/charts.git` | Git repository URL for trustee Helm charts. Use a fork URL to test chart changes before merging upstream. |
 | `TRUSTEE_CHARTS_REF` | `main` | Git ref (branch, tag, or commit) to check out from `TRUSTEE_CHARTS_REPO`. |
-| `TRUSTEE_CATALOG_SOURCE_IMAGE` | _(empty)_ | Custom CatalogSource image. If empty, uses the existing `redhat-operators` catalog. If set, the helm chart creates a `trustee-operator-dev-catalog` CatalogSource (name is hardcoded in the chart). |
+| `TRUSTEE_CATALOG_SOURCE_IMAGE` | _(empty)_ | Custom CatalogSource image. If empty, uses the existing `redhat-operators` catalog. If set, the helm chart creates a `trustee-operator-dev-catalog` CatalogSource (name is hardcoded in the chart). Downstream workflows resolve Quay `:latest` before installation. |
 | `KBS_CLIENT_TAG` | `v0.19.0` | kbs-client image tag for connectivity testing. |
 
 ## What the Step Does
