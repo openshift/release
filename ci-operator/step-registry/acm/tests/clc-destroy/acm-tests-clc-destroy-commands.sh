@@ -189,14 +189,17 @@ _publish_junit_carrier() {
         [[ -n "${_runnerStatus:-}" ]] && _message="${_message}; runner status ${_runnerStatus}"
         _message="${_message}; step exit code ${_exitRc}"
         _escapedMessage="$(_xml_escape "${_message}")"
-        if (( _skipped )); then
-            _failed=0
-        else
-            _failed=1
-            _skipped=0
-        fi
-        if ! _carrier_document "${_escapedName}" "${_failed}" "${_skipped}" "${_escapedMessage}" > "${_out}"; then
+        # A delivery failure is a publication failure even on the skip path,
+        # matching _carrier_evaluate's publication-failure precedence.
+        _failed=1
+        _skipped=0
+        typeset _carrierTmp="${_out}.rt.$$"
+        if ! _carrier_document "${_escapedName}" "${_failed}" "${_skipped}" "${_escapedMessage}" > "${_carrierTmp}"; then
             echo "WARNING: could not rewrite JUnit carrier with shared-copy failure ${_out}" >&2
+            rm -f "${_carrierTmp}"
+        elif ! mv -f "${_carrierTmp}" "${_out}"; then
+            echo "WARNING: could not install rewritten JUnit carrier ${_out}" >&2
+            rm -f "${_carrierTmp}"
         fi
     fi
     return 0
