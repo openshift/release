@@ -116,7 +116,10 @@ END
 # See https://issues.redhat.com/browse/OCPQE-31328
 # Specific images need to be pulled from stage registry as they're no longer available in Brew.
 function deploy_image_digest_mirror_set() {
-  local mirror=${1:?mirror is required}
+  local mirror_prod=${1:?prod mirror is required}
+  local mirror_stage=${2:?stage mirror is required}
+  # Prefer the production (registry.redhat.io, 6005) proxy and fall back to stage (6003):
+  # some MCE-pinned postgresql digests are GA on registry.redhat.io but absent from stage.
   oc apply -f - <<END
 apiVersion: config.openshift.io/v1
 kind: ImageDigestMirrorSet
@@ -126,16 +129,20 @@ metadata:
 spec:
   imageDigestMirrors:
   - mirrors:
-    - ${mirror}/rhel8/postgresql-12
+    - ${mirror_prod}/rhel8/postgresql-12
+    - ${mirror_stage}/rhel8/postgresql-12
     source: registry.redhat.io/rhel8/postgresql-12
   - mirrors:
-    - ${mirror}/rhel9/postgresql-13
+    - ${mirror_prod}/rhel9/postgresql-13
+    - ${mirror_stage}/rhel9/postgresql-13
     source: registry.redhat.io/rhel9/postgresql-13
   - mirrors:
-    - ${mirror}/rhel9/postgresql-15
+    - ${mirror_prod}/rhel9/postgresql-15
+    - ${mirror_stage}/rhel9/postgresql-15
     source: registry.redhat.io/rhel9/postgresql-15
   - mirrors:
-    - ${mirror}/rhel9/postgresql-16
+    - ${mirror_prod}/rhel9/postgresql-16
+    - ${mirror_stage}/rhel9/postgresql-16
     source: registry.redhat.io/rhel9/postgresql-16
 END
 }
@@ -259,22 +266,37 @@ function mirror_capi_specific_release() {
 
   # Use oc adm release mirror which preserves digests in the target registry
   # Same as the one defined in support/backwardcompat/backwardcompat.go in openshift/hypershift
-  if [[ "${CLUSTER_VERSION}" == "4.22" ]]; then
-    oc adm release mirror \
+  #
+  # Retry wrapper: parallel blob PATCHes to the local registry can trigger HTTP/2
+  # CANCEL / "unexpected EOF" under load (MGMT-25074). oc only retries REFUSED_STREAM
+  # (not EOF) and defaults to 6 parallel uploads, so one EOF kills the step. Cap
+  # concurrency and retry, matching assisted-service's deploy/operator/mirror_utils.sh.
+  mirror_release_with_retry() {
+    local from=$1 retries=0
+    until oc adm release mirror \
       --insecure=true --keep-manifest-list=true \
-      -a ${PULL_SECRET_FILE}  \
-      --from quay.io/openshift-release-dev/ocp-release@sha256:7f183e9b5610a2c9f9aabfd5906b418adfbe659f441b019933426a19bf6a5962 \
-      --to ${LOCAL_REGISTRY_DNS_NAME}:${LOCAL_REGISTRY_PORT}/localimages/local-release-image
+      --max-per-registry=2 \
+      -a ${PULL_SECRET_FILE} \
+      --from "${from}" \
+      --to ${LOCAL_REGISTRY_DNS_NAME}:${LOCAL_REGISTRY_PORT}/localimages/local-release-image; do
+      if [[ ${retries} -ge 5 ]]; then
+        echo "oc adm release mirror failed after 5 attempts"
+        return 1
+      fi
+      retries=$((retries + 1))
+      echo "release mirror failed (registry EOF under load?), retry ${retries}/5 in 60s..."
+      sleep 60
+    done
+  }
+
+  if [[ "${CLUSTER_VERSION}" == "4.22" ]]; then
+    mirror_release_with_retry "quay.io/openshift-release-dev/ocp-release@sha256:7f183e9b5610a2c9f9aabfd5906b418adfbe659f441b019933426a19bf6a5962"
   fi
 
   # Might need to be udpated in the future when a backport is merged for
   # https://github.com/openshift/hypershift/pull/7575
   if [[ "${CLUSTER_VERSION}" == "4.21" ]]; then
-    oc adm release mirror \
-      --insecure=true --keep-manifest-list=true \
-      -a ${PULL_SECRET_FILE}  \
-      --from quay.io/openshift-release-dev/ocp-release@sha256:1f2c28ac126453a3b9e83b349822b9f1fb7662973a212f936b90fdc40e06eb58 \
-      --to ${LOCAL_REGISTRY_DNS_NAME}:${LOCAL_REGISTRY_PORT}/localimages/local-release-image
+    mirror_release_with_retry "quay.io/openshift-release-dev/ocp-release@sha256:1f2c28ac126453a3b9e83b349822b9f1fb7662973a212f936b90fdc40e06eb58"
   fi
 
   oc apply -f - <<END
@@ -340,9 +362,11 @@ if [ "${DISCONNECTED}" = "true" ]; then
     exit 1
   fi
   mirror_registry_url=$(head -n 1 "${SHARED_DIR}/mirror_registry_url")
+  mirror_registry_prod_url="${mirror_registry_url//5000/6005}"
   mirror_registry_stage_url="${mirror_registry_url//5000/6003}"
+  set_cluster_auth_stage "${mirror_registry_prod_url}"
   set_cluster_auth_stage "${mirror_registry_stage_url}"
-  deploy_image_digest_mirror_set "${mirror_registry_stage_url}"
+  deploy_image_digest_mirror_set "${mirror_registry_prod_url}" "${mirror_registry_stage_url}"
 fi
 
 deploy_mirror_config_map
