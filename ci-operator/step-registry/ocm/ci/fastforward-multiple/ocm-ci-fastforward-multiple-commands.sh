@@ -17,6 +17,82 @@ SUCCESSFUL_TEKTON=0
 TOTAL_REPOS=0
 PROCESSED_REPOS=0
 
+# Parsed once from EXTERNAL_REPO_ALLOWLIST into a set for membership checks.
+declare -A EXTERNAL_REPO_ALLOWLIST_MAP=()
+
+load_external_repo_allowlist() {
+  EXTERNAL_REPO_ALLOWLIST_MAP=()
+  local input="${EXTERNAL_REPO_ALLOWLIST:-}"
+  local line token
+  local -a tokens=()
+
+  while IFS= read -r line; do
+    local -a line_tokens=()
+    read -ra line_tokens <<< "${line}"
+    tokens+=("${line_tokens[@]+"${line_tokens[@]}"}")
+  done <<< "${input}"
+
+  for token in "${tokens[@]+"${tokens[@]}"}"; do
+    # Exact lowercase owner/repo only: no URLs, wildcards, commas, extra path
+    # segments or uppercase. Starts and ends with an alphanumeric on each
+    # segment.
+    if [[ ! "${token}" =~ ^[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_.-]*$ ]]; then
+      echo "ERROR: Invalid EXTERNAL_REPO_ALLOWLIST entry '${token}': expected exact lowercase owner/repo (e.g. 'openshift/assisted-service')" >&2
+      return 1
+    fi
+    EXTERNAL_REPO_ALLOWLIST_MAP["${token}"]=1
+  done
+
+  return 0
+}
+
+is_repo_owner_allowed() {
+  local owner_repo=$1
+  if [[ "${owner_repo%%/*}" == "stolostron" ]]; then
+    return 0
+  fi
+  if [[ -v EXTERNAL_REPO_ALLOWLIST_MAP["${owner_repo}"] ]]; then
+    return 0
+  fi
+  return 1
+}
+
+# Prints sorted, deduplicated canonical URLs selected for ${product}
+# (registry bundle/name match, owner eligibility). Returns nonzero on parse
+# failure; noncanonical URLs are skipped with a warning.
+get_component_repos() {
+  local product=$1
+  local yq_output
+  if ! yq_output=$(yq '.components[] |
+    select(.bundle == "'"${product}-operator-bundle"'" or
+    .name == "'"${product}-operator-bundle"'") |
+    .repository' "${REPO_MAP_PATH}"); then
+    echo "ERROR: Failed to parse component registry ${REPO_MAP_PATH}" >&2
+    return 1
+  fi
+
+  local repo owner_repo
+  local -a selected=()
+  while IFS= read -r repo; do
+    [[ -z "${repo}" ]] && continue
+    if [[ ! "${repo}" =~ ^https://github\.com/[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_.-]*$ ]]; then
+      echo "WARNING: Skipping non-canonical repository URL in ${REPO_MAP_PATH}: ${repo}" >&2
+      continue
+    fi
+    owner_repo="${repo#https://github.com/}"
+    if ! is_repo_owner_allowed "${owner_repo}"; then
+      echo "INFO: Skipping ${owner_repo} (external repository not in EXTERNAL_REPO_ALLOWLIST)" >&2
+      continue
+    fi
+    selected+=("${repo}")
+  done <<< "${yq_output}"
+
+  if ((${#selected[@]})); then
+    printf '%s\n' "${selected[@]}" | sort -u
+  fi
+  return 0
+}
+
 # Install gh CLI if not available
 install_gh_cli() {
   if command -v gh >/dev/null 2>&1; then
@@ -364,7 +440,10 @@ transform_tekton_files() {
     local files_found=false
     local files_transformed=0
 
-    for source_file in .tekton/${source_pattern}*.yaml; do
+    # Match conventional <prefix>-<ver>-… and repo-prefixed <repo>-…-<prefix>-<ver>-…
+    # template names. A file may match both globs; the ! -f guard skips it on
+    # the second pass.
+    for source_file in .tekton/${source_pattern}*.yaml .tekton/*-"${source_pattern}"*.yaml; do
       if [[ ! -f "$source_file" ]]; then
         continue
       fi
@@ -1212,6 +1291,7 @@ echo "Fast-forward workflow inputs:
 * DESTINATION_VERSIONS: ${DESTINATION_VERSIONS}
 * LAST_RELEASE_VERSION: ${LAST_RELEASE_VERSION:-<not set>}
 * SKIP_VERSIONS_PATH: ${SKIP_VERSIONS_PATH:-<not set>}
+* EXTERNAL_REPO_ALLOWLIST: ${EXTERNAL_REPO_ALLOWLIST:-<empty>}
 * ARTIFACT_DIR: ${ARTIFACT_DIR:-<not set>}
 "
 
@@ -1254,13 +1334,21 @@ for version in ${DESTINATION_VERSIONS}; do
   fi
 done
 
-# Repos to completely skip (no fast-forward at all)
+# Fail on any malformed entry before repository operations begin.
+if ! load_external_repo_allowlist; then
+  echo "ERROR: EXTERNAL_REPO_ALLOWLIST is invalid; fix the job configuration (see the step reference for the expected format)" >&2
+  exit 1
+fi
+
+# Repos to completely skip (no fast-forward at all). Entries are exact,
+# owner-qualified identifiers; same-named repositories in other
+# organizations are not affected.
 SKIPPED_REPOS=(
-  "acm-operator-bundle"
-  "mce-operator-bundle"
-  "cluster-proxy-addon"
-  "grafana-dashboard-loader"
-  "memcached"
+  "stolostron/acm-operator-bundle"
+  "stolostron/mce-operator-bundle"
+  "stolostron/cluster-proxy-addon"
+  "stolostron/grafana-dashboard-loader"
+  "stolostron/memcached"
 )
 
 # Per-repo version exclusions loaded from SKIP_VERSIONS_PATH (YAML file)
@@ -1289,15 +1377,24 @@ if [[ -n "${SKIP_VERSIONS_PATH:-}" ]]; then
   done
 fi
 
+# 0 if $owner_repo is excluded for $version by SKIP_VERSIONS_PATH. Bare names
+# match stolostron only; "owner/repo" entries match exactly.
 is_repo_version_skipped() {
-  local repo=$1
+  local owner_repo=$1
   local version=$2
   if [[ ${#SKIPPED_REPO_VERSIONS[@]} -eq 0 ]]; then
     return 1
   fi
+  local owner="${owner_repo%%/*}"
+  local repo="${owner_repo#*/}"
   for entry in "${SKIPPED_REPO_VERSIONS[@]}"; do
-    if [[ "${entry}" == "${repo}:${version}" ]]; then
-      return 0
+    if [[ "${entry##*:}" == "${version}" ]]; then
+      local repo_part="${entry%:*}"
+      if [[ "${repo_part}" == */* ]]; then
+        [[ "${repo_part}" == "${owner_repo}" ]] && return 0
+      elif [[ "${owner}" == "stolostron" && "${repo_part}" == "${repo}" ]]; then
+        return 0
+      fi
     fi
   done
   return 1
@@ -1404,10 +1501,10 @@ for product in mce acm globalhub; do
   fi
   echo ""
 
-  component_repos=$(yq '.components[] |
-      select((.bundle == "'"${product}-operator-bundle"'" or
-      .name == "'"${product}-operator-bundle"'") and
-      (.repository | test("^https://github\\.com/stolostron/"))).repository' "${REPO_MAP_PATH}" | sort -u)
+  if ! component_repos=$(get_component_repos "${product}"); then
+    echo "ERROR: Failed to select component repositories for product '${product}' from ${REPO_MAP_PATH}" >&2
+    exit 1
+  fi
   for repo in ${component_repos}; do
     owner_repo=${repo#https://github.com/}
     owner=${owner_repo%/*}
@@ -1420,24 +1517,24 @@ for product in mce acm globalhub; do
     # Check if repo should be completely skipped
     skip=false
     for skipped in "${SKIPPED_REPOS[@]}"; do
-      if [[ "${repo}" == "${skipped}" ]]; then
+      if [[ "${owner_repo}" == "${skipped}" ]]; then
         skip=true
         break
       fi
     done
 
     if [[ "${skip}" == "true" ]]; then
-      case "${repo}" in
-        acm-operator-bundle|mce-operator-bundle)
+      case "${owner_repo}" in
+        stolostron/acm-operator-bundle|stolostron/mce-operator-bundle)
           echo "INFO: Skipping ${owner_repo} (bundle repo - no fast-forward needed)"
           ;;
-        cluster-proxy-addon)
+        stolostron/cluster-proxy-addon)
           echo "INFO: Skipping ${owner_repo} (deprecated MCE 2.11)"
           ;;
-        grafana-dashboard-loader)
+        stolostron/grafana-dashboard-loader)
           echo "INFO: Skipping ${owner_repo} (deprecated, moved to multicluster-observability-operator)"
           ;;
-        memcached)
+        stolostron/memcached)
           echo "INFO: Skipping ${owner_repo} (deprecated, not in current manifest)"
           ;;
         *)
@@ -1494,7 +1591,7 @@ for product in mce acm globalhub; do
         echo "INFO: Skipping fast-forward for ${owner_repo} (deprecated — not fast-forwarded)"
       else
         for version in ${DESTINATION_VERSIONS}; do
-          if is_repo_version_skipped "${repo}" "${version}"; then
+          if is_repo_version_skipped "${owner_repo}" "${version}"; then
             echo "INFO: Skipping ${owner_repo} ${default_branch} → ${branch_prefix}-${version} (per-repo version exclusion)"
             continue
           fi
@@ -1573,7 +1670,7 @@ for product in mce acm globalhub; do
       # Use natural branch prefix for product (release for ACM, backplane for MCE)
       # Exception: cluster-permission in ACM uses backplane (deprecated, moved to MCE)
       repo_branch_prefix="${branch_prefix}"
-      if [[ "${repo}" == "cluster-permission" && "${product}" == "acm" ]]; then
+      if [[ "${owner_repo}" == "stolostron/cluster-permission" && "${product}" == "acm" ]]; then
         echo "INFO: cluster-permission deprecated in ACM, using backplane-* branches"
         repo_branch_prefix="backplane"
       fi
@@ -1623,7 +1720,7 @@ for product in mce acm globalhub; do
       fi
 
       # Special case: kube-rbac-proxy needs BOTH ACM and MCE Tekton files on same branch
-      if [[ "${repo}" == "kube-rbac-proxy" ]]; then
+      if [[ "${owner_repo}" == "stolostron/kube-rbac-proxy" ]]; then
         # Determine alternate product and prefix
         alternate_product="mce"
         alternate_prefix="backplane"
@@ -1669,7 +1766,7 @@ for product in mce acm globalhub; do
 
       for version in ${DESTINATION_VERSIONS}; do
         # Check per-repo version exclusion
-        if is_repo_version_skipped "${repo}" "${version}"; then
+        if is_repo_version_skipped "${owner_repo}" "${version}"; then
           echo "INFO: Skipping ${owner_repo} → ${repo_branch_prefix}-${version} (per-repo version exclusion)"
           continue
         fi
@@ -1741,7 +1838,7 @@ for product in mce acm globalhub; do
         fi
 
         # Special case: kube-rbac-proxy also transform alternate product files
-        if [[ "${repo}" == "kube-rbac-proxy" ]]; then
+        if [[ "${owner_repo}" == "stolostron/kube-rbac-proxy" ]]; then
           # Determine alternate product and prefix
           alternate_product="mce"
           alternate_prefix="backplane"
@@ -1798,24 +1895,19 @@ CLEANUP_RESULTS_FILE="${ARTIFACT_DIR}/.cleanup-results"
 # Get unique repos we processed
 declare -A PROCESSED_REPO_MAP
 for product in mce acm globalhub; do
-  component_repos=$(yq '.components[] |
-      select((.bundle == "'"${product}-operator-bundle"'" or
-      .name == "'"${product}-operator-bundle"'") and
-      (.repository | test("^https://github\\.com/stolostron/"))).repository' "${REPO_MAP_PATH}" | sort -u)
+  if ! component_repos=$(get_component_repos "${product}"); then
+    echo "ERROR: Failed to select component repositories for product '${product}' from ${REPO_MAP_PATH}" >&2
+    exit 1
+  fi
 
   for repo in ${component_repos}; do
     owner_repo=${repo#https://github.com/}
     owner=${owner_repo%/*}
     repo_name=${owner_repo#*/}
 
-    # Skip if not stolostron or if in skip lists
-    if [[ ! "${owner_repo}" =~ ^stolostron/ ]]; then
-      continue
-    fi
-
     skip_repo=false
     for skipped in "${SKIPPED_REPOS[@]}"; do
-      if [[ "${repo_name}" == "${skipped}" ]]; then
+      if [[ "${owner_repo}" == "${skipped}" ]]; then
         skip_repo=true
         break
       fi
