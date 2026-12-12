@@ -7,7 +7,13 @@ export KUBECONFIG=${SHARED_DIR}/kubeconfig
 
 if [[ -f "${SHARED_DIR}/cluster-name" ]]; then
   HOSTED_CLUSTER_NAME="$(<"${SHARED_DIR}/cluster-name")"
-  HOSTED_CLUSTER_NAMESPACE="clusters"
+  # AWS HyperShift defaults to the clusters namespace; IBM Z kubevirt HCP
+  # writes the real HostedCluster namespace to SHARED_DIR/cluster-namespace.
+  if [[ -f "${SHARED_DIR}/cluster-namespace" ]]; then
+    HOSTED_CLUSTER_NAMESPACE="$(<"${SHARED_DIR}/cluster-namespace")"
+  else
+    HOSTED_CLUSTER_NAMESPACE="clusters"
+  fi
 else
   HOSTED_CLUSTER_NAME=$(oc get hostedcluster -A -o jsonpath='{.items[0].metadata.name}')
   HOSTED_CLUSTER_NAMESPACE=$(oc get hostedcluster -A -o jsonpath='{.items[0].metadata.namespace}')
