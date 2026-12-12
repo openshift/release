@@ -7,7 +7,16 @@ set -o pipefail
 # Determine the effective cluster type, matching the logic in
 # openstack-conf-clouds.
 [[ "${LEASED_RESOURCE:-}" == openstack* ]] && CLUSTER_TYPE="${LEASED_RESOURCE}"
-CLUSTER_TYPE="${CLUSTER_TYPE_OVERRIDE:-$CLUSTER_TYPE}"
+if [[ "${CLUSTER_TYPE_OVERRIDE:-}" == openstack-vh-bm-rhos ]]; then
+	if [[ "${OPENSTACK_CLOUD:-}" =~ ^(openstack-vh-mecha-central|openstack-hwoffload)$ ]]; then
+		CLUSTER_TYPE="${BASH_REMATCH[1]}"
+	else
+		echo >&2 "Invalid OPENSTACK_CLOUD lease for openstack-vh-bm-rhos: '${OPENSTACK_CLOUD:-}'"
+		exit 1
+	fi
+else
+	CLUSTER_TYPE="${CLUSTER_TYPE_OVERRIDE:-$CLUSTER_TYPE}"
+fi
 
 # Auto-enable for cloud profiles affected by the Ceph RGW / Swift
 # TempURL key mismatch (the driver selects container-level keys but
