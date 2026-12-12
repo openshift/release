@@ -14,7 +14,12 @@ spec:
   source:
     dockerfile: |-
       FROM quay.io/fedora/fedora:latest
-      RUN dnf install -y make git findutils ShellCheck \
+      # jq is needed by the behavioral tests hack/validate-registry-commands.sh
+      # runs, because they execute step scripts that parse API responses with
+      # it; the Fedora base image does not provide it. No trigger rebuilds this
+      # image on a change here, so the published tag picks jq up at the next
+      # CronJob run below, or sooner via `oc -n ci start-build shellcheck`.
+      RUN dnf install -y make git findutils ShellCheck jq \
           && dnf clean all
   strategy:
     dockerStrategy:
