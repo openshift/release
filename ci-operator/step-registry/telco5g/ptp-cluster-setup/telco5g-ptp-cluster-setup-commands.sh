@@ -615,8 +615,17 @@ if [[ "${SKIP_OCP_INSTALL:-false}" != "true" ]]; then
 fi
 
 status=0
+setup_container=telco5g-ptp-cluster-setup
 step_marker "Run the cluster setup container"
-hv_ssh "podman run --rm --replace --name telco5g-ptp-cluster-setup --net=host --userns=keep-id --user 1000:1000 --security-opt label=disable -e HOME=/home/kni -e LOGNAME=kni -e USER=kni -e LIBVIRT_DEFAULT_URI=qemu:///system -e SKIP_OCP_INSTALL=${SKIP_OCP_INSTALL} -e JOB_TYPE=${JOB_TYPE:-} -e CLUSTER_NAME=${CLUSTER_NAME} -v /home/kni:/home/kni -v /var/run/libvirt:/var/run/libvirt -v /storage:/storage -v /home/kni/runner:/runner ${CLUSTER_SETUP_IMAGE} /bin/bash /runner/cluster-setup/run.sh" || status=$?
+# Keep the container for diagnostics if SSH returns before Podman reports its status.
+hv_ssh "podman run --replace --name ${setup_container} --net=host --userns=keep-id --user 1000:1000 --security-opt label=disable -e HOME=/home/kni -e LOGNAME=kni -e USER=kni -e LIBVIRT_DEFAULT_URI=qemu:///system -e SKIP_OCP_INSTALL=${SKIP_OCP_INSTALL} -e JOB_TYPE=${JOB_TYPE:-} -e CLUSTER_NAME=${CLUSTER_NAME} -v /home/kni:/home/kni -v /var/run/libvirt:/var/run/libvirt -v /storage:/storage -v /home/kni/runner:/runner ${CLUSTER_SETUP_IMAGE} /bin/bash /runner/cluster-setup/run.sh; podman_status=\$?; printf 'Podman run exit status: %s\\n' \"\$podman_status\"; exit \"\$podman_status\"" || status=$?
+step_marker "Setup SSH command returned exit ${status}"
+if (( status != 0 )); then
+  hv_ssh "podman inspect --format '{{json .State}}' ${setup_container}" || true
+  if [[ -n "${ARTIFACT_DIR:-}" ]]; then
+    hv_ssh "podman logs ${setup_container}" > "${ARTIFACT_DIR}/podman-run.log" 2>&1 || true
+  fi
+fi
 
 if [[ -n "${install_stream_pid}" ]]; then
   kill "${install_stream_pid}" 2>/dev/null || true
@@ -631,7 +640,9 @@ if hv_ssh "test -f /home/kni/runner/cluster-setup/kubeconfig"; then
   sed -i "s@^    server: https://api.*@    server: https://${CLUSTER_API_IP}:${CLUSTER_API_PORT}@" "$SHARED_DIR/kubeconfig"
 else
   echo "ERROR: kubeconfig not found at ~/runner/cluster-setup/kubeconfig after cluster setup"
-  status=1
+  if (( status == 0 )); then
+    status=1
+  fi
 fi
 
 # The CI pod does not run oc against the cluster. Keep the same informational
