@@ -1,0 +1,97 @@
+ref:
+  as: osd-ccs-cluster-control-plane-mcp-wait-ready
+  from: ocm-cli
+  cli: latest
+  commands: osd-ccs-cluster-control-plane-mcp-wait-ready-commands.sh
+  resources:
+    requests:
+      cpu: 100m
+      memory: 100Mi
+  timeout: 40m0s
+  grace_period: 1m0s
+  env:
+  - name: OSD_CCS_CONTROL_PLANE_MCP_GATE
+    default: "false"
+    documentation: |-
+      Opt-in switch for the whole gate. Must be exactly "true" to enable.
+      While it is any other value the step issues no API call at all: it
+      writes a fixed "disabled" outcome and exits 0, so a job that does not
+      ask for the gate keeps the behaviour it has today.
+  - name: OSD_CCS_CONTROL_PLANE_MCP_TIMEOUT_SECONDS
+    default: "900"
+    documentation: |-
+      Total wall-clock budget for the wait, capped at 1800 and floored at 10.
+      Out-of-range or non-numeric values fall back to the default.
+  - name: OSD_CCS_CONTROL_PLANE_MCP_POLL_SECONDS
+    default: "15"
+    documentation: |-
+      Delay between observations, between 1 and 120. Out-of-range or
+      non-numeric values fall back to the default.
+  - name: OSD_CCS_CONTROL_PLANE_MCP_CALL_TIMEOUT_SECONDS
+    default: "30"
+    documentation: |-
+      Per-call deadline for the single read-only GET each poll performs,
+      between 5 and 120. Out-of-range or non-numeric values fall back to the
+      default.
+  - name: OSD_CCS_CONTROL_PLANE_MCP_STABLE_POLLS
+    default: "3"
+    documentation: |-
+      Consecutive converged observations required before the gate passes,
+      between 1 and 10. More than one is the guard against reading a pool in
+      the window between a new rendered configuration being created and the
+      pool reporting that it has started to roll it out. With the defaults the
+      gate therefore requires the pool to look converged across a 30 second
+      settle window ((3 - 1) * 15s); it cannot speak for a configuration that
+      is rendered after its last read.
+  - name: OSD_CCS_CONTROL_PLANE_MCP_DEGRADED_POLLS
+    default: "3"
+    documentation: |-
+      Consecutive degraded observations after which the gate fails instead of
+      waiting out the budget, between 1 and 20. A poll that could not be read
+      breaks the streak.
+  - name: OSD_CCS_CONTROL_PLANE_MCP_TERMINAL_ERROR_POLLS
+    default: "2"
+    documentation: |-
+      Consecutive occurrences of the same error that cannot resolve itself
+      (permission denied, not authenticated, pool absent, unreadable status)
+      after which the gate fails instead of retrying to the end of the budget,
+      between 1 and 10. Two different failures in a row are two single
+      occurrences, not a confirmation of either.
+  documentation: |-
+    Waits, read-only and within a bounded budget, for the control plane
+    MachineConfigPool to have converged on its current desired configuration.
+
+    Disabled by default, and while disabled it issues no API call and changes
+    no job's behaviour. It is intended to run immediately after
+    osd-ccs-cluster-operators-wait-ready in a job that has observed e2e start
+    while the master pool was still rolling out a post-install rendered
+    configuration: ClusterOperator Progressing=false can be satisfied in a
+    window in which a control plane node is still being rebooted by the
+    machine-config operator.
+
+    The pool is fixed to "master" and is never taken from the caller. Each
+    poll is a single read-only GET of that pool, projected server-side into a
+    fixed set of fields. The gate passes only when all of the following hold
+    on the required number of consecutive polls: the status has observed the
+    current metadata.generation, a desired configuration is present and the
+    pool reports it as applied, Updated=True, Updating=False, Degraded=False,
+    NodeDegraded=False and RenderDegraded=False are all present with exactly
+    those values, and the machine counts agree that every machine is updated
+    and ready with none unavailable or degraded. A stale status, an absent
+    condition, a value outside the API's enum or an unparseable count is not
+    convergence, and a rendered configuration that changes mid-wait restarts
+    the stability requirement.
+
+    An API or RBAC failure is never passed over. A failure that cannot resolve
+    itself fails the gate as soon as the same class is seen on consecutive
+    polls; anything that might be transient, including an incomplete discovery
+    response, is retried and still fails the gate if it outlasts the budget.
+    Sustained degradation fails the gate rather than being waited out.
+
+    The step adds no credential, no mount, no role and no write of any kind.
+    On every path it publishes
+    control-plane-mcp-gate/gate-outcome.json, a bounded document built only
+    from integers and a fixed vocabulary: counts, condition values, a lookup
+    classification and an outcome reason. No object name, rendered
+    configuration name, node name, condition message or API error text is
+    written to the artifact directory or the build log.
