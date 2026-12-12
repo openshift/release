@@ -1,0 +1,24 @@
+ref:
+  as: kubevirt-ssp-cluster-provision
+  from: tools
+  commands: kubevirt-ssp-cluster-provision-commands.sh
+  timeout: 3h
+  grace_period: 1m
+  env:
+  - name: CLUSTER_API_ACTION
+    default: "disabled"
+    documentation: Select status to inspect the installer, reuse to fetch the current completed installation's kubeconfig, or rebuild to install a new cluster. Keep the full functional target disabled until cluster access is available.
+  - name: CLUSTER_API_TIMEOUT_SECONDS
+    default: "9000"
+    documentation: Maximum client time for API requests and installer polling.
+  - name: CLUSTER_API_POLL_SECONDS
+    default: "120"
+    documentation: Interval between build status requests.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  documentation: |-
+    The rehearsal uses HTTPS on port 8000 at the cluster profile's internal_ip
+    and temporarily skips certificate verification. Rebuild submits one POST
+    and polls status until the new installation completes, then saves its kubeconfig.
