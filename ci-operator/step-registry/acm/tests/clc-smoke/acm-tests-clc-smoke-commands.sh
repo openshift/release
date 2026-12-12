@@ -26,6 +26,7 @@ typeset _carrierSuite="acm-tests-clc-smoke"
 typeset _runnerStatus=''
 typeset _carrierCondition=''
 typeset _carrierCases=0
+typeset _publishedScanFailed=0
 
 # _xml_escape STRING: escape STRING for XML text and attribute content.
 _xml_escape() {
@@ -173,6 +174,7 @@ except Exception:
 # also checked for the pre-publication case.
 _published_has_failures() {
     typeset _base="" _f="" _root=""
+    _publishedScanFailed=0
     for _base in "${ARTIFACT_DIR:-/tmp/artifacts}/junit" "${ARTIFACT_DIR:-/tmp/artifacts}/reports" "reports"; do
         if [[ -d "${_base}" ]]; then
             typeset _tmpFind=""
@@ -180,6 +182,7 @@ _published_has_failures() {
             if ! find "${_base}" -type f -iname '*.xml' -print0 | LC_ALL=C sort -z > "${_tmpFind}"; then
                 echo "WARNING: failed to list reports in ${_base}" >&2
                 rm -f "${_tmpFind}"
+                _publishedScanFailed=1
                 return 0
             fi
             while IFS= read -r -d '' _f; do
@@ -255,7 +258,11 @@ _publish_junit_carrier() {
     _carrier_evaluate
     # Failing testcase inside a spec carrier also marks the summary carrier failed.
     if [[ -z "${_carrierCondition}" ]] && _published_has_failures; then
-        _carrierCondition="one or more published JUnit carriers contain failing test cases"
+        if (( _publishedScanFailed )); then
+            _carrierCondition="the published JUnit scan failed"
+        else
+            _carrierCondition="one or more published JUnit carriers contain failing test cases"
+        fi
     fi
     # A nonzero step exit with a clean runner verdict (for example a failed
     # report copy) must still mark the carrier failed, never green.
@@ -516,7 +523,7 @@ _publish_failed = False
 candidates = []
 for base in ["reports", f"{artifact_dir}/reports", f"{artifact_dir}/junit"]:
     try:
-        candidates.extend(p for p in pathlib.Path(base).rglob("*") if p.suffix.lower() == ".xml")
+        candidates.extend(p for p in pathlib.Path(base).rglob("*") if p.name.lower().endswith('.xml'))
     except Exception:
         continue
 seen = set()
@@ -532,7 +539,7 @@ for jf in candidates:
         if _local(root.tag) not in ("testsuite", "testsuites"):
             continue
         # Coherent split: namespaced JUnit docs publish as-is
-        if any("}" in elem.tag or any("}" in k for k in elem.attrib) for elem in root.iter()):
+        if any("}" in elem.tag or any("}" in k and not k.startswith("{http://www.w3.org/XML/1998/namespace}") for k in elem.attrib) for elem in root.iter()):
             continue
         # Rewrite unqualified testcase elements only; namespaced documents
         # are left untouched so re-serialization cannot emit ns0: prefixes
@@ -571,7 +578,7 @@ if os.environ.get("MAP_TESTS", "false") == "true" and prefix:
     candidates = []
     for base in ["reports", f"{artifact_dir}/reports", f"{artifact_dir}/junit"]:
         try:
-            candidates.extend(p for p in pathlib.Path(base).rglob("*") if p.suffix.lower() == ".xml")
+            candidates.extend(p for p in pathlib.Path(base).rglob("*") if p.name.lower().endswith('.xml'))
         except Exception:
             continue
     seen = set()
@@ -587,7 +594,7 @@ if os.environ.get("MAP_TESTS", "false") == "true" and prefix:
             if _local(root.tag) not in ("testsuite", "testsuites"):
                 continue
             # Coherent split: namespaced JUnit docs never remapped
-            if any("}" in elem.tag or any("}" in k for k in elem.attrib) for elem in root.iter()):
+            if any("}" in elem.tag or any("}" in k and not k.startswith("{http://www.w3.org/XML/1998/namespace}") for k in elem.attrib) for elem in root.iter()):
                 continue
             suites = [e for e in root.iter() if _local(e.tag) == "testsuite"]
             changed = 0
