@@ -12802,6 +12802,87 @@ bundles:
       - cluster: hosted-mgmt
         namespace: konflux-cluster-pool
 
+  # Hive cluster-pool credentials for the quay-qe pools
+  # (clusters/hosted-mgmt/hive-pools-quay-qe). AWS: QE must add the split
+  # aws_access_key_id/aws_secret_access_key fields to the quay-tests/aws-quay-qe
+  # GSM secret if it only holds the .awscred ini - the sync cannot split the ini.
+  # GCP: the gce.json installer SA key is re-mounted under the field name Hive
+  # expects. Azure: the installer SP is re-mounted unchanged.
+  - name: quay-qe-aws-credentials
+    gsm_secrets:
+      - collection: quay-tests
+        group: aws-quay-qe
+        fields:
+          - aws_access_key_id
+          - aws_secret_access_key
+    sync_to_cluster: true
+    targets:
+      - cluster: hosted-mgmt
+        namespace: quay-qe-cluster-pool
+
+  - name: quay-qe-gcp-credentials
+    gsm_secrets:
+      - collection: quay-tests
+        group: gcp-quay-qe
+        fields:
+          - as: osServiceAccount.json
+            name: gce--dot--json
+    sync_to_cluster: true
+    targets:
+      - cluster: hosted-mgmt
+        namespace: quay-qe-cluster-pool
+
+  - name: quay-qe-azure-credentials
+    gsm_secrets:
+      - collection: quay-tests
+        group: azure-quay-qe
+        fields:
+          - as: osServicePrincipal.json
+            name: osServicePrincipal--dot--json
+    sync_to_cluster: true
+    targets:
+      - cluster: hosted-mgmt
+        namespace: quay-qe-cluster-pool
+
+  # Pull secret for the quay-qe pool namespace so the ClusterPools'
+  # pullSecretRef (pull-secret) is satisfiable from checked-in config.
+  # Mirrors the ci-cluster-pool bundle below. Hive's clusterpool controller
+  # errors on a referenced-but-missing pull secret; it does not fall back to
+  # HiveConfig globalPullSecretRef for the pool-level reference.
+  - name: pull-secret
+    dockerconfig:
+      registries:
+        - auth_field: token_image-puller_app--dot--ci_reg_auth_value--dot--txt
+          group: build_farm
+          registry_url: registry.ci.openshift.org
+        - auth_field: auth
+          email_field: email
+          group: cloud--dot--openshift--dot--com-pull-secret
+          registry_url: cloud.openshift.com
+        - auth_field: auth
+          email_field: email
+          group: quay--dot--io-pull-secret
+          registry_url: quay.io
+        - auth_field: auth
+          group: quayio-ci-read-only-robot
+          registry_url: quay-proxy.ci.openshift.org
+        - auth_field: auth
+          group: quayio-ci-read-only-robot
+          registry_url: quay.io/openshift/ci
+        - auth_field: auth
+          email_field: email
+          group: registry--dot--connect--dot--redhat--dot--com-pull-secret
+          registry_url: registry.connect.redhat.com
+        - auth_field: auth
+          email_field: email
+          group: registry--dot--redhat--dot--io-pull-secret
+          registry_url: registry.redhat.io
+    sync_to_cluster: true
+    targets:
+      - cluster: hosted-mgmt
+        namespace: quay-qe-cluster-pool
+        type: kubernetes.io/dockerconfigjson
+
   - name: cvp-aws-credentials
     gsm_secrets:
       - collection: cvp

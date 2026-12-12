@@ -1,0 +1,50 @@
+# First GCP-backed Hive pool in openshift/release - no in-repo precedent for
+# the platform.gcp stanza; reviewed with DPTP per their 2026-12-09 confirmation
+# that Hive supports GCP pools (osServiceAccount.json credentials secret).
+# Region us-central1 = the only region with quay-qe GCP quota (Boskos slices).
+# Base domain delegated on Cloud DNS (verified via dig 2026-12-09).
+apiVersion: hive.openshift.io/v1
+kind: ClusterPool
+metadata:
+  labels:
+    architecture: amd64
+    ci.openshift.io/gitops-managed: "true"
+    cloud: gcp
+    owner: quay-qe
+    product: ocp
+    region: us-central1
+    version: "4.22"
+    version_lower: 4.22.0-0
+    version_stream: 4-stable
+    version_upper: 4.23.0-0
+  name: quay-qe-ocp-4-22-amd64-gcp-us-central1
+  namespace: quay-qe-cluster-pool
+spec:
+  baseDomain: quayqe.gcp.devcluster.openshift.com
+  hibernationConfig:
+    resumeTimeout: 20m0s
+  imageSetRef:
+    name: ocp-release-4.22.24-multi-for-4.22.0-0-to-4.23.0-0
+  installerEnv:
+  - name: OPENSHIFT_INSTALL_EXPERIMENTAL_DISABLE_IMAGE_POLICY
+    value: "true"
+  installAttemptsLimit: 1
+  installConfigSecretTemplateRef:
+    name: quay-qe-gcp-us-central1
+  labels:
+    tp.openshift.io/owner: quay-qe
+  maxSize: 4
+  platform:
+    gcp:
+      credentialsSecretRef:
+        name: quay-qe-gcp-credentials
+      region: us-central1
+  pullSecretRef:
+    name: pull-secret
+  runningCount: 0
+  size: 2
+  skipMachinePools: true
+status:
+  ready: 0
+  size: 0
+  standby: 0
