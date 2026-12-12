@@ -8,7 +8,7 @@ set -euxo pipefail; shopt -s inherit_errexit
 # EXIT trap, so early exits are covered as well:
 #
 #   ${ARTIFACT_DIR}/junit_acm-tests-clc-smoke.xml         one summary test case
-#   ${SHARED_DIR}/junit/junit_acm-tests-clc-smoke.xml     one copy, as before
+#   ${SHARED_DIR}/junit_acm-tests-clc-smoke.xml            one flat copy (SHARED_DIR is flat-files-only)
 #
 # The row passes only when the runner exited 0 and the reports directory carries
 # at least one test case; every other outcome publishes a failing row whose
@@ -37,7 +37,7 @@ _xml_escape() {
 # 'mochawesome', ...), skipping the XML declaration, comments and doctype.
 _xml_root() {
     python3 -c '
-import sys, xml.etree.ElementTree as ET
+import os, sys, xml.etree.ElementTree as ET
 try:
     tag = ET.parse(sys.argv[1]).getroot().tag
     if "}" in tag:
@@ -52,10 +52,12 @@ except Exception:
 # not parse as XML. Uses the same parser as the classname rewrite.
 _junit_cases() {
     python3 -c '
-import sys, xml.etree.ElementTree as ET
+import os, sys, xml.etree.ElementTree as ET
 try:
     root = ET.parse(sys.argv[1]).getroot()
-    print(sum(1 for _ in root.iter("testcase")))
+    def _l(t):
+        return t.rsplit("}", 1)[-1] if "}" in t else t
+    print(sum(1 for e in root.iter() if _l(e.tag) == "testcase"))
 except Exception:
     print(0)
 ' "$1" 2>/dev/null || true
@@ -69,17 +71,25 @@ _count_cases() {
     typeset _dir="$1" _f='' _root='' _n=''
     typeset -i _total=0
     if [[ -d "${_dir}" ]]; then
-        while IFS= read -r -d '' _f; do
-            _root="$(_xml_root "${_f}")"
-            case "${_root}" in
-                (testsuite|testsuites)
-                    _n="$(_junit_cases "${_f}")"
-                    _n="${_n//[^0-9]/}"
-                    [[ -n "${_n}" ]] || _n=0
-                    _total+=${_n}
-                    ;;
-            esac
-        done < <(find "${_dir}" -type f -name '*.xml' -print0 | LC_ALL=C sort -z)
+        typeset _tmpFind=""
+        _tmpFind="$(mktemp)"
+        if ! find "${_dir}" -type f -name '*.xml' -print0 | LC_ALL=C sort -z > "${_tmpFind}"; then
+            echo "WARNING: failed to list reports in ${_dir}" >&2
+            rm -f "${_tmpFind}"
+        else
+            while IFS= read -r -d '' _f; do
+                _root="$(_xml_root "${_f}")"
+                case "${_root}" in
+                    (testsuite|testsuites)
+                        _n="$(_junit_cases "${_f}")"
+                        _n="${_n//[^0-9]/}"
+                        [[ -n "${_n}" ]] || _n=0
+                        _total+=${_n}
+                        ;;
+                esac
+            done < "${_tmpFind}"
+            rm -f "${_tmpFind}"
+        fi
     fi
     printf '%s' "${_total}"
 }
@@ -164,11 +174,11 @@ _publish_junit_carrier() {
     if ! _carrier_document "${_escapedName}" "${_failed}" "${_escapedMessage}" > "${_out}"
     then
         echo "WARNING: could not write the JUnit carrier ${_out}" >&2
+        _publishFailed=1
         return 0
     fi
-    if ! { mkdir -p "${SHARED_DIR}/junit" && cp -f "${_out}" "${SHARED_DIR}/junit/"; }
-    then
-        echo "WARNING: could not copy the JUnit carrier into ${SHARED_DIR}/junit" >&2
+    if ! cp -f "${_out}" "${SHARED_DIR}/${_carrierFile}"; then
+        echo "WARNING: could not copy the JUnit carrier into ${SHARED_DIR}/${_carrierFile}" >&2
     fi
     return 0
 }
@@ -262,78 +272,99 @@ typeset -i _seq=0
 mkdir -p "${_junitDir}" "${_triageDir}"
 _relname() {
     typeset _r="${1#"${_reportsDir}"/}"
-    printf '%s' "${_r//\//__}"
+    typeset _flat="${_r//\//__}"
+    # Keep the flattened name below filesystem limits once suffixes append.
+    if (( ${#_flat} > 200 )); then
+        typeset _ext="${_flat##*.}"
+        if [[ "${_flat}" == *.* && ${#_ext} -le 10 ]]; then
+            _flat="${_flat:0:200}.${_ext}"
+        else
+            _flat="${_flat:0:200}"
+        fi
+    fi
+    printf '%s' "${_flat}"
 }
 if [[ -d "${_reportsDir}" ]]; then
-    while IFS= read -r -d '' _f; do
-        _sum="$(sha256sum -- "$_f")"
-        _sum="${_sum%% *}"
-        if [[ -n "${_seenContent[${_sum}]:-}" ]]; then
-            : "Skipping duplicate report document ${_f}"
-            continue
-        fi
-        _seenContent["${_sum}"]=1
-        _root="$(_xml_root "$_f")"
-        case "${_root}" in
-            (testsuite|testsuites)
-                _base="$(_relname "$_f")"
-                _out="${_junitDir}/${_base}"
-                if [[ -n "${_seenDest[${_out}]:-}" ]]; then
-                    _suffix="${_sum:0:7}"
-                    _seq=1
-                    if [[ "${_base}" == *.* ]]; then
-                        _out="${_junitDir}/${_base%.*}-${_suffix}.${_base##*.}"
-                    else
-                        _out="${_junitDir}/${_base}-${_suffix}"
-                    fi
-                    while [[ -n "${_seenDest[${_out}]:-}" ]]; do
+    typeset _tmpFind=""
+    _tmpFind="$(mktemp)"
+    if ! find "${_reportsDir}" -type f -print0 | LC_ALL=C sort -z > "${_tmpFind}"; then
+        echo "WARNING: failed to list reports in ${_reportsDir}" >&2
+        reportStatus=1
+        rm -f "${_tmpFind}"
+    else
+        while IFS= read -r -d '' _f; do
+            _sum="$(sha256sum < "$_f")"
+            _sum="${_sum%% *}"
+            if [[ -n "${_seenContent[${_sum}]:-}" ]]; then
+                : "Skipping duplicate report document ${_f}"
+                continue
+            fi
+            _root="$(_xml_root "$_f")"
+            case "${_root}" in
+                (testsuite|testsuites)
+                    _base="$(_relname "$_f")"
+                    _out="${_junitDir}/${_base}"
+                    if [[ -n "${_seenDest[${_out}]:-}" ]]; then
+                        _suffix="${_sum:0:7}"
+                        _seq=1
                         if [[ "${_base}" == *.* ]]; then
-                            _out="${_junitDir}/${_base%.*}-${_suffix}-${_seq}.${_base##*.}"
+                            _out="${_junitDir}/${_base%.*}-${_suffix}.${_base##*.}"
                         else
-                            _out="${_junitDir}/${_base}-${_suffix}-${_seq}"
+                            _out="${_junitDir}/${_base}-${_suffix}"
                         fi
-                        _seq+=1
-                    done
-                fi
-                _seenDest["${_out}"]=1
-                if ! cp -f -- "$_f" "${_out}"; then
-                    reportStatus=1
-                    continue
-                fi
-                _cnt="$(_junit_cases "${_out}")"
-                _cnt="${_cnt//[^0-9]/}"
-                [[ -n "${_cnt}" ]] || _cnt=0
-                _published_cases+=${_cnt}
-                _published_junit+=1
-                ;;
-            (*)
-                _base="$(_relname "$_f")"
-                _out="${_triageDir}/${_base}"
-                if [[ -n "${_seenDest[${_out}]:-}" ]]; then
-                    _suffix="${_sum:0:7}"
-                    _seq=1
-                    if [[ "${_base}" == *.* ]]; then
-                        _out="${_triageDir}/${_base%.*}-${_suffix}.${_base##*.}"
-                    else
-                        _out="${_triageDir}/${_base}-${_suffix}"
+                        while [[ -n "${_seenDest[${_out}]:-}" ]]; do
+                            if [[ "${_base}" == *.* ]]; then
+                                _out="${_junitDir}/${_base%.*}-${_suffix}-${_seq}.${_base##*.}"
+                            else
+                                _out="${_junitDir}/${_base}-${_suffix}-${_seq}"
+                            fi
+                            _seq+=1
+                        done
                     fi
-                    while [[ -n "${_seenDest[${_out}]:-}" ]]; do
+                    _seenDest["${_out}"]=1
+                    if ! cp -f -- "$_f" "${_out}"; then
+                        reportStatus=1
+                        continue
+                    fi
+                    _seenContent["${_sum}"]=1
+                    _cnt="$(_junit_cases "${_out}")"
+                    _cnt="${_cnt//[^0-9]/}"
+                    [[ -n "${_cnt}" ]] || _cnt=0
+                    _published_cases+=${_cnt}
+                    _published_junit+=1
+                    ;;
+                (*)
+                    _base="$(_relname "$_f")"
+                    _out="${_triageDir}/${_base}"
+                    if [[ -n "${_seenDest[${_out}]:-}" ]]; then
+                        _suffix="${_sum:0:7}"
+                        _seq=1
                         if [[ "${_base}" == *.* ]]; then
-                            _out="${_triageDir}/${_base%.*}-${_suffix}-${_seq}.${_base##*.}"
+                            _out="${_triageDir}/${_base%.*}-${_suffix}.${_base##*.}"
                         else
-                            _out="${_triageDir}/${_base}-${_suffix}-${_seq}"
+                            _out="${_triageDir}/${_base}-${_suffix}"
                         fi
-                        _seq+=1
-                    done
-                fi
-                _seenDest["${_out}"]=1
-                mkdir -p -- "$(dirname -- "${_out}")"
-                if ! cp -f -- "$_f" "${_out}"; then
-                    reportStatus=1
-                fi
-                ;;
-        esac
-    done < <(find "${_reportsDir}" -type f -print0 | LC_ALL=C sort -z)
+                        while [[ -n "${_seenDest[${_out}]:-}" ]]; do
+                            if [[ "${_base}" == *.* ]]; then
+                                _out="${_triageDir}/${_base%.*}-${_suffix}-${_seq}.${_base##*.}"
+                            else
+                                _out="${_triageDir}/${_base}-${_suffix}-${_seq}"
+                            fi
+                            _seq+=1
+                        done
+                    fi
+                    _seenDest["${_out}"]=1
+                    mkdir -p -- "$(dirname -- "${_out}")"
+                    if ! cp -f -- "$_f" "${_out}"; then
+                        reportStatus=1
+                        continue
+                    fi
+                    _seenContent["${_sum}"]=1
+                    ;;
+            esac
+        done < "${_tmpFind}"
+        rm -f "${_tmpFind}"
+    fi
 else
     echo "WARNING: no ${_reportsDir}/ directory present; publishing zero test cases" >&2
     reportStatus=1
@@ -358,12 +389,21 @@ for jf in candidates:
     try:
         tree = ET.parse(str(jf))
         root = tree.getroot()
+        # Rewrite unqualified testcase elements only; namespaced documents
+        # are left untouched so re-serialization cannot emit ns0: prefixes
+        # the pinned downstream remapper rejects.
         changed = 0
         for tc in root.iter("testcase"):
             tc.set("classname", "acm-tests-clc-smoke")
             changed += 1
         if changed:
-            tree.write(str(jf), encoding="utf-8", xml_declaration=True)
+            _tmp = jf.with_name(f".rt-{os.urandom(4).hex()}.tmp")
+            try:
+                tree.write(_tmp, encoding="utf-8", xml_declaration=True)
+                pathlib.Path(_tmp).replace(jf)
+            except Exception:
+                pathlib.Path(_tmp).unlink(missing_ok=True)
+                raise
     except Exception:
         continue
 PYEOF
@@ -389,27 +429,28 @@ if os.environ.get("MAP_TESTS", "false") == "true" and prefix:
         try:
             tree = ET.parse(str(jf))
             root = tree.getroot()
-            # handle both testsuite and testsuites roots
-            suites = []
-            if root.tag.endswith("testsuite") or root.tag == "testsuite":
-                suites = [root]
-            else:
-                # testsuites containing multiple testsuite elements
-                for elem in root.iter():
-                    if elem.tag.endswith("testsuite") or elem.tag == "testsuite":
-                        suites.append(elem)
+            def _local(t):
+                return t.rsplit("}", 1)[-1] if "}" in t else t
+            if root.tag not in ("testsuite", "testsuites"):
+                continue
+            suites = list(root.iter("testsuite"))
             changed = 0
             for suite in suites:
                 name = suite.get("name", "")
                 if not name:
                     continue
-                # doubling hazard: skip already-prefixed suites
                 if name.startswith("lp-interop--"):
                     continue
                 suite.set("name", f"{want}{name}")
                 changed += 1
             if changed:
-                tree.write(str(jf), encoding="utf-8", xml_declaration=True)
+                _tmp = jf.with_name(f".rt-{os.urandom(4).hex()}.tmp")
+                try:
+                    tree.write(_tmp, encoding="utf-8", xml_declaration=True)
+                    pathlib.Path(_tmp).replace(jf)
+                except Exception:
+                    pathlib.Path(_tmp).unlink(missing_ok=True)
+                    raise
         except Exception:
             continue
 PYEOF

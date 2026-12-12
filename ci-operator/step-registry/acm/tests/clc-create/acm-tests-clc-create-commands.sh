@@ -312,12 +312,35 @@ except Exception:
 _junit_cases() {
     python3 -c '
 import sys, xml.etree.ElementTree as ET
+def _l(t):
+    return t.rsplit("}", 1)[-1] if "}" in t else t
 try:
     root = ET.parse(sys.argv[1]).getroot()
-    print(sum(1 for _ in root.iter("testcase")))
+    print(sum(1 for e in root.iter() if _l(e.tag) == "testcase"))
 except Exception:
     print(0)
 ' "$1" 2>/dev/null || true
+}
+
+# _junit_visible_cases FILE: cases the ACTIVE pipeline can show. When
+# MAP_TESTS remaps through the pinned helper, only unqualified elements are
+# discoverable by its prefix grep, so namespaced-only reports count zero
+# and the assertive floor fires instead of silently passing unmapped.
+_junit_visible_cases() {
+    python3 -c '
+import sys, xml.etree.ElementTree as ET
+mode = sys.argv[2]
+def _l(t):
+    return t.rsplit("}", 1)[-1] if "}" in t else t
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+    if mode == "true":
+        print(sum(1 for _ in root.iter("testcase")))
+    else:
+        print(sum(1 for e in root.iter() if _l(e.tag) == "testcase"))
+except Exception:
+    print(0)
+' "$1" "${MAP_TESTS:-false}" 2>/dev/null || true
 }
 
 # _relname PATH: stable publication file name for a path under reports/.
@@ -327,32 +350,43 @@ _relname() {
 }
 
 if [[ -d "${_reportsDir}" ]]; then
-    while IFS= read -r -d '' _f; do
-        _sum="$(sha256sum -- "$_f")"
-        _sum="${_sum%% *}"
-        if [[ -n "${_seenContent[${_sum}]:-}" ]]; then
-            : "Skipping duplicate report document ${_f}"
-            continue
-        fi
-        _seenContent["${_sum}"]=1
-        _root="$(_xml_root "$_f")"
-        case "${_root}" in
-            (testsuite|testsuites)
-                _out="${_junitDir}/$(_relname "$_f")"
-                cp -f -- "$_f" "${_out}"
-                _cnt="$(_junit_cases "${_out}")"
-                _cnt="${_cnt//[^0-9]/}"
-                [[ -n "${_cnt}" ]] || _cnt=0
-                _published_cases+=${_cnt}
-                _published_junit+=1
-                ;;
-            (*)
-                _out="${_triageDir}/$(_relname "$_f")"
-                mkdir -p -- "$(dirname -- "${_out}")"
-                cp -f -- "$_f" "${_out}"
-                ;;
-        esac
-    done < <(find "${_reportsDir}" -type f -print0 | LC_ALL=C sort -z)
+    typeset _tmpFind=""
+    _tmpFind="$(mktemp)"
+    if ! find "${_reportsDir}" -type f -print0 | LC_ALL=C sort -z > "${_tmpFind}"; then
+        echo "WARNING: failed to list reports in ${_reportsDir}" >&2
+        _published_cases=0
+        _published_junit=0
+        rm -f "${_tmpFind}"
+    else
+        while IFS= read -r -d '' _f; do
+            _sum="$(sha256sum < "$_f")"
+            _sum="${_sum%% *}"
+            if [[ -n "${_seenContent[${_sum}]:-}" ]]; then
+                : "Skipping duplicate report document ${_f}"
+                continue
+            fi
+            _root="$(_xml_root "$_f")"
+            case "${_root}" in
+                (testsuite|testsuites)
+                    _out="${_junitDir}/$(_relname "$_f")"
+                    cp -f -- "$_f" "${_out}"
+                    _seenContent["${_sum}"]=1
+                    _cnt="$(_junit_visible_cases "${_out}")"
+                    _cnt="${_cnt//[^0-9]/}"
+                    [[ -n "${_cnt}" ]] || _cnt=0
+                    _published_cases+=${_cnt}
+                    _published_junit+=1
+                    ;;
+                (*)
+                    _out="${_triageDir}/$(_relname "$_f")"
+                    mkdir -p -- "$(dirname -- "${_out}")"
+                    cp -f -- "$_f" "${_out}"
+                    _seenContent["${_sum}"]=1
+                    ;;
+            esac
+        done < "${_tmpFind}"
+        rm -f "${_tmpFind}"
+    fi
 else
     echo "WARNING: no ${_reportsDir}/ directory present; publishing zero test cases" >&2
 fi
@@ -417,12 +451,21 @@ for jf in candidates:
     try:
         tree = ET.parse(str(jf))
         root = tree.getroot()
+        # Rewrite unqualified testcase elements only, leaving namespaced
+        # documents byte-untouched (re-serialization would emit ns0:
+        # prefixes the downstream remapper rejects).
         changed = 0
         for tc in root.iter("testcase"):
             tc.set("classname", "acm-tests-clc-create")
             changed += 1
         if changed:
-            tree.write(str(jf), encoding="utf-8", xml_declaration=True)
+            _tmp = jf.with_name(f".rt-{os.urandom(4).hex()}.tmp")
+            try:
+                tree.write(_tmp, encoding="utf-8", xml_declaration=True)
+                pathlib.Path(_tmp).replace(jf)
+            except Exception:
+                pathlib.Path(_tmp).unlink(missing_ok=True)
+                raise
     except Exception:
         continue
 PYEOF
