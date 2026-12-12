@@ -100,6 +100,8 @@ _count_cases() {
 _junit_has_failures() {
     python3 -c '
 import sys, xml.etree.ElementTree as ET
+def _l(t):
+    return t.rsplit("}", 1)[-1] if "}" in t else t
 try:
     tree = ET.parse(sys.argv[1])
     root = tree.getroot()
@@ -108,12 +110,17 @@ try:
             sys.exit(0)
     except ValueError:
         pass
+    # Namespace-tolerant detection matches the count helper: a failing
+    # namespaced testcase must fail the step, never count green.
     suites = []
-    if root.tag.endswith("testsuite") or root.tag == "testsuite":
-        suites = [root]
+    if _l(root.tag) in ("testsuite", "testsuites"):
+        suites = [root] if _l(root.tag) == "testsuite" else []
+        for elem in root.iter():
+            if _l(elem.tag) == "testsuite":
+                suites.append(elem)
     else:
         for elem in root.iter():
-            if elem.tag.endswith("testsuite") or elem.tag == "testsuite":
+            if _l(elem.tag) == "testsuite":
                 suites.append(elem)
     for s in suites:
         try:
@@ -121,11 +128,18 @@ try:
                 sys.exit(0)
         except ValueError:
             pass
-        for tc in s.iter("testcase"):
+        for tc in s.iter():
+            if _l(tc.tag) != "testcase":
+                continue
             for child in tc:
-                tag = child.tag.rsplit("}", 1)[-1] if "}" in child.tag else child.tag
-                if tag in ("failure", "error"):
+                if _l(child.tag) in ("failure", "error"):
                     sys.exit(0)
+    if _l(root.tag) == "testsuites":
+        try:
+            if int(root.get("failures", "0")) > 0 or int(root.get("errors", "0")) > 0:
+                sys.exit(0)
+        except ValueError:
+            pass
     sys.exit(1)
 except SystemExit:
     raise
@@ -341,17 +355,34 @@ typeset -i _seq=0
 mkdir -p "${_junitDir}" "${_triageDir}"
 _relname() {
     typeset _r="${1#"${_reportsDir}"/}"
-    typeset _flat="${_r//\//__}"
-    # Keep the flattened name below filesystem limits once suffixes append.
-    if (( ${#_flat} > 200 )); then
-        typeset _ext="${_flat##*.}"
-        if [[ "${_flat}" == *.* && ${#_ext} -le 10 ]]; then
-            _flat="${_flat:0:200}.${_ext}"
-        else
-            _flat="${_flat:0:200}"
-        fi
-    fi
-    printf '%s' "${_flat}"
+    # Keep the flattened name within the 255-byte component limit measured
+    # in bytes, at a UTF-8 character boundary, leaving room for suffixes.
+    printf '%s' "${_r//\//__}" | python3 -c '
+import sys
+name = sys.stdin.buffer.read()
+if len(name) > 200:
+    head, ext = name, b""
+    if b"." in name and len(name.split(b".")[-1]) <= 11:
+        ext = b"." + name.split(b".")[-1]
+        head = name[: name.rfind(b".")]
+    budget = 200 - len(ext)
+    if budget < 40:
+        budget, ext = 200, b""
+    head = head[:budget]
+    # drop any trailing partial UTF-8 sequence, then orphaned lead bytes
+    while True:
+        try:
+            head.decode("utf-8")
+            break
+        except UnicodeDecodeError as e:
+            head = head[: e.start]
+    if not head:
+        # invalid-byte names must still publish to a unique nonempty file
+        import hashlib
+        head = b"report-" + hashlib.sha256(name).hexdigest()[:8].encode()
+    name = head + ext
+sys.stdout.buffer.write(name)
+'
 }
 if [[ -d "${_reportsDir}" ]]; then
     typeset _tmpFind=""

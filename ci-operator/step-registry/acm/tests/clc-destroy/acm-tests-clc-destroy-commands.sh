@@ -267,17 +267,34 @@ mkdir -p "${_junitDir}" "${_triageDir}"
 _seenDest["${_junitDir}/${_carrierFile}"]=1
 _relname() {
     typeset _r="${1#"${_reportsDir}"/}"
-    typeset _flat="${_r//\//__}"
-    # Keep the flattened name below filesystem limits once suffixes append.
-    if (( ${#_flat} > 200 )); then
-        typeset _ext="${_flat##*.}"
-        if [[ "${_flat}" == *.* && ${#_ext} -le 10 ]]; then
-            _flat="${_flat:0:200}.${_ext}"
-        else
-            _flat="${_flat:0:200}"
-        fi
-    fi
-    printf '%s' "${_flat}"
+    # Keep the flattened name within the 255-byte component limit measured
+    # in bytes, at a UTF-8 character boundary, leaving room for suffixes.
+    printf '%s' "${_r//\//__}" | python3 -c '
+import sys
+name = sys.stdin.buffer.read()
+if len(name) > 200:
+    head, ext = name, b""
+    if b"." in name and len(name.split(b".")[-1]) <= 11:
+        ext = b"." + name.split(b".")[-1]
+        head = name[: name.rfind(b".")]
+    budget = 200 - len(ext)
+    if budget < 40:
+        budget, ext = 200, b""
+    head = head[:budget]
+    # drop any trailing partial UTF-8 sequence, then orphaned lead bytes
+    while True:
+        try:
+            head.decode("utf-8")
+            break
+        except UnicodeDecodeError as e:
+            head = head[: e.start]
+    if not head:
+        # invalid-byte names must still publish to a unique nonempty file
+        import hashlib
+        head = b"report-" + hashlib.sha256(name).hexdigest()[:8].encode()
+    name = head + ext
+sys.stdout.buffer.write(name)
+'
 }
 if [[ -d "${_reportsDir}" ]]; then
     typeset _tmpFind=""
