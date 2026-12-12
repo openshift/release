@@ -32,19 +32,19 @@ operator:
 releases:
   initial:
     integration:
-      name: "4.19"
+      name: "5.2"
       namespace: ocp
   latest:
     integration:
       include_built_images: true
-      name: "4.19"
+      name: "5.2"
       namespace: ocp
   multi-initial:
     candidate:
       architecture: multi
       product: ocp
       stream: nightly
-      version: "4.19"
+      version: "5.2"
 resources:
   '*':
     limits:
@@ -71,31 +71,31 @@ resources:
       cpu: "8"
       memory: 10Gi
 tests:
-- as: e2e-azure
+- as: e2e-aws
   capabilities:
   - arm64
   skip_if_only_changed: (^docs/)|((^|/)OWNERS(_ALIASES)?$)|((^|/)[A-Za-z]+\.md$)|((^|/)\.github/)|((^|/)\.tekton/)|((^|/)bundle\.Dockerfile$)|((^|/)renovate\.json$)
   steps:
-    cluster_profile: azure-arm64
+    cluster_profile: openshift-org-aws
     dependencies:
       OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:multi-initial
       OPERATOR_IMAGE: pipeline:multiarch-tuning-operator
     env:
       ADDITIONAL_WORKER_ARCHITECTURE: x86_64
-      ADDITIONAL_WORKER_VM_TYPE: Standard_D4s_v3
+      ADDITIONAL_WORKER_VM_TYPE: m6i.xlarge
       ADDITIONAL_WORKERS: "1"
       COMPUTE_NODE_REPLICAS: "2"
-      COMPUTE_NODE_TYPE: Standard_D4ps_v5
+      COMPUTE_NODE_TYPE: m6g.xlarge
       OCP_ARCH: arm64
     test:
     - ref: ipi-install-heterogeneous
     - ref: multiarch-tuning-operator-e2e-olm-kustomize
-    workflow: ipi-azure
+    workflow: ipi-aws
 - always_run: false
   as: e2e-aws-ovn-proxy-mto-origin
   capabilities:
   - arm64
-  cron: 30 10 15 * *
+  cron: 30 10 28 * *
   reporter_config:
     channel: '#forum-ocp-multiarch-tuning-operator-ci'
     job_states_to_report:
@@ -188,4 +188,4 @@ zz_generated_metadata:
   branch: main
   org: openshift
   repo: multiarch-tuning-operator
-  variant: ocp419
+  variant: ocp52
