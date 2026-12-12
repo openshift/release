@@ -1,0 +1,32 @@
+# deck-internal and private gcsweb allow login only when the user can
+# get imagestreams/layers in ocp-priv. system:image-puller is that permission.
+kind: RoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
+  name: image-puller
+  namespace: ocp-priv
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:image-puller
+subjects:
+- kind: Group
+  apiGroup: rbac.authorization.k8s.io
+  name: test-platform-ci-admins
+- kind: Group
+  apiGroup: rbac.authorization.k8s.io
+  name: openshift-priv-admins
+- kind: Group
+  apiGroup: rbac.authorization.k8s.io
+  name: art-admins
+- kind: Group
+  apiGroup: rbac.authorization.k8s.io
+  name: openshift-private-release-admins
+- kind: Group
+  apiGroup: rbac.authorization.k8s.io
+  name: openshift-private-ci-reps
+- kind: Group
+  apiGroup: rbac.authorization.k8s.io
+  name: aos-qe
