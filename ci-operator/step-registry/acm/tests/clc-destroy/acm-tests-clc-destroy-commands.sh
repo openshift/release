@@ -337,6 +337,11 @@ if [[ -d "${_reportsDir}" ]]; then
             case "${_root}" in
                 (testsuite|testsuites)
                     _base="$(_relname "$_f")"
+                    # Normalize extensionless JUnit destinations to end in .xml so every
+                    # downstream *.xml filter (pinned helper, prow lens, _count_cases, _published_has_failures) coheres
+                    if [[ "${_base,,}" != *.xml ]]; then
+                        _base="${_base}.junit.xml"
+                    fi
                     _out="${_junitDir}/${_base}"
                     if [[ -n "${_seenDest[${_out}]:-}" ]]; then
                         _suffix="${_sum:0:7}"
@@ -425,8 +430,12 @@ for jf in candidates:
     try:
         tree = ET.parse(str(jf))
         root = tree.getroot()
+        def _local(t):
+            return t.rsplit("}", 1)[-1] if "}" in t else t
+        if _local(root.tag) not in ("testsuite", "testsuites"):
+            continue
         # Coherent split: namespaced JUnit docs publish as-is
-        if any("}" in elem.tag for elem in root.iter()):
+        if any("}" in elem.tag or any("}" in k for k in elem.attrib) for elem in root.iter()):
             continue
         # Rewrite unqualified testcase elements only; namespaced documents
         # are left untouched so re-serialization cannot emit ns0: prefixes
@@ -481,7 +490,7 @@ if os.environ.get("MAP_TESTS", "false") == "true" and prefix:
             if _local(root.tag) not in ("testsuite", "testsuites"):
                 continue
             # Coherent split: namespaced JUnit docs never remapped
-            if any("}" in elem.tag for elem in root.iter()):
+            if any("}" in elem.tag or any("}" in k for k in elem.attrib) for elem in root.iter()):
                 continue
             suites = [e for e in root.iter() if _local(e.tag) == "testsuite"]
             changed = 0
