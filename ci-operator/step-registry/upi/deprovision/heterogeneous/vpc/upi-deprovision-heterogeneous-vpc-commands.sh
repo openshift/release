@@ -31,7 +31,7 @@ fi
 
 WORKSPACE_NAME=$(<"${SHARED_DIR}"/WORKSPACE_NAME)
 export WORKSPACE_NAME
-VPC_NAME="${WORKSPACE_NAME}-vpc"
+VPC_NAME="${WORKSPACE_NAME}"
 export VPC_NAME
 
 NO_OF_RETRY=${NO_OF_RETRY:-"3"}
@@ -147,12 +147,13 @@ function clone_multi_arch_vpc_artifacts(){
 }
 
 # Delete the multi-arch VPC resources
+# Sets DESTROY_RC so a failed destroy is reported instead of being hidden by exit 0
 function destroy_multi_arch_vpc_resources() {
     if [ -d "${IBMCLOUD_HOME_FOLDER}"/ocp4-multi-arch-vpc/ ] && [ -f "${IBMCLOUD_HOME_FOLDER}"/ocp4-multi-arch-vpc/terraform.tfstate ] && [ -f "${IBMCLOUD_HOME_FOLDER}"/ocp4-multi-arch-vpc/var-multi-arch-vpc.tfvars ]
     then
         echo "Starting the delete on the multi-arch VPC resources"
         cd "${IBMCLOUD_HOME_FOLDER}"/ocp4-multi-arch-vpc/ || true
-        "${IBMCLOUD_HOME_FOLDER}"/terraform destroy -var-file "${SHARED_DIR}"/var-multi-arch-vpc.tfvars -no-color -auto-approve
+        "${IBMCLOUD_HOME_FOLDER}"/terraform destroy -var-file "${SHARED_DIR}"/var-multi-arch-vpc.tfvars -no-color -auto-approve || DESTROY_RC=$?
         rm -rf "${IBMCLOUD_HOME_FOLDER}"/ocp4-multi-arch-vpc
     fi
 }
@@ -165,6 +166,7 @@ then
 fi
 
 echo "Invoking upi deprovision heterogeneous vpc for ${VPC_NAME}"
+DESTROY_RC=0
 setup_ibmcloud_cli
 setup_terraform_cli
 setup_multi_arch_vpc_workspace
@@ -172,6 +174,11 @@ clone_multi_arch_vpc_artifacts
 ibmcloud_login
 destroy_multi_arch_vpc_resources
 cleanup_ibmcloud_vpc
+if [ "${DESTROY_RC}" -ne 0 ]
+then
+    echo "ERROR: terraform destroy of the multi-arch VPC resources failed (exit code ${DESTROY_RC})" >&2
+    exit "${DESTROY_RC}"
+fi
 echo "IBM Cloud multi-arch VPC resources destroyed successfully $(date)"
 
 exit 0
