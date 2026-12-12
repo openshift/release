@@ -3,6 +3,10 @@ base_images:
     name: openshift-dpf
     namespace: ci
     tag: dpf-ci
+  upi-installer:
+    name: "4.22"
+    namespace: ocp
+    tag: upi-installer
 build_root:
   from_repository: true
 images:
@@ -12,6 +16,11 @@ images:
   - dockerfile_path: e2e-tests.Containerfile
     to: dpf-hcp-provisioner-operator-ci
 releases:
+  initial:
+    candidate:
+      product: ocp
+      stream: nightly
+      version: "4.22"
   latest:
     candidate:
       product: ocp
@@ -93,6 +102,30 @@ tests:
     - ref: dpf-hypervisor-load-kubeconfig
     - ref: dpf-hypervisor-sanity
   timeout: 3h0m0s
+- always_run: false
+  as: e2e-sim-aws
+  steps:
+    cluster_profile: aws-edge-infra
+    env:
+      BASE_DOMAIN: edge-sro.rhecoeng.com
+    test:
+    - as: set-operator-override
+      commands: |
+        echo "${IMAGE_DPF_HCP_PROVISIONER_OPERATOR}" > "${SHARED_DIR}/dpf-hcp-provisioner-operator-override"
+        echo "Operator image override: $(cat "${SHARED_DIR}/dpf-hcp-provisioner-operator-override")"
+      dependencies:
+      - env: IMAGE_DPF_HCP_PROVISIONER_OPERATOR
+        name: dpf-hcp-provisioner-operator
+      from: cli
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
+    - ref: dpf-sim-aws-lease
+    - ref: dpf-sim-aws-install
+    - ref: dpf-sim-aws-sanity
+    workflow: dpf-sim-aws
+  timeout: 7h0m0s
 zz_generated_metadata:
   branch: main
   org: rh-ecosystem-edge

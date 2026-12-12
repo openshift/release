@@ -1,0 +1,119 @@
+#!/bin/bash
+set -euo pipefail
+
+# shellcheck disable=SC1091
+source "${SHARED_DIR}/dpf-sim-hypervisors.env"
+# shellcheck disable=SC1091
+source "${SHARED_DIR}/dpf-sim-workers.env"
+export KUBECONFIG="${SHARED_DIR}/kubeconfig"
+SSH_OPTS=(-i "${SHARED_DIR}/dpf-sim-ssh-key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+  -o LogLevel=ERROR -o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o BatchMode=yes)
+arm() { ssh "${SSH_OPTS[@]}" "root@${ARM_PUBLIC_IP}" "$@"; }
+work=/root/dpf-installer-run
+
+# api.<cluster>.<domain>, as the installer derives it back.
+api_host=$(oc get infrastructure cluster -o jsonpath='{.status.apiServerURL}' | sed -E 's|^https://api\.([^:]+):.*|\1|')
+CLUSTER_NAME=${api_host%%.*}
+BASE_DOMAIN=${api_host#*.}
+echo "Management cluster ${CLUSTER_NAME}.${BASE_DOMAIN}"
+
+pull_secret="${SHARED_DIR}/pull-secret-with-ci"
+[[ -f "${pull_secret}" ]] || pull_secret="${CLUSTER_PROFILE_DIR}/pull-secret"
+
+# What the installer reads: the kubeconfig and pull secret go with it to the hypervisor.
+arm "rm -rf ${work} && mkdir -p ${work}/secrets && chmod 700 ${work}/secrets"
+scp "${SSH_OPTS[@]}" -q "${KUBECONFIG}" "root@${ARM_PUBLIC_IP}:${work}/secrets/kubeconfig"
+scp "${SSH_OPTS[@]}" -q "${pull_secret}" "root@${ARM_PUBLIC_IP}:${work}/secrets/pull-secret.json"
+
+overrides="$(mktemp)"
+chmod 600 "${overrides}"
+{
+  echo "KUBECONFIG=${work}/secrets/kubeconfig"
+  echo "OPENSHIFT_PULL_SECRET=${work}/secrets/pull-secret.json"
+  echo "SSH_KEY=/root/.ssh/id_ed25519.pub"
+  echo "CLUSTER_NAME=${CLUSTER_NAME}"
+  echo "BASE_DOMAIN=${BASE_DOMAIN}"
+  echo "DPF_DEPLOYMENT_MODE=host-trusted"
+  echo "NODES_MTU=1500"
+  echo "OVN_MTU=1400"
+  # Clear of the VPC (10.0.0.0/16) and the simulators' LAN.
+  echo "VTEP_CIDR=${VTEP_CIDR:-10.250.120.0/22}"
+  echo "DPU_HOST_CIDR=10.250.110.0/24"
+  echo "HOSTED_CONTROL_PLANE_AVAILABILITY=SingleReplica"
+  echo "HOSTED_CLUSTER_VIP="
+  echo "ETCD_STORAGE_CLASS=lvms-vg1"
+  echo "HOSTED_PLACE_ON_LVMS_WORKERS=true"
+  echo "WORKER_PROVISIONING=virtual-media"
+  echo "SIMULATED_DPUS_ONLY=true"
+  echo "SIMULATED_DPU_HOST_LAN_CIDR=${PRIVATE_LAN_CIDR}"
+  echo "DPUSIMAAS_URL=${DPUSIMAAS_URL}"
+  echo "DPUSIMAAS_CLUSTER=ci"
+  echo "WORKER_COUNT=${WORKER_COUNT}"
+  if [[ -n "${HOSTED_OPENSHIFT_VERSION}" ]]; then
+    echo "HOSTED_OPENSHIFT_VERSION=${HOSTED_OPENSHIFT_VERSION}"
+  fi
+  # Worker 1's settings are unprefixed; the rest are WORKER_<n>_*.
+  for n in $(seq "${WORKER_COUNT}"); do
+    prefix=""
+    if [[ "${n}" -gt 1 ]]; then prefix="WORKER_${n}_"; fi
+    for field in NAME BMC_IP BMC_USER BMC_PASSWORD ROOT_DEVICE SYSTEM_UUID; do
+      var="SIM_WORKER_${n}_${field}"
+      key="${prefix}${field}"
+      if [[ "${n}" -eq 1 && "${field}" == NAME ]]; then key=WORKER_NAME; fi
+      if [[ "${n}" -eq 1 && "${field}" == SYSTEM_UUID ]]; then key=WORKER_SYSTEM_UUID; fi
+      echo "${key}=${!var:-}"
+    done
+  done
+  override_file="${SHARED_DIR}/dpf-hcp-provisioner-operator-override"
+  if [[ -s "${override_file}" ]]; then
+    image=$(cat "${override_file}")
+    echo "DPF_HCP_PROVISIONER_IMAGE_REPO=${image%:*}"
+    echo "DPF_HCP_PROVISIONER_IMAGE_TAG=${image##*:}"
+  fi
+  if [[ -n "${DPF_INSTALLER_EXTRA_ENV}" ]]; then
+    printf '%s\n' "${DPF_INSTALLER_EXTRA_ENV}"
+  fi
+} > "${overrides}"
+scp "${SSH_OPTS[@]}" -q "${overrides}" "root@${ARM_PUBLIC_IP}:${work}/secrets/overrides.env"
+rm -f "${overrides}"
+
+printf -v remote_env '%q ' DPF_INSTALLER_REPO="${DPF_INSTALLER_REPO}" DPF_INSTALLER_REF="${DPF_INSTALLER_REF}" WORK="${work}"
+payload=$(mktemp)
+trap 'rm -f -- "$payload"' EXIT
+cat > "$payload" <<'REMOTE'
+set -euo pipefail
+echo "== Tools"
+dnf -q -y install git make gettext python3 tar
+mkdir -p /usr/local/bin
+if ! command -v oc >/dev/null; then
+  curl -sSfL https://mirror.openshift.com/pub/openshift-v4/aarch64/clients/ocp/stable-4.22/openshift-client-linux.tar.gz |
+    tar -xz -C /usr/local/bin oc
+fi
+if ! command -v helm >/dev/null; then
+  curl -sSfL https://get.helm.sh/helm-v3.17.3-linux-arm64.tar.gz | tar -xz -C /tmp linux-arm64/helm
+  install -m 0755 /tmp/linux-arm64/helm /usr/local/bin/helm
+fi
+oc version --client
+helm version --short
+
+echo "== dpf-installer"
+git clone -q --depth 1 -b "$DPF_INSTALLER_REF" "$DPF_INSTALLER_REPO" "$WORK/dpf-installer"
+cd "$WORK/dpf-installer"
+git log -1 --format='dpf-installer %h %s'
+# The example's values, with this job's in place of the ones it sets.
+keys=$(sed -n 's/^\([A-Z0-9_]*\)=.*/\1/p' "$WORK/secrets/overrides.env" | paste -sd'|')
+grep -Ev "^(${keys})=" .env.example > .env
+cat "$WORK/secrets/overrides.env" >> .env
+chmod 600 .env
+make check
+make install
+make status
+REMOTE
+remote_payload=$(arm 'mktemp /tmp/dpf-installer-payload.XXXXXX')
+[[ $remote_payload =~ ^/tmp/dpf-installer-payload\.[A-Za-z0-9]+$ ]]
+arm "cat > '$remote_payload'" < "$payload"
+status=0
+arm "${remote_env} bash '$remote_payload'" </dev/null 2>&1 | tee "${ARTIFACT_DIR}/dpf-installer.log" || status=$?
+arm "rm -f -- '$remote_payload'" </dev/null || true
+# The log has no secrets of its own (make prints none); keep the .env out of artifacts.
+exit "${status}"

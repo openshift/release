@@ -1,0 +1,21 @@
+ref:
+  as: dpf-sim-aws-cluster-mtu
+  from: cli
+  commands: dpf-sim-aws-cluster-mtu-commands.sh
+  grace_period: 5m
+  timeout: 2h0m0s
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  env:
+  - name: DPF_SIM_CLUSTER_MTU
+    default: "1400"
+    documentation: |-
+      The cluster network (OVN-Kubernetes overlay) MTU. The simulated DPU hosts are on a 1500-byte
+      LAN, so the overlay has to fit in it, while the installer only sets the cluster network MTU on
+      platform: aws.
+  documentation: |-
+    Lowers the cluster network MTU with the Cluster Network Operator's live MTU migration, so that
+    nodes on the 1500-byte simulated DPU LAN can join an AWS cluster whose own nodes have 9001-byte
+    links. Every node reboots twice. Skipped when the MTU is already DPF_SIM_CLUSTER_MTU or lower.
