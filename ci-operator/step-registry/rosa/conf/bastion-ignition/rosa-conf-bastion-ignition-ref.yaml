@@ -1,0 +1,46 @@
+ref:
+  as: rosa-conf-bastion-ignition
+  from_image:
+    namespace: ocp
+    name: "4.12"
+    tag: upi-installer
+  grace_period: 10m
+  commands: rosa-conf-bastion-ignition-commands.sh
+  resources:
+    requests:
+      cpu: 10m
+      memory: 100Mi
+  credentials:
+  - collection: openshift-qe
+    group: qe-proxy
+    mount_path: /var/run/vault/proxy
+  - collection: openshift-qe
+    group: mirror-registry
+    mount_path: /var/run/vault/mirror-registry
+  env:
+  - name: CUSTOM_PROXY_CREDENTIAL
+    default: ""
+    documentation: Use the customized proxy credential or not, set to 'true' to enable it
+  - name: IP_FAMILY
+    default: ""
+    documentation: enable ipv6 stack or not. "" (default) means IPv4 only;
+      "DualStackIPv6Primary" or "DualStackIPv4Primary" means enabling IPv6.
+  documentation: |-
+    Rosa-scoped variant of the shared ignition-bastionhost step, for the
+    rosa-e2e proxy row (ROSAENG-63352). Creates the ignition file,
+    "${SHARED_DIR}/${CLUSTER_NAME}-bastion.ign", to launch a bastion host
+    running the squid proxy (ports 3128/3129).
+
+    It differs from ignition-bastionhost in two ways: it does not require
+    ${CLUSTER_PROFILE_DIR}/ssh-publickey (not present in the rosa-e2e cluster
+    profiles) but generates a job-scoped SSH keypair instead, whose private
+    key is kept in ${SHARED_DIR}/bastion_ssh_privatekey; and it omits the
+    mirror-registry and rsyncd services, which the rosa-e2e proxy row does
+    not use.
+
+    The proxy credentials and the TLS material for the CONNECT port come
+    from the same openshift-qe qe-proxy and mirror-registry vault groups
+    that aws-provision-bastionhost consumes, so the proxy URLs that step
+    publishes remain valid. Pair this step with "ref: aws-provision-bastionhost"
+    directly - not with the aws-provision-bastionhost chain, which includes
+    the shared ignition-bastionhost step.
