@@ -467,12 +467,16 @@ function CheckThanosHealth () {
         typeset component="${componentNames[$idx]}"
         typeset labelSelector="${componentLabels[$idx]}"
 
-        typeset podList=""
-        if ! podList="$(oc get pods -n "${obsNamespace}" -l "${labelSelector}" \
-            --no-headers 2>&1)"; then
+        typeset podList="" podErrFile=""
+        podErrFile="$(mktemp)"
+        if ! podList="$(oc get pods -n "${obsNamespace}" -l "${labelSelector}" --no-headers 2>"${podErrFile}")"; then
+            if [[ -s "${podErrFile}" ]]; then
+                echo "WARN: oc get pods failed for ${component} (${labelSelector}): $(cat "${podErrFile}")" >&2 || true
+            fi
             (( ++discoveryErrors ))
             podList=""
         fi
+        rm -f "${podErrFile}" || true
 
         typeset podCount=""
         podCount="$(printf '%s' "${podList}" | awk 'NF {c++} END{print c+0}')"
