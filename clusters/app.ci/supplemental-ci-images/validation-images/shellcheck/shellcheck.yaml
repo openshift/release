@@ -14,13 +14,22 @@ spec:
   source:
     dockerfile: |-
       FROM quay.io/fedora/fedora:latest
-      RUN dnf install -y make git findutils ShellCheck \
+      # jq is required by the behavioral tests that
+      # hack/validate-registry-commands.sh runs, and by the step scripts those
+      # tests execute; the Fedora base image does not provide it.
+      RUN dnf install -y make git findutils ShellCheck jq \
           && dnf clean all
   strategy:
     dockerStrategy:
       pullSecret:
         name: registry-push-credentials-ci-images-mirror
     type: Docker
+  # No trigger rebuilds this image when the Dockerfile above changes: a
+  # ConfigChange trigger only fires while status.lastVersion is 0, and this
+  # BuildConfig has built many times, while an ImageChange trigger needs an
+  # ImageStreamTag and the base here is an external DockerImage. The published
+  # tag therefore picks up a newly added tool at the next CronJob run below, or
+  # sooner if someone runs `oc -n ci start-build shellcheck`.
 ---
 apiVersion: batch/v1
 kind: CronJob
