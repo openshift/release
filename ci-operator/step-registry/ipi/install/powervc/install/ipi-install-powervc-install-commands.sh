@@ -26,6 +26,9 @@ readonly POWERVC_TOOL_VERSION="v2.4.14"
 readonly YQ_VERSION="v4.54.3"
 readonly IBMCLOUD_VERSION="2.49.0"
 
+# State for the background worker zone relabeler
+RELABELER_PID=""
+
 # Color codes for output (only use if terminal supports it)
 if [[ -t 2 ]]; then
 	readonly RED='\033[0;31m'
@@ -1086,6 +1089,47 @@ function dump_resources() {
 }
 
 # ============================================================================
+# Background worker zone relabeler
+# ============================================================================
+# PowerVC workers land in the same availability zone. To prevent ingress router
+# scheduling conflicts, we overwrite the zone label on one worker once registered.
+function relabel_worker_zones_background() {
+	# The ERR trap is inherited here because the script uses errtrace. It would
+	# log "Script failed" every time the oc call below fails while the API is
+	# still down, which is expected and retried.
+	trap - EXIT TERM ERR
+	set +o errexit
+	set +o pipefail
+	set +o errtrace
+
+	local kubeconfig="${DIR}/auth/kubeconfig"
+	local timeout=5400
+	local deadline=$(($(date +%s) + timeout))
+	local interval=15
+
+	log_info "Background worker zone relabeler started"
+
+	while [[ "$(date +%s)" -lt "${deadline}" ]]; do
+		if [[ -f "${kubeconfig}" ]]; then
+			local workers
+			workers=$(oc --kubeconfig "${kubeconfig}" --request-timeout=20s get nodes -l node-role.kubernetes.io/worker= -o jsonpath='{.items[*].metadata.name}' 2>/dev/null)
+			if [[ -n "${workers}" ]]; then
+				read -r -a worker_arr <<< "${workers}"
+				if [[ ${#worker_arr[@]} -ge 2 ]]; then
+					local target_worker="${worker_arr[1]}"
+					log_info "Found workers: ${worker_arr[*]}. Relabeling ${target_worker}..."
+					if oc --kubeconfig "${kubeconfig}" --request-timeout=20s label node "${target_worker}" topology.kubernetes.io/zone=s1022-1 failure-domain.beta.kubernetes.io/zone=s1022-1 --overwrite; then
+						log_info "Successfully relabeled ${target_worker} zone labels to s1022-1"
+						break
+					fi
+				fi
+			fi
+		fi
+		sleep "${interval}"
+	done
+}
+
+# ============================================================================
 # Signal Handlers
 # ============================================================================
 
@@ -1288,6 +1332,7 @@ if ! openshift-install --dir="${DIR}" create manifests; then
 	exit 3
 fi
 
+
 # Remove channel from CVO overrides if it exists
 if [[ -f "${DIR}/manifests/cvo-overrides.yaml" ]]; then
 	sed -i '/^  channel:/d' "${DIR}/manifests/cvo-overrides.yaml"
@@ -1392,6 +1437,9 @@ log_info "BEGIN: Creating OpenShift cluster"
 log_info "DATE=$(date --utc '+%Y-%m-%dT%H:%M:%S%:z')"
 log_info "========================================================================"
 
+relabel_worker_zones_background &
+RELABELER_PID=$!
+
 set +e  # Don't exit on error, we want to handle it
 openshift-install --dir="${DIR}" create cluster 2>&1 | grep --line-buffered -vi 'password\|X-Auth-Token\|UserData:\|apikey\|token'
 ret=${PIPESTATUS[0]}
@@ -1425,6 +1473,12 @@ if ! ${SKIP_WAIT_FOR}; then
 	log_info "========================================================================"
 	log_info "END: Waiting for installation to complete (exit code: ${ret})"
 	log_info "========================================================================"
+fi
+
+if [[ -n "${RELABELER_PID}" ]]; then
+	kill "${RELABELER_PID}" 2>/dev/null || true
+	wait "${RELABELER_PID}" 2>/dev/null || true
+	RELABELER_PID=""
 fi
 
 # Record installation end time
