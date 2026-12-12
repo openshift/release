@@ -54,10 +54,14 @@ except Exception:
 _count_cases() {
     typeset _dir="$1" _f='' _root='' _n=''
     typeset -i _total=0
+    # Residual asymmetry: publication counts root-classified JUnit docs
+    # irrespective of extension, while this verdict helper counts only
+    # *.xml (case-insensitive) files; non-xml JUnit docs would be
+    # published but not counted here (rare, noted for consistency).
     if [[ -d "${_dir}" ]]; then
         typeset _tmpFind=""
         _tmpFind="$(mktemp)"
-        if ! find "${_dir}" -type f -name '*.xml' -print0 | LC_ALL=C sort -z > "${_tmpFind}"; then
+        if ! find "${_dir}" -type f -iname '*.xml' -print0 | LC_ALL=C sort -z > "${_tmpFind}"; then
             echo "WARNING: failed to list reports in ${_dir}" >&2
             rm -f "${_tmpFind}"
         else
@@ -179,6 +183,21 @@ _publish_junit_carrier() {
     fi
     if ! cp -f "${_out}" "${SHARED_DIR}/${_carrierFile}"; then
         echo "WARNING: could not copy the JUnit carrier into ${SHARED_DIR}/${_carrierFile}" >&2
+        # Record delivery failure into carrier without changing exit status
+        _carrierCondition="${_carrierCondition:+${_carrierCondition}; }shared copy to ${SHARED_DIR}/${_carrierFile} failed"
+        _message="${_name}: ${_carrierCondition}"
+        [[ -n "${_runnerStatus:-}" ]] && _message="${_message}; runner status ${_runnerStatus}"
+        _message="${_message}; step exit code ${_exitRc}"
+        _escapedMessage="$(_xml_escape "${_message}")"
+        if (( _skipped )); then
+            _failed=0
+        else
+            _failed=1
+            _skipped=0
+        fi
+        if ! _carrier_document "${_escapedName}" "${_failed}" "${_skipped}" "${_escapedMessage}" > "${_out}"; then
+            echo "WARNING: could not rewrite JUnit carrier with shared-copy failure ${_out}" >&2
+        fi
     fi
     return 0
 }
@@ -267,17 +286,34 @@ mkdir -p "${_junitDir}" "${_triageDir}"
 _seenDest["${_junitDir}/${_carrierFile}"]=1
 _relname() {
     typeset _r="${1#"${_reportsDir}"/}"
-    typeset _flat="${_r//\//__}"
-    # Keep the flattened name below filesystem limits once suffixes append.
-    if (( ${#_flat} > 200 )); then
-        typeset _ext="${_flat##*.}"
-        if [[ "${_flat}" == *.* && ${#_ext} -le 10 ]]; then
-            _flat="${_flat:0:200}.${_ext}"
-        else
-            _flat="${_flat:0:200}"
-        fi
-    fi
-    printf '%s' "${_flat}"
+    # Keep the flattened name within the 255-byte component limit measured
+    # in bytes, at a UTF-8 character boundary, leaving room for suffixes.
+    printf '%s' "${_r//\//__}" | python3 -c '
+import sys
+name = sys.stdin.buffer.read()
+if len(name) > 200:
+    head, ext = name, b""
+    if b"." in name and len(name.split(b".")[-1]) <= 11:
+        ext = b"." + name.split(b".")[-1]
+        head = name[: name.rfind(b".")]
+    budget = 200 - len(ext)
+    if budget < 40:
+        budget, ext = 200, b""
+    head = head[:budget]
+    # drop any trailing partial UTF-8 sequence, then orphaned lead bytes
+    while True:
+        try:
+            head.decode("utf-8")
+            break
+        except UnicodeDecodeError as e:
+            head = head[: e.start]
+    if not head:
+        # invalid-byte names must still publish to a unique nonempty file
+        import hashlib
+        head = b"report-" + hashlib.sha256(name).hexdigest()[:8].encode()
+    name = head + ext
+sys.stdout.buffer.write(name)
+'
 }
 if [[ -d "${_reportsDir}" ]]; then
     typeset _tmpFind=""
@@ -366,13 +402,16 @@ fi
 : "Published ${_published_junit} unique JUnit document(s) carrying ${_published_cases} test case(s)."
 
 # Rewrite JUnit classname to step name (INTEROP-9729): preserve name and suite
-python3 <<'PYEOF' 2>/dev/null || true
+# Coherent split: namespaced JUnit docs publish as-is (classified, counted,
+# never renamed, never remapped); see create for MAP_TESTS floor.
+python3 <<'PYEOF' 2>/dev/null || _publishFailed=1
 import os, pathlib, xml.etree.ElementTree as ET
 artifact_dir = os.environ.get("ARTIFACT_DIR", "/tmp/artifacts")
+_publish_failed = False
 candidates = []
 for base in ["reports", f"{artifact_dir}/reports", f"{artifact_dir}/junit"]:
     try:
-        candidates.extend(pathlib.Path(base).rglob("*.xml"))
+        candidates.extend(p for p in pathlib.Path(base).rglob("*") if p.suffix.lower() == ".xml")
     except Exception:
         continue
 seen = set()
@@ -383,6 +422,9 @@ for jf in candidates:
     try:
         tree = ET.parse(str(jf))
         root = tree.getroot()
+        # Coherent split: namespaced JUnit docs publish as-is
+        if any("}" in elem.tag for elem in root.iter()):
+            continue
         # Rewrite unqualified testcase elements only; namespaced documents
         # are left untouched so re-serialization cannot emit ns0: prefixes
         # the pinned downstream remapper rejects.
@@ -396,23 +438,31 @@ for jf in candidates:
                 tree.write(_tmp, encoding="utf-8", xml_declaration=True)
                 pathlib.Path(_tmp).replace(jf)
             except Exception:
-                pathlib.Path(_tmp).unlink(missing_ok=True)
-                raise
+                _publish_failed = True
+                try:
+                    pathlib.Path(_tmp).unlink(missing_ok=True)
+                except Exception:
+                    pass
+                continue
     except Exception:
         continue
+if _publish_failed:
+    raise SystemExit(1)
 PYEOF
 
 # Component-first suite naming for spec carriers (INTEROP-9665c): prefix suites when MAP_TESTS true
-python3 <<'PYEOF' 2>/dev/null || true
+# Coherent split: namespaced JUnit docs publish as-is (see above)
+python3 <<'PYEOF' 2>/dev/null || _publishFailed=1
 import os, pathlib, xml.etree.ElementTree as ET
 artifact_dir = os.environ.get("ARTIFACT_DIR", "/tmp/artifacts")
+_prefix_failed = False
 prefix = os.environ.get("LP_QE__CR__TS_NAME__PFX__ACM", "")
 if os.environ.get("MAP_TESTS", "false") == "true" and prefix:
     want = f"{prefix}--"
     candidates = []
     for base in ["reports", f"{artifact_dir}/reports", f"{artifact_dir}/junit"]:
         try:
-            candidates.extend(pathlib.Path(base).rglob("*.xml"))
+            candidates.extend(p for p in pathlib.Path(base).rglob("*") if p.suffix.lower() == ".xml")
         except Exception:
             continue
     seen = set()
@@ -425,9 +475,12 @@ if os.environ.get("MAP_TESTS", "false") == "true" and prefix:
             root = tree.getroot()
             def _local(t):
                 return t.rsplit("}", 1)[-1] if "}" in t else t
-            if root.tag not in ("testsuite", "testsuites"):
+            if _local(root.tag) not in ("testsuite", "testsuites"):
                 continue
-            suites = list(root.iter("testsuite"))
+            # Coherent split: namespaced JUnit docs never remapped
+            if any("}" in elem.tag for elem in root.iter()):
+                continue
+            suites = [e for e in root.iter() if _local(e.tag) == "testsuite"]
             changed = 0
             for suite in suites:
                 name = suite.get("name", "")
@@ -443,8 +496,19 @@ if os.environ.get("MAP_TESTS", "false") == "true" and prefix:
                     tree.write(_tmp, encoding="utf-8", xml_declaration=True)
                     pathlib.Path(_tmp).replace(jf)
                 except Exception:
-                    pathlib.Path(_tmp).unlink(missing_ok=True)
-                    raise
+                    _prefix_failed = True
+                    try:
+                        pathlib.Path(_tmp).unlink(missing_ok=True)
+                    except Exception:
+                        pass
+                    continue
         except Exception:
             continue
+if _prefix_failed:
+    raise SystemExit(1)
 PYEOF
+
+# Failing runner must fail the step (required test step)
+if (( _runnerStatus != 0 )); then
+    exit "${_runnerStatus}"
+fi

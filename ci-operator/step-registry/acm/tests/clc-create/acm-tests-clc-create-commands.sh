@@ -290,6 +290,8 @@ typeset _triageDir="${ARTIFACT_DIR}/reports"
 typeset -i _published_cases=0
 typeset -i _published_junit=0
 typeset -A _seenContent=()
+typeset -A _seenDest=()
+typeset -i _seq=0
 mkdir -p "${_junitDir}" "${_triageDir}"
 
 # _xml_root FILE: print the first element name of FILE ('testsuite',
@@ -326,6 +328,8 @@ except Exception:
 # MAP_TESTS remaps through the pinned helper, only unqualified elements are
 # discoverable by its prefix grep, so namespaced-only reports count zero
 # and the assertive floor fires instead of silently passing unmapped.
+# Coherent split: namespaced JUnit docs publish as-is to junit/ (classified,
+# counted via _junit_cases) but are invisible to the MAP_TESTS floor.
 _junit_visible_cases() {
     python3 -c '
 import sys, xml.etree.ElementTree as ET
@@ -335,7 +339,11 @@ def _l(t):
 try:
     root = ET.parse(sys.argv[1]).getroot()
     if mode == "true":
-        print(sum(1 for _ in root.iter("testcase")))
+        # Conservative: any namespace anywhere disqualifies the doc from visible tally
+        if any("}" in e.tag for e in root.iter()):
+            print(0)
+        else:
+            print(sum(1 for _ in root.iter("testcase")))
     else:
         print(sum(1 for e in root.iter() if _l(e.tag) == "testcase"))
 except Exception:
@@ -346,7 +354,33 @@ except Exception:
 # _relname PATH: stable publication file name for a path under reports/.
 _relname() {
     typeset _r="${1#"${_reportsDir}"/}"
-    printf '%s' "${_r//\//__}"
+    # Keep the flattened name within the 255-byte component limit measured
+    # in bytes, at a UTF-8 character boundary, leaving room for suffixes.
+    printf '%s' "${_r//\//__}" | python3 -c '
+import sys
+name = sys.stdin.buffer.read()
+if len(name) > 200:
+    head, ext = name, b""
+    if b"." in name and len(name.split(b".")[-1]) <= 11:
+        ext = b"." + name.split(b".")[-1]
+        head = name[: name.rfind(b".")]
+    budget = 200 - len(ext)
+    if budget < 40:
+        budget, ext = 200, b""
+    head = head[:budget]
+    while True:
+        try:
+            head.decode("utf-8")
+            break
+        except UnicodeDecodeError as e:
+            head = head[: e.start]
+    if not head:
+        # invalid-byte names must still publish to a unique nonempty file
+        import hashlib
+        head = b"report-" + hashlib.sha256(name).hexdigest()[:8].encode()
+    name = head + ext
+sys.stdout.buffer.write(name)
+'
 }
 
 if [[ -d "${_reportsDir}" ]]; then
@@ -368,7 +402,26 @@ if [[ -d "${_reportsDir}" ]]; then
             _root="$(_xml_root "$_f")"
             case "${_root}" in
                 (testsuite|testsuites)
-                    _out="${_junitDir}/$(_relname "$_f")"
+                    _base="$(_relname "$_f")"
+                    _out="${_junitDir}/${_base}"
+                    if [[ -n "${_seenDest[${_out}]:-}" ]]; then
+                        _suffix="${_sum:0:7}"
+                        _seq=1
+                        if [[ "${_base}" == *.* ]]; then
+                            _out="${_junitDir}/${_base%.*}-${_suffix}.${_base##*.}"
+                        else
+                            _out="${_junitDir}/${_base}-${_suffix}"
+                        fi
+                        while [[ -n "${_seenDest[${_out}]:-}" ]]; do
+                            if [[ "${_base}" == *.* ]]; then
+                                _out="${_junitDir}/${_base%.*}-${_suffix}-${_seq}.${_base##*.}"
+                            else
+                                _out="${_junitDir}/${_base}-${_suffix}-${_seq}"
+                            fi
+                            _seq+=1
+                        done
+                    fi
+                    _seenDest["${_out}"]=1
                     cp -f -- "$_f" "${_out}"
                     _seenContent["${_sum}"]=1
                     _cnt="$(_junit_visible_cases "${_out}")"
@@ -378,7 +431,26 @@ if [[ -d "${_reportsDir}" ]]; then
                     _published_junit+=1
                     ;;
                 (*)
-                    _out="${_triageDir}/$(_relname "$_f")"
+                    _base="$(_relname "$_f")"
+                    _out="${_triageDir}/${_base}"
+                    if [[ -n "${_seenDest[${_out}]:-}" ]]; then
+                        _suffix="${_sum:0:7}"
+                        _seq=1
+                        if [[ "${_base}" == *.* ]]; then
+                            _out="${_triageDir}/${_base%.*}-${_suffix}.${_base##*.}"
+                        else
+                            _out="${_triageDir}/${_base}-${_suffix}"
+                        fi
+                        while [[ -n "${_seenDest[${_out}]:-}" ]]; do
+                            if [[ "${_base}" == *.* ]]; then
+                                _out="${_triageDir}/${_base%.*}-${_suffix}-${_seq}.${_base##*.}"
+                            else
+                                _out="${_triageDir}/${_base}-${_suffix}-${_seq}"
+                            fi
+                            _seq+=1
+                        done
+                    fi
+                    _seenDest["${_out}"]=1
                     mkdir -p -- "$(dirname -- "${_out}")"
                     cp -f -- "$_f" "${_out}"
                     _seenContent["${_sum}"]=1
@@ -440,7 +512,7 @@ artifact_dir = os.environ.get("ARTIFACT_DIR", "/tmp/artifacts")
 candidates = []
 for base in ["reports", f"{artifact_dir}/reports", f"{artifact_dir}/junit"]:
     try:
-        candidates.extend(pathlib.Path(base).rglob("*.xml"))
+        candidates.extend(p for p in pathlib.Path(base).rglob("*") if p.suffix.lower() == ".xml")
     except Exception:
         continue
 seen = set()
@@ -451,6 +523,10 @@ for jf in candidates:
     try:
         tree = ET.parse(str(jf))
         root = tree.getroot()
+        # Coherent split: namespaced JUnit docs publish as-is (classified,
+        # counted, never renamed, never remapped); see _junit_visible_cases.
+        if any("}" in elem.tag for elem in root.iter()):
+            continue
         # Rewrite unqualified testcase elements only, leaving namespaced
         # documents byte-untouched (re-serialization would emit ns0:
         # prefixes the downstream remapper rejects).
