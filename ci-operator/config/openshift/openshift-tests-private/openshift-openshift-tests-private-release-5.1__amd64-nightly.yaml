@@ -4386,6 +4386,34 @@ tests:
     test:
     - ref: baremetal-lab-test-cbo-extension
     workflow: baremetal-lab-ipi-virtual-media
+- as: metal-ipi-ovn-vmedia-cbo-firmware-update-ocpbugs-147939
+  capabilities:
+  - intranet
+  cron: 0 0 31 2 *
+  steps:
+    cluster_profile: equinix-ocp-metal-qe
+    env:
+      AUX_HOST: openshift-qe-metal-ci.ocp.eng.rdu2.dc.redhat.com
+      RESERVE_BOOTSTRAP: "false"
+      VENDOR: dell
+      architecture: amd64
+      masters: "3"
+      workers: "2"
+    test:
+    - as: baremetal-lab-hold-for-firmware-check
+      cli: latest
+      commands: |
+        cluster_name="$(cat "${SHARED_DIR}/cluster_name")"
+        echo "Cluster ${cluster_name} is held for the manual Dell firmware check."
+        echo "Kubeconfig on the bastion: /var/builds/${cluster_name}/kubeconfig"
+        sleep 10800
+      from: cli
+      resources:
+        requests:
+          cpu: 100m
+          memory: 100Mi
+      timeout: 3h15m0s
+    workflow: baremetal-lab-ipi-virtual-media
 - as: vsphere-ipi-disconnected-ovn-winc-f7
   cron: 9 3 6,13,20,27 * *
   steps:
