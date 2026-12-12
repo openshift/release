@@ -67,7 +67,7 @@ tests:
   capabilities:
   - intranet
   cluster: build12
-  cron: '@daily'
+  cron: 0 8 * * 0
   reporter_config:
     channel: '#forum-node-jira'
     job_states_to_report:
@@ -81,10 +81,11 @@ tests:
       OPENSHIFT_INSTALL_TARGET: release:s390x-4-22
     env:
       BRANCH: "4.22"
-      BUNDLE_COMPONENT: kueue-bundle-1-4
       CONTAINER_IMAGE: registry.access.redhat.com/ubi9/ubi-minimal:latest
-      OPERAND_COMPONENT: kueue-operand-1-4
-      OPERATOR_COMPONENT: kueue-operator-1-4
+      KUEUE_INDEX_IMAGE_REPO: quay.io/redhat-user-workloads/ocp-art-tenant/art-fbc
+      KUEUE_INDEX_IMAGE_TAG: kueue-1.4__v4.22__kueue-rhel9-operator
+      KUEUE_OPERATOR_CHANNEL: stable-v1.4
+      KUEUE_OPERATOR_SOURCE: fbc-operator-catalog
     post:
     - chain: kueue-operator-post
     - ref: ipi-conf-debug-kdump-gather-logs
@@ -92,13 +93,13 @@ tests:
     - ref: gather-audit-logs
     - ref: upi-libvirt-cleanup-post
     test:
-    - chain: kueue-operator-test-e2e-downstream
+    - chain: kueue-operator-test-e2e-downstream-art
     workflow: kueue-operator-libvirt-s390x
 - as: test-e2e-4-22-upstream
   capabilities:
   - intranet
   cluster: build12
-  cron: '@daily'
+  cron: 0 10 * * 0
   reporter_config:
     channel: '#forum-node-jira'
     job_states_to_report:
@@ -112,9 +113,10 @@ tests:
       OPENSHIFT_INSTALL_TARGET: release:s390x-4-22
     env:
       BRANCH: "4.22"
-      BUNDLE_COMPONENT: kueue-bundle-1-4
-      OPERAND_COMPONENT: kueue-operand-1-4
-      OPERATOR_COMPONENT: kueue-operator-1-4
+      KUEUE_INDEX_IMAGE_REPO: quay.io/redhat-user-workloads/ocp-art-tenant/art-fbc
+      KUEUE_INDEX_IMAGE_TAG: kueue-1.4__v4.22__kueue-rhel9-operator
+      KUEUE_OPERATOR_CHANNEL: stable-v1.4
+      KUEUE_OPERATOR_SOURCE: fbc-operator-catalog
     post:
     - chain: kueue-operator-post
     - ref: ipi-conf-debug-kdump-gather-logs
@@ -122,7 +124,7 @@ tests:
     - ref: gather-audit-logs
     - ref: upi-libvirt-cleanup-post
     test:
-    - chain: kueue-operator-test-e2e-upstream
+    - chain: kueue-operator-test-e2e-upstream-art
     workflow: kueue-operator-libvirt-s390x
 zz_generated_metadata:
   branch: release-1.4
