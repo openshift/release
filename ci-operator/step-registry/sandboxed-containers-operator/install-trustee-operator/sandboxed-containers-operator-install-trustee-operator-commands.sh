@@ -40,6 +40,14 @@ TRUSTEE_CATALOG_SOURCE_IMAGE=${TRUSTEE_CATALOG_SOURCE_IMAGE:-}
 TRUSTEE_CHARTS_REPO=${TRUSTEE_CHARTS_REPO:-https://github.com/confidential-devhub/charts.git}
 TRUSTEE_CHARTS_REF=${TRUSTEE_CHARTS_REF:-main}
 
+# On disconnected clusters the mirror step copies the catalog (and the operator
+# images it references) into the local registry and records the local catalog
+# reference here. Prefer it over the upstream image so the CatalogSource pulls
+# from the mirror registry.
+if [[ -f "${SHARED_DIR}/trustee_catalog_source_image" ]]; then
+  TRUSTEE_CATALOG_SOURCE_IMAGE=$(<"${SHARED_DIR}/trustee_catalog_source_image")
+fi
+
 # Early exit if installation disabled
 if [[ "${TRUSTEE_INSTALL}" != "true" ]]; then
   echo ">>> Skipping trustee operator installation (TRUSTEE_INSTALL=${TRUSTEE_INSTALL})"
@@ -239,9 +247,10 @@ function render_trustee_operator_chart() {
   # step applies from the trustee-fbc repository. Letting the chart create it
   # would overwrite that authoritative set with its own copy, so skip it
   # whenever those mirrors are already on the cluster.
-  if [[ -f "${SHARED_DIR}/konflux-mirrors-applied" ]]; then
+  if [[ -f "${SHARED_DIR}/konflux-mirrors-applied" ]] || \
+     [[ -f "${SHARED_DIR}/trustee-catalog-mirrored" ]]; then
     helm_args+=("--set" "dev.createMirrorSets=false")
-    echo ">>> Helm parameters: dev.createMirrorSets=false (konflux mirror sets already applied)" >&2
+    echo ">>> Helm parameters: dev.createMirrorSets=false (mirror sets already applied)" >&2
   fi
 
   # Add catalog source configuration if custom image provided
@@ -367,11 +376,15 @@ function install_trustee_operator() {
 
   echo ">>> Installing Trustee operator"
 
-  # Only the dev-catalog path pulls pre-GA images that need mirroring. GA and
-  # disconnected jobs render no mirror sets and are left untouched. The marker
-  # means sandboxed-containers-operator-mirror-konflux already applied the
-  # authoritative sets and waited for the rollout and OLM to settle.
-  if [[ -n "${TRUSTEE_CATALOG_SOURCE_IMAGE}" ]] && [[ ! -f "${SHARED_DIR}/konflux-mirrors-applied" ]]; then
+  # Only the dev-catalog path pulls pre-GA images that need mirroring. GA jobs
+  # do not render mirror sets. The konflux-mirrors-applied marker means
+  # mirror_konflux already applied the authoritative sets and waited; the
+  # trustee-catalog-mirrored marker means the mirror step pushed the images to
+  # the local registry and its IDMS redirects are authoritative instead, so the
+  # chart's quay.io-pointing sets must not be applied over them.
+  if [[ -n "${TRUSTEE_CATALOG_SOURCE_IMAGE}" ]] && \
+     [[ ! -f "${SHARED_DIR}/konflux-mirrors-applied" ]] && \
+     [[ ! -f "${SHARED_DIR}/trustee-catalog-mirrored" ]]; then
     apply_trustee_mirror_sets "${charts_dir}" || return 1
   fi
 
@@ -683,6 +696,124 @@ function get_trustee_url() {
   export TRUSTEE_PORT="${trustee_port}"
 }
 
+# Every repository mirrored for this cluster, as the pod spec will name it: the
+# image policy matches the repository written there, not the resolved manifest.
+#
+# The mirror step records what it copied, so that list is the set of images the
+# cluster can pull at all, and admitting it needs no agreement with whichever
+# test happens to run. Naming the images individually here instead would mean a
+# variable per image, declared both by the test step that uses it and by this
+# one, and a forgotten declaration leaves the policy rejecting the workload at
+# pull time inside the pod VM, hours after this step reported success.
+#
+# A connected cluster mirrors nothing and keeps its policy untouched.
+function workload_image_repositories() {
+  local m_src m_dest m_state
+
+  [[ -s "${SHARED_DIR}/mirrored_images" ]] || return 0
+
+  while read -r m_src m_dest m_state; do
+    [[ -n "${m_dest}" ]] && printf '%s\n' "${m_dest}"
+  done < "${SHARED_DIR}/mirrored_images"
+}
+
+# The rule admitting one workload image repository, as a JSON array.
+#
+# A repository the mirror step copied a cosign signature for keeps its signature
+# requirement: sigstoreSigned, with the identity pinned to the repository the
+# signature was issued for. image-rs accepts only matchRepository and
+# exactRepository for cosign signatures (see check_reference_rule_types in
+# image-rs/src/signature/policy/cosign/mod.rs), and matchRepository would reject
+# a mirrored image outright, as the signature claims the original registry while
+# the pull names the mirror. exactRepository states that original explicitly, so
+# the signature is still verified and still bound to the image digest.
+#
+# Anything else is accepted unverified: there is no signature to check against.
+function workload_image_rule() {
+  local repo="$1" policy="$2"
+  local src="" state="unsigned" key_path
+
+  if [[ -s "${SHARED_DIR}/mirrored_images" ]]; then
+    local m_src m_dest m_state
+    while read -r m_src m_dest m_state; do
+      if [[ "${m_dest}" == "${repo}" ]]; then
+        src="${m_src}"
+        state="${m_state}"
+        break
+      fi
+    done < "${SHARED_DIR}/mirrored_images"
+  fi
+
+  if [[ "${state}" != "signed" || -z "${src}" ]]; then
+    printf '%s' '[{"type":"insecureAcceptAnything"}]'
+    return 0
+  fi
+
+  # Reuse the key the policy already trusts, so a cluster configured with a
+  # different one does not end up with two.
+  key_path=$(printf '%s' "${policy}" | jq -r '
+    [.transports.docker // {} | .[] | .[]
+     | select(.type == "sigstoreSigned") | .keyPath // empty] | first // empty')
+  [[ -z "${key_path}" ]] && key_path="kbs:///default/cosign-keys/key-0"
+
+  jq -n -c --arg key "${key_path}" --arg src "${src}" '
+    [{"type": "sigstoreSigned",
+      "keyPath": $key,
+      "signedIdentity": {"type": "exactRepository", "dockerRepository": $src}}]'
+}
+
+# Admit the workload images the tests pull. An image the policy does not list is
+# rejected by the default rule, which is what kept the mirrored workload image
+# out of the pod VM ("Denied by policy: Policy `reject` rejects image").
+#
+# Entries that already exist are left untouched on purpose: the signed image the
+# connected CoCo jobs use has a sigstoreSigned rule, and replacing it with an
+# insecure one would silently drop signature verification.
+function admit_workload_images() {
+  local policy="$1"
+  local repos=()
+  local repo rule
+
+  mapfile -t repos < <(workload_image_repositories | sort -u)
+
+  if [[ ${#repos[@]} -eq 0 ]]; then
+    echo ">>> No mirrored images to admit; image policy left as it is" >&2
+    printf '%s\n' "${policy}"
+    return 0
+  fi
+
+  if ! command -v jq &> /dev/null; then
+    echo ">>> WARN: jq not available, leaving the image policy unchanged" >&2
+    printf '%s\n' "${policy}"
+    return 0
+  fi
+
+  if ! printf '%s' "${policy}" | jq -e . >/dev/null 2>&1; then
+    echo ">>> WARN: image policy is not valid JSON, leaving it unchanged" >&2
+    printf '%s\n' "${policy}"
+    return 0
+  fi
+
+  for repo in "${repos[@]}"; do
+    if printf '%s' "${policy}" | jq -e --arg repo "${repo}" '.transports.docker[$repo] != null' >/dev/null 2>&1; then
+      echo ">>> Image policy already lists ${repo}, leaving it unchanged" >&2
+      continue
+    fi
+    rule=$(workload_image_rule "${repo}" "${policy}")
+    if printf '%s' "${rule}" | jq -e '.[0].type == "sigstoreSigned"' >/dev/null 2>&1; then
+      echo ">>> Admitting workload image ${repo} (signature required)" >&2
+    else
+      echo ">>> Admitting workload image ${repo} (unverified: no mirrored signature)" >&2
+    fi
+    policy=$(printf '%s' "${policy}" | jq -c --arg repo "${repo}" --argjson rule "${rule}" '
+      .transports //= {} |
+      .transports.docker //= {} |
+      .transports.docker[$repo] = $rule')
+  done
+
+  printf '%s\n' "${policy}"
+}
+
 # Create INITDATA for confidential containers (includes aa.toml, cdh.toml, policy.rego)
 function create_initdata() {
   local tls_cert
@@ -717,6 +848,8 @@ function create_initdata() {
   }
 }'
   fi
+
+  policy_data=$(admit_workload_images "${policy_data}")
 
   local policy_json
   if command -v jq &> /dev/null; then
