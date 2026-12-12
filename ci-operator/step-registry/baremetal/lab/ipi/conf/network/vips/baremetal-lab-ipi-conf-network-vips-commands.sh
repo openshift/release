@@ -15,6 +15,17 @@ EOF
   exit 0
 fi
 
+if [[ "${AGENT_PLATFORM_TYPE}" = "external" ]]; then
+  # Leave cloudControllerManager unset so the installer records it as None.
+  # platformName is informational and must not be "oci", which would request an external CCM.
+  cat > "${SHARED_DIR}/vips_patch_install_config.yaml" <<EOF
+platform:
+  external:
+    platformName: ${AGENT_PLATFORM_NAME:-lab}
+EOF
+  exit 0
+fi
+
 cat > "${SHARED_DIR}/vips_patch_install_config.yaml" <<EOF
 platform:
   baremetal:
