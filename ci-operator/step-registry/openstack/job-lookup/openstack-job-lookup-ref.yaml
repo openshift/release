@@ -1,0 +1,22 @@
+ref:
+  as: openstack-job-lookup
+  from: openstack-installer
+  commands: openstack-job-lookup-commands.sh
+  timeout: 2m
+  resources:
+    requests:
+      cpu: 10m
+      memory: 100Mi
+  # TODO(danchild): figure out how to safely pass env info
+  credentials:
+  - collection: shiftstack-secrets
+    group: job-lookup-placeholder
+    mount_path: /var/run/openstack-job-lookup
+  env:
+  - name: JOB_LOOKUP_URL
+    default: https://job-lookup-placeholder.invalid/lookup
+    documentation: Placeholder only; replace with the approved HTTPS lookup endpoint before operational use.
+  documentation: |-
+    Registers the installer-generated OpenStack infraID and Prow job with the
+    lookup service before cluster teardown. The placeholder URL and mounted
+    credential group must be provisioned/replaced before operational use.
