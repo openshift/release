@@ -207,7 +207,10 @@ trap atexit_handler EXIT TERM INT
 load_secrets
 configure_harness
 
-# Use the edge-tooling source pre-installed in the image
+cd /tmp
+git clone https://github.com/redhat-chai-bot/openshift-eng_edge-tooling.git -b ci-doctor-report-relative-hours
+EDGE_TOOLING_DIR="/tmp/openshift-eng_edge-tooling"
+
 SRC_DIR="${EDGE_TOOLING_DIR}"
 
 PLUGIN_DIR="${SRC_DIR}/plugins/lvms-ci"
