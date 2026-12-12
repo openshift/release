@@ -339,8 +339,13 @@ def _l(t):
 try:
     root = ET.parse(sys.argv[1]).getroot()
     if mode == "true":
-        # Conservative: any namespace anywhere disqualifies the doc from visible tally
-        if any("}" in e.tag for e in root.iter()):
+        # Visible only when the merge surface is unqualified: a qualified
+        # root or any qualified testsuite/testsuites wrapper merges to zero
+        # cases in the pinned helper (qualified metadata merges fine).
+        if "}" in root.tag or any(
+            "}" in e.tag and _l(e.tag) in ("testsuite", "testsuites")
+            for e in root.iter()
+        ):
             print(0)
         else:
             print(sum(1 for _ in root.iter("testcase")))
@@ -393,6 +398,8 @@ if [[ -d "${_reportsDir}" ]]; then
         rm -f "${_tmpFind}"
     else
         while IFS= read -r -d '' _f; do
+            # Fail closed: an unreadable report aborts under errexit,
+            # never omitted silently from a green run.
             _sum="$(sha256sum < "$_f")"
             _sum="${_sum%% *}"
             if [[ -n "${_seenContent[${_sum}]:-}" ]]; then
@@ -403,6 +410,11 @@ if [[ -d "${_reportsDir}" ]]; then
             case "${_root}" in
                 (testsuite|testsuites)
                     _base="$(_relname "$_f")"
+                    # Normalize extensionless JUnit destinations to end in .xml so every
+                    # downstream *.xml filter (pinned helper, prow lens, _count_cases, _published_has_failures) coheres
+                    if [[ "${_base,,}" != *.xml ]]; then
+                        _base="${_base}.junit.xml"
+                    fi
                     _out="${_junitDir}/${_base}"
                     if [[ -n "${_seenDest[${_out}]:-}" ]]; then
                         _suffix="${_sum:0:7}"
@@ -523,9 +535,13 @@ for jf in candidates:
     try:
         tree = ET.parse(str(jf))
         root = tree.getroot()
+        def _local(t):
+            return t.rsplit("}", 1)[-1] if "}" in t else t
+        if _local(root.tag) not in ("testsuite", "testsuites"):
+            continue
         # Coherent split: namespaced JUnit docs publish as-is (classified,
         # counted, never renamed, never remapped); see _junit_visible_cases.
-        if any("}" in elem.tag for elem in root.iter()):
+        if any("}" in elem.tag or any("}" in k for k in elem.attrib) for elem in root.iter()):
             continue
         # Rewrite unqualified testcase elements only, leaving namespaced
         # documents byte-untouched (re-serialization would emit ns0:

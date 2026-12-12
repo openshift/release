@@ -175,16 +175,25 @@ _published_has_failures() {
     typeset _base="" _f="" _root=""
     for _base in "${ARTIFACT_DIR:-/tmp/artifacts}/junit" "${ARTIFACT_DIR:-/tmp/artifacts}/reports" "reports"; do
         if [[ -d "${_base}" ]]; then
+            typeset _tmpFind=""
+            _tmpFind="$(mktemp)"
+            if ! find "${_base}" -type f -iname '*.xml' -print0 | LC_ALL=C sort -z > "${_tmpFind}"; then
+                echo "WARNING: failed to list reports in ${_base}" >&2
+                rm -f "${_tmpFind}"
+                return 0
+            fi
             while IFS= read -r -d '' _f; do
                 _root="$(_xml_root "${_f}")"
                 case "${_root}" in
                     (testsuite|testsuites)
                         if _junit_has_failures "${_f}"; then
+                            rm -f "${_tmpFind}"
                             return 0
                         fi
                         ;;
                 esac
-            done < <(find "${_base}" -type f -iname '*.xml' -print0 2>/dev/null | LC_ALL=C sort -z)
+            done < "${_tmpFind}"
+            rm -f "${_tmpFind}"
         fi
     done
     return 1
@@ -412,7 +421,11 @@ if [[ -d "${_reportsDir}" ]]; then
         rm -f "${_tmpFind}"
     else
         while IFS= read -r -d '' _f; do
-            _sum="$(sha256sum < "$_f")"
+            if ! _sum="$(sha256sum < "$_f" 2>/dev/null)"; then
+                echo "WARNING: failed to hash ${_f}" >&2
+                reportStatus=1
+                continue
+            fi
             _sum="${_sum%% *}"
             if [[ -n "${_seenContent[${_sum}]:-}" ]]; then
                 : "Skipping duplicate report document ${_f}"
@@ -422,6 +435,11 @@ if [[ -d "${_reportsDir}" ]]; then
             case "${_root}" in
                 (testsuite|testsuites)
                     _base="$(_relname "$_f")"
+                    # Normalize extensionless JUnit destinations to end in .xml so every
+                    # downstream *.xml filter (pinned helper, prow lens, _count_cases, _published_has_failures) coheres
+                    if [[ "${_base,,}" != *.xml ]]; then
+                        _base="${_base}.junit.xml"
+                    fi
                     _out="${_junitDir}/${_base}"
                     if [[ -n "${_seenDest[${_out}]:-}" ]]; then
                         _suffix="${_sum:0:7}"
@@ -511,8 +529,12 @@ for jf in candidates:
     try:
         tree = ET.parse(str(jf))
         root = tree.getroot()
+        def _local(t):
+            return t.rsplit("}", 1)[-1] if "}" in t else t
+        if _local(root.tag) not in ("testsuite", "testsuites"):
+            continue
         # Coherent split: namespaced JUnit docs publish as-is
-        if any("}" in elem.tag for elem in root.iter()):
+        if any("}" in elem.tag or any("}" in k for k in elem.attrib) for elem in root.iter()):
             continue
         # Rewrite unqualified testcase elements only; namespaced documents
         # are left untouched so re-serialization cannot emit ns0: prefixes
@@ -567,7 +589,7 @@ if os.environ.get("MAP_TESTS", "false") == "true" and prefix:
             if _local(root.tag) not in ("testsuite", "testsuites"):
                 continue
             # Coherent split: namespaced JUnit docs never remapped
-            if any("}" in elem.tag for elem in root.iter()):
+            if any("}" in elem.tag or any("}" in k for k in elem.attrib) for elem in root.iter()):
                 continue
             suites = [e for e in root.iter() if _local(e.tag) == "testsuite"]
             changed = 0
