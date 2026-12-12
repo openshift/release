@@ -1,0 +1,25 @@
+workflow:
+  as: image-based-install-operator-ec2
+  steps:
+    allow_best_effort_post_steps: true
+    allow_skip_on_success: true
+    pre:
+    - chain: image-based-install-operator-ec2
+    - ref: image-based-install-operator-preinstall-host
+    test:
+    - ref: image-based-install-operator
+    - ref: image-based-install-operator-gather
+    - ref: image-based-install-operator-post-delete-ici
+    post:
+    - ref: image-based-install-operator-post-gather
+    - ref: baremetalds-devscripts-gather
+    - ref: openshift-image-based-infra-aws-deprovision
+    env:
+      NUM_EXTRA_WORKERS: "1"
+      GO_VERSION: "1.22.7"
+      DEVSCRIPTS_CONFIG: |
+        REDFISH_EMULATOR_IGNORE_BOOT_DEVICE=False
+  documentation: |-
+    Using hub-cluster with IBIO to deploy an extra worker as a spoke cluster and then delete the ImageClusterInstall.
+    The hub-cluster is a baremetal cluster provisioned using dev-scripts on an EC2 metal host,
+    created the same way as for the openshift-image-based-install workflow.
