@@ -219,13 +219,20 @@ if oc get crd certificates.cert-manager.io > /dev/null 2>&1; then
     sleep 5
   done
   oc -n cert-manager wait --for=condition=Available deployment --all --timeout=5m
+  # cmctl moved to github.com/cert-manager/cmctl after cert-manager v1.14. The cert-manager v1.10.0 build (Go 1.19)
+  # crashes under x86 emulation (fatal error: lfstack.push); a current release runs there and natively. The binary
+  # follows the architecture of the runner.
   if [[ ! -x bin/cmctl ]]; then
+    case "$(uname -m)" in
+      x86_64) cmctl_arch=amd64 ;;
+      aarch64 | arm64) cmctl_arch=arm64 ;;
+      ppc64le | s390x) cmctl_arch=$(uname -m) ;;
+      *) echo "ERROR: no cmctl build for the runner architecture $(uname -m)."; exit 1 ;;
+    esac
     mkdir -p bin
-    curl -fSL --retry 5 --retry-delay 2 --retry-all-errors -o /tmp/cmctl.tar.gz \
-      https://github.com/jetstack/cert-manager/releases/download/v1.10.0/cmctl-linux-amd64.tar.gz
-    tar xzf /tmp/cmctl.tar.gz -C /tmp cmctl
-    mv /tmp/cmctl bin/cmctl
-    rm -f /tmp/cmctl.tar.gz
+    curl -fSL --retry 5 --retry-delay 2 --retry-all-errors -o bin/cmctl \
+      "https://github.com/cert-manager/cmctl/releases/download/v2.6.2/cmctl_linux_${cmctl_arch}"
+    chmod +x bin/cmctl
   fi
   sa=$(oc -n "${OPERATOR_NAMESPACE}" get deployment "${OPERATOR_DEPLOYMENT}" -o jsonpath='{.spec.template.spec.serviceAccountName}')
   jq -n --arg sa "${sa}" --arg ns "${OPERATOR_NAMESPACE}" '{
