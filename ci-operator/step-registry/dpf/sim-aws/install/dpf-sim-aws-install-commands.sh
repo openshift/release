@@ -2,6 +2,9 @@
 set -euo pipefail
 
 # shellcheck disable=SC1091
+source "${SHARED_DIR}/dpf-sim-ssh-user.sh"
+
+# shellcheck disable=SC1091
 source "${SHARED_DIR}/dpf-sim-hypervisors.env"
 # shellcheck disable=SC1091
 source "${SHARED_DIR}/dpf-sim-workers.env"

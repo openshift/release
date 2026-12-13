@@ -34,6 +34,17 @@ shutdown_at=$(date -u -d "@${expires_epoch}" '+%Y-%m-%d %H:%M:%S UTC')
 record HYPERVISOR_EXPIRES_AT "${expires_at}"
 echo "Simulator hypervisors expire at ${expires_at}"
 
+# As in ipi-conf-sshkey, OpenSSH needs the pod's random UID in /etc/passwd.
+# The UPI installer image makes passwd group-writable. Each step is a new pod.
+cat > "${SHARED_DIR}/dpf-sim-ssh-user.sh" <<'SSH_USER'
+if ! whoami >/dev/null 2>&1; then
+  [[ -w /etc/passwd ]] || { echo 'Cannot register the CI SSH user in /etc/passwd' >&2; return 1; }
+  printf 'dpf-ci:x:%s:0:DPF CI SSH user:%s:/sbin/nologin\n' "$(id -u)" "${HOME:-/tmp}" >> /etc/passwd
+fi
+SSH_USER
+# shellcheck disable=SC1091
+source "${SHARED_DIR}/dpf-sim-ssh-user.sh"
+
 # Root SSH into both, with a key of this job's own.
 ssh-keygen -q -t ed25519 -N "" -C "dpf-sim-${INFRA_ID}" -f "${SHARED_DIR}/dpf-sim-ssh-key"
 user_data=$(mktemp)
