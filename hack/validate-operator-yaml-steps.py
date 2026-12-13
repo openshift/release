@@ -19,13 +19,20 @@ def load_yaml(path):
     return yaml.safe_load(path.read_text(encoding="utf-8"))
 
 
-def step_commands(steps, registry_files):
-    """Yield the alias and command text from literal steps, refs, and chains."""
+def expand_chains(steps, registry_files):
+    """Yield the steps in a phase with chains expanded in place."""
     for step in steps:
         if "chain" in step:
             path = registry_files[f"{step['chain']}-chain.yaml"]
-            yield from step_commands(load_yaml(path)["chain"]["steps"], registry_files)
-        elif "ref" in step:
+            yield from expand_chains(load_yaml(path)["chain"]["steps"], registry_files)
+        else:
+            yield step
+
+
+def step_commands(steps, registry_files):
+    """Yield the alias and command text from literal steps and refs."""
+    for step in expand_chains(steps, registry_files):
+        if "ref" in step:
             path = registry_files[f"{step['ref']}-ref.yaml"]
             ref = load_yaml(path)["ref"]
             yield ref["as"], (path.parent / ref["commands"]).read_text(encoding="utf-8")
@@ -35,11 +42,14 @@ def step_commands(steps, registry_files):
 
 def check_steps(steps, registry_files):
     """Report differences between resolved producer aliases and their handoff names."""
-    expected = steps.get("env", {}).get("OPERATOR_YAML_STEPS", "").split()
-    gather = any(step.get("ref") == GATHER for step in steps.get("post", []))
-    if not gather:
+    env = steps.get("env", {})
+    post = expand_chains(steps.get("post", []), registry_files)
+    if not any(step.get("ref") == GATHER for step in post):
+        if "OPERATOR_YAML_STEPS" in env and "workflow" not in steps:
+            yield f"OPERATOR_YAML_STEPS requires the {GATHER} post step"
         return
 
+    expected = env.get("OPERATOR_YAML_STEPS", "").split()
     producers = []
     for alias, commands in step_commands(steps.get("pre", []) + steps.get("test", []), registry_files):
         exported = [name.strip("\"'") for name in STEP_EXPORT.findall(commands)]

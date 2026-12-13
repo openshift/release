@@ -186,7 +186,8 @@ test-tls-scanner:
 
 # Validate the registry and check operator YAML handoff names.
 validate-step-registry: ci-operator-checkconfig
-	python3 hack/validate-operator-yaml-steps.py
+	$(SKIP_PULL) || $(CONTAINER_ENGINE) pull $(CONTAINER_ENGINE_OPTS) quay.io/openshift/ci-public:ci_python-validation_latest
+	$(CONTAINER_ENGINE) run $(CONTAINER_ENGINE_OPTS) $(CONTAINER_USER) --rm -v "$(CURDIR):/release$(VOLUME_MOUNT_FLAGS)" -w /release --entrypoint python3 quay.io/openshift/ci-public:ci_python-validation_latest hack/validate-operator-yaml-steps.py
 
 python-validation: 
 	$(SKIP_PULL) || $(CONTAINER_ENGINE) pull $(CONTAINER_ENGINE_OPTS) quay.io/openshift/ci-public:ci_python-validation_latest
