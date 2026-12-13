@@ -265,6 +265,51 @@ tests:
       EXTRA_MG_ARGS: --host-network
     workflow: openshift-e2e-aws-ovn-hybrid
 - always_run: false
+  as: e2e-aws-ovn-hybrid-windows-discovery
+  optional: true
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      AWS_INSTALL_USE_MINIMAL_PERMISSIONS: "true"
+    test:
+    - as: verify-test-discovery
+      commands: |
+        set -euo pipefail
+
+        # A Windows node joins a hybrid cluster without
+        # k8s.ovn.org/node-primary-ifaddr. On cloud platforms
+        # cloud-network-config-controller still annotates it with the routable
+        # subnet, so that is where the machine network has to come from.
+        oc create -f - <<'EOF'
+        apiVersion: v1
+        kind: Node
+        metadata:
+          name: ovnk-discovery-windows
+          labels:
+            kubernetes.io/os: windows
+          annotations:
+            cloud.network.openshift.io/egress-ipconfig: '[{"ifaddr":{"ipv4":"10.0.0.0/18"}}]'
+            k8s.ovn.org/hybrid-overlay-node-subnet: 10.132.2.0/24
+        EOF
+        trap 'oc delete node ovnk-discovery-windows --ignore-not-found' EXIT
+
+        oc get nodes -L kubernetes.io/os
+
+        # Test discovery must enumerate specs instead of panicking while
+        # building the Ginkgo tree.
+        openshift-tests run --dry-run openshift/conformance/parallel >/tmp/discovered.txt
+        count="$(wc -l </tmp/discovered.txt)"
+        echo "discovered ${count} tests"
+        test "${count}" -gt 0
+      from: tests
+      grace_period: 1m0s
+      resources:
+        requests:
+          cpu: 100m
+          memory: 500Mi
+      timeout: 30m0s
+    workflow: ipi-aws-ovn-hybrid
+- always_run: false
   as: e2e-aws-ovn
   pipeline_skip_if_only_changed: ^(docs|\.github|contrib|etc|helm)/|\.md$|^(\.gitignore|OWNERS|LICENSE|CODEOWNERS|\.coderabbit\.yml|crd-docs-config\.yaml|mkdocs\.yml|requirements\.txt)$
   steps:
