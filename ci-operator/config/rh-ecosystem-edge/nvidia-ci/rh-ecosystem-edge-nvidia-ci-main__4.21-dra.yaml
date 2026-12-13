@@ -27,6 +27,7 @@ tests:
 - as: nvidia-dra-gpu-e2e
   cron: 0 6 * * 3
   steps:
+    allow_best_effort_post_steps: true
     cluster_profile: aws-ecoeng-nvidia
     env:
       AWS_INSTALL_USE_MINIMAL_PERMISSIONS: "yes"
@@ -35,7 +36,9 @@ tests:
       COMPUTE_NODE_TYPE: g4dn.xlarge
       CONTROL_PLANE_INSTANCE_TYPE: m5d.2xlarge
       CONTROL_PLANE_REPLICAS: "1"
+      OPERATOR_YAML_STEPS: nvidia-dra-gpu-e2e-tests
     post:
+    - ref: gather-operator-yaml
     - chain: ipi-aws-post
     pre:
     - chain: ipi-conf-aws
@@ -46,6 +49,7 @@ tests:
       commands: |
         set -eo pipefail
 
+        export OPERATOR_YAML_STEP=nvidia-dra-gpu-e2e-tests
         export TEST_TRACE="true"
         export TEST_VERBOSE="true"
         export NVIDIAGPU_CLEANUP=false
