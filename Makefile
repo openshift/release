@@ -184,8 +184,9 @@ new-repo:
 test-tls-scanner:
 	python3 hack/test_tls_scanner.py
 
-# Use the same local config and registry validation as make jobs.
+# Validate the registry and check operator YAML handoff names.
 validate-step-registry: ci-operator-checkconfig
+	python3 hack/validate-operator-yaml-steps.py
 
 python-validation: 
 	$(SKIP_PULL) || $(CONTAINER_ENGINE) pull $(CONTAINER_ENGINE_OPTS) quay.io/openshift/ci-public:ci_python-validation_latest
