@@ -24,6 +24,31 @@ echo "Management cluster ${CLUSTER_NAME}.${BASE_DOMAIN}"
 pull_secret="${SHARED_DIR}/pull-secret-with-ci"
 [[ -f "${pull_secret}" ]] || pull_secret="${CLUSTER_PROFILE_DIR}/pull-secret"
 
+# The global cluster pull secret was set at install time. Use a fresh CI
+# token only in the provisioner namespace; do not copy it to the hypervisor.
+override_file="${SHARED_DIR}/dpf-hcp-provisioner-operator-override"
+image=""
+provisioner_pull_secret=""
+if [[ -s "$override_file" ]]; then
+  image=$(<"$override_file")
+  registry=${image%%/*}
+  if [[ "$registry" == registry.build*.ci.openshift.org ]]; then
+    provisioner_pull_secret=dpf-hcp-provisioner-ci-pull
+    (
+      umask 077
+      auth_dir=$(mktemp -d)
+      trap 'rm -rf -- "$auth_dir"' EXIT
+      KUBECONFIG="" oc registry login --registry="$registry" --to="$auth_dir/config.json"
+      oc image info --registry-config="$auth_dir/config.json" "$image" >/dev/null
+      namespace=dpf-hcp-provisioner-system
+      oc create namespace "$namespace" --dry-run=client -o yaml | oc apply -f -
+      oc create secret generic "$provisioner_pull_secret" -n "$namespace" \
+        --type=kubernetes.io/dockerconfigjson --from-file=".dockerconfigjson=$auth_dir/config.json" \
+        --dry-run=client -o yaml | oc apply -f -
+    )
+  fi
+fi
+
 # What the installer reads: the kubeconfig and pull secret go with it to the hypervisor.
 arm "rm -rf ${work} && mkdir -p ${work}/secrets && chmod 700 ${work}/secrets"
 scp "${SSH_OPTS[@]}" -q "${KUBECONFIG}" "root@${ARM_PUBLIC_IP}:${work}/secrets/kubeconfig"
@@ -70,11 +95,12 @@ chmod 600 "${overrides}"
       echo "${key}=${!var:-}"
     done
   done
-  override_file="${SHARED_DIR}/dpf-hcp-provisioner-operator-override"
-  if [[ -s "${override_file}" ]]; then
-    image=$(cat "${override_file}")
+  if [[ -n "$image" ]]; then
     echo "DPF_HCP_PROVISIONER_IMAGE_REPO=${image%:*}"
     echo "DPF_HCP_PROVISIONER_IMAGE_TAG=${image##*:}"
+  fi
+  if [[ -n "$provisioner_pull_secret" ]]; then
+    echo "DPF_HCP_PROVISIONER_IMAGE_PULL_SECRET=$provisioner_pull_secret"
   fi
   if [[ -n "${DPF_INSTALLER_EXTRA_ENV}" ]]; then
     printf '%s\n' "${DPF_INSTALLER_EXTRA_ENV}"
