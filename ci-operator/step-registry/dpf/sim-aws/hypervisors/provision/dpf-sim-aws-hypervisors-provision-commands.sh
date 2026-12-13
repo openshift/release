@@ -41,6 +41,14 @@ if ! whoami >/dev/null 2>&1; then
   [[ -w /etc/passwd ]] || { echo 'Cannot register the CI SSH user in /etc/passwd' >&2; return 1; }
   printf 'dpf-ci:x:%s:0:DPF CI SSH user:%s:/sbin/nologin\n' "$(id -u)" "${HOME:-/tmp}" >> /etc/passwd
 fi
+# CI projects SHARED_DIR from a Secret with mode 0644. OpenSSH rejects that
+# for private keys, so copy it to private scratch storage in each pod.
+dpf_sim_ssh_key() {
+  local key
+  key=$(mktemp) || return
+  install -m 0600 "${SHARED_DIR}/dpf-sim-ssh-key" "$key" || { rm -f "$key"; return 1; }
+  printf '%s\n' "$key"
+}
 SSH_USER
 # shellcheck disable=SC1091
 source "${SHARED_DIR}/dpf-sim-ssh-user.sh"

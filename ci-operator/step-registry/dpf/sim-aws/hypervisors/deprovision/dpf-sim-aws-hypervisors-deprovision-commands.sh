@@ -27,8 +27,22 @@ fi
 
 if [[ ${#instances[@]} -gt 0 ]]; then
   echo "Terminating ${instances[*]}"
-  aws ec2 terminate-instances --instance-ids "${instances[@]}" >/dev/null
-  aws ec2 wait instance-terminated --instance-ids "${instances[@]}"
+  aws ec2 terminate-instances --instance-ids "${instances[@]}" >/dev/null || exit 1
+  # The stock waiter gives up after 10 minutes; metal shutdown can take longer.
+  deadline=$((SECONDS + 24 * 60))
+  while :; do
+    states=$(aws ec2 describe-instances --instance-ids "${instances[@]}" \
+      --query 'Reservations[].Instances[].[InstanceId,State.Name]' --output text) || exit 1
+    if [[ -n $states ]] && awk 'NF != 2 || $2 != "terminated" {bad=1} END {exit (bad || NR != count)}' \
+      count="${#instances[@]}" <<< "$states"; then
+      break
+    fi
+    if (( SECONDS >= deadline )); then
+      printf 'Timed out waiting for simulator termination:\n%s\n' "$states" >&2
+      exit 1
+    fi
+    sleep 20
+  done
 fi
 if [[ -f "${SHARED_DIR}/dpf-sim-nodeport-rules" ]]; then
   while read -r group rule; do
@@ -40,7 +54,11 @@ fi
 if [[ -n "${SG_ID}" ]]; then
   echo "Deleting ${SG_ID}"
   for _ in $(seq 10); do
-    aws ec2 delete-security-group --group-id "${SG_ID}" && break
+    if err=$(aws ec2 delete-security-group --group-id "${SG_ID}" 2>&1) || [[ $err == *InvalidGroup.NotFound* ]]; then
+      exit 0
+    fi
+    printf '%s\n' "$err" >&2
     sleep 15
   done
+  exit 1
 fi

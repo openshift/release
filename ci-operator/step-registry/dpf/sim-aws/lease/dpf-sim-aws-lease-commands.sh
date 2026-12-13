@@ -6,7 +6,8 @@ source "${SHARED_DIR}/dpf-sim-ssh-user.sh"
 
 # shellcheck disable=SC1091
 source "${SHARED_DIR}/dpf-sim-hypervisors.env"
-SSH_OPTS=(-i "${SHARED_DIR}/dpf-sim-ssh-key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+ssh_key=$(dpf_sim_ssh_key)
+SSH_OPTS=(-i "$ssh_key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
   -o LogLevel=ERROR -o ConnectTimeout=30 -o BatchMode=yes)
 api() {
   local remote

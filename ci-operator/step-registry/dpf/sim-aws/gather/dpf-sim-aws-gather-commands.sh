@@ -11,7 +11,8 @@ install_jq
 [[ -n "${ARM_PUBLIC_IP:-}" ]] || { echo "No hypervisors"; exit 0; }
 # shellcheck disable=SC1091
 source "${SHARED_DIR}/dpf-sim-ssh-user.sh" || exit 1
-SSH_OPTS=(-i "${SHARED_DIR}/dpf-sim-ssh-key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+ssh_key=$(dpf_sim_ssh_key) || exit 1
+SSH_OPTS=(-i "$ssh_key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
   -o LogLevel=ERROR -o ConnectTimeout=30 -o BatchMode=yes)
 out="${ARTIFACT_DIR}/dpusimaas"
 mkdir -p "${out}"
