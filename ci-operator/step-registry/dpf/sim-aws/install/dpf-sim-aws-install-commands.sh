@@ -48,6 +48,8 @@ chmod 600 "${overrides}"
   echo "ETCD_STORAGE_CLASS=lvms-vg1"
   echo "HOSTED_PLACE_ON_LVMS_WORKERS=true"
   echo "WORKER_PROVISIONING=virtual-media"
+  # Current HCP provisioner ignition requires the deploymentMode API, absent in DPF 26.4.
+  echo "DPF_VERSION=v26.8.0"
   echo "SIMULATED_DPUS_ONLY=true"
   echo "SIMULATED_DPU_HOST_LAN_CIDR=${PRIVATE_LAN_CIDR}"
   echo "DPUSIMAAS_URL=${DPUSIMAAS_URL}"
