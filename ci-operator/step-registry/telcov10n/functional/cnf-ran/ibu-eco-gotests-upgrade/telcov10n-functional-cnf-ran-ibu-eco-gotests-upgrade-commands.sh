@@ -59,7 +59,17 @@ if [[ "${IBU_ARM_IBX:-false}" == "true" ]]; then
   inventory_prefix=""
   prepare_inventory="${CNF_INVENTORY_PATH}/switch-config.yaml"
   SEED_IMAGE=$(cat "${SHARED_DIR}/arm-ibx-seed-image")
-  SEED_IMAGE_VERSION=$(jq -er '.seed.version | strings | select(length > 0)' "${SHARED_DIR}/arm-ibx-releases.json")
+  SEED_IMAGE_VERSION=$(python3 - "${SHARED_DIR}/arm-ibx-releases.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as releases_file:
+    version = json.load(releases_file)["seed"]["version"]
+if not isinstance(version, str) or not version:
+    sys.exit("Expected a non-empty seed.version in arm-ibx-releases.json")
+print(version)
+PY
+  )
 else
   SEED_IMAGE_VERSION=$(cat "${SHARED_DIR}/cluster_version")
 fi
