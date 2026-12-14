@@ -56,6 +56,16 @@ ref:
     the config has rolled out to the NodePool) and for AllNodesHealthy=True before
     verifying guest cluster TLS settings and node-level rollout.
 
+    If HostedCluster spec.pausedUntil is set (for example by the IBM Z kubevirt
+    hcpvirt-oz create step to protect an ingress-operator NO_PROXY workaround), this
+    step clears it first, waits for HostedControlPlane ReconciliationActive, and
+    waits for NodePool ValidGeneratedPayload=True before recording baselines so
+    MCS/ignition payload generation and NodePool config rollout can proceed. After
+    NodePool wait, if that pause was cleared and the hcpvirt-oz test-apps LB is
+    present, it re-applies the ingress-operator NO_PROXY workaround and sets
+    pausedUntil again so guest ingress/canary stays healthy. Other modern-tls
+    consumers without pause/test-apps are unchanged.
+
     Note: Due to current HyperShift limitations, the Modern TLS profile may not
     propagate to etcd and some other control plane components. This is a known
     issue being tracked upstream.
