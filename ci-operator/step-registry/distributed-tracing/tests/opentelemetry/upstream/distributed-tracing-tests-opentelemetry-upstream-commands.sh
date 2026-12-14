@@ -104,21 +104,40 @@ mv /tmp/distributed-tracing-qe/tests/e2e-otel tests/
 # the ve2e tag, and use main since the e2e test apps were moved to tests/test-e2e-apps.
 find . -path ./.git -prune -o -type f -exec sed -i -E "s|ghcr.io/open-telemetry/opentelemetry-operator/e2e-test-app-bridge-server:[A-Za-z0-9._-]+|${OPAMP_BRIDGE_SERVER}|g" {} +
 
+# Skipped in every job: the must-gather test, until the jobs pass it a must-gather image with the fix for TRACING-7108
+# (open-telemetry/opentelemetry-operator#6042). The released image stops gathering at a collector pod whose logs cannot
+# be read yet, such as a pod of another test that is still starting, so the test fails on that known bug. To re-enable
+# the test, remove this block and set MUSTGATHER_IMG to an image with the fix.
+MUSTGATHER_TEST_DIR="tests/e2e-openshift/must-gather"
+if [[ -d "${MUSTGATHER_TEST_DIR}" ]]; then
+  echo "Skipping ${MUSTGATHER_TEST_DIR} in every job until the test uses a must-gather image with the fix (TRACING-7108)."
+  rm -rf -- "${MUSTGATHER_TEST_DIR}"
+fi
+
 # The tests to run: exactly RUN_TESTS, or the full suite minus SKIP_TESTS.
 if [[ -n "${RUN_TESTS:-}" ]]; then
   echo "Running the tests of RUN_TESTS: ${RUN_TESTS}"
   # shellcheck disable=SC2206 # RUN_TESTS is a space separated list
-  selected=(${RUN_TESTS})
-  # A trailing slash is removed: the directories that run on their own are told apart by their exact names.
-  for i in "${!selected[@]}"; do
-    selected[i]="${selected[i]%/}"
-  done
-  for dir in "${selected[@]}"; do
+  requested=(${RUN_TESTS})
+  selected=()
+  for dir in "${requested[@]}"; do
+    # A trailing slash is removed: the directories that run on their own are told apart by their exact names.
+    dir="${dir%/}"
+    # The must-gather test stays skipped when RUN_TESTS names it; the other tests of RUN_TESTS still run.
+    if [[ "${dir}" == "${MUSTGATHER_TEST_DIR}" || "${dir}" == "${MUSTGATHER_TEST_DIR}"/* ]]; then
+      echo "Not running ${dir} of RUN_TESTS: the must-gather test is skipped in every job (TRACING-7108)."
+      continue
+    fi
     if [[ ! -d "${dir}" ]]; then
       echo "ERROR: the test directory ${dir} of RUN_TESTS does not exist in the repository."
       exit 1
     fi
+    selected+=("${dir}")
   done
+  if [[ ${#selected[@]} -eq 0 ]]; then
+    echo "ERROR: RUN_TESTS names no test that runs: the must-gather test is skipped in every job (TRACING-7108)."
+    exit 1
+  fi
 else
   echo "Running the full suite: ${FULL_SUITE}"
   # Remove the tests that cannot run on this OpenShift version, platform or architecture. Only paths under tests/
@@ -191,23 +210,48 @@ oc get nodes -l node-role.kubernetes.io/worker -o jsonpath='{range .items[*]}{.m
 
 # The tests are only meaningful if the installed operator is the image built from the PR. The bundle references it
 # through the ci-operator substitution, so fail loudly when the substitution did not apply.
-# For multi-arch images OPERATOR_IMG is a manifest list digest while OLM resolves it to the per-arch member digest
-# in the deployment. Collect all valid digests (the manifest list itself and every per-arch member) so the check
-# works regardless of whether OLM kept the manifest list digest or resolved it.
-valid_digests="${OPERATOR_IMG##*@}"
-if resolved_digest=$(oc image info "${OPERATOR_IMG}" -o json 2>/dev/null | jq -r '.digest // empty' 2>/dev/null) && [[ -n "${resolved_digest}" ]]; then
-  valid_digests+=$'\n'"${resolved_digest}"
-else
-  echo "WARNING: could not resolve OPERATOR_IMG via oc image info; multi-arch digest check may fail"
-fi
+# An image built for more than one architecture is a manifest list. Every ci-operator run that shares the test
+# namespace pushes that list again, and the pushes can get different digests for the same per-architecture images, so
+# the bundle can reference another list digest than OPERATOR_IMG. When the digests differ, every per-architecture
+# image of the installed image must be one of OPERATOR_IMG. Reading the build farm registry needs a login: with an
+# empty KUBECONFIG, oc logs in to the registry of OPERATOR_IMG with the service account of this step.
+
+# Prints the digests of the per-architecture images of an image: the members of a manifest list, or the image itself.
+image_digests() {
+  oc image info --registry-config "${registry_config}" --show-multiarch -o json "$1" |
+    jq -r 'if type == "array" then .[].digest // empty else .digest // empty end' | sort -u
+}
+
+registry_config=""
+operator_digests=""
 for deployment in "${OPERATOR_DEPLOYMENT}" "${WEBHOOK_DEPLOYMENT}"; do
   installed_image=$(oc -n "${OPERATOR_NAMESPACE}" get deployment "${deployment}" -o jsonpath='{.spec.template.spec.containers[0].image}')
   echo "Image of ${deployment}: ${installed_image}"
-  if ! grep -qF "${installed_image##*@}" <<< "${valid_digests}"; then
+  if [[ "${installed_image##*@}" == "${OPERATOR_IMG##*@}" ]]; then
+    continue
+  fi
+  if [[ -z "${registry_config}" ]]; then
+    registry_config=$(mktemp)
+    echo '{}' > "${registry_config}"
+    if ! KUBECONFIG="" oc registry login --registry "${OPERATOR_IMG%%/*}" --to "${registry_config}"; then
+      echo "ERROR: could not log in to the build farm registry to compare ${installed_image} with ${OPERATOR_IMG}."
+      exit 1
+    fi
+    if ! operator_digests=$(image_digests "${OPERATOR_IMG}") || [[ -z "${operator_digests}" ]]; then
+      echo "ERROR: could not read the per-architecture images of ${OPERATOR_IMG}."
+      exit 1
+    fi
+  fi
+  if ! installed_digests=$(image_digests "${installed_image}") || [[ -z "${installed_digests}" ]] ||
+    [[ -n "$(comm -23 <(echo "${installed_digests}") <(echo "${operator_digests}"))" ]]; then
     echo "ERROR: ${deployment} does not run the operator image built from the PR (${OPERATOR_IMG})."
     exit 1
   fi
+  echo "The per-architecture images of ${deployment} are images of ${OPERATOR_IMG}."
 done
+if [[ -n "${registry_config}" ]]; then
+  rm -f "${registry_config}"
+fi
 
 # If cert-manager CRDs are installed (from install-operators), grant the operator cert-manager RBAC and restart it
 # so it detects cert-manager at startup. The operator checks for cert-manager CRDs only once, at startup.
@@ -219,13 +263,20 @@ if oc get crd certificates.cert-manager.io > /dev/null 2>&1; then
     sleep 5
   done
   oc -n cert-manager wait --for=condition=Available deployment --all --timeout=5m
+  # cmctl moved to github.com/cert-manager/cmctl after cert-manager v1.14. The cert-manager v1.10.0 build (Go 1.19)
+  # crashes under x86 emulation (fatal error: lfstack.push); a current release runs there and natively. The binary
+  # follows the architecture of the runner.
   if [[ ! -x bin/cmctl ]]; then
+    case "$(uname -m)" in
+      x86_64) cmctl_arch=amd64 ;;
+      aarch64 | arm64) cmctl_arch=arm64 ;;
+      ppc64le | s390x) cmctl_arch=$(uname -m) ;;
+      *) echo "ERROR: no cmctl build for the runner architecture $(uname -m)."; exit 1 ;;
+    esac
     mkdir -p bin
-    curl -fSL --retry 5 --retry-delay 2 --retry-all-errors -o /tmp/cmctl.tar.gz \
-      https://github.com/jetstack/cert-manager/releases/download/v1.10.0/cmctl-linux-amd64.tar.gz
-    tar xzf /tmp/cmctl.tar.gz -C /tmp cmctl
-    mv /tmp/cmctl bin/cmctl
-    rm -f /tmp/cmctl.tar.gz
+    curl -fSL --retry 5 --retry-delay 2 --retry-all-errors -o bin/cmctl \
+      "https://github.com/cert-manager/cmctl/releases/download/v2.6.2/cmctl_linux_${cmctl_arch}"
+    chmod +x bin/cmctl
   fi
   sa=$(oc -n "${OPERATOR_NAMESPACE}" get deployment "${OPERATOR_DEPLOYMENT}" -o jsonpath='{.spec.template.spec.serviceAccountName}')
   jq -n --arg sa "${sa}" --arg ns "${OPERATOR_NAMESPACE}" '{
