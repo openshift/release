@@ -1,0 +1,105 @@
+workflow:
+  as: hypershift-mce-ibmz-conformance-s390xmgmt-phase2-oz
+  documentation: |-
+    Workflow that provisions an ephemeral OpenShift compact management cluster on libvirt, installs the
+    multicluster engine operator, and deploys a HyperShift agent hosted cluster with HCP control plane
+    pods running on the management cluster, followed by attaching KVM compute nodes to the HCP.
+  steps:
+    allow_best_effort_post_steps: true
+    pre:
+    # ── Management cluster (Compact: 3 control, 0 compute) ───────────────────
+    - chain: hypershift-mce-ibmz-create-s390xmgmt-oz
+
+    # --- Attach Secondary Disks to VMs for LVM
+    - ref: hypershift-mce-ibmz-install-libvirt-secondarydisk
+
+    # -- Provision LVM storage class
+    - chain: hypershift-mce-agent-lvm
+
+    # ── MCE Operator install ─────────────────────────────────────────────────
+    - ref: hypershift-mce-install
+    
+    # ── HCP cluster creation ─────────────────────────────────────────────────
+    - ref: hypershift-mce-ibmz-create-hcpagent-oz
+
+    # ── KVM guests booted from the InfraEnv boot artifacts, attached as agents ─
+    - ref: hypershift-mce-ibmz-create-hcpagent-kvm-oz
+    
+    test:
+      - ref: hypershift-mce-agent-info
+      - chain: hypershift-mce-ibmz-test
+      - chain: hypershift-conformance
+
+    post:
+    - ref: ipi-conf-debug-kdump-gather-logs
+    - chain: gather
+    - ref: hypershift-mce-ibmz-destroy-hcpagent-oz
+    - ref: upi-libvirt-cleanup-post
+
+    env:
+      CONTROL_COUNT: "3"
+      COMPUTE_COUNT: "0"
+      DOMAIN_MEMORY: "63356"
+      DOMAIN_VCPUS: "16"
+      VOLUME_CAPACITY: "200G"
+      SKIP_MONITOR_TEST: "true"
+      # Document - why these tests are skipped: https://docs.google.com/document/d/1lDboqftaUSFoC17jbU4AmEJSsvRCxjfKapK_dxe_6tg/edit?tab=t.0
+      TEST_SKIPS: >-
+        anonymous browsers should get a 403 from\|
+        deploymentconfigs\|
+        HTPasswd IDP should successfully configure htpasswd and be responsive\|
+        LDAP IDP should authenticate against an ldap server\|
+        expected headers returned from the\|
+        Using a OAuth client with a non-default token max age\|
+        well-known endpoint should be reachable\|
+        Multi-stage image builds should succeed\|
+        Optimized image builds should succeed\|
+        build without output image building from templates\|
+        custom build with buildah\|
+        build can reference a cluster service\|
+        imagechangetriggers should trigger builds of all types\|
+        oc new-app should\|
+        prune builds based on settings in the buildconfig\|
+        result image should have proper labels set\|
+        verify /run filesystem contents\|
+        docker build using a pull secret\|
+        capture build stages and durations\|
+        process valueFrom in build strategy environment variables\|
+        s2i build with a root user image should create a root build and pass with a privileged SCC\|
+        oc basics can get version information from API\|
+        oc builds\|
+        oc can run inside of a busybox container\|
+        oc debug deployment from a build\|
+        oc idle\|
+        oc set image can set images for pods and deployments\|
+        etcd leader changes are not excessive\|
+        Image --dry-run should not delete resources\|
+        Image append should create images by appending them\|
+        Image info should display information about images\|
+        Image extract should extract content from an image\|
+        Image layer subresource should return layers from tagged images\|
+        Image policy should\|
+        Annotation trigger reconciles after the image is overwritten\|
+        oc tag should\|
+        Object count check the quota after import-image\|
+        Prometheus .* when installed on the cluster should\|
+        Alerts shouldn't exceed the series limit of total series sent via telemetry from each cluster\|
+        OpenShift alerting rules\|
+        Platform Prometheus targets should not skip TLS CA verification\|
+        The HAProxy router should\|
+        DNS should answer queries using the local DNS endpoint\|
+        Networking should provide Internet connection for containers\|
+        \[Feature:bond\]\|
+        \[Feature:tuning\]\|
+        \[Feature:vlan\]\|
+        the router should support external certificate\|
+        Managed cluster should report ready nodes the entire duration of the test run\|
+        verify that nodes have no unexpected reboots\|
+        \[FeatureGate:ImageVolume\]\|
+        Allow dev fuse by default in CRI-O\|
+        Init containers should not restart when the exited init container is removed\|
+        Ensure supplemental groups propagate to docker\|
+        CPUPartitioningMode = AllNodes\|
+        Metrics should report short attach times\|
+        Metrics should report short mount times\|
+        samples operator can import sample imagestreams
