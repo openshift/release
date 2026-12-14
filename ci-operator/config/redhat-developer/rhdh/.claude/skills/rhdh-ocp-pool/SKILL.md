@@ -116,17 +116,16 @@ clusters/hosted-mgmt/hive-pools-rhdh/
 ├── OWNERS
 ├── admins_rhdh-cluster-pool_rbac.yaml
 ├── rhdh-aws-us-east-2.yaml
-├── rhdh-aws-us-east-1.yaml
 ├── rhdh-aws-arm64-us-east-2.yaml
 ├── rhdh-fips-aws-us-east-2.yaml
 └── rhdh-ocp-<major>-<minor>-0-<architecture>-aws-us-east-2_clusterpool.yaml
 ```
 
-Regional and FIPS pools have their own install-config and pool files in the same directory.
+ARM64 and FIPS pools have their own install-config and pool files in the same directory.
 
 ## Key Details
 
-- **Region**: All RHDH pools use `us-east-2`, except the amd64 4.22 `us-east-1` pool
+- **Region**: All RHDH pools use `us-east-2`
 - **Architecture**: `amd64` for most pools, plus one `arm64` pool for 4.22
 - **Base domain**: `rhdh-qe.devcluster.openshift.com`
 - **Worker nodes**: `m6i.2xlarge` (amd64, configured in `rhdh-aws-us-east-2` install config) and `m6g.2xlarge` (arm64, configured in `rhdh-aws-arm64-us-east-2`); the ARM64 control plane uses `m6g.xlarge`
