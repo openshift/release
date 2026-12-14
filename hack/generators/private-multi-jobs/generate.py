@@ -37,7 +37,7 @@ def private_job(source):
 def generate(repo, config):
     outputs = {}
     for entry in config['jobs']:
-        source = yaml.safe_load((repo / entry['source']).read_text())
+        source = yaml.safe_load((repo / entry['source']).read_text(encoding='utf-8'))
         jobs = []
         for name in entry['names']:
             matches = [job for job in source['periodics'] if job['name'] == name]
@@ -54,9 +54,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('release_repo', type=Path)
     args = parser.parse_args()
-    config = yaml.safe_load(Path(__file__).with_name('config.yaml').read_text())
+    config = yaml.safe_load(
+        Path(__file__).with_name('config.yaml').read_text(encoding='utf-8')
+    )
     for path, output in generate(args.release_repo, config).items():
-        (args.release_repo / path).write_text(yaml.safe_dump(output, sort_keys=True))
+        (args.release_repo / path).write_text(
+            yaml.safe_dump(output, sort_keys=True), encoding='utf-8'
+        )
 
 
 if __name__ == '__main__':

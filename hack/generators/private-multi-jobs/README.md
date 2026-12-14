@@ -6,11 +6,13 @@ The copies retain the public workflows, release dependencies, cluster profiles, 
 
 This provisions job definitions. Enabling verification in a private nightly or overlay stream is a separate configuration change. The jobs reuse the public ci-operator configurations; the release controller supplies the payload under test through its release-image overrides.
 
-Regenerate only these copies with:
+Regenerate and format the jobs with:
 
 ```sh
-make private-multi-jobs
+make jobs
 ```
+
+The private-copy step runs before the standard Prow sanitizer, which applies the canonical YAML format required by CI.
 
 Run the generator checks with:
 

@@ -106,8 +106,8 @@ checkconfig:
 
 jobs:  ci-operator-checkconfig
 	$(MAKE) ci-operator-prowgen
-	$(MAKE) sanitize-prow-jobs
 	$(MAKE) private-multi-jobs
+	$(MAKE) sanitize-prow-jobs
 	#$(MAKE) tide-config-manager-verified
 
 ci-operator-checkconfig: 

@@ -1,4 +1,5 @@
 import copy
+import importlib.util
 import json
 from pathlib import Path
 import tempfile
@@ -6,7 +7,11 @@ import unittest
 
 import yaml
 
-from generate import generate, private_job
+SPEC = importlib.util.spec_from_file_location(
+    'private_multi_jobs', Path(__file__).with_name('generate.py')
+)
+generator = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(generator)
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -14,15 +19,17 @@ ROOT = Path(__file__).resolve().parents[3]
 
 class PrivateMultiJobsTest(unittest.TestCase):
     def test_selected_422_jobs_match_private_controller_references(self):
-        config = yaml.safe_load(Path(__file__).with_name('config.yaml').read_text())
-        outputs = generate(ROOT, config)
+        config = yaml.safe_load(
+            Path(__file__).with_name('config.yaml').read_text(encoding='utf-8')
+        )
+        outputs = generator.generate(ROOT, config)
         output = [job for shard in outputs.values() for job in shard['periodics']]
         self.assertEqual(len(output), 3)
         controller = json.loads(
             (
                 ROOT
                 / 'core-services/release-controller/_releases/priv/release-ocp-4.22-multi.json'
-            ).read_text()
+            ).read_text(encoding='utf-8')
         )
         expected = {
             controller['verify'][name]['prowJob']['name']
@@ -65,7 +72,7 @@ class PrivateMultiJobsTest(unittest.TestCase):
             'spec': {'containers': [{'args': ['--target=arm64-test']}]},
         }
         before = copy.deepcopy(source)
-        job = private_job(source)
+        job = generator.private_job(source)
         self.assertEqual(source, before)
         self.assertEqual(job['spec'], source['spec'])
         self.assertEqual(job['extra_refs'], source['extra_refs'])
@@ -85,9 +92,11 @@ class PrivateMultiJobsTest(unittest.TestCase):
                 ]
             }
             for jobs in ([], [{'name': 'selected'}, {'name': 'selected'}]):
-                (repo / 'jobs.yaml').write_text(yaml.safe_dump({'periodics': jobs}))
+                (repo / 'jobs.yaml').write_text(
+                    yaml.safe_dump({'periodics': jobs}), encoding='utf-8'
+                )
                 with self.assertRaisesRegex(ValueError, 'exactly one source job'):
-                    generate(repo, config)
+                    generator.generate(repo, config)
 
 
 if __name__ == '__main__':
