@@ -1,8 +1,32 @@
+base_images:
+  ocp_5.0_base-rhel9:
+    name: "5.0"
+    namespace: ocp
+    tag: base-rhel9
+  ocp_builder_rhel-9-golang-1.26-openshift-5.0:
+    name: builder
+    namespace: ocp
+    tag: rhel-9-golang-1.26-openshift-5.0
 build_root:
   image_stream_tag:
     name: release
     namespace: openshift
     tag: rhel-9-release-golang-1.26-openshift-5.0
+images:
+  items:
+  - dockerfile_path: Dockerfile.ocp
+    inputs:
+      ocp_5.0_base-rhel9:
+        as:
+        - registry.ci.openshift.org/ocp/5.0:base-rhel9
+      ocp_builder_rhel-9-golang-1.26-openshift-5.0:
+        as:
+        - registry.ci.openshift.org/ocp/builder:rhel-9-golang-1.26-openshift-5.0
+    to: obo-prometheus-operator
+promotion:
+  to:
+  - namespace: ci
+    tag: release-1.6
 resources:
   '*':
     requests:
