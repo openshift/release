@@ -1164,6 +1164,53 @@ def test_kind_must_be_periodic_or_presubmit() -> None:
         expand_cells(matrix)
 
 
+def test_claim_rejects_unsupported_clouds() -> None:
+    matrix = _matrix_with_job(
+        {
+            "kind": "presubmit",
+            "claim": "5.0",
+            "clouds": ["aws-metal"],
+            "ocp": ["4.22"],
+            "test": "e2e-install",
+        }
+    )
+    with pytest.raises(ValueError, match="claim is only supported for clouds aws, gcp, azure"):
+        expand_cells(matrix)
+
+
+def test_claim_rejects_non_amd64_arch() -> None:
+    matrix = _matrix_with_job(
+        {
+            "kind": "presubmit",
+            "claim": "5.0",
+            "clouds": ["aws"],
+            "ocp": ["4.22"],
+            "test": "e2e-install",
+            "arches": ["arm64"],
+        }
+    )
+    with pytest.raises(ValueError, match="claim supports only arch amd64"):
+        expand_cells(matrix)
+
+
+def test_claim_rejects_database() -> None:
+    # Also guards the database read ordering: as the first and only job, a
+    # stale value from a previous loop iteration would raise UnboundLocalError
+    # instead of this ValueError.
+    matrix = _matrix_with_job(
+        {
+            "kind": "presubmit",
+            "claim": "5.0",
+            "clouds": ["aws"],
+            "ocp": ["4.22"],
+            "test": "e2e-install",
+            "database": True,
+        }
+    )
+    with pytest.raises(ValueError, match="claim cannot be combined with database"):
+        expand_cells(matrix)
+
+
 def test_tier_key_is_retired_in_favor_of_cron() -> None:
     matrix = _matrix_with_job(
         {"tier": "daily", "clouds": ["aws"], "ocp": ["4.22"], "test": "e2e-install"}

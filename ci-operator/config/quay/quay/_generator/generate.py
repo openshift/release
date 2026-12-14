@@ -437,10 +437,19 @@ def expand_cells(matrix: YamlMap) -> list[Cell]:
             if sts is not None and not ({"aws", "aws-metal"} & set(clouds)):
                 raise ValueError(f"{where}.sts is only valid when clouds include aws or aws-metal")
             claim = _job_str_field(job, "claim", where)
+            # Read the current job's database flag before the claim guard so the
+            # guard validates this job regardless of job order (an earlier
+            # version read a stale value from a previous loop iteration).
+            database = _job_bool_field(job, "database", where) or False
             if claim is not None:
                 if not re.match(r"^\d+\.\d+$", claim):
                     raise ValueError(
                         f"{where}.claim must look like 'X.Y' (the ClusterPool OCP version), got {claim!r}"
+                    )
+                unsupported = sorted(set(clouds) - {"aws", "gcp", "azure"})
+                if unsupported:
+                    raise ValueError(
+                        f"{where}.claim is only supported for clouds aws, gcp, azure; got {unsupported}"
                     )
                 if sts:
                     raise ValueError(
@@ -448,7 +457,10 @@ def expand_cells(matrix: YamlMap) -> list[Cell]:
                     )
                 if database:
                     raise ValueError(f"{where}.claim cannot be combined with database")
-            database = _job_bool_field(job, "database", where) or False
+                # The quay-qe Hive pools are amd64 and the cloud templates render
+                # cluster_claim.architecture: amd64, so a claim cell must be amd64.
+                if arches != ["amd64"]:
+                    raise ValueError(f"{where}.claim supports only arch amd64")
             dualstack = _job_bool_field(job, "dualstack", where) or False
             if dualstack and clouds != ["aws"]:
                 raise ValueError(f"{where}.dualstack is only valid for clouds: [aws]")
