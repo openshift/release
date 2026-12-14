@@ -254,7 +254,7 @@ mirror repos with their respective "public" repos.
 
 #### Useful Links
 
-- [Recent executions on Deck-Internal](https://deck-internal-ci.apps.ci.l2s4.p1.openshiftapps.com/?job=periodic-openshift-release-private-org-sync)
+- [Recent executions on Deck-Internal](https://deck-internal.ci.openshift.org/?job=periodic-openshift-release-private-org-sync)
 - [infra-periodics.yaml (ProwJob configuration)](https://github.com/openshift/release/blob/master/ci-operator/jobs/infra-periodics.yaml)
 
 ### Failed to push to destination

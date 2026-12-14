@@ -24,6 +24,7 @@ $CONTAINER_ENGINE run $CONTAINER_ENGINE_OPTS \
     --workdir /tmp/release \
     "$MKPJ_IMG" \
     --config-path core-services/prow/02_config/_config.yaml \
+    --supplemental-prow-config-dir core-services/prow/02_config \
     --job-config-path ci-operator/jobs/ \
     ${BASE_REF:+"--base-ref" "${BASE_REF}"} \
     ${PULL_NUMBER:+"--pull-number" "${PULL_NUMBER}"} \
@@ -36,4 +37,4 @@ $CONTAINER_ENGINE run $CONTAINER_ENGINE_OPTS \
             cat -
         fi
     } | 
-    oc --context app.ci --namespace ci --as system:admin apply -f -
+    oc --context core-ci --namespace ci --as system:admin apply -f -

@@ -1,0 +1,37 @@
+ref:
+  as: hypershift-aws-select-zone
+  from: upi-installer
+  cli: latest
+  timeout: 10m0s
+  grace_period: 1m0s
+  commands: hypershift-aws-select-zone-commands.sh
+  resources:
+    requests:
+      cpu: 100m
+      memory: 100Mi
+  env:
+  - name: HYPERSHIFT_CLUSTER_ROLE
+    default: ''
+    documentation: |-
+      Optional management cluster role used to select a role-specific kubeconfig.
+      Must match the value given to hypershift-aws-create.
+  - name: HYPERSHIFT_GUEST_INFRA_OCP_ACCOUNT
+    default: "false"
+    documentation: |-
+      Whether the guest cluster's infra lives in the account leased by the cluster
+      profile rather than in the HyperShift CI account. Must match the value given to
+      hypershift-aws-create.
+  - name: HYPERSHIFT_INSTANCE_TYPE
+    default: "m5.xlarge"
+    documentation: |-
+      Instance type of the guest cluster nodes. Must match the value given to
+      hypershift-aws-create.
+  documentation: |-
+    Picks the availability zone for a guest cluster that hypershift-aws-create builds
+    in the account and region leased by a cluster profile set (for example
+    openshift-org-aws), and writes it to ${SHARED_DIR}/hc_zones.
+
+    Of the standard zones of the leased region that offer HYPERSHIFT_INSTANCE_TYPE, it
+    keeps the zone of the management cluster's first node if it is one of them, and
+    otherwise takes the first. It does nothing unless HYPERSHIFT_GUEST_INFRA_OCP_ACCOUNT
+    is "true" and the test leases a cluster profile set.

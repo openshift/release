@@ -6,6 +6,7 @@ chain:
   - name: KUBECONFIG
     default: ${SHARED_DIR}/kubeconfig
   steps:
+  - ref: hypershift-aws-select-zone
   - as: create-hostedcluster
     cli: latest
     env:
@@ -150,14 +151,17 @@ chain:
         # account and a region together: CLUSTER_PROFILE_DIR holds that
         # account's profile and LEASED_RESOURCE is the region. Create the
         # cluster there, so that the lease accounts for it, under the account's
-        # own base domain. Zone names differ between accounts; the management
-        # cluster is in the leased region too, so use the zone of its first node.
+        # own base domain, in the zone that hypershift-aws-select-zone picked.
         if [[ -n "${CLUSTER_PROFILE_SET_NAME:-}" ]]; then
           if [[ -r "${CLUSTER_PROFILE_DIR}/baseDomain" ]]; then
             DEFAULT_BASE_DOMAIN="$(< "${CLUSTER_PROFILE_DIR}/baseDomain")"
           fi
           HC_REGION="${LEASED_RESOURCE}"
-          HC_ZONES="$(oc get node -o jsonpath='{.items[0].metadata.labels.topology\.kubernetes\.io/zone}')"
+          if [[ ! -s "${SHARED_DIR}/hc_zones" ]]; then
+            echo "${SHARED_DIR}/hc_zones is missing: hypershift-aws-select-zone did not pick a zone" >&2
+            exit 1
+          fi
+          HC_ZONES="$(< "${SHARED_DIR}/hc_zones")"
         fi
       fi
       DOMAIN=${HYPERSHIFT_BASE_DOMAIN:-$DEFAULT_BASE_DOMAIN}

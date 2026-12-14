@@ -30,6 +30,7 @@ _opp_cleanup() {
     echo ">>> TRACE: xtrace log saved to artifacts (exit code ${_exit_code})"
   fi
 }
+_jrc=0  # initialized here, assigned inside trap string
 trap '_opp_cleanup' EXIT
 
 echo ">>> PHASE: initialization"
@@ -102,12 +103,12 @@ function WriteJunit () {
 
     {
         echo '<?xml version="1.0" encoding="UTF-8"?>'
-        echo "<testsuite name=\"lp-interop--OPP--acm-obs-odf\" tests=\"${total}\" failures=\"${failCount}\" skipped=\"${skipCount}\">"
+        echo "<testsuite name=\"lp-interop--ACM--OPP--acm-obs-odf\" tests=\"${total}\" failures=\"${failCount}\" skipped=\"${skipCount}\">"
         typeset -i i=0
         for i in "${!tcNamesArr[@]}"; do
             typeset name=""
             name="$(XmlEscape "${tcNamesArr[$i]}")"
-            echo "  <testcase classname=\"lp-interop--OPP--acm-obs-odf\" name=\"${name}\">"
+            echo "  <testcase classname=\"lp-interop--ACM--OPP--acm-obs-odf\" name=\"${name}\">"
             if [[ "${tcResultsArr[$i]}" == "fail" ]]; then
                 typeset msg=""
                 msg="$(XmlEscape "${tcMessagesArr[$i]}")"
@@ -142,9 +143,14 @@ function CollectExitArtifacts () {
 _propagate_junit () {
     mkdir -p "${SHARED_DIR}/junit"
     find "${ARTIFACT_DIR}" -name '*.xml' -exec cp {} "${SHARED_DIR}/junit/" \; 2>/dev/null || true
+    # Cross-step sharing does not support subdirectories: also publish flat in SHARED_DIR
+    find "${ARTIFACT_DIR}" -name '*.xml' -exec cp {} "${SHARED_DIR}/" \; 2>/dev/null || true
 }
 
-trap '_jrc=$?; set +e; WriteJunit || true; _opp_cleanup; CollectExitArtifacts; _propagate_junit; exit 0' EXIT
+# Propagate the real exit code: Main exits 1 on a genuine check failure, so
+# forcing exit 0 here masked it (the step went green while its JUnit reported
+# failures). Known-issue skips and the all-pass path still exit 0.
+trap '_jrc=$?; set +e; WriteJunit || true; _opp_cleanup; CollectExitArtifacts; _propagate_junit; exit ${_jrc}' EXIT
 
 # ---------------------------------------------------------------------------
 # Check 1: ODF Ceph RGW infrastructure ready

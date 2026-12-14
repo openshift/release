@@ -30,6 +30,35 @@ elif [[ "${DPF_REQUIRE_SHARED_OPENSHIFT_VERSION:-false}" == "true" ]]; then
   exit 1
 fi
 
+# Signed jobs can hand off a release selected from the driver's kernel.
+# Check the pull spec and release metadata before connecting to the lab.
+REQUESTED_DPF_RELEASE_PAYLOAD=""
+if [[ -f "${SHARED_DIR}/dpf-release-payload" ]]; then
+  if [[ "${DPF_ALLOW_SHARED_RELEASE_PAYLOAD:-false}" != "true" ]]; then
+    echo "ERROR: workflow does not allow ${SHARED_DIR}/dpf-release-payload"
+    exit 1
+  fi
+  if [[ -z "${REQUESTED_DPF_OPENSHIFT_VERSION}" ]]; then
+    echo "ERROR: dpf-release-payload requires dpf-openshift-version"
+    exit 1
+  fi
+  REQUESTED_DPF_RELEASE_PAYLOAD="$(<"${SHARED_DIR}/dpf-release-payload")"
+  if [[ ! "${REQUESTED_DPF_RELEASE_PAYLOAD}" =~ ^quay\.io/openshift-release-dev/ocp-release@sha256:[0-9a-f]{64}$ ]]; then
+    echo "ERROR: dpf-release-payload must be an OpenShift release image on quay.io/openshift-release-dev/ocp-release pinned by digest"
+    exit 1
+  fi
+  if ! payload_metadata=$(oc adm release info "${REQUESTED_DPF_RELEASE_PAYLOAD}" \
+    --registry-config="${CLUSTER_PROFILE_DIR}/openshift-pull-secret" \
+    --filter-by-os=linux/amd64 -o 'jsonpath={.metadata.version}{" "}{.config.os}{"/"}{.config.architecture}'); then
+    echo "ERROR: failed to read the OpenShift release payload"
+    exit 1
+  fi
+  if [[ "${payload_metadata}" != "${REQUESTED_DPF_OPENSHIFT_VERSION} linux/amd64" ]]; then
+    echo "ERROR: release payload must match OpenShift ${REQUESTED_DPF_OPENSHIFT_VERSION} on linux/amd64"
+    exit 1
+  fi
+fi
+
 echo "Checking access to SHARED_DIR ..."
 echo "Testing SHARED_DIR" > ${SHARED_DIR}/testing.txt
 ls -ltra ${SHARED_DIR}
@@ -190,8 +219,10 @@ fi
 echo "File ${REMOTE_MAIN_WORK_DIR}/env/env.user_${CLUSTER_NAME} was found on hypervisor"
 
 echo "Copy the env.user file in ${REMOTE_MAIN_WORK_DIR}/env to ${REMOTE_WORK_DIR}/openshift-dpf, source the file, then generate .env file"
-# Pass the CI release payload (resolved by ci-operator from the releases.latest config)
-if [[ "${DPF_SKIP_CI_PAYLOAD:-false}" == "true" ]]; then
+if [[ -n "${REQUESTED_DPF_RELEASE_PAYLOAD}" ]]; then
+  PAYLOAD_URL="${REQUESTED_DPF_RELEASE_PAYLOAD}"
+  echo "Using the selected release payload for on-prem Assisted Installer"
+elif [[ "${DPF_SKIP_CI_PAYLOAD:-false}" == "true" ]]; then
   PAYLOAD_URL=""
   echo "DPF_SKIP_CI_PAYLOAD is set; skipping CI release payload injection"
 else
@@ -229,7 +260,7 @@ if ssh ${SSH_OPTS} root@${REMOTE_HOST} "export PAYLOAD_URL='${PAYLOAD_URL}'; \
   source env.user_${CLUSTER_NAME}; \
   if [[ -n '${REQUESTED_DPF_OPENSHIFT_VERSION}' ]]; then \
     export DPF_OPENSHIFT_VERSION='${REQUESTED_DPF_OPENSHIFT_VERSION}'; \
-    export PAYLOAD_URL=''; \
+    export PAYLOAD_URL='${REQUESTED_DPF_RELEASE_PAYLOAD}'; \
   fi; \
   if [[ -n \"\${DPF_OPENSHIFT_VERSION:-}\" ]]; then \
     export OPENSHIFT_VERSION=\"\${DPF_OPENSHIFT_VERSION}\"; \

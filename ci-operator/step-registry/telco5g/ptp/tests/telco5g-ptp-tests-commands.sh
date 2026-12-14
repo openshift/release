@@ -424,8 +424,11 @@ RELAY
   # v18 scans the GNSS stream for GNRMC instead of only the first line, so
   # IfPTPCaps.GnssDevice is populated even when UBX binary records come first.
   export L2_DISCOVERY_IMAGE="${L2_DISCOVERY_IMAGE:-quay.io/redhat-cne/l2discovery:v18}"
+  # Keep the Ginkgo suite timeout below the step timeout so a hung suite fails
+  # with a stack trace instead of being killed by ci-operator.
+  export GINKGO_TIMEOUT="${GINKGO_TIMEOUT:-2h30m}"
   {
-    for var in T5CI_VERSION T5CI_JOB_TYPE T5CI_DEPLOY_UPSTREAM E2E_TESTS_CONFIG EVENT_PROXY_IMAGE L2_DISCOVERY_IMAGE TEST_REPO TEST_BRANCH PTP_REPO PTP_UNDER_TEST_BRANCH DAEMON_REPO DAEMON_BRANCH CEP_REPO CEP_BRANCH SKIP_INTERFACES COLLECT_POD_LOGS PTP_LOG_LEVEL PTP_TEST_MODES NAMESPACE JOB_NAME JOB_SPEC BUILD_ID PROW_JOB_ID; do
+    for var in T5CI_VERSION T5CI_JOB_TYPE T5CI_DEPLOY_UPSTREAM E2E_TESTS_CONFIG L2_DISCOVERY_IMAGE PTP_OPERATOR_IMAGE LINUXPTP_DAEMON_IMAGE KUBE_RBAC_PROXY_IMAGE SIDECAR_EVENT_IMAGE TEST_REPO TEST_BRANCH PTP_REPO PTP_UNDER_TEST_BRANCH DAEMON_REPO DAEMON_BRANCH CEP_REPO CEP_BRANCH SKIP_INTERFACES COLLECT_POD_LOGS PTP_LOG_LEVEL PTP_TEST_MODES PTP_TEST_KIND GINKGO_TIMEOUT NAMESPACE JOB_NAME JOB_SPEC BUILD_ID PROW_JOB_ID; do
       if [[ -n "${!var:-}" ]]; then
         printf 'export %s=%q\n' "$var" "${!var}"
       fi
@@ -473,8 +476,8 @@ step_marker "Load the PTP test configuration"
 export T5CI_VERSION="${T5CI_VERSION:-5.0}"
 
 # --- cloud-event-proxy (CEP) build/deploy method (version-dependent) ---
-# 5.1+ : CEPv2 is built from linuxptp-daemon/Dockerfile.cep and deployed via the
-#        EVENT_PROXY_IMAGE env var (the standalone cloud-event-proxy repo is gone).
+# 5.1+ : CEPv2 is built from linuxptp-daemon/Dockerfile.cep (the standalone
+#        cloud-event-proxy repo is gone) and deployed via SIDECAR_EVENT_IMAGE.
 # <5.1 : CEPv1 is built from the standalone cloud-event-proxy repo and deployed
 #        via the SIDECAR_EVENT_IMAGE env var.
 USE_CEPV2=false
@@ -533,7 +536,7 @@ fi
 #   4.13-4.15| Y  | Y  | Y         |             |              |     |     |       |
 #   4.16-4.18| Y  | Y  | Y         | Y           |              |     |     |       |
 #   4.19     | Y  | Y  | Y         | Y           | Y            |     | Y   |       |
-#   4.20+    | Y  | Y  | Y         | Y           | Y            | Y   | Y   | Y     | Y
+#   4.20+    |    |    | Y         | Y           | Y            | Y   | Y   | Y     | Y
 if [[ "$T5CI_VERSION" == 4.12 ]]; then
   export CONSUMER_IMG="${CONSUMER_IMG:-quay.io/redhat-cne/cloud-event-consumer:release-4.18}"
   TEST_MODES=("bc" "oc")
@@ -547,11 +550,9 @@ elif [[ "$T5CI_VERSION" == 4.19 ]]; then
   export CONSUMER_IMG="${CONSUMER_IMG:-quay.io/redhat-cne/cloud-event-consumer:latest}"
   TEST_MODES=("tgm" "dualfollower" "dualnicbc" "dualnicbcha" "bc" "oc")
 else
-  # 4.20+
+  # 4.20+: tbc and tgmbc cover the bc and oc scenarios.
   export CONSUMER_IMG="${CONSUMER_IMG:-quay.io/redhat-cne/cloud-event-consumer:latest}"
-  # tbc is supported on 4.20+ but is not part of the default CI run; select it
-  # explicitly with PTP_TEST_MODES when needed.
-  TEST_MODES=("tgm" "tgmoc" "tgmbc" "dualfollower" "dualnicbc" "dualnicbcha" "bc" "oc")
+  TEST_MODES=("tgm" "tgmoc" "tgmbc" "tbc" "dualfollower" "dualnicbc" "dualnicbcha")
 fi
 
 # Allow a caller (local run or a targeted debug job) to restrict the modes.
@@ -775,7 +776,10 @@ EOF
 # ---------------------------------------------------------------------------
 # Build PTP images: create namespace, RBAC, builder pod, wait for completion.
 # ---------------------------------------------------------------------------
-build_images() {
+# Recreate the openshift-ptp namespace with privileged PSA labels and copy the
+# cluster pull-secret into it. Required for both the in-cluster builder pod and
+# for `make deploy` when the operator image is pulled from an external registry.
+prepare_ptp_namespace() {
   oc delete namespace openshift-ptp || true
   oc create namespace openshift-ptp -o yaml | oc label -f - \
     pod-security.kubernetes.io/enforce=privileged \
@@ -784,6 +788,10 @@ build_images() {
   oc get secret pull-secret --namespace=openshift-config -oyaml \
     | grep -v '^\s*namespace:\s' | oc apply --namespace=openshift-ptp -f -
   echo "$KUBECONFIG"
+}
+
+build_images() {
+  prepare_ptp_namespace
 
   retry_with_timeout 400 5 oc -n openshift-ptp get sa builder
 
@@ -988,8 +996,18 @@ export REGISTRY="image-registry.openshift-image-registry.svc:5000"
 export IMG="${REGISTRY}/openshift-ptp/ptp-operator:${T5CI_VERSION}"
 export DAEMON_IMG="${REGISTRY}/openshift-ptp/linuxptp-daemon:${T5CI_VERSION}"
 export SIDECAR_IMG="${REGISTRY}/openshift-ptp/cloud-event-proxy:${T5CI_VERSION}"
-step_marker "Build the PTP images via the builder pod"
-build_images
+# Downstream runs can point the operator at an externally built image (e.g. the
+# promoted payload image in the ocp namespace) via PTP_OPERATOR_IMAGE. In that
+# case there is nothing to build in the lab (the daemon/sidecar builds already
+# no-op downstream), so skip the builder pod and only prepare the namespace.
+if [[ "${T5CI_DEPLOY_UPSTREAM:-false}" == "false" && -n "${PTP_OPERATOR_IMAGE:-}" ]]; then
+  export IMG="${PTP_OPERATOR_IMAGE}"
+  step_marker "Use prebuilt ptp-operator image ${IMG} (skipping in-cluster build)"
+  prepare_ptp_namespace
+else
+  step_marker "Build the PTP images via the builder pod"
+  build_images
+fi
 echo "[INFO] --- Build complete ---"
 
 step_marker "Download the latest oc client"
@@ -1033,28 +1051,20 @@ grep -r "imagePullPolicy: IfNotPresent" --files-with-matches | awk '{print  "sed
 
 # deploy ptp-operator
 if [[ "${T5CI_DEPLOY_UPSTREAM:-false}" == "true" ]]; then
-  if [[ "${USE_CEPV2:-false}" == "true" ]]; then
-    # 5.1+: setting EVENT_PROXY_IMAGE signals the operator to deploy CEPv2.
-    # The operator prefers SIDECAR_EVENT_IMAGE when it is set, and env.yaml
-    # carries a quay default whose binary layout does not match the operator's
-    # /usr/local/bin/cloud-event-proxy command. Pass both so the built image wins.
-    make deploy \
-      IMG=${IMG} \
-      LINUXPTP_DAEMON_IMAGE=${DAEMON_IMG} \
-      SIDECAR_EVENT_IMAGE=${SIDECAR_IMG} \
-      EVENT_PROXY_IMAGE=${SIDECAR_IMG}
-  else
-    make deploy \
-      IMG=${IMG} \
-      LINUXPTP_DAEMON_IMAGE=${DAEMON_IMG} \
-      SIDECAR_EVENT_IMAGE=${SIDECAR_IMG}
-  fi
+  make deploy NAMESPACE=openshift-ptp \
+    IMG=${IMG} \
+    LINUXPTP_DAEMON_IMAGE=${DAEMON_IMG} \
+    SIDECAR_EVENT_IMAGE=${SIDECAR_IMG}
 else
-  if [[ -n "${EVENT_PROXY_IMAGE:-}" ]]; then
-    make deploy IMG=${IMG} EVENT_PROXY_IMAGE=${EVENT_PROXY_IMAGE}
-  else
-    make deploy IMG=${IMG}
-  fi
+  # Downstream: forward any image overrides provided by the job config. Each
+  # override replaces the operator's packaged quay.io/openshift origin default
+  # (e.g. with the promoted payload image in the ocp namespace). Unset overrides
+  # leave the packaged default untouched.
+  deploy_args=("IMG=${IMG}")
+  [[ -n "${LINUXPTP_DAEMON_IMAGE:-}" ]] && deploy_args+=("LINUXPTP_DAEMON_IMAGE=${LINUXPTP_DAEMON_IMAGE}")
+  [[ -n "${KUBE_RBAC_PROXY_IMAGE:-}" ]] && deploy_args+=("KUBE_RBAC_PROXY_IMAGE=${KUBE_RBAC_PROXY_IMAGE}")
+  [[ -n "${SIDECAR_EVENT_IMAGE:-}" ]] && deploy_args+=("SIDECAR_EVENT_IMAGE=${SIDECAR_EVENT_IMAGE}")
+  make deploy NAMESPACE=openshift-ptp "${deploy_args[@]}"
 fi
 
 step_marker "Wait for the linuxptp-daemon rollout"
@@ -1175,7 +1185,7 @@ for mode in "${TEST_MODES[@]}"; do
 
   temp_status="temp_status_${mode}" # Convert to lowercase for variable naming
   exit_code=0
-  ./scripts/run-tests.sh --kind both --mode "${mode}" || exit_code=$?
+  ./scripts/run-tests.sh --kind "${PTP_TEST_KIND:-both}" --mode "${mode}" || exit_code=$?
   declare "$temp_status=$exit_code"
 
   # Get RTC logs
@@ -1272,7 +1282,24 @@ TEST_SCRIPT
   hv_ssh "cd ~/runner && nohup bash -c 'podman run --rm --replace --name telco5g-ptp-tests --net=host --userns=keep-id --entrypoint /bin/bash -v ~/runner/output:/output:Z -v ~/runner:/runner:Z -e RUN_ON_HYPERVISOR=true -e SHARED_DIR=/runner/shared -e ARTIFACT_DIR=/runner/artifacts -w /runner registry.ci.openshift.org/ci/telco-runner:latest /runner/shared/telco5g-ptp-tests-commands.sh; rc=\$?; echo \$rc > ~/runner/test.exitcode; rm -f ~/runner/test.pid' > ~/runner/tests-output.log 2>&1 & echo \$! > ~/runner/test.pid"
 
   step_marker "Wait for the PTP test run to finish"
+  # Mirror the container output into the step log while the run is in progress;
+  # otherwise the step stays silent for hours and a hang is hard to place.
+  log_lines=0
   while hv_ssh "test -e ~/runner/test.pid"; do
+    # Read the count of complete (newline-terminated) lines first, then print
+    # only the lines up to that count. Anything appended after the count is read
+    # stays for the next poll, so the cursor can never skip an incomplete record.
+    line_count="$(hv_ssh "wc -l < ~/runner/tests-output.log 2>/dev/null || echo 0" | tr -d '[:space:]' || true)"
+    if [[ "${line_count}" =~ ^[0-9]+$ ]] && (( line_count > log_lines )); then
+      # Advance the cursor only when the chunk request succeeds, so a failed
+      # SSH read is retried from the same range instead of being skipped.
+      if chunk="$(hv_ssh "sed -n '$((log_lines + 1)),${line_count}p' ~/runner/tests-output.log 2>/dev/null")"; then
+        if [[ -n "${chunk}" ]]; then
+          printf '%s\n' "${chunk}"
+        fi
+        log_lines="${line_count}"
+      fi
+    fi
     echo "Waiting for the hypervisor test run..."
     sleep 30
   done

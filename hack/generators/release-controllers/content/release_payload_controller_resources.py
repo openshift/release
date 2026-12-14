@@ -288,6 +288,7 @@ def _deployment_resources(gendoc):
                                 'command': [
                                     '/usr/bin/release-payload-controller',
                                     'start',
+                                    '--prow-job-kubeconfig=/etc/kubeconfigs/sa.release-controller.core-ci.config',
                                     '--release-qualifiers-config-path=/etc/qualifiers-config/release-qualifiers.yaml',
                                     '--namespace=ci',
                                     '-v=6',
@@ -319,6 +320,11 @@ def _deployment_resources(gendoc):
                                         'name': 'qualifiers-config',
                                         'mountPath': '/etc/qualifiers-config',
                                         'readOnly': True
+                                    },
+                                    {
+                                        'name': 'release-controller-kubeconfigs',
+                                        'mountPath': '/etc/kubeconfigs',
+                                        'readOnly': True
                                     }
                                 ]
                             }
@@ -336,6 +342,13 @@ def _deployment_resources(gendoc):
                                 'name': 'qualifiers-config',
                                 'configMap': {
                                     'name': 'release-controller-release-qualifiers',
+                                }
+                            },
+                            {
+                                'name': 'release-controller-kubeconfigs',
+                                'secret': {
+                                    'defaultMode': 420,
+                                    'secretName': 'release-controller-kubeconfigs',
                                 }
                             }
                         ]

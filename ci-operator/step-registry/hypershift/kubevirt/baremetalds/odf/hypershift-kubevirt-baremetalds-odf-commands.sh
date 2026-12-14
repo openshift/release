@@ -48,6 +48,25 @@ metadata:
 spec:
  manageNodes: false
  monDataDirHostPath: /var/lib/rook
+ # ODF replaces the whole resources block of a daemon when either requests or
+ # limits is set instead of merging per field, so CPU and memory must both be
+ # listed explicitly. Memory matches the balanced-profile defaults (identical
+ # across ODF 4.18-4.22); CPU keeps the newer ODF limits with zeroed requests.
+ resources:
+   mon:
+     requests:
+       cpu: "0"
+       memory: 2Gi
+     limits:
+       cpu: 999m
+       memory: 2Gi
+   mgr:
+     requests:
+       cpu: "0"
+       memory: 1.5Gi
+     limits:
+       cpu: 1999m
+       memory: 3Gi
  storageDeviceSets:
  - count: 3
    dataPVCTemplate:
@@ -63,7 +82,13 @@ spec:
    placement: {}
    portable: false
    replica: 1
-   resources: {}
+   resources:
+     requests:
+       cpu: "0"
+       memory: 5Gi
+     limits:
+       cpu: 1999m
+       memory: 5Gi
 EOF
 
 oc wait StorageCluster/ocs-storagecluster -n openshift-storage --for=condition=Available --timeout=30m

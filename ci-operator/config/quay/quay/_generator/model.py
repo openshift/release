@@ -27,7 +27,7 @@ STORAGE_BY_CLOUD = {
 }
 # Storage values a cloud accepts beyond its STORAGE_BY_CLOUD default.
 EXTRA_STORAGE_BY_CLOUD: dict[str, set[str]] = {
-    "aws": {"odf"},
+    "aws": {"odf", "dellecs"},
 }
 DEPLOY_REF_BY_CLOUD = {
     "aws": "quay-deploy-aws-s3",
@@ -40,19 +40,23 @@ DEPLOY_REF_BY_CLOUD = {
 }
 DEPLOY_REF_BY_STORAGE = {
     "odf": "quay-deploy-odf",
+    "dellecs": "quay-deploy-dellecs",
 }
 # Cloud-managed databases for database: true jobs. libvirt has no entry:
 # expand rejects database: true for clouds missing from this map.
 DATABASE_BY_CLOUD = {
     "aws": "rds",
+    "gcp": "sql",
     "azure": "postgres",
 }
 DATABASE_PROVISION_REF_BY_CLOUD = {
     "aws": "quay-database-intg-aws-rds",
+    "gcp": "quay-database-intg-gcp-sql",
     "azure": "quay-database-intg-azure-postgres",
 }
 DATABASE_DEPROVISION_REF_BY_CLOUD = {
     "aws": "quay-database-intg-aws-rds-deprovision",
+    "gcp": "quay-database-intg-gcp-sql-deprovision",
     "azure": "quay-database-intg-azure-postgres-deprovision",
 }
 # No rhel-9-release-golang-1.25-openshift-<ocp> build root tag exists for older OCP (e.g. 4.14).

@@ -38,6 +38,21 @@ function wait_for_state() {
     return $?
 }
 
+function resolve_channel () {
+    echo "Resolving the operator channel to subscribe to..."
+    local available_channels default_channel
+    available_channels=$(oc get packagemanifest -n openshift-marketplace -l=catalog=$CS_CATSRC_NAME --field-selector=metadata.name=leader-worker-set -o=jsonpath='{.items[0].status.channels[*].name}' 2>/dev/null || true)
+    default_channel=$(oc get packagemanifest -n openshift-marketplace -l=catalog=$CS_CATSRC_NAME --field-selector=metadata.name=leader-worker-set -o=jsonpath='{.items[0].status.defaultChannel}' 2>/dev/null || true)
+
+    if [[ -n "${available_channels}" ]] && ! grep -qw "${CHANNEL}" <<< "${available_channels}"; then
+        echo "Requested channel '${CHANNEL}' is not available in catalog '${CS_CATSRC_NAME}' (available channels: ${available_channels})."
+        if [[ -n "${default_channel}" ]]; then
+            echo "Falling back to the package default channel '${default_channel}'..."
+            CHANNEL="${default_channel}"
+        fi
+    fi
+}
+
 function subscribe_operator () {
     echo "Checking if the PackageManifest exists in the CatalogSource before installing the operator..."
     local max_retries=12
@@ -60,9 +75,11 @@ function subscribe_operator () {
         fi
     done
 
-    if [[ "$TARGET_NAMESPACES" == "!all" ]]; then
+    if [[ "${TARGET_NAMESPACES}" == "!all" ]]; then
         TARGET_NAMESPACES=""
     fi
+
+    resolve_channel
 
     echo "Creating the Namespace, OperatorGroup and Subscription for the operator installation..."
     oc apply -f - <<EOF

@@ -80,6 +80,12 @@ if [[ ! -z "${SEED_IMAGE_TAG_PREFIX}" ]]; then
   SEED_IMAGE_TAG="${SEED_IMAGE_TAG_PREFIX}-${SEED_IMAGE_TAG}"
 fi
 
+# Jobs with the same format, prefix and seed version would otherwise push the same tag and
+# install each other's seed. The Prow build ID is different for every job run.
+if [[ "${SEED_IMAGE_TAG_FORMAT}" != "latest" ]]; then
+  SEED_IMAGE_TAG="${SEED_IMAGE_TAG}-${BUILD_ID}"
+fi
+
 echo "${SEED_IMAGE_TAG}" > "${SHARED_DIR}/seed_tag"
 echo "${SEED_VM_NAME}" > "${SHARED_DIR}/seed_vm_name"
 
@@ -169,7 +175,9 @@ set_openshift_clients \${SEED_RELEASE_IMAGE}
 cd ${remote_workdir}/ib-orchestrate-vm
 
 # Create the seed vm
-make seed-vm-create wait-for-seed
+# openshift-install prints the kubeadmin password when the install completes. The leak filter on
+# the CI bucket then replaces this whole log with a placeholder, so mask it.
+make seed-vm-create wait-for-seed 2>&1 | sed -u -E 's/(and password: [^A-Za-z0-9]*)[A-Za-z0-9]{5}(-[A-Za-z0-9]{5}){3}/\1REDACTED/'
 
 if [[ "${CREATE_CLUSTER_ONLY}" == "true" ]]; then
   echo "CREATE_CLUSTER_ONLY was specified, exiting"

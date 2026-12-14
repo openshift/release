@@ -1,0 +1,94 @@
+base_images:
+  dev-scripts:
+    name: test
+    namespace: ocp-kni
+    tag: dev-scripts
+  hypershift-operator:
+    name: hypershift-operator
+    namespace: hypershift
+    tag: latest
+  hypershift-tests:
+    name: hypershift-tests
+    namespace: hypershift
+    tag: latest
+  upi-installer:
+    name: "4.19"
+    namespace: ocp
+    tag: upi-installer
+prowgen:
+  private: true
+releases:
+  initial:
+    candidate:
+      product: ocp
+      relative: 1
+      stream: ci
+      version: "4.19"
+  latest:
+    candidate:
+      product: ocp
+      stream: ci
+      version: "4.19"
+  latest-4-18:
+    candidate:
+      product: ocp
+      stream: nightly
+      version: "4.18"
+  multi-initial:
+    candidate:
+      architecture: multi
+      product: ocp
+      relative: 1
+      stream: nightly
+      version: "4.19"
+  multi-latest:
+    candidate:
+      architecture: multi
+      product: ocp
+      stream: nightly
+      version: "4.19"
+  multi-n1minor:
+    candidate:
+      architecture: multi
+      product: ocp
+      stream: nightly
+      version: "4.18"
+  multi-n2minor:
+    candidate:
+      architecture: multi
+      product: ocp
+      stream: nightly
+      version: "4.17"
+  multi-n3minor:
+    candidate:
+      architecture: multi
+      product: ocp
+      stream: nightly
+      version: "4.16"
+  multi-n4minor:
+    candidate:
+      architecture: multi
+      product: ocp
+      stream: nightly
+      version: "4.15"
+resources:
+  '*':
+    limits:
+      memory: 4Gi
+    requests:
+      cpu: 100m
+      memory: 200Mi
+tests:
+- as: e2e-aws-ovn-conformance
+  cron: 0 0 31 2 *
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      HYPERSHIFT_GUEST_INFRA_OCP_ACCOUNT: "true"
+      PUBLIC_ONLY: "true"
+    workflow: hypershift-aws-conformance
+zz_generated_metadata:
+  branch: main
+  org: openshift-priv
+  repo: release
+  variant: hypershift-release-4.19-periodics

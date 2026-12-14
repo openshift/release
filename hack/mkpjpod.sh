@@ -23,6 +23,7 @@ run() {
         --workdir /tmp/release \
         "$MKPJ_IMG" \
         --config-path core-services/prow/02_config/_config.yaml \
+        --supplemental-prow-config-dir core-services/prow/02_config \
         --job-config-path ci-operator/jobs/ \
         "$@" \
         | docker run --interactive "$MKPOD_IMG" --prow-job -

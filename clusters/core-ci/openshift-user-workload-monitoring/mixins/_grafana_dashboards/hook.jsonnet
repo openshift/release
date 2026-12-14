@@ -23,8 +23,8 @@ dashboard.new(
 .addTemplate(
   template.new(
     'plugin',
-    'prometheus',
-    'label_values(prow_plugin_handle_duration_seconds_bucket, plugin)',
+    'thanos-query',
+    'label_values(prow_plugin_handle_duration_seconds_bucket{clusterName="core-ci", namespace="ci", job=~"hook-apps|ship-hook"}, plugin)',
     label='plugin',
     allValues='.*',
     includeAll=true,
@@ -34,8 +34,8 @@ dashboard.new(
 .addTemplate(
   template.new(
     'event_type',
-    'prometheus',
-    'label_values(prow_plugin_handle_duration_seconds_bucket, event_type)',
+    'thanos-query',
+    'label_values(prow_plugin_handle_duration_seconds_bucket{clusterName="core-ci", namespace="ci", job=~"hook-apps|ship-hook"}, event_type)',
     label='event_type',
     allValues='.*',
     includeAll=true,
@@ -45,8 +45,8 @@ dashboard.new(
 .addTemplate(
   template.new(
     'action',
-    'prometheus',
-    'label_values(prow_plugin_handle_duration_seconds_bucket, action)',
+    'thanos-query',
+    'label_values(prow_plugin_handle_duration_seconds_bucket{clusterName="core-ci", namespace="ci", job=~"hook-apps|ship-hook"}, action)',
     label='action',
     allValues='.*',
     includeAll=true,
@@ -56,11 +56,11 @@ dashboard.new(
 .addPanel(
     singlestat.new(
         'webhook counter',
-        description='sum(prow_webhook_counter)',
-        datasource='prometheus',
+        description='sum(prow_webhook_counter{clusterName="core-ci", namespace="ci", job=~"hook-apps|ship-hook"})',
+        datasource='thanos-query',
     )
     .addTarget(prometheus.target(
-        'sum(prow_webhook_counter)',
+        'sum(prow_webhook_counter{clusterName="core-ci", namespace="ci", job=~"hook-apps|ship-hook"})',
         instant=true,
     )), gridPos={
     h: 4,
@@ -71,11 +71,11 @@ dashboard.new(
 .addPanel(
     singlestat.new(
         'webhook response codes',
-        description='sum(prow_webhook_response_codes)',
-        datasource='prometheus',
+        description='sum(prow_webhook_response_codes{clusterName="core-ci", namespace="ci", job=~"hook-apps|ship-hook"})',
+        datasource='thanos-query',
     )
     .addTarget(prometheus.target(
-        'sum(prow_webhook_response_codes)',
+        'sum(prow_webhook_response_codes{clusterName="core-ci", namespace="ci", job=~"hook-apps|ship-hook"})',
         instant=true,
     )), gridPos={
     h: 4,
@@ -86,13 +86,13 @@ dashboard.new(
 .addPanel(
     (graphPanel.new(
         'incoming webhooks by event type',
-        description='sum(rate(prow_webhook_counter[1m])) by (event_type)',
-        datasource='prometheus',
+        description='sum(rate(prow_webhook_counter{clusterName="core-ci", namespace="ci", job=~"hook-apps|ship-hook"}[1m])) by (event_type)',
+        datasource='thanos-query',
         legend_alignAsTable=true,
         legend_rightSide=true,
     ) + legendConfig)
     .addTarget(prometheus.target(
-        'sum(rate(prow_webhook_counter[1m])) by (event_type)',
+        'sum(rate(prow_webhook_counter{clusterName="core-ci", namespace="ci", job=~"hook-apps|ship-hook"}[1m])) by (event_type)',
         legendFormat='{{event_type}}',
     )), gridPos={
     h: 9,
@@ -103,13 +103,13 @@ dashboard.new(
 .addPanel(
     (graphPanel.new(
         'webhook response codes',
-        description='sum(rate(prow_webhook_response_codes[1m])) by (response_code)',
-        datasource='prometheus',
+        description='sum(rate(prow_webhook_response_codes{clusterName="core-ci", namespace="ci", job=~"hook-apps|ship-hook"}[1m])) by (response_code)',
+        datasource='thanos-query',
         legend_alignAsTable=true,
         legend_rightSide=true,
     ) + legendConfig)
     .addTarget(prometheus.target(
-        'sum(rate(prow_webhook_response_codes[1m])) by (response_code)',
+        'sum(rate(prow_webhook_response_codes{clusterName="core-ci", namespace="ci", job=~"hook-apps|ship-hook"}[1m])) by (response_code)',
         legendFormat='{{response_code}}',
     )), gridPos={
     h: 9,
@@ -120,8 +120,8 @@ dashboard.new(
 .addPanel(
     (graphPanel.new(
         'configmap capacities',
-        description='prow_configmap_size_bytes / 1048576',
-        datasource='prometheus',
+        description='prow_configmap_size_bytes{clusterName="core-ci"} / 1048576',
+        datasource='thanos-query',
         legend_alignAsTable=true,
         legend_rightSide=true,
         legend_values=true,
@@ -131,7 +131,7 @@ dashboard.new(
         formatY1='percentunit',
     ) + legendConfig)
     .addTarget(prometheus.target(
-        'prow_configmap_size_bytes / 1048576',
+        'prow_configmap_size_bytes{clusterName="core-ci"} / 1048576',
         legendFormat='{{namespace}}/{{name}}',
     )), gridPos={
     h: 9,
@@ -142,7 +142,7 @@ dashboard.new(
 .addPanel(
     (graphPanel.new(
         'Response latency percentiles for event type ${event_type}, action ${action} by plugin ${plugin}',
-        datasource='prometheus',
+        datasource='thanos-query',
         legend_alignAsTable=true,
         legend_rightSide=true,
         legend_values=true,
@@ -152,15 +152,15 @@ dashboard.new(
         legend_sortDesc=true,
     ) + legendConfig)
     .addTarget(prometheus.target(
-        'histogram_quantile(0.99, sum(rate(prow_plugin_handle_duration_seconds_bucket{plugin=~"${plugin}", event_type=~"${event_type}", action=~"${action}"}[5m])) by (le))',
+        'histogram_quantile(0.99, sum(rate(prow_plugin_handle_duration_seconds_bucket{clusterName="core-ci", namespace="ci", job=~"hook-apps|ship-hook", plugin=~"${plugin}", event_type=~"${event_type}", action=~"${action}"}[5m])) by (le))',
         legendFormat='phi=0.99',
     ))
     .addTarget(prometheus.target(
-        'histogram_quantile(0.95, sum(rate(prow_plugin_handle_duration_seconds_bucket{plugin=~"${plugin}", event_type=~"${event_type}", action=~"${action}"}[5m])) by (le))',
+        'histogram_quantile(0.95, sum(rate(prow_plugin_handle_duration_seconds_bucket{clusterName="core-ci", namespace="ci", job=~"hook-apps|ship-hook", plugin=~"${plugin}", event_type=~"${event_type}", action=~"${action}"}[5m])) by (le))',
         legendFormat='phi=0.95',
     ))
     .addTarget(prometheus.target(
-        'histogram_quantile(0.5, sum(rate(prow_plugin_handle_duration_seconds_bucket{plugin=~"${plugin}", event_type=~"${event_type}", action=~"${action}"}[5m])) by (le))',
+        'histogram_quantile(0.5, sum(rate(prow_plugin_handle_duration_seconds_bucket{clusterName="core-ci", namespace="ci", job=~"hook-apps|ship-hook", plugin=~"${plugin}", event_type=~"${event_type}", action=~"${action}"}[5m])) by (le))',
         legendFormat='phi=0.5',
     )), gridPos={
     h: 9,

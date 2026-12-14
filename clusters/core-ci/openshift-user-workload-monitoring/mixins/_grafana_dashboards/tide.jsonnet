@@ -65,7 +65,7 @@ local timeseriesPanel(
     type: 'timeseries',
     title: title,
     [if description != null then 'description']: description,
-    datasource: 'prometheus',
+    datasource: 'thanos-query',
     fieldConfig: {
       defaults: {
         unit: unit,
@@ -118,7 +118,7 @@ local statusHistoryPanel(
     type: 'status-history',
     title: title,
     [if description != null then 'description']: description,
-    datasource: 'prometheus',
+    datasource: 'thanos-query',
     fieldConfig: {
       defaults: {
         unit: 'short',
@@ -167,7 +167,7 @@ local queryCompletenessPanel(controller, title) =
   (statPanel.new(
       title,
       description='Most recent %s-controller query cycle: how many GitHub search query shards succeeded, came back partial, or errored, alongside the resulting pool completeness ratio.' % controller,
-      datasource='prometheus',
+      datasource='thanos-query',
       unit='short',
       reducerFunction='lastNotNull',
       graphMode='none',
@@ -202,19 +202,19 @@ local queryCompletenessPanel(controller, title) =
     },
   })
   .addTarget(prometheus.target(
-      'sum(tide_query_shards{controller="%s", result="success"})' % controller,
+      'sum(tide_query_shards{clusterName="core-ci", namespace="ci", job="tide", controller="%s", result="success"})' % controller,
       legendFormat='Success shards',
       instant=true,
   )).addTarget(prometheus.target(
-      'sum(tide_query_shards{controller="%s", result="partial"})' % controller,
+      'sum(tide_query_shards{clusterName="core-ci", namespace="ci", job="tide", controller="%s", result="partial"})' % controller,
       legendFormat='Partial shards',
       instant=true,
   )).addTarget(prometheus.target(
-      'sum(tide_query_shards{controller="%s", result="error"})' % controller,
+      'sum(tide_query_shards{clusterName="core-ci", namespace="ci", job="tide", controller="%s", result="error"})' % controller,
       legendFormat='Error shards',
       instant=true,
   )).addTarget(prometheus.target(
-      'max(tide_pool_completeness_ratio{controller="%s"})' % controller,
+      'max(tide_pool_completeness_ratio{clusterName="core-ci", namespace="ci", job="tide", controller="%s"})' % controller,
       legendFormat='Completeness',
       instant=true,
   ));
@@ -247,7 +247,7 @@ local queryCompletenessHistoryPanel(controller, title) =
     },
   })
   .addTarget(prometheus.target(
-      'sum(tide_query_shards{controller="%s"}) by (result)' % controller,
+      'sum(tide_query_shards{clusterName="core-ci", namespace="ci", job="tide", controller="%s"}) by (result)' % controller,
       legendFormat='{{result}}',
   ));
 
@@ -255,7 +255,7 @@ local queryDurationCurrentPanel(controller, title) =
   (statPanel.new(
       title,
       description='Most recent p50/p95/p99 duration of %s-controller GitHub search queries.' % controller,
-      datasource='prometheus',
+      datasource='thanos-query',
       unit='s',
       reducerFunction='lastNotNull',
       graphMode='none',
@@ -269,15 +269,15 @@ local queryDurationCurrentPanel(controller, title) =
     },
   })
   .addTarget(prometheus.target(
-      'histogram_quantile(0.50, sum(rate(tide_query_duration_seconds_bucket{controller="%s"}[5m])) by (le))' % controller,
+      'histogram_quantile(0.50, sum(rate(tide_query_duration_seconds_bucket{clusterName="core-ci", namespace="ci", job="tide", controller="%s"}[5m])) by (le))' % controller,
       legendFormat='p50',
       instant=true,
   )).addTarget(prometheus.target(
-      'histogram_quantile(0.95, sum(rate(tide_query_duration_seconds_bucket{controller="%s"}[5m])) by (le))' % controller,
+      'histogram_quantile(0.95, sum(rate(tide_query_duration_seconds_bucket{clusterName="core-ci", namespace="ci", job="tide", controller="%s"}[5m])) by (le))' % controller,
       legendFormat='p95',
       instant=true,
   )).addTarget(prometheus.target(
-      'histogram_quantile(0.99, sum(rate(tide_query_duration_seconds_bucket{controller="%s"}[5m])) by (le))' % controller,
+      'histogram_quantile(0.99, sum(rate(tide_query_duration_seconds_bucket{clusterName="core-ci", namespace="ci", job="tide", controller="%s"}[5m])) by (le))' % controller,
       legendFormat='p99',
       instant=true,
   ));
@@ -321,13 +321,13 @@ local queryDurationHistoryPanel(controller, title) =
     },
   })
   .addTarget(prometheus.target(
-      'histogram_quantile(0.50, sum(rate(tide_query_duration_seconds_bucket{controller="%s"}[5m])) by (le))' % controller,
+      'histogram_quantile(0.50, sum(rate(tide_query_duration_seconds_bucket{clusterName="core-ci", namespace="ci", job="tide", controller="%s"}[5m])) by (le))' % controller,
       legendFormat='p50',
   )).addTarget(prometheus.target(
-      'histogram_quantile(0.95, sum(rate(tide_query_duration_seconds_bucket{controller="%s"}[5m])) by (le))' % controller,
+      'histogram_quantile(0.95, sum(rate(tide_query_duration_seconds_bucket{clusterName="core-ci", namespace="ci", job="tide", controller="%s"}[5m])) by (le))' % controller,
       legendFormat='p95 (band base)',
   )).addTarget(prometheus.target(
-      'histogram_quantile(0.99, sum(rate(tide_query_duration_seconds_bucket{controller="%s"}[5m])) by (le)) - histogram_quantile(0.95, sum(rate(tide_query_duration_seconds_bucket{controller="%s"}[5m])) by (le))' % [controller, controller],
+      'histogram_quantile(0.99, sum(rate(tide_query_duration_seconds_bucket{clusterName="core-ci", namespace="ci", job="tide", controller="%s"}[5m])) by (le)) - histogram_quantile(0.95, sum(rate(tide_query_duration_seconds_bucket{clusterName="core-ci", namespace="ci", job="tide", controller="%s"}[5m])) by (le))' % [controller, controller],
       legendFormat='p95-p99 spread',
   ));
 
@@ -343,10 +343,10 @@ local queryDurationHistoryPanel(controller, title) =
 local queryDurationBucketHistoryPanel(controller, title) =
   local bucket(hi, lo=null) =
     if lo == null then
-      'sum(increase(tide_query_duration_seconds_bucket{controller="%s", le="%s"}[5m]))' % [controller, hi]
+      'sum(increase(tide_query_duration_seconds_bucket{clusterName="core-ci", namespace="ci", job="tide", controller="%s", le="%s"}[5m]))' % [controller, hi]
     else
-      '(sum(increase(tide_query_duration_seconds_bucket{controller="%s", le="%s"}[5m]))) - (sum(increase(tide_query_duration_seconds_bucket{controller="%s", le="%s"}[5m])))' % [controller, hi, controller, lo];
-  local total = 'sum(increase(tide_query_duration_seconds_bucket{controller="%s", le="+Inf"}[5m]))' % controller;
+      '(sum(increase(tide_query_duration_seconds_bucket{clusterName="core-ci", namespace="ci", job="tide", controller="%s", le="%s"}[5m]))) - (sum(increase(tide_query_duration_seconds_bucket{clusterName="core-ci", namespace="ci", job="tide", controller="%s", le="%s"}[5m])))' % [controller, hi, controller, lo];
+  local total = 'sum(increase(tide_query_duration_seconds_bucket{clusterName="core-ci", namespace="ci", job="tide", controller="%s", le="+Inf"}[5m]))' % controller;
   (timeseriesPanel(
       title,
       description='History of %s-controller GitHub search query durations, bucketed by the histogram\'s own boundaries, as a %% of queries in each trailing 5m window.' % controller,
@@ -398,7 +398,7 @@ local queryErrorRateCurrentPanel(controller, title) =
   (statPanel.new(
       title,
       description='Share of %s-controller GitHub search queries that errored in the last 5m, out of all queries (success + partial + error) in that window.' % controller,
-      datasource='prometheus',
+      datasource='thanos-query',
       unit='percentunit',
       reducerFunction='lastNotNull',
       graphMode='area',
@@ -415,7 +415,7 @@ local queryErrorRateCurrentPanel(controller, title) =
       // that is an empty result, not a 0, and an empty numerator makes the
       // whole division empty too, which Grafana renders as "No data" instead
       // of the accurate "0%". `or vector(0)` supplies that missing 0.
-      '((sum(rate(tide_query_errors_total{controller="%s"}[5m]))) or vector(0)) / sum(rate(tide_query_duration_seconds_count{controller="%s"}[5m]))' % [controller, controller],
+      '((sum(rate(tide_query_errors_total{clusterName="core-ci", namespace="ci", job="tide", controller="%s"}[5m]))) or vector(0)) / sum(rate(tide_query_duration_seconds_count{clusterName="core-ci", namespace="ci", job="tide", controller="%s"}[5m]))' % [controller, controller],
   ));
 
 // Same underlying data as queryErrorRateCurrentPanel, but for the top-level
@@ -426,7 +426,7 @@ local queryErrorCountPanel(controller, title) =
   (statPanel.new(
       title,
       description='%s-controller query shard outcomes from the most recent cycle: errored/partial shards vs. total shards (same underlying data as the Queries: Current panel below). Background is green when clean, yellow if any shard came back partial, red if any errored.' % controller,
-      datasource='prometheus',
+      datasource='thanos-query',
       unit='short',
       reducerFunction='lastNotNull',
       graphMode='none',
@@ -455,15 +455,15 @@ local queryErrorCountPanel(controller, title) =
     },
   })
   .addTarget(prometheus.target(
-      'sum(tide_query_shards{controller="%s", result="error"})' % controller,
+      'sum(tide_query_shards{clusterName="core-ci", namespace="ci", job="tide", controller="%s", result="error"})' % controller,
       legendFormat='Errors',
       instant=true,
   )).addTarget(prometheus.target(
-      'sum(tide_query_shards{controller="%s", result="partial"})' % controller,
+      'sum(tide_query_shards{clusterName="core-ci", namespace="ci", job="tide", controller="%s", result="partial"})' % controller,
       legendFormat='Partials',
       instant=true,
   )).addTarget(prometheus.target(
-      'sum(tide_query_shards{controller="%s"})' % controller,
+      'sum(tide_query_shards{clusterName="core-ci", namespace="ci", job="tide", controller="%s"})' % controller,
       legendFormat='Total',
       instant=true,
   ));
@@ -480,7 +480,7 @@ local queryErrorCountPanel(controller, title) =
 // always several real samples) without smearing each burst far past its
 // actual duration the way a wider smoothing window would.
 local queryErrorRateHistoryPanel(controller, title) =
-  local counts = 'sum(increase(tide_query_errors_total{controller="%s"}[5m])) by (org_shard, error_class)' % controller;
+  local counts = 'sum(increase(tide_query_errors_total{clusterName="core-ci", namespace="ci", job="tide", controller="%s"}[5m])) by (org_shard, error_class)' % controller;
   (timeseriesPanel(
       title,
       description='History of %s-controller GitHub search query error counts by org shard and error class, in trailing 5m windows. Zero-count points are omitted, so a shard/class only appears while it actually has errors.' % controller,
@@ -526,7 +526,7 @@ local queryPartialRateCurrentPanel(controller, title) =
   (statPanel.new(
       title,
       description='Share of %s-controller GitHub search queries that came back partial in the last 5m, out of all queries (success + partial + error) in that window.' % controller,
-      datasource='prometheus',
+      datasource='thanos-query',
       unit='percentunit',
       reducerFunction='lastNotNull',
       graphMode='area',
@@ -541,14 +541,14 @@ local queryPartialRateCurrentPanel(controller, title) =
       // clean-history controller from dividing an empty numerator (empty, not
       // 0, since tide_query_partial_results_total has no series until the
       // first partial result ever happens) into "No data".
-      '((sum(rate(tide_query_partial_results_total{controller="%s"}[5m]))) or vector(0)) / sum(rate(tide_query_duration_seconds_count{controller="%s"}[5m]))' % [controller, controller],
+      '((sum(rate(tide_query_partial_results_total{clusterName="core-ci", namespace="ci", job="tide", controller="%s"}[5m]))) or vector(0)) / sum(rate(tide_query_duration_seconds_count{clusterName="core-ci", namespace="ci", job="tide", controller="%s"}[5m]))' % [controller, controller],
   ));
 
 // Companion history to queryPartialRateCurrentPanel, same shape as
 // queryErrorRateHistoryPanel: raw partial-result counts by org_shard in
 // trailing 5m windows, zero-count points omitted.
 local queryPartialRateHistoryPanel(controller, title) =
-  local counts = 'sum(increase(tide_query_partial_results_total{controller="%s"}[5m])) by (org_shard)' % controller;
+  local counts = 'sum(increase(tide_query_partial_results_total{clusterName="core-ci", namespace="ci", job="tide", controller="%s"}[5m])) by (org_shard)' % controller;
   (timeseriesPanel(
       title,
       description='History of %s-controller GitHub search partial-result counts by org shard, in trailing 5m windows. Zero-count points are omitted, so a shard only appears while it actually has partial results.' % controller,
@@ -617,10 +617,10 @@ local queryPartialRateHistoryPanel(controller, title) =
 local prsReturnedHistoryPanel(controller, title) =
   local bucket(hi, lo=null) =
     if lo == null then
-      'sum(increase(tide_query_prs_returned_bucket{controller="%s", le="%s"}[5m]))' % [controller, hi]
+      'sum(increase(tide_query_prs_returned_bucket{clusterName="core-ci", namespace="ci", job="tide", controller="%s", le="%s"}[5m]))' % [controller, hi]
     else
-      '(sum(increase(tide_query_prs_returned_bucket{controller="%s", le="%s"}[5m]))) - (sum(increase(tide_query_prs_returned_bucket{controller="%s", le="%s"}[5m])))' % [controller, hi, controller, lo];
-  local total = 'sum(increase(tide_query_prs_returned_bucket{controller="%s", le="+Inf"}[5m]))' % controller;
+      '(sum(increase(tide_query_prs_returned_bucket{clusterName="core-ci", namespace="ci", job="tide", controller="%s", le="%s"}[5m]))) - (sum(increase(tide_query_prs_returned_bucket{clusterName="core-ci", namespace="ci", job="tide", controller="%s", le="%s"}[5m])))' % [controller, hi, controller, lo];
+  local total = 'sum(increase(tide_query_prs_returned_bucket{clusterName="core-ci", namespace="ci", job="tide", controller="%s", le="+Inf"}[5m]))' % controller;
   (timeseriesPanel(
       title,
       description='History of %s-controller GitHub search queries by how many PRs they returned, as a %% of queries in each trailing 5m window. Log-scaled so the rare 26+ PRs tail (usually well under 1%%) stays legible next to the dominant buckets; zero-value points are omitted since a log axis can\'t represent them.' % controller,
@@ -705,15 +705,15 @@ local prsReturnedHistoryPanel(controller, title) =
 // mergesIncreasePinned: for instant queries, gates, or any "value as of now"
 // use — pins the correction to the query's own evaluation instant.
 local mergesIncreasePinned(window, byLabels) =
-  local plain = 'sum(increase(merges_sum[%s])) by (%s)' % [window, byLabels];
-  local newSinceWindow = 'sum(min_over_time(merges_sum[%s] @ end()) unless (merges_sum @ end() offset %s)) by (%s)' % [window, window, byLabels];
+  local plain = 'sum(increase(merges_sum{clusterName="core-ci", namespace="ci", job="tide"}[%s])) by (%s)' % [window, byLabels];
+  local newSinceWindow = 'sum(min_over_time(merges_sum{clusterName="core-ci", namespace="ci", job="tide"}[%s] @ end()) unless (merges_sum{clusterName="core-ci", namespace="ci", job="tide"} @ end() offset %s)) by (%s)' % [window, window, byLabels];
   '((%s) + (%s)) or (%s) or (%s)' % [plain, newSinceWindow, newSinceWindow, plain];
 // mergesIncreaseTrend: for the per-point base expression of a range/trend
 // panel — leaves timestamps unpinned so every plotted point gets its own
 // correction, not just the panel's last point.
 local mergesIncreaseTrend(window, byLabels) =
-  local plain = 'sum(increase(merges_sum[%s])) by (%s)' % [window, byLabels];
-  local newSinceWindow = 'sum(min_over_time(merges_sum[%s]) unless (merges_sum offset %s)) by (%s)' % [window, window, byLabels];
+  local plain = 'sum(increase(merges_sum{clusterName="core-ci", namespace="ci", job="tide"}[%s])) by (%s)' % [window, byLabels];
+  local newSinceWindow = 'sum(min_over_time(merges_sum{clusterName="core-ci", namespace="ci", job="tide"}[%s]) unless (merges_sum{clusterName="core-ci", namespace="ci", job="tide"} offset %s)) by (%s)' % [window, window, byLabels];
   '((%s) + (%s)) or (%s) or (%s)' % [plain, newSinceWindow, newSinceWindow, plain];
 // Same idea as mergesIncreasePinned, but for the "same 1h window, 24h ago"
 // comparison — the whole thing (plain increase, and the new-series check)
@@ -723,8 +723,8 @@ local mergesIncreaseTrend(window, byLabels) =
 // the corrected one returned 23 — Tide's restart cadence (several times a
 // day) makes a 24-25h-old window very likely to straddle one.
 local mergesIncreasePinnedSameHourYesterday =
-  local plain = 'sum(increase(merges_sum[1h] offset 24h))';
-  local newSinceWindow = 'sum(min_over_time(merges_sum[1h] @ end() offset 24h) unless (merges_sum @ end() offset 25h))';
+  local plain = 'sum(increase(merges_sum{clusterName="core-ci", namespace="ci", job="tide"}[1h] offset 24h))';
+  local newSinceWindow = 'sum(min_over_time(merges_sum{clusterName="core-ci", namespace="ci", job="tide"}[1h] @ end() offset 24h) unless (merges_sum{clusterName="core-ci", namespace="ci", job="tide"} @ end() offset 25h))';
   '((%s) + (%s)) or (%s) or (%s)' % [plain, newSinceWindow, newSinceWindow, plain];
 
 // "Time since last merge, anywhere" has no direct metric — merges_sum only
@@ -752,7 +752,7 @@ local mergesIncreasePinnedSameHourYesterday =
 // but didn't 3m ago (i.e. just lazily created) and credits its current
 // timestamp as a merge, same idea as the `unless`-based correction above.
 local timeSinceLastMergeExpr =
-  'time() - max(last_over_time((timestamp(merges_sum) and ((changes(merges_sum[3m]) > 0) or (merges_sum unless merges_sum offset 3m)))[3d:1m]))';
+  'time() - max(last_over_time((timestamp(merges_sum{clusterName="core-ci", namespace="ci", job="tide"}) and ((changes(merges_sum{clusterName="core-ci", namespace="ci", job="tide"}[3m]) > 0) or (merges_sum{clusterName="core-ci", namespace="ci", job="tide"} unless merges_sum{clusterName="core-ci", namespace="ci", job="tide"} offset 3m)))[3d:1m]))';
 
 dashboard.new(
         'tide dashboard',
@@ -770,7 +770,7 @@ dashboard.new(
     (statPanel.new(
         'Tide Process',
         description="Is the Tide process up and being scraped.",
-        datasource='prometheus',
+        datasource='thanos-query',
         unit='none',
         reducerFunction='lastNotNull',
         graphMode='none',
@@ -788,7 +788,7 @@ dashboard.new(
       },
     })
     .addTarget(prometheus.target(
-        'up{job="tide"}',
+        'up{clusterName="core-ci", namespace="ci", job="tide"}',
         instant=true,
     )), gridPos={
     h: 6,
@@ -800,7 +800,7 @@ dashboard.new(
     (statPanel.new(
         'Restarts (24h)',
         description="Container restarts of the Tide pod in the last 24h. Any value above 0 means the process crashed and was restarted, not a routine rollout to a new pod.",
-        datasource='prometheus',
+        datasource='thanos-query',
         unit='short',
         reducerFunction='lastNotNull',
         graphMode='none',
@@ -814,7 +814,7 @@ dashboard.new(
       fieldConfig+: { defaults+: { decimals: 0 } },
     })
     .addTarget(prometheus.target(
-        'sum(increase(kube_pod_container_status_restarts_total{job="kube-state-metrics", namespace="ci", container="tide"}[24h]))',
+        'sum(increase(kube_pod_container_status_restarts_total{clusterName="core-ci", job="kube-state-metrics", namespace="ci", container="tide"}[24h]))',
         instant=true,
     )), gridPos={
     h: 6,
@@ -826,14 +826,14 @@ dashboard.new(
     (statPanel.new(
         'Pod Age',
         description="How long the current Tide pod has been running.",
-        datasource='prometheus',
+        datasource='thanos-query',
         unit='s',
         reducerFunction='lastNotNull',
         graphMode='none',
         colorMode='value',
     ))
     .addTarget(prometheus.target(
-        'time() - process_start_time_seconds{job="tide"}',
+        'time() - process_start_time_seconds{clusterName="core-ci", namespace="ci", job="tide"}',
         instant=true,
     )), gridPos={
     h: 6,
@@ -845,7 +845,7 @@ dashboard.new(
     (statPanel.new(
         'Time Since Last Merge',
         description="Time since Tide last merged a PR, in any org. Derived from merges_sum (no direct metric for this); goes blank if Tide hasn't merged anything in over 3 days.",
-        datasource='prometheus',
+        datasource='thanos-query',
         unit='s',
         reducerFunction='lastNotNull',
         graphMode='none',
@@ -882,7 +882,7 @@ dashboard.new(
     (statPanel.new(
         'Merged: Last 1h vs. Same Hour Yesterday',
         description="Total PRs merged (any org) in the trailing 1h, compared to the same 1h-wide window 24h ago.",
-        datasource='prometheus',
+        datasource='thanos-query',
         unit='short',
         reducerFunction='lastNotNull',
         graphMode='none',
@@ -918,7 +918,7 @@ dashboard.new(
     (barGaugePanel.new(
         'PRs Merged by Org (last 3h)',
         description="PRs merged per org in the last 3 hours, sorted descending (batches count all their PRs). Orgs with zero merges in the window are omitted.",
-        datasource='prometheus',
+        datasource='thanos-query',
         unit='short',
         thresholds=[
           { color: 'green', value: null },
@@ -1005,7 +1005,7 @@ dashboard.new(
     (barGaugePanel.new(
         'Nonzero Pool Sizes (current)',
         description="Tide pools that currently have at least one PR eligible for merge, by repo, sorted descending. Color reflects pool size: green is small, red is large.",
-        datasource='prometheus',
+        datasource='thanos-query',
         unit='short',
         thresholds=[
           { color: 'green', value: null },
@@ -1024,7 +1024,7 @@ dashboard.new(
       },
     })
     .addTarget(prometheus.target(
-        'sort_desc((avg(pooledprs and ((time() - updatetime) < 240)) by (org, repo, branch)) > 0)',
+        'sort_desc((avg(pooledprs{clusterName="core-ci", namespace="ci", job="tide"} and ((time() - updatetime{clusterName="core-ci", namespace="ci", job="tide"}) < 240)) by (org, repo, branch)) > 0)',
         legendFormat='{{org}}/{{repo}}:{{branch}}',
         instant=true,
     )), gridPos={
@@ -1049,7 +1049,7 @@ dashboard.new(
       },
     })
     .addTarget(prometheus.target(
-        '(avg(pooledprs and ((time() - updatetime) < 240)) by (org, repo, branch)) and on(org, repo, branch) (last_over_time((avg(pooledprs and ((time() - updatetime) < 240)) by (org, repo, branch))[1m:] @ end()) > 0) and on(org, repo, branch) (max_over_time((avg(pooledprs and ((time() - updatetime) < 240)) by (org, repo, branch))[$__range:1h] @ end()) > 1)',
+        '(avg(pooledprs{clusterName="core-ci", namespace="ci", job="tide"} and ((time() - updatetime{clusterName="core-ci", namespace="ci", job="tide"}) < 240)) by (org, repo, branch)) and on(org, repo, branch) (last_over_time((avg(pooledprs{clusterName="core-ci", namespace="ci", job="tide"} and ((time() - updatetime{clusterName="core-ci", namespace="ci", job="tide"}) < 240)) by (org, repo, branch))[1m:] @ end()) > 0) and on(org, repo, branch) (max_over_time((avg(pooledprs{clusterName="core-ci", namespace="ci", job="tide"} and ((time() - updatetime{clusterName="core-ci", namespace="ci", job="tide"}) < 240)) by (org, repo, branch))[$__range:1h] @ end()) > 1)',
         legendFormat='{{org}}/{{repo}}:{{branch}}',
     )), gridPos={
     h: 9,
@@ -1061,7 +1061,7 @@ dashboard.new(
     (barGaugePanel.new(
         'Nonzero Pool, No Merges (sustained 4h)',
         description="Repos whose pool has stayed nonzero for the last 4h straight (no gaps longer than ~10m) but that had zero merges in the same 4h window. Sorted descending by current pool size.",
-        datasource='prometheus',
+        datasource='thanos-query',
         unit='short',
         thresholds=[
           { color: 'red', value: null },
@@ -1075,7 +1075,7 @@ dashboard.new(
       },
     })
     .addTarget(prometheus.target(
-        'sort_desc((avg(pooledprs and ((time() - updatetime) < 240)) by (org, repo, branch)) and on(org, repo, branch) (count_over_time((avg(pooledprs and ((time() - updatetime) < 240)) by (org, repo, branch))[4h:5m]) >= 47) unless on(org, repo, branch) ((' + mergesIncreasePinned('4h', 'org, repo, branch') + ') > 0))',
+        'sort_desc((avg(pooledprs{clusterName="core-ci", namespace="ci", job="tide"} and ((time() - updatetime{clusterName="core-ci", namespace="ci", job="tide"}) < 240)) by (org, repo, branch)) and on(org, repo, branch) (count_over_time((avg(pooledprs{clusterName="core-ci", namespace="ci", job="tide"} and ((time() - updatetime{clusterName="core-ci", namespace="ci", job="tide"}) < 240)) by (org, repo, branch))[4h:5m]) >= 47) unless on(org, repo, branch) ((' + mergesIncreasePinned('4h', 'org, repo, branch') + ') > 0))',
         legendFormat='{{org}}/{{repo}}:{{branch}}',
         instant=true,
     )), gridPos={
@@ -1108,7 +1108,7 @@ dashboard.new(
     (barGaugePanel.new(
         'PRs Merged by Repo (last 24h)',
         description="PRs merged per repo in the last 24 hours, sorted descending (batches count all their PRs). Limited to repos with more than 5 merges in the window.",
-        datasource='prometheus',
+        datasource='thanos-query',
         unit='short',
         thresholds=[
           { color: 'green', value: null },
@@ -1206,7 +1206,7 @@ dashboard.new(
     (statPanel.new(
         'Sync Loop: Current',
         description="Duration of Tide's most recent sync-controller loop (fetch pools, evaluate mergeability, merge). Colored against the configured sync_period (2m45s = 165s): yellow at 80% of the period, red at or above it — red means loops are taking longer than the interval that's supposed to trigger the next one.",
-        datasource='prometheus',
+        datasource='thanos-query',
         unit='s',
         reducerFunction='lastNotNull',
         graphMode='area',
@@ -1217,7 +1217,7 @@ dashboard.new(
         { color: 'red', value: 165 },
     ]))
     .addTarget(prometheus.target(
-        'max(syncdur{job="tide"} and (changes(syncdur{job="tide"}[1h]) > 0))',
+        'max(syncdur{clusterName="core-ci", namespace="ci", job="tide"} and (changes(syncdur{clusterName="core-ci", namespace="ci", job="tide"}[1h]) > 0))',
     )), gridPos={
     h: 9,
     w: 4,
@@ -1252,7 +1252,7 @@ dashboard.new(
       },
     })
     .addTarget(prometheus.target(
-        'max(syncdur{job="tide"} and (changes(syncdur{job="tide"}[1h]) > 0))',
+        'max(syncdur{clusterName="core-ci", namespace="ci", job="tide"} and (changes(syncdur{clusterName="core-ci", namespace="ci", job="tide"}[1h]) > 0))',
         legendFormat='sync loop duration',
     )).addTarget(prometheus.target(
         'vector(165)',
@@ -1267,7 +1267,7 @@ dashboard.new(
     (statPanel.new(
         'Status Loop: Current',
         description="Duration of Tide's most recent status-controller loop (updates GitHub statuses/labels for PRs in pools). Colored against the configured status_update_period (2m30s = 150s): yellow at 80% of the period, red at or above it — red means updates are falling behind their trigger cadence.",
-        datasource='prometheus',
+        datasource='thanos-query',
         unit='s',
         reducerFunction='lastNotNull',
         graphMode='area',
@@ -1278,7 +1278,7 @@ dashboard.new(
         { color: 'red', value: 150 },
     ]))
     .addTarget(prometheus.target(
-        'max(statusupdatedur{job="tide"} and (changes(statusupdatedur{job="tide"}[1h]) > 0))',
+        'max(statusupdatedur{clusterName="core-ci", namespace="ci", job="tide"} and (changes(statusupdatedur{clusterName="core-ci", namespace="ci", job="tide"}[1h]) > 0))',
     )), gridPos={
     h: 9,
     w: 4,
@@ -1313,7 +1313,7 @@ dashboard.new(
       },
     })
     .addTarget(prometheus.target(
-        'max(statusupdatedur{job="tide"} and (changes(statusupdatedur{job="tide"}[1h]) > 0))',
+        'max(statusupdatedur{clusterName="core-ci", namespace="ci", job="tide"} and (changes(statusupdatedur{clusterName="core-ci", namespace="ci", job="tide"}[1h]) > 0))',
         legendFormat='status loop duration',
     )).addTarget(prometheus.target(
         'vector(150)',

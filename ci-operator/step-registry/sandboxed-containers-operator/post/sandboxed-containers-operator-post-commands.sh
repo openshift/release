@@ -97,7 +97,7 @@ prune_aws_security_groups() {
 # * prune aws security groups (they contain cross-references and can not be removed otherwised)
 # * IRSA role + policy created in peerpods-param-cm (STS mode only)
 cleanup_aws() {
-	local ami_id aws_region aws_creds cm_data snapshot_id
+	local ami_id="" aws_region="" aws_creds="" cm_data="" snapshot_id=""
 
 	if [[ "${CREDENTIALS_MODE:-cco}" == "sts" ]]; then
 		# STS clusters do not have kube-system/aws-creds; use the CI profile credentials
@@ -131,13 +131,18 @@ cleanup_aws() {
 		echo '"oc get -n openshift-sandboxed-containers-operator cm/peer-pods-cm" failed, fallback to kata deletion'
 	else
 		cm_data=$(oc get -n openshift-sandboxed-containers-operator cm/peer-pods-cm -o jsonpath='{.data}')
-		ami_id=$(echo "${cm_data}" | jq -r '.PODVM_AMI_ID')
-		aws_region=$(echo "${cm_data}" | jq -r '.AWS_REGION')
+		ami_id=$(echo "${cm_data}" | jq -r '.PODVM_AMI_ID // ""')
+		aws_region=$(echo "${cm_data}" | jq -r '.AWS_REGION // ""')
 	fi
 
+	# Without the ConfigMap there is nothing pod-vm specific to clean up; the
+	# install failed before it was created. Fall back to kata deletion instead
+	# of running AWS calls with an empty region.
 	if [[ -z "${aws_region}" ]]; then
 		echo
-		echo "No AWS_REGION in cm/peer-pods-cm, fallback to kata-cleanup"
+		echo "No AWS_REGION in cm/peer-pods-cm, running kata cleanup only"
+		cleanup_kata
+		exit $?
 	fi
 
 	# Delete kataconfig first to prevent the operator from creating new resources
@@ -149,34 +154,34 @@ cleanup_aws() {
 	# Delete AMI/snapshot if possible
 	if [[ -z "${ami_id}" ]]; then
 		echo
-		echo "No ami_id in cm/peer-pods-cm:"
-		oc get -n openshift-sandboxed-containers-operator cm/peer-pods-cm -o yaml
-		echo
-		echo "Running kata-cleanup as fallback..."
-	fi
-
-	# Describe image to get snapshot ID
-	snapshot_id=$(aws ec2 describe-images --image-ids "${ami_id}" --query 'Images[0].BlockDeviceMappings[0].Ebs.SnapshotId' --region "${aws_region}" --output text)
-
-	if [[ -z "${snapshot_id}" ]]; then
-		echo
-		echo "No snapshot found for AMI ${ami_id}, running kata-cleanup as fallback..."
-	fi
-
-	# Deregister AMI
-	if ! aws ec2 deregister-image --image-id "${ami_id}" --region "${aws_region}"; then
-		echo
-		echo "Failed to deregister image ${ami_id}, running kata-cleanup as fallback..."
+		echo "No PODVM_AMI_ID in cm/peer-pods-cm, skipping AMI/snapshot cleanup"
 	else
-		echo "Deleted AMI: ${ami_id}"
-	fi
+		# Describe image to get snapshot ID
+		snapshot_id=$(aws ec2 describe-images --image-ids "${ami_id}" --query 'Images[0].BlockDeviceMappings[0].Ebs.SnapshotId' --region "${aws_region}" --output text)
 
-	# Delete snapshot
-	if ! aws ec2 delete-snapshot --snapshot-id "${snapshot_id}" --region "${aws_region}"; then
-		echo
-		echo "Failed to delete snapshot ${snapshot_id}, running kata-cleanup as fallback..."
-	else 
-		echo "Deleted snapshot: ${snapshot_id}"
+		if [[ -z "${snapshot_id}" || "${snapshot_id}" == "None" ]]; then
+			echo
+			echo "No snapshot found for AMI ${ami_id}, skipping snapshot deletion"
+			snapshot_id=""
+		fi
+
+		# Deregister AMI
+		if ! aws ec2 deregister-image --image-id "${ami_id}" --region "${aws_region}"; then
+			echo
+			echo "Failed to deregister image ${ami_id}"
+		else
+			echo "Deleted AMI: ${ami_id}"
+		fi
+
+		# Delete snapshot
+		if [[ -n "${snapshot_id}" ]]; then
+			if ! aws ec2 delete-snapshot --snapshot-id "${snapshot_id}" --region "${aws_region}"; then
+				echo
+				echo "Failed to delete snapshot ${snapshot_id}"
+			else
+				echo "Deleted snapshot: ${snapshot_id}"
+			fi
+		fi
 	fi
 
 	cleanup_kata

@@ -1,0 +1,25 @@
+ref:
+  as: quay-prepare-ci-image
+  cli: latest
+  from_image:
+    name: quay-deploy-tools
+    namespace: ci
+    tag: latest
+  commands: quay-prepare-ci-image-commands.sh
+  resources:
+    requests:
+      cpu: 10m
+      memory: 100Mi
+  timeout: 10m0s
+  dependencies:
+  - name: "pipeline:quay-server"
+    env: QUAY_CI_IMAGE
+  documentation: |-
+    Prepare a fresh Quay install of the CI-built quay-server image. Validates
+    that QUAY_CI_IMAGE is a digest reference, creates the quay-enterprise
+    namespace, adds pull credentials for the CI registry (global pull secret
+    plus ci-registry-pull-secret linked to the quay-quay-app and default
+    service accounts) and writes the digest to SHARED_DIR/quay-ci-image. The
+    quay-deploy-* step that runs next sets it as RELATED_IMAGE_COMPONENT_QUAY
+    on the operator Subscription, so the operator migrates and deploys the CI
+    image from the first reconcile.

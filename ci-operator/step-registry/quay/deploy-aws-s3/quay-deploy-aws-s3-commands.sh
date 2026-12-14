@@ -123,6 +123,99 @@ function print_failing_pod_logs() {
   done < <(oc get pods -n "${ns}" --no-headers 2>/dev/null || true)
 }
 
+# quay-prepare-ci-image writes this in quay/quay presubmits so the operator
+# migrates and deploys that quay-server digest from the first reconcile. Every
+# other caller leaves it absent and installs the catalog's Quay image.
+QUAY_CI_DIGEST=""
+SUB_CONFIG=""
+if [[ -s "${SHARED_DIR}/quay-ci-image" ]]; then
+  QUAY_CI_DIGEST="$(<"${SHARED_DIR}/quay-ci-image")"
+  SUB_CONFIG="  config:
+    env:
+    - name: RELATED_IMAGE_COMPONENT_QUAY
+      value: ${QUAY_CI_DIGEST}"
+  echo "Deploying CI quay image ${QUAY_CI_DIGEST} through the operator" >&2
+fi
+
+function ci_image_fail() {
+  QL_INSTALL_STATUS="failed"
+  QL_INSTALL_FAILURE="$1"
+  echo "ERROR: $1" >&2
+  oc -n "${QUAY_NS}" get deployments,jobs,pods -o wide >&2 || true
+  oc -n "${QUAY_NS}" describe deployments,jobs >"${ARTIFACT_DIR}/ci-image-describe.txt" 2>&1 || true
+  print_failing_pod_logs
+  oc -n "${QUAY_NS}" get events --sort-by='.lastTimestamp' >&2 || true
+  archive_pod_info
+  exit 1
+}
+
+# OLM merges Subscription config.env into the operator Deployment; the first
+# QuayRegistry reconcile must already see the CI image.
+function wait_operator_ci_image() {
+  [[ -n "${QUAY_CI_DIGEST}" ]] || return 0
+  local deploy value="" deadline=$((SECONDS + 600))
+  deploy=$(oc -n "${QUAY_NS}" get csv "${CSV}" -o jsonpath='{.spec.install.spec.deployments[0].name}' || true)
+  [[ -n "${deploy}" ]] || ci_image_fail "could not read the operator deployment name from CSV ${CSV}"
+  echo "Waiting for operator deployment ${deploy} to roll out with RELATED_IMAGE_COMPONENT_QUAY=${QUAY_CI_DIGEST}..." >&2
+  while (( SECONDS < deadline )); do
+    value=$(oc -n "${QUAY_NS}" get deployment "${deploy}" \
+      -o jsonpath='{.spec.template.spec.containers[*].env[?(@.name=="RELATED_IMAGE_COMPONENT_QUAY")].value}' 2>/dev/null || true)
+    if [[ "${value}" == "${QUAY_CI_DIGEST}" ]] && oc -n "${QUAY_NS}" rollout status "deployment/${deploy}" --timeout=10s >&2; then
+      echo "Operator deployment ${deploy} rolled out with the CI quay image" >&2
+      return 0
+    fi
+    sleep 10
+  done
+  ci_image_fail "operator deployment ${deploy} did not roll out with RELATED_IMAGE_COMPONENT_QUAY=${QUAY_CI_DIGEST} within 10m (has '${value}')"
+}
+
+# Fail closed unless the operator ran the CI image's migrations in its upgrade
+# Job and started the app pods on it without migrating again.
+function verify_ci_image_deploy() {
+  [[ -n "${QUAY_CI_DIGEST}" ]] || return 0
+  local pods job bad route ca code i
+  pods=$(oc -n "${QUAY_NS}" get pods -l quay-component=quay-app -o json) || ci_image_fail "could not list quay-app pods"
+  jq -r '.items[] | "quay-app pod \(.metadata.name) container-started=\(first(.status.containerStatuses[]? | select(.name == "quay-app") | .state.running.startedAt) // "none") ready=\(first(.status.conditions[]? | select(.type == "Ready") | "\(.status)@\(.lastTransitionTime)") // "none")"' <<<"${pods}" >&2
+  [[ "$(jq '.items | length' <<<"${pods}")" -gt 0 ]] || ci_image_fail "no quay-app pods found"
+  # quay-entrypoint.sh runs ${QUAYENTRY:-$1}, defaulting to registry.
+  bad=$(jq -r --arg img "${QUAY_CI_DIGEST}" '.items[] | .metadata.name as $pod | .spec.containers[] | select(.name == "quay-app")
+      | ((first(.env[]? | select(.name == "QUAYENTRY") | .value) // "") as $e
+         | if $e != "" then $e else ((.args // [])[0] // "registry") end) as $mode
+      | select(.image != $img or $mode != "registry-nomigrate")
+      | "\($pod): image=\(.image) entry=\($mode)"' <<<"${pods}")
+  [[ -z "${bad}" ]] || ci_image_fail "quay-app pods are not on ${QUAY_CI_DIGEST} with registry-nomigrate: ${bad//$'\n'/; }"
+
+  job=$(oc -n "${QUAY_NS}" get job quay-quay-app-upgrade -o json) || ci_image_fail "upgrade job quay-quay-app-upgrade not found"
+  jq -e --arg img "${QUAY_CI_DIGEST}" '(.status.succeeded // 0) >= 1
+      and ([.spec.template.spec.containers[] | select(.name == "quay-app-upgrade") | .image] == [$img])' <<<"${job}" >/dev/null \
+    || ci_image_fail "upgrade job quay-quay-app-upgrade did not succeed on ${QUAY_CI_DIGEST}"
+  echo "Upgrade job and quay-app pods run ${QUAY_CI_DIGEST}" >&2
+
+  route=$(<"${SHARED_DIR}/quayroute")
+  [[ -n "${route}" ]] || ci_image_fail "quayroute is empty"
+  ca=$(mktemp)
+  if [[ -s "${SHARED_DIR}/ssl.cert" ]]; then
+    # ENABLE_BUILD_SUPPORT sets TLS_MANAGED=false and installs this cert (leaf +
+    # self-signed rootCA appended, see provisioning-tls-commands.sh) on a
+    # passthrough route, which the default-ingress-cert CA cannot verify.
+    cp "${SHARED_DIR}/ssl.cert" "${ca}"
+  else
+    oc -n openshift-config-managed get configmap default-ingress-cert -o jsonpath='{.data.ca-bundle\.crt}' >"${ca}" || true
+  fi
+  [[ -s "${ca}" ]] || ci_image_fail "could not read the CA bundle for the Quay health check"
+  for i in $(seq 1 30); do
+    code=$(curl -sS --connect-timeout 10 --max-time 30 --cacert "${ca}" -o /dev/null -w '%{http_code}' "${route}/health/instance" || true)
+    if [[ "${code}" == "200" ]]; then
+      echo "Quay at ${route} is healthy on the CI image" >&2
+      rm -f "${ca}"
+      return 0
+    fi
+    echo "Attempt ${i}/30: ${route}/health/instance returned ${code}, retrying..." >&2
+    sleep 10
+  done
+  ci_image_fail "Quay health check at ${route}/health/instance failed"
+}
+
 # Create AWS S3 storage bucket. Names are globally unique; $RANDOM (0-32767)
 # collides with leftover quay-tests buckets that use the same quayprowci prefix.
 function new_s3_bucket_name() {
@@ -236,6 +329,7 @@ spec:
   channel: $QUAY_OPERATOR_CHANNEL
   source: $QUAY_OPERATOR_SOURCE
   sourceNamespace: openshift-marketplace
+${SUB_CONFIG}
 EOF
 )
 
@@ -501,6 +595,8 @@ CONFIG_BUNDLE_SECRET_NAME="config-bundle-secret"
 
 oc create secret generic -n quay-enterprise "${CONFIG_BUNDLE_SECRET_NAME}" "${secret_args[@]}"
 
+wait_operator_ci_image
+
 echo "Creating Quay registry..." >&2
 cat <<EOF | oc apply -f -
 apiVersion: quay.redhat.com/v1
@@ -607,6 +703,7 @@ for i in $(seq 1 90); do
     QL_INSTALL_STATUS="passed"
     oc -n "${QUAY_NS}" get quayregistries -o yaml >"$ARTIFACT_DIR/quayregistries.yaml"
     oc get quayregistry quay -n "${QUAY_NS}" -o jsonpath='{.status.registryEndpoint}' > "$SHARED_DIR"/quayroute || true
+    verify_ci_image_deploy
     archive_pod_info
     prepare_qemu_worker
     exit 0

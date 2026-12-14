@@ -64,6 +64,21 @@ images:
           && rm -f openshift-client-linux.tar.gz /tmp/checksum.txt
       USER 1001
     to: acs-smoke-runner
+  - dockerfile_literal: |
+      FROM registry.access.redhat.com/ubi9/go-toolset:1.24 AS builder
+      USER root
+      RUN git clone https://github.com/stolostron/policy-collection.git /src/policy-collection \
+          && cd /src/policy-collection \
+          && git checkout 6d80aff5dda558516fced50640d028bce8dd2341 \
+          && git rev-parse HEAD \
+          && cd openshift-tests-ext \
+          && mkdir -p /out \
+          && CGO_ENABLED=0 GOFLAGS=-mod=mod go build -trimpath -ldflags='-s -w' -o /out/acm-policy-tests ./cmd/acm-policy-tests/... \
+          && gzip -9 -c /out/acm-policy-tests > /out/acm-policy-tests.gz
+
+      FROM registry.ci.openshift.org/ocp/5.1:tests
+      COPY --from=builder /out/acm-policy-tests.gz /usr/bin/acm-policy-tests.gz
+    to: acm-policy-tests-composite
 releases:
   latest:
     candidate:
@@ -95,8 +110,9 @@ tests:
     allow_best_effort_post_steps: true
     cluster_profile: aws-cspi-qe
     env:
+      AWS_COMPUTE_VOLUME_SIZE: "500"
       BASE_DOMAIN: cspilp.interop.ccitredhat.com
-      COMPUTE_NODE_REPLICAS: "6"
+      COMPUTE_NODE_REPLICAS: "3"
       COMPUTE_NODE_TYPE: m6a.2xlarge
       CONTROL_PLANE_INSTANCE_TYPE: m6a.2xlarge
       E2E_OCP_INTEROP: "1"
@@ -107,9 +123,14 @@ tests:
       FIREWATCH_DEFAULT_JIRA_EPIC: INTEROP-9181
       FIREWATCH_DEFAULT_JIRA_PROJECT: LPINTEROP
       FIREWATCH_FAIL_WITH_TEST_FAILURES: "false"
+      INTEROP__OPP__ACS__EXPECTATION: absent-by-design
       LP_QE__CR__TS_NAME__PFX__ACM: lp-interop--ACM--OPP
+      LP_QE__CR__TS_NAME__PFX__ODF: lp-interop--ODF--OPP
       LP_QE__CR__TS_NAME__PFX__QUAY: lp-interop--Quay--OPP
       MAP_TESTS: "true"
+      MCP_WAIT_TIMEOUT: "4200"
+      ODF_OPERATOR_CHANNEL: stable-4.22
+      ODF_VERSION_MAJOR_MINOR: "4.22"
       OPERATORS: |
         [
           {"name": "advanced-cluster-management", "source": "redhat-operators", "channel": "release-2.17", "install_namespace": "ocm", "target_namespaces": "ocm", "operator_group": "acm-operator-group"}
@@ -133,8 +154,12 @@ tests:
     - ref: ipi-conf-telemetry
     - ref: ipi-conf-aws-custom-az
     - ref: ipi-conf-aws
+    - ref: ipi-conf-aws-rootvolume
     - ref: ipi-install-monitoringpvc
     - chain: ipi-install
+    - ref: interop-opp-disk-diag
+    - ref: interop-opp-kubelet-config
+    - ref: interop-opp-wait-for-api
     test:
     - ref: install-operators
     - ref: acm-mch
@@ -148,11 +173,15 @@ tests:
     - ref: acm-fetch-managed-clusters
     - ref: acm-opp-app
     - ref: interop-opp-odf-health
+    - ref: interop-tests-ocs-tests
     - ref: interop-tests-opp-quay-smoke
-    - ref: interop-opp-skip-ratio-gate
     - ref: acm-tests-alc
     - ref: acm-tests-grc
+    - ref: interop-tests-opp-acm--policy--all
+    - ref: interop-tests-opp-acm--policy--smoke
     - ref: acm-tests-clc-create
+    - ref: interop-opp-observability-odf
+    - ref: interop-opp-skip-ratio-gate
 - as: full-stack--fips--aws
   capabilities:
   - intranet
@@ -172,8 +201,9 @@ tests:
     allow_best_effort_post_steps: true
     cluster_profile: aws-cspi-qe
     env:
+      AWS_COMPUTE_VOLUME_SIZE: "500"
       BASE_DOMAIN: cspilp.interop.ccitredhat.com
-      COMPUTE_NODE_REPLICAS: "6"
+      COMPUTE_NODE_REPLICAS: "3"
       COMPUTE_NODE_TYPE: m6a.2xlarge
       CONTROL_PLANE_INSTANCE_TYPE: m6a.2xlarge
       E2E_OCP_INTEROP: "1"
@@ -185,9 +215,14 @@ tests:
       FIREWATCH_DEFAULT_JIRA_EPIC: INTEROP-9181
       FIREWATCH_DEFAULT_JIRA_PROJECT: LPINTEROP
       FIREWATCH_FAIL_WITH_TEST_FAILURES: "false"
+      INTEROP__OPP__ACS__EXPECTATION: absent-by-design
       LP_QE__CR__TS_NAME__PFX__ACM: lp-interop--ACM--OPP
+      LP_QE__CR__TS_NAME__PFX__ODF: lp-interop--ODF--OPP
       LP_QE__CR__TS_NAME__PFX__QUAY: lp-interop--Quay--OPP
       MAP_TESTS: "true"
+      MCP_WAIT_TIMEOUT: "4200"
+      ODF_OPERATOR_CHANNEL: stable-4.22
+      ODF_VERSION_MAJOR_MINOR: "4.22"
       OPERATORS: |
         [
           {"name": "advanced-cluster-management", "source": "redhat-operators", "channel": "release-2.17", "install_namespace": "ocm", "target_namespaces": "ocm", "operator_group": "acm-operator-group"}
@@ -211,8 +246,12 @@ tests:
     - ref: ipi-conf-telemetry
     - ref: ipi-conf-aws-custom-az
     - ref: ipi-conf-aws
+    - ref: ipi-conf-aws-rootvolume
     - ref: ipi-install-monitoringpvc
     - chain: ipi-install
+    - ref: interop-opp-disk-diag
+    - ref: interop-opp-kubelet-config
+    - ref: interop-opp-wait-for-api
     test:
     - ref: install-operators
     - ref: acm-mch
@@ -226,10 +265,15 @@ tests:
     - ref: acm-fetch-managed-clusters
     - ref: acm-opp-app
     - ref: interop-opp-odf-health
+    - ref: interop-tests-ocs-tests
     - ref: interop-tests-opp-quay-smoke
     - ref: acm-tests-alc
     - ref: acm-tests-grc
+    - ref: interop-tests-opp-acm--policy--all
+    - ref: interop-tests-opp-acm--policy--smoke
     - ref: acm-tests-clc-create
+    - ref: interop-opp-observability-odf
+    - ref: interop-opp-skip-ratio-gate
 zz_generated_metadata:
   branch: master
   org: RedHatQE

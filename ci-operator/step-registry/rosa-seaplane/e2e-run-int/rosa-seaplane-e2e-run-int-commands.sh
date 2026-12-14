@@ -1,0 +1,1 @@
+../e2e-run/rosa-seaplane-e2e-run-commands.sh
