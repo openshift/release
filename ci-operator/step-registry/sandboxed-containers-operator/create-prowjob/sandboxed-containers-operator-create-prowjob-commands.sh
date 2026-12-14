@@ -141,24 +141,8 @@ validate_and_set_defaults() {
         exit 1
     fi
 
-    # Must-gather Configuration
-    ENABLE_MUST_GATHER="${ENABLE_MUST_GATHER:-true}"
-    # Validate ENABLE_MUST_GATHER
-    if [[ "${ENABLE_MUST_GATHER}" != "true" && "${ENABLE_MUST_GATHER}" != "false" ]]; then
-        echo "ERROR: ENABLE_MUST_GATHER should be 'true' or 'false', got: ${ENABLE_MUST_GATHER}"
-        exit 1
-    fi
-
     # Must-gather image to use for collecting debug information
     MUST_GATHER_IMAGE="${MUST_GATHER_IMAGE:-quay.io/redhat-user-workloads/ose-osc-tenant/osc-must-gather:latest}"
-
-    # Only collect must-gather on test failure
-    MUST_GATHER_ON_FAILURE_ONLY="${MUST_GATHER_ON_FAILURE_ONLY:-true}"
-    # Validate MUST_GATHER_ON_FAILURE_ONLY
-    if [[ "${MUST_GATHER_ON_FAILURE_ONLY}" != "true" && "${MUST_GATHER_ON_FAILURE_ONLY}" != "false" ]]; then
-        echo "ERROR: MUST_GATHER_ON_FAILURE_ONLY should be 'true' or 'false', got: ${MUST_GATHER_ON_FAILURE_ONLY}"
-        exit 1
-    fi
 
     # Trustee URL Configuration (defaults to empty string)
     TRUSTEE_URL="${TRUSTEE_URL:-""}"
@@ -207,9 +191,7 @@ show_usage() {
     echo "  INSTALL_KATA_RPM               - Install Kata RPM: true or false (default: true)"
     echo "  KATA_RPM_VERSION               - Kata RPM version (default: 3.17.0-3.rhaos4.19.el9)"
     echo "  SLEEP_DURATION                 - Sleep duration after tests (default: 0h)"
-    echo "  ENABLE_MUST_GATHER             - Enable must-gather: true or false (default: true)"
     echo "  MUST_GATHER_IMAGE              - Must-gather image (default: quay.io/redhat-user-workloads/ose-osc-tenant/osc-must-gather:latest)"
-    echo "  MUST_GATHER_ON_FAILURE_ONLY    - Must-gather on failure only: true or false (default: true)"
     echo "  AWS_REGION_OVERRIDE            - AWS region (default: us-east-2)"
     echo "  CUSTOM_AZURE_REGION            - Azure region (default: eastus)"
     echo "  OSC_CATALOG_TAG                - OSC catalog tag (default: latest, resolved at runtime by install-osc-operator step)"
@@ -289,12 +271,10 @@ generate_workflow() {
   env_vars+=(
     "CATALOG_SOURCE_IMAGE: ${CATALOG_SOURCE_IMAGE:-\"\"}"
     "CATALOG_SOURCE_NAME: ${CATALOG_SOURCE_NAME}"
-    "ENABLE_MUST_GATHER: \"${ENABLE_MUST_GATHER}\""
     "INITDATA: ${INITDATA:-\"\"}"
     "INSTALL_KATA_RPM: \"${INSTALL_KATA_RPM}\""
     "KATA_RPM_VERSION: ${kata_rpm_version:-\"\"}"
     "MUST_GATHER_IMAGE: ${MUST_GATHER_IMAGE}"
-    "MUST_GATHER_ON_FAILURE_ONLY: \"${MUST_GATHER_ON_FAILURE_ONLY}\""
     "SLEEP_DURATION: ${SLEEP_DURATION}"
     "TEST_RELEASE_TYPE: ${TEST_RELEASE_TYPE}"
     "TRUSTEE_URL: ${TRUSTEE_URL:-\"\"}"
