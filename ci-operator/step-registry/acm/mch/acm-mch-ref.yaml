@@ -2,6 +2,11 @@ ref:
   as: acm-mch
   from: cli
   commands: acm-mch-commands.sh
+  grace_period: 5m0s
+  credentials:
+  - bundle: ci-pull-credentials
+    namespace: ci
+    mount_path: /var/run/secrets/ci-pull-credentials
   resources:
     requests:
       cpu: 10m
@@ -22,7 +27,9 @@ ref:
   - name: IMAGE_PULL_SECRET
     default: "multiclusterhub-operator-pull-secret"
     documentation: |-
-      default image pull secret name. Override this in your config env if you want to change it.
+      Image pull secret name. The step creates it when the target credentials
+      allow Secret creation in MCH_NAMESPACE. If creation is not permitted,
+      the MultiClusterHub uses the cluster-wide pull secret instead.
   - name: MCH_AVAILABILITY_CONFIG
     default: "High"
     documentation: |-
@@ -32,6 +39,14 @@ ref:
       than the Basic availability, which gives components a replicaCount of 1. So it is very important
       that you set spec.availabilityConfig to "Basic" if you are using multicluster engine operator on a
       single-node OpenShift cluster.
+  - name: MCH_CRD_WAIT_TIMEOUT_SECONDS
+    default: "900"
+    documentation: |-
+      Maximum number of seconds to wait for the MultiClusterHub API to become
+      discoverable before applying the MultiClusterHub resource.
   documentation: |-
-    Apply MCH crds to openshift cluster.
+    Apply MCH CRDs to the OpenShift cluster. When CLUSTER_PROFILE_DIR is
+    available, its pull-secret is used. Otherwise the shared Prow
+    ci-pull-credentials bundle is used, with the cluster-wide pull-secret
+    retained only as a fallback for environments where that bundle is absent.
     Sources proxy-conf.sh to route traffic through the bastion egress proxy if it exists to work with disconnected environments.
