@@ -322,8 +322,32 @@ fi
 versionList=$(eval $version_cmd)
 echo -e "Available cluster versions:\n${versionList}"
 
+# Prefer the exact pair selected by the controller. The source and target are
+# injected into the worker ProwJob as multi-stage parameters, so every worker
+# step consumes the same immutable selection.
+if [[ -n "${Z_STREAM_SOURCE_VERSION:-}" && -n "${Z_STREAM_TARGET_VERSION:-}" ]]; then
+  z_stream_source_version="${Z_STREAM_SOURCE_VERSION}"
+  z_stream_target_version="${Z_STREAM_TARGET_VERSION}"
+  if [[ ! "${z_stream_source_version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! "${z_stream_target_version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    log "ERROR: Z-stream controller produced an invalid pair: ${z_stream_source_version} -> ${z_stream_target_version}"
+    exit 1
+  fi
+  if [[ "$(echo "${z_stream_source_version}" | cut -d'.' -f1,2)" != "$(echo "${z_stream_target_version}" | cut -d'.' -f1,2)" ]]; then
+    log "ERROR: Z-stream source and target are not in the same Y-stream: ${z_stream_source_version} -> ${z_stream_target_version}"
+    exit 1
+  fi
+  if ! grep -Fxq "${z_stream_source_version}" <<<"${versionList}"; then
+    log "ERROR: Discovered Z-stream source ${z_stream_source_version} is no longer in the ROSA catalog"
+    exit 1
+  fi
+  OPENSHIFT_VERSION="${z_stream_source_version}"
+  z_stream_version_selected="true"
+  log "Using discovered Z-stream upgrade pair: ${z_stream_source_version} -> ${z_stream_target_version}"
+elif [[ "${Z_STREAM_UPGRADE:-false}" == "true" ]]; then
+  log "ERROR: Z-stream upgrade requested without Z_STREAM_SOURCE_VERSION and Z_STREAM_TARGET_VERSION from the controller"
+  exit 1
 # Resolve version from offset when OPENSHIFT_VERSION is not explicitly set
-if [[ -z "$OPENSHIFT_VERSION" && -n "${VERSION_OFFSET_FROM_LATEST:-}" ]]; then
+elif [[ -z "$OPENSHIFT_VERSION" && -n "${VERSION_OFFSET_FROM_LATEST:-}" ]]; then
   readarray -t y_streams < <(echo "$versionList" | cut -d'.' -f1,2 | sort -Vu)
   total=${#y_streams[@]}
   offset=${VERSION_OFFSET_FROM_LATEST}
@@ -337,7 +361,9 @@ if [[ -z "$OPENSHIFT_VERSION" && -n "${VERSION_OFFSET_FROM_LATEST:-}" ]]; then
 fi
 
 # Use the version resolved by account-roles-create so cluster provisioning uses
-# the same explicit, minimum-supported, default, or fallback version.
+# the same explicit, minimum-supported, default, or fallback Y-stream. A
+# Z-stream job keeps its exact patch selection after verifying that it belongs
+# to the account-role Y-stream.
 if [[ -f "${SHARED_DIR}/openshift_version" ]]; then
   RESOLVED_VERSION=$(cat "${SHARED_DIR}/openshift_version")
   REQUESTED_MAJOR_MINOR=$(echo "${OPENSHIFT_VERSION}" | cut -d'.' -f1,2)
@@ -346,8 +372,12 @@ if [[ -f "${SHARED_DIR}/openshift_version" ]]; then
     log "ERROR: Requested version ${OPENSHIFT_VERSION} but account-roles resolved ${RESOLVED_VERSION}. Version ${OPENSHIFT_VERSION} may not be available for this cluster type."
     exit 1
   fi
-  OPENSHIFT_VERSION="${RESOLVED_VERSION}"
-  log "Using version ${OPENSHIFT_VERSION} from account-roles-create step"
+  if [[ "${z_stream_version_selected:-false}" == "true" ]]; then
+    log "Using exact Z-stream source ${OPENSHIFT_VERSION} within account-role Y-stream ${RESOLVED_MAJOR_MINOR}"
+  else
+    OPENSHIFT_VERSION="${RESOLVED_VERSION}"
+    log "Using version ${OPENSHIFT_VERSION} from account-roles-create step"
+  fi
 fi
 
 # If OPENSHIFT_VERSION is set to "release:latest", look at the environment variable
