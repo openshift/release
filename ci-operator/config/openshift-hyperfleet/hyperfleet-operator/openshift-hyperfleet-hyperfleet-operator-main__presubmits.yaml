@@ -29,6 +29,34 @@ resources:
       cpu: 100m
       memory: 200Mi
 tests:
+- as: e2e-olmv1
+  cluster_claim:
+    architecture: amd64
+    cloud: aws
+    owner: openshift-ci
+    product: ocp
+    timeout: 1h30m0s
+    version: "4.22"
+  skip_if_only_changed: ^(\.|docs/|tools/|OWNERS$|OWNERS_ALIASES$|config/manifests/prod/kustomization\.yaml$)|\.md$
+  steps:
+    test:
+    - ref: openshift-hyperfleet-catalog-build
+    - ref: openshift-hyperfleet-install-olmv1
+    - as: test
+      cli: latest
+      commands: |
+        if ! which kubectl &>/dev/null; then
+          ln -s "$(which oc)" "${HOME}/kubectl"
+          export PATH="${HOME}:${PATH}"
+        fi
+        export GOFLAGS=-mod=mod
+        OPERATOR_NAMESPACE=hyperfleet make test-e2e-ci
+      from: src
+      resources:
+        requests:
+          cpu: "4"
+          memory: 2Gi
+    workflow: generic-claim
 - as: e2e
   cluster_claim:
     architecture: amd64
