@@ -35,154 +35,159 @@ ref:
     Writes ${ARTIFACT_DIR}/mtv-live-migration-return-status.txt; diagnostics on failure under
     ${ARTIFACT_DIR}/mtv-live-migration-return-diagnostics/.
   env:
-  - name: MTV_NAMESPACE
+  - name: MTV__NAMESPACE
     default: "openshift-mtv"
     documentation: |-
       Namespace where the MTV operator/ForkliftController is installed. Only used for the
       CCLM feature-gate preflight (forkliftcontroller + forklift-controller Deployment
-      lookup). Does NOT need to equal MTV_PROVIDER_NAMESPACE — do not repoint this at the
-      provider namespace; Provider/Map/Plan/Migration CRs use MTV_PROVIDER_NAMESPACE below.
-  - name: MTV_PROVIDER_NAMESPACE
+      lookup). Does NOT need to equal MTV__PROVIDER_NAMESPACE — do not repoint this at the
+      provider namespace; Provider/Map/Plan/Migration CRs use MTV__PROVIDER_NAMESPACE below.
+  - name: MTV__PROVIDER_NAMESPACE
     default: "mtv-integrations"
     documentation: |-
       Namespace where Provider, NetworkMap, StorageMap, Plan, and Migration CRs live. This
       is ACM's mtv-integrations namespace (where ACM creates "<cluster>-mtv" Provider
-      objects), kept separate from MTV_NAMESPACE (the operator install namespace).
-  - name: MTV_SOURCE_PROVIDER
+      objects), kept separate from MTV__NAMESPACE (the operator install namespace).
+  - name: MTV__SOURCE_PROVIDER
     default: ""
     documentation: |-
       MTV source Provider CR name for the return leg (VM currently resides here after the
-      forward migration). Empty resolves to ${SHARED_DIR}/mtv-acm-provider-name-<MTV_SOURCE_SPOKE_INDEX>
+      forward migration). Empty resolves to ${SHARED_DIR}/mtv-acm-provider-name-<MTV__SOURCE_SPOKE_INDEX>
       (written by p2p-mtv-wait-acm-providers). Set explicitly to pin a provider name instead.
-  - name: MTV_DESTINATION_PROVIDER
+  - name: MTV__DESTINATION_PROVIDER
     default: ""
     documentation: |-
       MTV destination Provider CR name for the return leg (original source cluster). Empty
-      resolves to ${SHARED_DIR}/mtv-acm-provider-name-<MTV_DEST_SPOKE_INDEX> (written by
+      resolves to ${SHARED_DIR}/mtv-acm-provider-name-<MTV__DEST__SPOKE_INDEX> (written by
       p2p-mtv-wait-acm-providers). Set explicitly to pin a provider name instead.
-  - name: MTV_TEST_VM_COUNT
+  - name: MTV__TEST_VM_COUNT
     default: "1"
     documentation: |-
-      Number of VMs to migrate back (must match MTV_TEST_VM_COUNT from the forward leg).
+      Number of VMs to migrate back (must match MTV__TEST_VM_COUNT from the forward leg).
       When >1 all VMs (test-vm-1 … test-vm-N) are migrated in a single MTV Plan.
-  - name: MTV_VM_SSH_VERIFY
+  - name: MTV__VM_SSH_VERIFY
     default: "true"
     documentation: |-
       When true, TCP-probes port 22 on each migrated VM after migration succeeds (best-effort).
-      Skipped automatically when MTV_TEST_VM_COUNT=1 (single-VM does not need peer-probe).
-  - name: MTV_TEST_VM_NAME
+      Skipped automatically when MTV__TEST_VM_COUNT=1 (single-VM does not need peer-probe).
+  - name: P2P__HS__SPOKE_VM_PREFIX
+    default: "test-vm"
+    documentation: |-
+      VM name prefix used when MTV__TEST_VM_COUNT>1 (VMs are <prefix>-1..N).
+      Must match P2P__HS__SPOKE_VM_PREFIX in p2p-create-cclm-test-vms.
+  - name: MTV__TEST_VM_NAME
     default: "test-vm-1"
     documentation: VirtualMachine name to migrate back (must match p2p-create-migration-test-vm).
-  - name: MTV_TEST_VM_NAMESPACE
+  - name: MTV__TEST_VM_NAMESPACE
     default: "vm-migration-test"
     documentation: Namespace where the VM lives on spoke-2 after the forward migration.
-  - name: MTV_TEST_VM_TARGET_NAMESPACE
+  - name: MTV__TEST_VM_TARGET_NAMESPACE
     default: ""
-    documentation: Destination namespace on spoke-1. Empty uses MTV_TEST_VM_NAMESPACE.
-  - name: MTV_PLAN_NAME
+    documentation: Destination namespace on spoke-1. Empty uses MTV__TEST_VM_NAMESPACE.
+  - name: MTV__PLAN_NAME
     default: "cclm-plan-return"
     documentation: Plan metadata.name for the return leg on the hub.
-  - name: MTV_MIGRATION_NAME
+  - name: MTV__MIGRATION_NAME
     default: "cclm-run-return"
     documentation: Migration metadata.name for the return leg on the hub.
-  - name: MTV_NETWORK_MAP_NAME
+  - name: MTV__NETWORK_MAP_NAME
     default: "spoke-network-map-return"
     documentation: NetworkMap referenced by the return Plan (created by p2p-mtv-create-return-migration-maps).
-  - name: MTV_STORAGE_MAP_NAME
+  - name: MTV__STORAGE_MAP_NAME
     default: "spoke-storage-map-return"
     documentation: StorageMap referenced by the return Plan (created by p2p-mtv-create-return-migration-maps).
-  - name: MTV_PLAN_KUBECONFIG
+  - name: MTV__PLAN_KUBECONFIG
     default: ""
     documentation: |-
       Optional hub kubeconfig for Plan/Migration create. Empty uses the step KUBECONFIG.
       ACM-52415 is hard-failed when installer system:admin is denied by validate.mtv.plan;
       there is no automatic kube:admin workaround.
-  - name: MTV_PLAN_USE_KUBEADMIN_OAUTH
+  - name: MTV__PLAN_USE_KUBEADMIN_OAUTH
     default: "false"
     documentation: |-
       Legacy optional mint of kube:admin OAuth kubeconfig. Default false: ACM-52415 hard-fails
       on system:admin Plan deny instead of switching identity. Keep false for product signal.
-  - name: MTV_PLAN_WEBHOOK_IDENTITY_TEST
+  - name: MTV__PLAN_WEBHOOK_IDENTITY_TEST
     default: "true"
     documentation: |-
       When true: probe Plan create as installer system:admin (dry-run=server). If denied by
       validate.mtv.plan / Authorization check for cluster access failed (ACM-52415), the step
       hard-fails immediately. If allowed, ApplyPlan continues as that identity. Artifacts under
       ARTIFACT_DIR/plan-webhook-identity/.
-  - name: MTV_PLAN_REQUIRE_SYSTEM_ADMIN_DENY
+  - name: MTV__PLAN_REQUIRE_SYSTEM_ADMIN_DENY
     default: "false"
     documentation: |-
       When true, fail if hub whoami is not system:admin (CI must use installer kubeconfig for
       the ACM-52415 probe). Default false skips the probe when identity is already non-admin.
-  - name: MTV_PLAN_WEBHOOK_CONFIG_NAME
+  - name: MTV__PLAN_WEBHOOK_CONFIG_NAME
     default: "mtv-plan-webhook-validating-configuration"
     documentation: ValidatingWebhookConfiguration that must remain present (anti-bypass).
-  - name: MTV_INTEGRATIONS_MANAGER_CLUSTERROLE
+  - name: MTV__INTEGRATIONS_MANAGER_CLUSTERROLE
     default: "mtv-integrations-manager-role"
     documentation: ClusterRole patched with impersonate-on verbs for UserPermission GETs when missing.
-  - name: MTV_PLAN_TYPE
+  - name: MTV__PLAN_TYPE
     default: "live"
     documentation: Plan spec.type — live for CCLM, cold for powered-off migration.
-  - name: MTV_PLAN_READY_TIMEOUT
+  - name: MTV__PLAN_READY_TIMEOUT
     default: "15m"
     documentation: Timeout for Provider/Map/Plan Ready waits.
-  - name: MTV_MIGRATION_TIMEOUT
+  - name: MTV__MIGRATION_TIMEOUT
     default: "15m"
     documentation: Max duration to wait for Migration Succeeded. Successful two-spoke runs finish in 3–6 minutes; 15m leaves headroom inside the 30m step timeout.
-  - name: MTV_MIGRATION_POLL_INTERVAL_SECONDS
+  - name: MTV__MIGRATION_POLL_INTERVAL_SECONDS
     default: "30"
     documentation: Sleep between Migration status polls.
-  - name: MTV_SOURCE_SPOKE_KUBECONFIG
+  - name: MTV__SOURCE_SPOKE_KUBECONFIG
     default: ""
     documentation: Optional source spoke kubeconfig path for the return leg. Defaults to SHARED_DIR index 2.
-  - name: MTV_DEST_SPOKE_KUBECONFIG
+  - name: MTV__DEST__SPOKE_KUBECONFIG
     default: ""
     documentation: Optional destination spoke kubeconfig path for the return leg. Defaults to SHARED_DIR index 1.
-  - name: MTV_SOURCE_SPOKE_INDEX
+  - name: MTV__SOURCE_SPOKE_INDEX
     default: "2"
     documentation: 1-based SHARED_DIR kubeconfig index for the return-leg source spoke (spoke-2).
-  - name: MTV_DEST_SPOKE_INDEX
+  - name: MTV__DEST__SPOKE_INDEX
     default: "1"
     documentation: 1-based SHARED_DIR kubeconfig index for the return-leg destination spoke (spoke-1).
-  - name: MTV_CNV_NAMESPACE
+  - name: MTV__CNV_NAMESPACE
     default: "openshift-cnv"
     documentation: OpenShift Virtualization namespace on spokes (KubeVirt/HCO).
-  - name: MTV_KUBEVIRT_NAME
+  - name: MTV__KUBEVIRT_NAME
     default: "kubevirt-kubevirt-hyperconverged"
     documentation: KubeVirt CR name on spokes (HCO-managed). MTV inventory reads developerConfiguration.featureGates here.
-  - name: MTV_HCO_NAME
+  - name: MTV__HCO_NAME
     default: "kubevirt-hyperconverged"
     documentation: HyperConverged CR name patched when ensuring DecentralizedLiveMigration.
-  - name: MTV_ENSURE_DECENTRALIZED_LIVE_MIGRATION
+  - name: MTV__ENSURE_DECENTRALIZED_LIVE_MIGRATION
     default: "true"
     documentation: Patch HCO developerConfiguration.featureGates on spokes when gate is missing (live plans only).
-  - name: MTV_FORKLIFT_CONTROLLER_NAME
+  - name: MTV__FORKLIFT_CONTROLLER_NAME
     default: "forklift-controller"
     documentation: ForkliftController / deployment name on the hub (CCLM preflight).
-  - name: MTV_PROVIDER_INVENTORY_REFRESH_WAIT
+  - name: MTV__PROVIDER_INVENTORY_REFRESH_WAIT
     default: "5m"
     documentation: Wait for providers Ready after inventory refresh before Plan creation.
-  - name: MTV_SYNC_CONTROLLER_WAIT
+  - name: MTV__SYNC_CONTROLLER_WAIT
     default: "10m"
     documentation: Wait for virt-synchronization-controller Available on each spoke before live migration.
-  - name: MTV_SYNC_STUCK_MINUTES
+  - name: MTV__SYNC_STUCK_MINUTES
     default: "20"
     documentation: Fail migration wait if Synchronization pipeline stays Running with VMIM stuck in sync phases longer than this (0 disables).
-  - name: MTV_MIGRATION_SUFFIX
+  - name: MTV__MIGRATION_SUFFIX
     default: "-return"
     documentation: |-
       Suffix applied to all artifact names (status file, diag dir, JUnit XML, suite name).
       Defaults to "-return" for this step so return-leg artifacts are distinct from the forward leg.
-  - name: MTV_CLEANUP_DEST_BEFORE_MIGRATION
+  - name: MTV__CLEANUP_DEST_BEFORE_MIGRATION
     default: "true"
     documentation: |-
       When true, remove stale VM/DV/PVC on the destination (spoke-1) before Plan creation.
       Required for the return leg — spoke-1 may still hold the original pre-migration VM.
-  - name: P2P_CCLM_DEBUG_MODE
+  - name: P2P__CCLM__DEBUG_MODE
     default: "false"
     documentation: |-
       When true, log failures and exit 0 so downstream debug steps can run.
-      Set P2P_CCLM_DEBUG_MODE=true in the job env during CCLM investigation.
+      Set P2P__CCLM__DEBUG_MODE=true in the job env during CCLM investigation.
   - name: LP_QE__CR__TS_NAME__PFX__ACM
     default: ""
     documentation: |-

@@ -5,16 +5,16 @@
 # Supports hub↔spoke and spoke↔spoke topologies via generalized or legacy env vars:
 #
 #   Generalized (topology-agnostic, preferred for spoke-spoke):
-#     MTV_SRC_PROVIDER / MTV_DST_PROVIDER       — forward direction src / dst provider names
-#     MTV_FWD_NETWORK_MAP / MTV_FWD_STORAGE_MAP — forward direction map names
-#     MTV_REV_NETWORK_MAP / MTV_REV_STORAGE_MAP — reverse direction map names
-#     MTV_SRC_STORAGE_NAME / MTV_DST_STORAGE_CLASS — forward direction storage mapping
-#     MTV_DST_STORAGE_NAME / MTV_SRC_STORAGE_CLASS — reverse direction storage mapping
+#     MTV__SRC__PROVIDER / MTV__DST__PROVIDER       — forward direction src / dst provider names
+#     MTV__FWD__NETWORK_MAP / MTV__FWD__STORAGE_MAP — forward direction map names
+#     MTV__REV__NETWORK_MAP / MTV__REV__STORAGE_MAP — reverse direction map names
+#     MTV__SRC__STORAGE_NAME / MTV__DST__STORAGE_CLASS — forward direction storage mapping
+#     MTV__DST__STORAGE_NAME / MTV__SRC__STORAGE_CLASS — reverse direction storage mapping
 #
 #   Legacy hub↔spoke names (backward-compatible, used when generalized names are absent):
-#     MTV_HS_HUB_PROVIDER / MTV_HS_SPOKE_PROVIDER
-#     MTV_HS_HUB_TO_SPOKE_* / MTV_HS_SPOKE_TO_HUB_*
-#     MTV_HS_HUB_STORAGE_NAME / MTV_HS_SPOKE_STORAGE_CLASS (etc.)
+#     MTV__HS__HUB_PROVIDER / MTV__HS__SPOKE_PROVIDER
+#     MTV__HS__HUB_TO_SPOKE_* / MTV__HS__SPOKE_TO_HUB_*
+#     MTV__HS__HUB_STORAGE_NAME / MTV__HS__SPOKE_STORAGE_CLASS (etc.)
 #
 # Requires p2p-mtv-register-providers (providers Ready) and ODF Available on
 # both clusters before this step.
@@ -44,7 +44,7 @@ RefreshProviderInventory() {
     typeset ts
 
     ts="$(date -u +%s)"
-    oc annotate "provider/${providerName}" -n "${MTV_NAMESPACE}" \
+    oc annotate "provider/${providerName}" -n "${MTV__NAMESPACE}" \
         "forklift.konveyor.io/inventory-refresh=${ts}" --overwrite
 }
 
@@ -52,8 +52,8 @@ RefreshProviderInventory() {
 WaitProviderReady() {
     typeset providerName="${1:?}"
 
-    oc wait "provider/${providerName}" -n "${MTV_NAMESPACE}" \
-        --for=condition=Ready --timeout="${MTV_HS_PROVIDER_READY_TIMEOUT}"
+    oc wait "provider/${providerName}" -n "${MTV__NAMESPACE}" \
+        --for=condition=Ready --timeout="${MTV__HS__PROVIDER_READY_TIMEOUT}"
 }
 
 # ApplyNetworkMap — create pod→pod NetworkMap for cross-cluster pod networking.
@@ -64,7 +64,7 @@ ApplyNetworkMap() {
 
     jq -n \
         --arg name    "${mapName}" \
-        --arg ns      "${MTV_NAMESPACE}" \
+        --arg ns      "${MTV__NAMESPACE}" \
         --arg srcProv "${srcProvider}" \
         --arg dstProv "${dstProvider}" \
         '{
@@ -91,7 +91,7 @@ ApplyStorageMap() {
 
     jq -n \
         --arg name     "${mapName}" \
-        --arg ns       "${MTV_NAMESPACE}" \
+        --arg ns       "${MTV__NAMESPACE}" \
         --arg srcProv  "${srcProvider}" \
         --arg dstProv  "${dstProvider}" \
         --arg srcName  "${srcStorageName}" \
@@ -118,37 +118,37 @@ WaitMapReady() {
     typeset kind="${1:?}"
     typeset name="${2:?}"
 
-    oc wait "${kind}/${name}" -n "${MTV_NAMESPACE}" \
-        --for=condition=Ready --timeout="${MTV_HS_MAP_READY_TIMEOUT}"
+    oc wait "${kind}/${name}" -n "${MTV__NAMESPACE}" \
+        --for=condition=Ready --timeout="${MTV__HS__MAP_READY_TIMEOUT}"
 }
 
 # --- Resolve generalized env var aliases (fall back to legacy hub/spoke names) ---
 
 # Forward direction: source cluster → destination cluster.
-typeset _fwdSrcProv="${MTV_SRC_PROVIDER:-${MTV_HS_HUB_PROVIDER}}"
-typeset _fwdDstProv="${MTV_DST_PROVIDER:-${MTV_HS_SPOKE_PROVIDER}}"
-typeset _fwdNetMap="${MTV_FWD_NETWORK_MAP:-${MTV_HS_HUB_TO_SPOKE_NETWORK_MAP}}"
-typeset _fwdStorMap="${MTV_FWD_STORAGE_MAP:-${MTV_HS_HUB_TO_SPOKE_STORAGE_MAP}}"
-typeset _fwdSrcStorName="${MTV_SRC_STORAGE_NAME:-${MTV_HS_HUB_STORAGE_NAME}}"
-typeset _fwdDstStorClass="${MTV_DST_STORAGE_CLASS:-${MTV_HS_SPOKE_STORAGE_CLASS}}"
+typeset _fwdSrcProv="${MTV__SRC__PROVIDER:-${MTV__HS__HUB_PROVIDER}}"
+typeset _fwdDstProv="${MTV__DST__PROVIDER:-${MTV__HS__SPOKE_PROVIDER}}"
+typeset _fwdNetMap="${MTV__FWD__NETWORK_MAP:-${MTV__HS__HUB_TO_SPOKE_NETWORK_MAP}}"
+typeset _fwdStorMap="${MTV__FWD__STORAGE_MAP:-${MTV__HS__HUB_TO_SPOKE_STORAGE_MAP}}"
+typeset _fwdSrcStorName="${MTV__SRC__STORAGE_NAME:-${MTV__HS__HUB_STORAGE_NAME}}"
+typeset _fwdDstStorClass="${MTV__DST__STORAGE_CLASS:-${MTV__HS__SPOKE_STORAGE_CLASS}}"
 # Reverse direction: destination cluster → source cluster.
-typeset _revSrcProv="${MTV_REV_SRC_PROVIDER:-${MTV_HS_SPOKE_PROVIDER}}"
-typeset _revDstProv="${MTV_REV_DST_PROVIDER:-${MTV_HS_HUB_PROVIDER}}"
-typeset _revNetMap="${MTV_REV_NETWORK_MAP:-${MTV_HS_SPOKE_TO_HUB_NETWORK_MAP}}"
-typeset _revStorMap="${MTV_REV_STORAGE_MAP:-${MTV_HS_SPOKE_TO_HUB_STORAGE_MAP}}"
-typeset _revSrcStorName="${MTV_DST_STORAGE_NAME:-${MTV_HS_SPOKE_STORAGE_NAME}}"
-typeset _revDstStorClass="${MTV_SRC_STORAGE_CLASS:-${MTV_HS_HUB_STORAGE_CLASS}}"
+typeset _revSrcProv="${MTV__REV__SRC_PROVIDER:-${MTV__HS__SPOKE_PROVIDER}}"
+typeset _revDstProv="${MTV__REV__DST_PROVIDER:-${MTV__HS__HUB_PROVIDER}}"
+typeset _revNetMap="${MTV__REV__NETWORK_MAP:-${MTV__HS__SPOKE_TO_HUB_NETWORK_MAP}}"
+typeset _revStorMap="${MTV__REV__STORAGE_MAP:-${MTV__HS__SPOKE_TO_HUB_STORAGE_MAP}}"
+typeset _revSrcStorName="${MTV__DST__STORAGE_NAME:-${MTV__HS__SPOKE_STORAGE_NAME}}"
+typeset _revDstStorClass="${MTV__SRC__STORAGE_CLASS:-${MTV__HS__HUB_STORAGE_CLASS}}"
 
 # --- Main ---
 
-oc get ns "${MTV_NAMESPACE}" 1>/dev/null
+oc get ns "${MTV__NAMESPACE}" 1>/dev/null
 
 # Wait for both providers to be Ready.
 WaitProviderReady "${_fwdSrcProv}"
 WaitProviderReady "${_fwdDstProv}"
 
 # Optionally refresh provider inventory so StorageMap validation uses current state.
-if [[ "${MTV_HS_SKIP_INVENTORY_REFRESH}" != "true" ]]; then
+if [[ "${MTV__HS__SKIP_INVENTORY_REFRESH}" != "true" ]]; then
     RefreshProviderInventory "${_fwdSrcProv}"
     RefreshProviderInventory "${_fwdDstProv}"
 fi
@@ -170,7 +170,7 @@ WaitMapReady networkmap "${_revNetMap}"
 WaitMapReady storagemap "${_revStorMap}"
 
     set +x
-    MgmtOc get networkmap,storagemap -n "${MTV_NAMESPACE}" -o json \
+    MgmtOc get networkmap,storagemap -n "${MTV__NAMESPACE}" -o json \
         | jq '[.items[]? | {name: .metadata.name, kind: .kind, phase: (.status.phase // null), conditions: [.status.conditions[]? | {type, status, reason, message: (.message | gsub("\\b[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+\\b"; "<REDACTED-IP>") | gsub("https?://[^\\s\\"]+"; "<REDACTED-URL>"))}], ownerReferences: [.metadata.ownerReferences[]? | {kind, name}], created: .metadata.creationTimestamp}]' \
         > "${ARTIFACT_DIR}/mtv-hub-spoke-maps-status.json" 2>&1 || true
     set -x

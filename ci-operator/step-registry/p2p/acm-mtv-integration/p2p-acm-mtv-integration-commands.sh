@@ -33,6 +33,43 @@ typeset -i waitTimeoutSeconds=0
 typeset -r junitFile="${TMPDIR:-/tmp}/acm-mtv-integration-junit-$$.tsv"
 : > "${junitFile}"
 
+# RedactOutput — mask URLs, IPv4 addresses, AWS node hostnames (ip-A-B-C-D.*), and
+# remaining dotted hostnames (api.cluster.example) in oc/ssh error text and artifacts.
+# Bare hostnames must be last: URL/IP substitutions run first so they are not
+# double-matched. Example: "lookup api.ci.l2s4.p1.openshiftapps.com on 172.30.0.10:53"
+# becomes "lookup <REDACTED-HOST> on <REDACTED-IP>:53".
+function RedactOutput () {
+    sed -E -e 's#https?://[^[:space:]]+#<REDACTED-URL>#g' \
+        -e 's#ip-[0-9]+-[0-9]+-[0-9]+-[0-9]+[.a-z0-9-]*#<REDACTED-NODE>#g' \
+        -e 's#[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+#<REDACTED-IP>#g' \
+        -e 's#([a-z0-9]([a-z0-9-]*[a-z0-9])?\.){2,}[a-z]+#<REDACTED-HOST>#g'
+}
+
+# OcWithRedactedStderr — run a command with stdout unchanged and stderr passed through
+# RedactOutput. Always uses /tmp (never TMPDIR/ARTIFACT_DIR) so unredacted oc errors
+# cannot be collected as CI artifacts. xtrace is disabled so kubeconfig paths and
+# command lines are not logged. A temp file is used instead of 2> >(RedactOutput >&2)
+# because process substitution races under command substitution ($(...)).
+function OcWithRedactedStderr () {
+    typeset _wasTracing=''
+    [[ $- == *x* ]] && _wasTracing=true || _wasTracing=false
+    set +x
+
+    typeset _errFile
+    _errFile="$(mktemp /tmp/oc-stderr.XXXXXX)"
+    typeset -i _rc=0
+    "$@" 2>"${_errFile}" || _rc=$?
+    if [[ -s "${_errFile}" ]]; then
+        RedactOutput < "${_errFile}" >&2 || true
+    fi
+    rm -f "${_errFile}"
+
+    if [[ "${_wasTracing}" == "true" ]]; then
+        set -x
+    fi
+    return "${_rc}"
+}
+
 # DumpDiagnosticsOnExit — best-effort diagnostics dump on script exit.
 function DumpDiagnosticsOnExit () {
     DumpDiagnostics
@@ -84,37 +121,37 @@ function EnableMchComponents () {
 # WaitMchRunning — MultiClusterHub must settle back to Running after the component change.
 function WaitMchRunning () {
     oc -n "${mchNs}" wait "multiclusterhub/${mchName}" \
-        --for=jsonpath='{.status.phase}'=Running --timeout="${P2P_ACM_MTV_WAIT_TIMEOUT}"
+        --for=jsonpath='{.status.phase}'=Running --timeout="${P2P__ACM__MTV_WAIT_TIMEOUT}"
 }
 
 # WaitMtvAddonAvailable — the mtv-operator add-on is placed on local-cluster only.
 # Available alone is not enough for ACM-52359 (can be True while ManifestApplied=False).
 function WaitMtvAddonAvailable () {
-    oc wait clustermanagementaddon/mtv-operator --for=create --timeout="${P2P_ACM_MTV_WAIT_TIMEOUT}"
+    oc wait clustermanagementaddon/mtv-operator --for=create --timeout="${P2P__ACM__MTV_WAIT_TIMEOUT}"
     oc -n "${localCluster}" wait managedclusteraddon/mtv-operator --for=create \
-        --timeout="${P2P_ACM_MTV_WAIT_TIMEOUT}"
+        --timeout="${P2P__ACM__MTV_WAIT_TIMEOUT}"
     oc -n "${localCluster}" wait managedclusteraddon/mtv-operator --for=condition=Available \
-        --timeout="${P2P_ACM_MTV_WAIT_TIMEOUT}"
+        --timeout="${P2P__ACM__MTV_WAIT_TIMEOUT}"
 }
 
 # MtvAddonManifestAppliedStatus — print ManifestApplied status (True/False/empty).
 function MtvAddonManifestAppliedStatus () {
-    oc -n "${localCluster}" get managedclusteraddon/mtv-operator \
-        -o jsonpath='{.status.conditions[?(@.type=="ManifestApplied")].status}' 2>/dev/null || true
+    OcWithRedactedStderr oc -n "${localCluster}" get managedclusteraddon/mtv-operator \
+        -o jsonpath='{.status.conditions[?(@.type=="ManifestApplied")].status}' || true
 }
 
 # DumpMtvAddonManifestAppliedFailure — print ACM-52359 fingerprint + ManifestWork denials.
 function DumpMtvAddonManifestAppliedFailure () {
     typeset status reason message
     status="$(MtvAddonManifestAppliedStatus)"
-    reason="$(oc -n "${localCluster}" get managedclusteraddon/mtv-operator \
-        -o jsonpath='{.status.conditions[?(@.type=="ManifestApplied")].reason}' 2>/dev/null || true)"
-    message="$(oc -n "${localCluster}" get managedclusteraddon/mtv-operator \
-        -o jsonpath='{.status.conditions[?(@.type=="ManifestApplied")].message}' 2>/dev/null || true)"
+    reason="$(OcWithRedactedStderr oc -n "${localCluster}" get managedclusteraddon/mtv-operator \
+        -o jsonpath='{.status.conditions[?(@.type=="ManifestApplied")].reason}' || true)"
+    message="$(OcWithRedactedStderr oc -n "${localCluster}" get managedclusteraddon/mtv-operator \
+        -o jsonpath='{.status.conditions[?(@.type=="ManifestApplied")].message}' || true)"
     printf 'ERROR: mtv-operator ManifestApplied=%s reason=%s (ACM-52359: MTV add-on fails to apply ForkliftController due to missing work-agent RBAC). message=%s\n' \
         "${status:-unknown}" "${reason:-}" "${message:-}" >&2
     oc -n "${localCluster}" get manifestwork -o wide >&2 || true
-    oc -n "${localCluster}" get manifestwork -o json 2>/dev/null |
+    OcWithRedactedStderr oc -n "${localCluster}" get manifestwork -o json |
         jq -r --arg addon mtv-operator '
             .items[]
             | select(.metadata.name | test($addon; "i"))
@@ -146,18 +183,18 @@ function WaitMtvAddonManifestApplied () {
 
 # WaitForkliftController — ACM-applied ForkliftController reconciled with CCLM enabled.
 function WaitForkliftController () {
-    oc wait crd/forkliftcontrollers.forklift.konveyor.io --for=create --timeout="${P2P_ACM_MTV_WAIT_TIMEOUT}"
+    oc wait crd/forkliftcontrollers.forklift.konveyor.io --for=create --timeout="${P2P__ACM__MTV_WAIT_TIMEOUT}"
     oc wait crd/forkliftcontrollers.forklift.konveyor.io --for=condition=Established \
-        --timeout="${P2P_ACM_MTV_WAIT_TIMEOUT}"
-    oc -n "${MTV_INSTALL_NAMESPACE}" wait "forkliftcontroller/${MTV_FORKLIFT_CONTROLLER_NAME}" \
-        --for=create --timeout="${P2P_ACM_MTV_WAIT_TIMEOUT}"
-    oc -n "${MTV_INSTALL_NAMESPACE}" wait "deployment/${MTV_FORKLIFT_CONTROLLER_NAME}" \
-        --for=create --timeout="${P2P_ACM_MTV_WAIT_TIMEOUT}"
-    oc -n "${MTV_INSTALL_NAMESPACE}" wait "deployment/${MTV_FORKLIFT_CONTROLLER_NAME}" \
-        --for=condition=Available --timeout="${P2P_ACM_MTV_WAIT_TIMEOUT}"
+        --timeout="${P2P__ACM__MTV_WAIT_TIMEOUT}"
+    oc -n "${MTV__INSTALL_NAMESPACE}" wait "forkliftcontroller/${MTV__FORKLIFT_CONTROLLER_NAME}" \
+        --for=create --timeout="${P2P__ACM__MTV_WAIT_TIMEOUT}"
+    oc -n "${MTV__INSTALL_NAMESPACE}" wait "deployment/${MTV__FORKLIFT_CONTROLLER_NAME}" \
+        --for=create --timeout="${P2P__ACM__MTV_WAIT_TIMEOUT}"
+    oc -n "${MTV__INSTALL_NAMESPACE}" wait "deployment/${MTV__FORKLIFT_CONTROLLER_NAME}" \
+        --for=condition=Available --timeout="${P2P__ACM__MTV_WAIT_TIMEOUT}"
 
     typeset gate
-    gate="$(oc -n "${MTV_INSTALL_NAMESPACE}" get "forkliftcontroller/${MTV_FORKLIFT_CONTROLLER_NAME}" \
+    gate="$(oc -n "${MTV__INSTALL_NAMESPACE}" get "forkliftcontroller/${MTV__FORKLIFT_CONTROLLER_NAME}" \
         -o jsonpath='{.spec.feature_ocp_live_migration}')"
     [[ "${gate}" == "true" ]] || {
         printf 'ERROR: ACM ForkliftController feature_ocp_live_migration=%s (expected true)\n' "${gate}" >&2
@@ -172,17 +209,17 @@ function WaitControllerLiveMigrationEnv () {
     deadline=$(( SECONDS + waitTimeoutSeconds ))
 
     while (( SECONDS < deadline )); do
-        envVal="$(oc -n "${MTV_INSTALL_NAMESPACE}" get "deployment/${MTV_FORKLIFT_CONTROLLER_NAME}" \
+        envVal="$(oc -n "${MTV__INSTALL_NAMESPACE}" get "deployment/${MTV__FORKLIFT_CONTROLLER_NAME}" \
             -o jsonpath='{.spec.template.spec.containers[*].env[?(@.name=="FEATURE_OCP_LIVE_MIGRATION")].value}' \
             || true)"
         if [[ "${envVal}" == "true" ]]; then
-            oc -n "${MTV_INSTALL_NAMESPACE}" rollout status "deployment/${MTV_FORKLIFT_CONTROLLER_NAME}" \
-                --timeout="${P2P_ACM_MTV_WAIT_TIMEOUT}"
+            oc -n "${MTV__INSTALL_NAMESPACE}" rollout status "deployment/${MTV__FORKLIFT_CONTROLLER_NAME}" \
+                --timeout="${P2P__ACM__MTV_WAIT_TIMEOUT}"
             return 0
         fi
         sleep 10
     done
-    printf 'ERROR: FEATURE_OCP_LIVE_MIGRATION not true on %s\n' "${MTV_FORKLIFT_CONTROLLER_NAME}" >&2
+    printf 'ERROR: FEATURE_OCP_LIVE_MIGRATION not true on %s\n' "${MTV__FORKLIFT_CONTROLLER_NAME}" >&2
     return 1
 }
 
@@ -193,20 +230,20 @@ function WaitPlanWebhookServing () {
     typeset svcNs ready=""
     deadline=$(( SECONDS + waitTimeoutSeconds ))
 
-    oc wait "validatingwebhookconfiguration/${MTV_PLAN_WEBHOOK_CONFIG_NAME}" --for=create \
-        --timeout="${P2P_ACM_MTV_WAIT_TIMEOUT}"
-    svcNs="$(oc get "validatingwebhookconfiguration/${MTV_PLAN_WEBHOOK_CONFIG_NAME}" \
+    oc wait "validatingwebhookconfiguration/${MTV__PLAN_WEBHOOK_CONFIG_NAME}" --for=create \
+        --timeout="${P2P__ACM__MTV_WAIT_TIMEOUT}"
+    svcNs="$(oc get "validatingwebhookconfiguration/${MTV__PLAN_WEBHOOK_CONFIG_NAME}" \
         -o jsonpath='{.webhooks[0].clientConfig.service.namespace}')"
     [[ -n "${svcNs}" ]]
 
     while (( SECONDS < deadline )); do
         ready="$(oc -n "${svcNs}" get endpointslice \
-            -l "kubernetes.io/service-name=${MTV_PLAN_WEBHOOK_SERVICE_NAME}" -o json |
+            -l "kubernetes.io/service-name=${MTV__PLAN_WEBHOOK_SERVICE_NAME}" -o json |
             jq -r '[.items[].endpoints[]? | select(.conditions.ready == true)] | length' || true)"
         [[ "${ready}" =~ ^[1-9][0-9]*$ ]] && return 0
         sleep 10
     done
-    printf 'ERROR: %s has no ready endpoints in %s\n' "${MTV_PLAN_WEBHOOK_SERVICE_NAME}" "${svcNs}" >&2
+    printf 'ERROR: %s has no ready endpoints in %s\n' "${MTV__PLAN_WEBHOOK_SERVICE_NAME}" "${svcNs}" >&2
     return 1
 }
 
@@ -225,7 +262,7 @@ function DumpDiagnostics () {
         jq '[.items[] | {name: .metadata.name,
              conditions: [.status.conditions[]? | {type, status, reason, message}]}]' \
         > "${diagDir}/local-cluster-addons-status.json" 2>&1 || true
-    [[ -n "${localCluster}" ]] && oc -n "${localCluster}" get manifestwork -o json 2>/dev/null |
+    [[ -n "${localCluster}" ]] && OcWithRedactedStderr oc -n "${localCluster}" get manifestwork -o json |
         jq --arg addon mtv-operator '
             [.items[]
              | select(.metadata.name | test($addon; "i"))
@@ -241,7 +278,7 @@ function DumpDiagnostics () {
                 ]}]' \
         > "${diagDir}/mtv-manifestworks-status.json" 2>&1 || true
     oc get operatorpolicy -A > "${diagDir}/operatorpolicies.txt" 2>&1 || true
-    oc -n "${MTV_INSTALL_NAMESPACE}" get subscription,csv,forkliftcontroller,deploy,pods \
+    oc -n "${MTV__INSTALL_NAMESPACE}" get subscription,csv,forkliftcontroller,deploy,pods \
         > "${diagDir}/mtv-install-namespace.txt" 2>&1 || true
 }
 
@@ -257,7 +294,11 @@ function JStep () {
     fi
     typeset name="${1:?}"; shift
     typeset -i t0=$SECONDS rc=0
-    "$@" || rc=$?
+    # A function on the LHS of || runs with errexit disabled; the subshell keeps set -e active.
+    set +e
+    ( set -e; "$@" )
+    rc=$?
+    set -e
     typeset -i elapsed=$(( SECONDS - t0 ))
     if (( rc == 0 )); then
         printf 'PASS\t%s\t%d\t\n' "${name}" "${elapsed}" >> "${junitFile}"
@@ -328,15 +369,17 @@ function WriteJunit () {
 # EnableAndWaitMch — enable MTV MCH components then wait Running.
 function EnableAndWaitMch () {
     typeset -a mchComponentsArr=()
-    read -r -a mchComponentsArr <<<"${MTV_MCH_COMPONENTS}"
+    read -r -a mchComponentsArr <<<"${MTV__MCH_COMPONENTS}"
     EnableMchComponents "${mchComponentsArr[@]}"
     WaitMchRunning
 }
 
-waitTimeoutSeconds="$(ParseDurationSeconds "${P2P_ACM_MTV_WAIT_TIMEOUT}")"
+waitTimeoutSeconds="$(ParseDurationSeconds "${P2P__ACM__MTV_WAIT_TIMEOUT}")"
 ResolveMultiClusterHub
 
 typeset -i stepRc=0
+# Not `( ... ) || rc=$?`: the LHS of || runs with errexit disabled.
+set +e
 (
     set -e
     JStep "MCH: cnv-mtv-integrations Running" EnableAndWaitMch
@@ -349,13 +392,15 @@ typeset -i stepRc=0
     JStep "ForkliftController: FEATURE_OCP_LIVE_MIGRATION env" WaitControllerLiveMigrationEnv
     JStep "Plan webhook: ready endpoints" WaitPlanWebhookServing
     true
-) || stepRc=$?
+)
+stepRc=$?
+set -e
 
 # Always write JUnit XML — on success and on failure.
 WriteJunit
 
 if [[ -n "${ARTIFACT_DIR}" ]]; then
-    oc -n "${MTV_INSTALL_NAMESPACE}" get csv,forkliftcontroller \
+    oc -n "${MTV__INSTALL_NAMESPACE}" get csv,forkliftcontroller \
         > "${ARTIFACT_DIR}/acm-mtv-integration-status.txt" 2>&1 || true
 fi
 
