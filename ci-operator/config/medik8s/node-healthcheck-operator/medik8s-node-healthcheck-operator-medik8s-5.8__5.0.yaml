@@ -44,6 +44,29 @@ images:
         as:
         - system-tests-builder
     to: nhc-weekly-test-runner
+  - dockerfile_literal: |
+      FROM system-tests-builder AS go-builder
+      FROM quay.io/operator-framework/operator-sdk:v1.42.2 AS operator-sdk
+      FROM docker.io/mikefarah/yq:4.53.2 AS yq
+      FROM nested-podman
+      USER 0
+      RUN dnf install -y git make skopeo jq findutils tar gzip gettext && dnf clean all
+      COPY --from=go-builder /opt/app-root/src/go /opt/app-root/src/go
+      COPY --from=operator-sdk /usr/local/bin/operator-sdk /usr/local/bin/operator-sdk
+      COPY --from=yq /usr/bin/yq /usr/local/bin/yq
+      ENV GOROOT=/opt/app-root/src/go
+      ENV PATH=/opt/app-root/src/go/bin:$PATH
+      COPY nhc-src/ /opt/nhc-ci-src/
+    from: nested-podman
+    inputs:
+      src:
+        paths:
+        - destination_dir: nhc-src/
+          source_path: /go/src/github.com/medik8s/node-healthcheck-operator/.
+      system-tests-builder:
+        as:
+        - system-tests-builder
+    to: source-upgrade-test-runner
 prowgen:
   enable_secrets_store_csi_driver: true
 releases:
@@ -305,6 +328,26 @@ tests:
         requests:
           cpu: "2"
           memory: 4Gi
+    workflow: ipi-aws
+- as: e2e-system-tests-nhc-upstream-pr-upgrade
+  capabilities:
+  - nested-podman
+  optional: true
+  skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
+      ECO_DUMP_FAILED_TESTS: "true"
+      SOURCE_OPERATOR: nhc
+      TEST_NAME: e2e-system-tests-nhc-upstream-pr-upgrade
+      TEST_STEPS: medik8s-source-upgrade
+    post:
+    - ref: medik8s-analyze-e2e-failure
+    - chain: ipi-aws-post
+    - ref: send-results-to-reportportal
+    test:
+    - ref: medik8s-source-upgrade
     workflow: ipi-aws
 zz_generated_metadata:
   branch: medik8s-5.8
