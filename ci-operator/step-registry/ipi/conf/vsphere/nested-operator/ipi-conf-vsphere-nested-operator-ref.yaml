@@ -1,0 +1,65 @@
+ref:
+  as: ipi-conf-vsphere-nested-operator
+  from: upi-installer
+  grace_period: 10m
+  commands: ipi-conf-vsphere-nested-operator-commands.sh
+  resources:
+    requests:
+      cpu: 10m
+      memory: 100Mi
+  env:
+  - name: HOSTS
+    default: "1"
+    documentation: |-
+      The number of nested ESXi hosts to provision. The lease's vCPUs and memory are divided over them.
+  - name: VCENTER_VERSION
+    default: "8"
+    documentation: |-
+      The version of vCenter to provision. Valid options are 7 or 8.
+  - name: DISKGB
+    default: "1024"
+    documentation: |-
+      The size in GiB of each nested host's data disk, which becomes its VMFS datastore.
+  - name: USING_NESTED_SHARED_DATASTORE
+    default: "true"
+    documentation: |-
+      Whether the install-config failure domains use the shared NFS datastore the controller mounts on
+      every nested host (true) or the per-host VMFS datastores it creates (false). The datastore is
+      named after the export path's last component.
+  - name: NFS_SERVER
+    default: "fsf-dal1003h-fz.adn.networklayer.com"
+    documentation: |-
+      The NFS server of the shared datastore, written to spec.sharedDatastore.nfs.server.
+  - name: NFS_PATH
+    default: "/DSW02SEV2284482_22/data01"
+    documentation: |-
+      The export path of the shared datastore, written to spec.sharedDatastore.nfs.path.
+  - name: NFS_TYPE
+    default: "nfs41"
+    documentation: |-
+      The NFS protocol version of the shared datastore: nfs3 or nfs41.
+  - name: NESTED_ENV_CREDENTIALS_SECRET
+    default: "nested-vcenter"
+    documentation: |-
+      Name of the Secret in the vsphere-infra-helpers namespace holding the hosting vCenter's credentials
+      ("<server>.username" and "<server>.password"), written and rotated by hand. The controller reads it;
+      this step never creates it.
+  credentials:
+  - collection: vsphere
+    group: ibmcloud/ci
+    mount_path: /var/run/vault/vsphere-ibmcloud-ci
+  documentation: >-
+    Provisions a nested environment in the vCenter associated with the ${SHARED_DIR}/LEASE_single.json by
+    creating a NestedEnvironment object and waiting for it to become Ready. The install-config.yaml will
+    be updated to reflect the nested vCenter. This step is to be called after some other step that sets up
+    the install-config and the vips. The persistent controller, its CRD and the hosting-vCenter credential
+    Secret must already be deployed to the vsphere-infra-helpers namespace of the build farm. Requires the
+    ipi-conf-vsphere-nested-zones (or -host-groups) step to have run first, as its
+    nested-ansible-platform.yaml fixes the nested inventory this object creates.
+
+    Deliberate differences from the legacy Ansible step: the nested portgroups are named after the
+    leased network's basename (spec.failureDomains[].networks and the install-config failure domains
+    agree on that one name; the legacy platform file's "VM Network" placeholder is ignored);
+    nested-inventory.json and platform.json are not written (grep shows the only consumer of the
+    former was the legacy step itself, and the diags step that reads the latter is set +e and never
+    worked against the nested vCenter).
