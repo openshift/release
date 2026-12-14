@@ -1,0 +1,82 @@
+ref:
+  as: kit-ci-run
+  from_image:
+    namespace: ocp
+    name: "4.22"
+    tag: upi-installer
+  grace_period: 10m
+  commands: kit-ci-run-commands.sh
+  resources:
+    requests:
+      cpu: 10m
+      memory: 100Mi
+  timeout: 1h0m0s
+  env:
+  - name: KIT_CI_VERSION
+    default: latest
+    documentation: |-
+      Tag of the kit-ci GitHub release to install on the host, see
+      https://github.com/openshift-eng/kit-ci/releases.
+  - name: KIT_CI_SHA256
+    default: ""
+    documentation: |-
+      Optional sha256 the downloaded kit-ci binary must match. When
+      empty, the digest published with the GitHub release is used.
+  - name: KIT_CI_COMPONENTS
+    default: ""
+    documentation: |-
+      Required. Space-separated components of the release image whose
+      tests kit-ci reads, for example "machine-config-operator".
+  - name: KIT_CI_SUITES
+    default: ""
+    documentation: |-
+      Required. Space-separated suites to run with "kit-ci run", for
+      example "openshift/machine-config-operator/integration".
+  - name: KIT_CI_FEATURE_SET
+    default: ""
+    documentation: |-
+      Passed to "kit-ci run" as --feature-set when set.
+  - name: KIT_CI_PARALLEL_GROUPS
+    default: ""
+    documentation: |-
+      Passed to "kit-ci run" as --parallel-groups when set.
+  - name: KIT_CI_PARALLEL_TESTS
+    default: ""
+    documentation: |-
+      Passed to "kit-ci run" as --parallel-tests when set.
+  credentials:
+  - namespace: test-credentials
+    bundle: registry-pull-credentials
+    mount_path: /var/run/registry-pull-credentials
+  documentation: |-
+    Run kit-ci (https://github.com/openshift-eng/kit-ci) against the
+    release image of the job (RELEASE_IMAGE_LATEST, which ci-operator
+    sets when the test config defines a "latest" release; the step fails
+    without it). See the kit-ci documentation for what kit-ci does.
+
+    kit-ci does not run in the step pod. The step connects over SSH to a
+    host that a previous step has provisioned, downloads kit-ci there
+    from its GitHub release (KIT_CI_VERSION), checks its sha256 and
+    runs it. Any provisioning step that exports the two files below
+    will do; kit-infra-aws-ec2 is the one the kit-it workflow uses. The
+    host needs curl, jq and tar, and whatever kit-ci needs to run the
+    suites (the kit CLI, which kit-infra-aws-ec2 installs).
+
+    The step runs the KIT_CI_SUITES of KIT_CI_COMPONENTS with "kit-ci
+    run" and fails if kit-ci run fails.
+
+    kit-ci is given the release image and a pull secret: the CI registry
+    credentials mounted in this step, needed to pull the release image,
+    joined with ${CLUSTER_PROFILE_DIR}/pull-secret if the profile has
+    one. The secret is copied to the host with mode 0600 and removed
+    when the step ends.
+
+    The kit-ci output is saved in ${ARTIFACT_DIR}/kit-ci/ and the jUnit
+    reports of the tests in ${ARTIFACT_DIR}/junit/. If the step fails, the kit daemon log and Podman diagnostics of the host are
+    saved too.
+
+    Expects in SHARED_DIR:
+      ${SHARED_DIR}/public_address
+      ${SHARED_DIR}/ssh_user
+    Expects in cluster_profile:
+      ${CLUSTER_PROFILE_DIR}/ssh-privatekey

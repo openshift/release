@@ -5,34 +5,51 @@ workflow:
     pre:
     - ref: kit-infra-aws-ec2
     test:
-    - ref: kit-it-demo
+    - ref: kit-ci-run
     post:
     - ref: aws-deprovision-stacks
   documentation: |-
     Integration testing flow for kit
-    (https://github.com/openshift-eng/kit) on a
-    standalone AWS EC2 host.
+    (https://github.com/openshift-eng/kit),
+    driven by the kit-ci harness
+    (https://github.com/openshift-eng/kit-ci), on a standalone AWS EC2
+    host.
 
     pre: kit-infra-aws-ec2 provisions the host (Ubuntu 24.04 LTS with
     rootless Podman and its API socket, the kit CLI and kubectl) and
     exports ${SHARED_DIR}/public_address and ${SHARED_DIR}/ssh_user.
-    test: kit-it-demo runs the kit README quickstart; when the run
-    provides a release image (RELEASE_IMAGE_LATEST) it deploys the MCO
-    from it through the README deployment plan and asserts its health,
-    otherwise it exercises the basic cluster lifecycle. post:
-    aws-deprovision-stacks removes the CloudFormation stack.
+    test: kit-ci-run runs kit-ci against the release image of the run
+    (RELEASE_IMAGE_LATEST); see its documentation for the KIT_CI_*
+    parameters. post: aws-deprovision-stacks removes the CloudFormation
+    stack.
 
     Requires an AWS cluster_profile (for example openshift-org-aws)
-    providing ${CLUSTER_PROFILE_DIR}/.awscred and the SSH key pair.
+    providing ${CLUSTER_PROFILE_DIR}/.awscred and the SSH key pair, and
+    a "latest" release, so the test steps have RELEASE_IMAGE_LATEST to
+    work on.
 
     Consumers extend the flow with their own test steps. Note that a test
     list in the consumer configuration replaces the workflow's test chain,
-    so keep the demo in the list to run it before the consumer steps on
-    the same host:
+    so keep the default test step in the list to run it before the
+    consumer steps on the same host:
 
       steps:
         cluster_profile: openshift-org-aws
         workflow: kit-it
         test:
-        - ref: kit-it-demo
+        - ref: kit-ci-run
         - ref: <consumer-test-step>
+
+    kit-it-demo runs the kit README quickstart against the same host
+    contract and stays available as a standalone step: list it explicitly
+    to run it, for example before kit-ci-run.
+
+    The kit-ci-run variables are set on the test entry to tune what it
+    drives, for example to run the suites a component declares:
+
+      steps:
+        cluster_profile: openshift-org-aws
+        workflow: kit-it
+        env:
+          KIT_CI_COMPONENTS: machine-config-operator
+          KIT_CI_SUITES: openshift/machine-config-operator/parallel
