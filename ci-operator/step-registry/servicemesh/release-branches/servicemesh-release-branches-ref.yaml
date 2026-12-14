@@ -29,12 +29,19 @@ ref:
     change made before then and nothing after. Branches are only created once the
     y-stream sync has merged the branch point.
 
-    When that commit does not already contain the tag, the tag is merged into it
-    locally first, after which the merge must share exactly the branch point with
-    upstream release-X.Y. Only Istio's proxy/ztunnel dependency pins are restored
-    after merging; other components use the upstream files. The branch is pushed
-    only once it is complete, so existing z-stream branches are never changed and
-    no pull requests are opened. Conflicts are never resolved automatically: the
+    Proxy instead starts from the tip of midstream release-X.Y and is never
+    merged: its release branches carry little beyond dependency bumps, and
+    merging a tag always conflicts on the Envoy pin in WORKSPACE. The branch is
+    only created when every commit of the tag is on that tip, counting commits
+    cherry-picked there with new SHAs; otherwise an issue is opened listing the
+    missing commits and the job fails.
+
+    For other components, when that commit does not already contain the tag, the
+    tag is merged into it locally first, after which the merge must share exactly
+    the branch point with upstream release-X.Y. Only Istio's proxy/ztunnel
+    dependency pins are restored after merging; other components use the upstream
+    files. The branch is pushed only once it is complete, so existing z-stream
+    branches are never changed and no pull requests are opened. Conflicts are never resolved automatically: the
     branch is not created, an issue is opened, and the job fails until someone
     pushes the branch.
 
