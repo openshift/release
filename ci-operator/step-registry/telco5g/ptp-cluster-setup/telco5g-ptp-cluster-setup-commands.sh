@@ -152,70 +152,10 @@ hv_ssh "mkdir -p ~/runner/cluster-setup"
 hv_ssh "cat > ~/runner/cluster-setup/redact-cloud-init.sh" < "${REDACT_SCRIPT}"
 hv_ssh "chmod +x ~/runner/cluster-setup/redact-cloud-init.sh"
 
-installer_ssh() {
-  local quoted
-  # kcli parses its own options before the remote command, so flags such as
-  # `-n`/`-F` would be eaten by argparse unless the command is one quoted arg.
-  printf -v quoted '%q' "$*"
-  hv_ssh "kcli ssh root@${CLUSTER_NAME}-installer ${quoted}"
-}
-
-# kcli ssh exits 0 even when the VM does not exist (it prints "VM ... not
-# found"), so reject a non-zero exit and test the message rather than the exit
-# status alone.
-installer_reachable() {
-  local out
-  if ! out="$(installer_ssh "true" 2>&1)"; then
-    return 1
-  fi
-  [[ "${out}" != *"not found"* ]]
-}
-
-# Turn the installer's own stage banners into [STEP] markers so the
-# prow-status steps view can show the broad install stages with timestamps.
-# The banners look like "************ RUNNING 07_deploy_openshift.sh ************";
-# the install ends with "Install complete!".
-mark_installer_steps() {
-  local line stage ts done_emitted=0
-  while IFS= read -r line; do
-    printf '%s\n' "${line}"
-    # Skip the `set -x` echo of a banner; only the rendered banner counts.
-    if [[ "${line}" != +* && "${line}" =~ \*{4,}[[:space:]]*RUNNING[[:space:]]+([^*]+) ]]; then
-      stage="${BASH_REMATCH[1]% }"
-      ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-      printf '[STEP] %s - installer: %s\n' "${ts}" "${stage}"
-    elif [[ "${done_emitted}" == "0" && "${line}" == *"Install complete!"* ]]; then
-      ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-      printf '[STEP] %s - installer: OpenShift install done\n' "${ts}"
-      done_emitted=1
-    fi
-  done
-}
-
-# Stream the installer's cloud-init log into the job trace while the install
-# runs. The Ansible `until` wait for cluster_ready.txt emits nothing for a long
-# time, so without this stream a long install is killed for having no log
-# updates. Output is redacted and then annotated with installer stage markers.
-stream_installer_log() {
-  local _i
-  # The playbook deletes the previous plan first. Poll quickly for the old
-  # installer VM to disappear (a plan delete takes ~10s), then stream the new
-  # one. kcli returns success for a missing VM, so installer_reachable inspects
-  # the output rather than the exit code.
-  for _i in $(seq 1 30); do
-    installer_reachable || break
-    sleep 1
-  done
-  while true; do
-    if installer_reachable; then
-      # Always replay from the start. A failed or silent attachment must not
-      # switch the next attempt to `tail -F`, which would start from the last 10
-      # lines and hide the early stage banners.
-      installer_ssh "tail -n +1 -F /var/log/cloud-init-output.log" | "${REDACT_SCRIPT}" | mark_installer_steps || true
-    fi
-    sleep 10
-  done
-}
+# The installer cloud-init stream runs inside the cluster setup container (see
+# run.sh below) so it is part of the container log and can be followed live
+# through `podman logs` and the PTP log relay instead of existing only in this
+# step's stdout.
 
 # Session lock shared by the PTP phases. The owning pod refreshes a heartbeat
 # while its phase runs; a lock whose container is gone or whose heartbeat
@@ -572,9 +512,92 @@ step_marker() {
   printf '[STEP] %s - %s\n' "${timestamp}" "$*"
 }
 
+# Stream the installer's cloud-init log from inside this container so it lands
+# in the container log. `podman logs -f telco5g-ptp-cluster-setup` and the PTP
+# log relay (/v1/logs/cluster-setup) can then follow the install live instead
+# of the stream existing only in the launcher step's stdout.
+installer_ssh() {
+  local quoted
+  # kcli parses its own options before the remote command, so flags such as
+  # `-n`/`-F` would be eaten by argparse unless the command is one quoted arg.
+  printf -v quoted '%q' "$*"
+  kcli ssh root@"${CLUSTER_NAME}-installer" ${quoted}
+}
+
+# kcli ssh exits 0 even when the VM does not exist (it prints "VM ... not
+# found"), so reject a non-zero exit and test the message rather than the exit
+# status alone.
+installer_reachable() {
+  local out
+  if ! out="$(installer_ssh "true" 2>&1)"; then
+    return 1
+  fi
+  [[ "${out}" != *"not found"* ]]
+}
+
+# Turn the installer's own stage banners into [STEP] markers so the steps view
+# can show the broad install stages with timestamps. The banners look like
+# "************ RUNNING 07_deploy_openshift.sh ************"; the install ends
+# with "Install complete!".
+mark_installer_steps() {
+  local line stage ts done_emitted=0
+  while IFS= read -r line; do
+    printf '%s\n' "${line}"
+    if [[ "${line}" != +* && "${line}" =~ \*{4,}[[:space:]]*RUNNING[[:space:]]+([^*]+) ]]; then
+      stage="${BASH_REMATCH[1]% }"
+      ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      printf '[STEP] %s - installer: %s\n' "${ts}" "${stage}"
+    elif [[ "${done_emitted}" == "0" && "${line}" == *"Install complete!"* ]]; then
+      ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      printf '[STEP] %s - installer: OpenShift install done\n' "${ts}"
+      done_emitted=1
+    fi
+  done
+}
+
+stream_installer_log() {
+  local _i
+  # The playbook deletes the previous plan first. Poll quickly for the old
+  # installer VM to disappear (a plan delete takes ~10s), then stream the new
+  # one. kcli returns success for a missing VM, so installer_reachable inspects
+  # the output rather than the exit code.
+  for _i in $(seq 1 30); do
+    installer_reachable || break
+    sleep 1
+  done
+  while true; do
+    if installer_reachable; then
+      # Always replay from the start. A failed or silent attachment must not
+      # switch the next attempt to `tail -F`, which would start from the last
+      # 10 lines and hide the early stage banners.
+      installer_ssh "tail -n +1 -F /var/log/cloud-init-output.log" \
+        | /runner/cluster-setup/redact-cloud-init.sh \
+        | mark_installer_steps || true
+    fi
+    sleep 10
+  done
+}
+
+install_stream_pid=""
 if [[ "${SKIP_OCP_INSTALL:-false}" != "true" ]]; then
   step_marker "Install OpenShift cluster ${CLUSTER_NAME}"
+  step_marker "Stream the installer log (redacted)"
+  # Run the streamer in its own process group so it and the ssh/tail + redactor
+  # pipeline it spawns can be stopped together by PGID when Ansible returns.
+  set -m
+  stream_installer_log &
+  install_stream_pid=$!
+  set +m
   ANSIBLE_STDOUT_CALLBACK=debug ansible-playbook -i /runner/cluster-setup/inventory /runner/cluster-setup/ocp-install.yml -e job_type="${JOB_TYPE:-}" -vv || status=$?
+  if [[ -n "${install_stream_pid}" ]]; then
+    stream_pgid="$(ps -o pgid= -p "${install_stream_pid}" 2>/dev/null | tr -d '[:space:]' || true)"
+    if [[ "${stream_pgid}" == "${install_stream_pid}" ]]; then
+      kill -- -"${install_stream_pid}" 2>/dev/null || true
+    else
+      kill "${install_stream_pid}" 2>/dev/null || true
+    fi
+    wait "${install_stream_pid}" 2>/dev/null || true
+  fi
 else
   step_marker "Skip the OpenShift install (SKIP_OCP_INSTALL=true)"
 fi
@@ -607,35 +630,9 @@ EOF
     || { echo "ERROR: unable to build the cluster setup image on the hypervisor"; exit 1; }
 fi
 
-install_stream_pid=""
-if [[ "${SKIP_OCP_INSTALL:-false}" != "true" ]]; then
-  step_marker "Stream the installer log (redacted)"
-  # Run the streamer in its own process group so the loop and the ssh/tail +
-  # redactor pipeline it spawns can be stopped together by PGID. Do not match
-  # on the command line (`pkill -f cloud-init-output.log`): ci-operator runs
-  # this step as `bash -c "<whole script>"`, so the pattern also matches this
-  # script and SIGTERMs the step (exit 255) once the setup container finishes.
-  set -m
-  stream_installer_log &
-  install_stream_pid=$!
-  set +m
-fi
-
 status=0
 step_marker "Run the cluster setup container"
 hv_ssh "podman run --rm --replace --name telco5g-ptp-cluster-setup --net=host --userns=keep-id --user 1000:1000 --security-opt label=disable -e HOME=/home/kni -e LOGNAME=kni -e USER=kni -e LIBVIRT_DEFAULT_URI=qemu:///system -e SKIP_OCP_INSTALL=${SKIP_OCP_INSTALL} -e JOB_TYPE=${JOB_TYPE:-} -e CLUSTER_NAME=${CLUSTER_NAME} -v /home/kni:/home/kni -v /var/run/libvirt:/var/run/libvirt -v /storage:/storage -v /home/kni/runner:/runner ${CLUSTER_SETUP_IMAGE} /bin/bash /runner/cluster-setup/run.sh" || status=$?
-
-if [[ -n "${install_stream_pid}" ]]; then
-  # Stop the streamer's whole process group (loop, ssh/tail and redactor). Fall
-  # back to the single PID if job control did not establish a separate group.
-  stream_pgid="$(ps -o pgid= -p "${install_stream_pid}" 2>/dev/null | tr -d '[:space:]' || true)"
-  if [[ "${stream_pgid}" == "${install_stream_pid}" ]]; then
-    kill -- -"${install_stream_pid}" 2>/dev/null || true
-  else
-    kill "${install_stream_pid}" 2>/dev/null || true
-  fi
-  wait "${install_stream_pid}" 2>/dev/null || true
-fi
 
 step_marker "Collect the cluster kubeconfig"
 if hv_ssh "test -f /home/kni/runner/cluster-setup/kubeconfig"; then
