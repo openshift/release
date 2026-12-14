@@ -159,6 +159,12 @@ tests:
   commands: just format
   container:
     from: src
+- as: fips-image-scan
+  steps:
+    dependencies:
+      SCAN_IMAGE: deploy
+    test:
+    - ref: fips-check-image-scan
 - as: olm-e2e
   cluster_claim:
     architecture: amd64
@@ -201,8 +207,7 @@ tests:
           memory: 200Mi
     - ref: tls-scanner-run
     workflow: ipi-aws
-- always_run: false
-  as: olmv1-e2e
+- as: olmv1-e2e
   cluster_claim:
     architecture: amd64
     cloud: aws
@@ -210,7 +215,6 @@ tests:
     product: ocp
     timeout: 1h0m0s
     version: "4.22"
-  optional: true
   steps:
     test:
     - ref: ipi-install-post-featureset
