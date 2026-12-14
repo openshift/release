@@ -136,6 +136,11 @@ if ! KMM_CHANNEL="${KMM_CHANNEL:-release-2.7}" \
   KMM_CATALOG_PULL_SECRET_PATH="${KMM_CATALOG_PULL_SECRET_PATH:-}" \
   make cluster-operators; then
   collect_cluster_diagnostics
+  # TEMP DEBUG (remove before merge): hold the claimed cluster so the
+  # CatalogSource/marketplace state can be inspected interactively. The
+  # claim is released only when the job ends, ~20 minutes later.
+  echo "KMM_QE_DEBUG_SLEEP: sleeping 1200s (20m) for live debugging before failing the step"
+  sleep 1200
   exit 1
 fi
 
