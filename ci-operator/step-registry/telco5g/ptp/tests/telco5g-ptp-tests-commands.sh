@@ -1192,6 +1192,15 @@ for mode in "${TEST_MODES[@]}"; do
   print_time
 done
 
+# Record that the suites ran for this build. The gather step compares this
+# stamp with its own BUILD_ID so junit left on the hypervisor by an earlier run
+# is never published as this job's results (for example when a pre step fails
+# and the tests never start).
+printf 'build=%s\njob=%s\ncompleted=%s\n' \
+  "${BUILD_ID:-${PROW_JOB_ID:-unknown}}" "${JOB_NAME:-}" \
+  "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"${ARTIFACT_DIR}/test-run.env"
+step_marker "Recorded the test run for this build"
+
 # ---------------------------------------------------------------------------
 # Collect results and determine exit status
 # ---------------------------------------------------------------------------

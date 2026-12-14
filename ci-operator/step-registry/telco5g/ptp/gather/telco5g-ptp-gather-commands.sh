@@ -138,13 +138,30 @@ hv_ssh "podman image exists registry.ci.openshift.org/ci/telco-runner:latest >/d
   || { echo "ERROR: unable to pull the telco-runner image on the hypervisor"; exit 1; }
 
 step_marker "Reuse the test runner artifacts"
-# Reuse the test runner's shared directory and artifacts. If the test step did
-# not create them, seed from the CI SHARED_DIR.
-if ! hv_ssh "test -f ~/runner/shared/kubeconfig"; then
-  hv_ssh "mkdir -p ~/runner/shared ~/runner/artifacts"
-  tar -C "$SHARED_DIR" -cf - . | hv_ssh "tar -C ~/runner/shared -xf -"
+# Refresh the reused runner state from this build. Prefer the kubeconfig and CI
+# env that this job's steps wrote, but keep the existing files as a fallback
+# when cluster-setup did not get far enough to publish a kubeconfig.
+hv_ssh "mkdir -p ~/runner/shared ~/runner/artifacts ~/runner/output"
+if [[ -f "$SHARED_DIR/kubeconfig" ]]; then
+  hv_ssh "cat > ~/runner/shared/kubeconfig" <"$SHARED_DIR/kubeconfig" || true
 fi
-hv_ssh "mkdir -p ~/runner/artifacts ~/runner/output"
+if [[ -f "$SHARED_DIR/ci.env" ]]; then
+  hv_ssh "cat > ~/runner/shared/ci.env" <"$SHARED_DIR/ci.env" || true
+else
+  hv_ssh "rm -f ~/runner/shared/ci.env" || true
+fi
+
+step_marker "Verify the tests ran for this build"
+tests_ran=false
+if hv_ssh "grep -qx 'build=${BUILD_ID:-${PROW_JOB_ID:-unknown}}' ~/runner/artifacts/test-run.env 2>/dev/null"; then
+  tests_ran=true
+else
+  # No stamp for this build means the tests step never completed a suite (for
+  # example a pre step failed). Drop any junit left on the hypervisor by an
+  # earlier run so it is not published as this job's results.
+  echo "WARN: no test run stamp for build ${BUILD_ID:-${PROW_JOB_ID:-unknown}}; discarding stale PTP test results"
+  hv_ssh "rm -f ~/runner/artifacts/test_results*.xml ~/runner/artifacts/test_results*.html ~/runner/artifacts/test_results.json ~/runner/artifacts/junit.xml ~/runner/artifacts/test-run.env" || true
+fi
 
 cat >/tmp/gather.sh <<'GATHER'
 #!/bin/bash
@@ -197,8 +214,10 @@ mkdir -p "$ARTIFACT_DIR"
 # is several GB (metrics alone is >2 GB) and streaming it uncompressed over the
 # bastion exceeded the step budget; pod logs are already uploaded by the test
 # step.
-GATHER_ARTIFACTS=(must-gather.tar.gz audit-logs.tar.gz event-filter.html camgi.html
-  test_results.json test_results_all.html test_results_*.xml)
+GATHER_ARTIFACTS=(must-gather.tar.gz audit-logs.tar.gz event-filter.html camgi.html)
+if [[ "${tests_ran}" == "true" ]]; then
+  GATHER_ARTIFACTS+=(test_results.json test_results_all.html test_results_*.xml)
+fi
 if hv_ssh "test -d ~/runner/artifacts"; then
   hv_ssh "cd ~/runner/artifacts && timeout 20m tar -czf - --ignore-failed-read ${GATHER_ARTIFACTS[*]} 2>/dev/null" \
     | tar -C "$ARTIFACT_DIR" -xzf - || true
