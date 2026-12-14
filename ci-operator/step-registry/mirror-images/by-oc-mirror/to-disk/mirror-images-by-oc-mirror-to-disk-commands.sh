@@ -98,17 +98,33 @@ else
 
     # oc-mirror is distributed via CGW which only publishes "latest"
     oc_mirror_version="latest"
+
+    # CGW ships the client as both rhel8 and rhel9 builds of the same version.
+    # Pick the one that can run in this container: the rhel9 build requires
+    # GLIBC_2.34+ and fails to start on RHEL 8 based step containers (e.g. the
+    # upi-installer image of 4.14/4.15 payloads) with "GLIBC_2.34 not found",
+    # while the rhel8 build only requires GLIBC_2.28+ and also runs on RHEL 9+
+    # hosts, including the bastion where the from-disk step executes it.
+    glibc_version="$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '{print $2}' || true)"
+    if [[ -n "${glibc_version}" ]] &&
+        [[ "$(printf '%s\n' "2.34" "${glibc_version}" | sort -V | head -n1)" == "2.34" ]]; then
+        oc_mirror_platform="rhel9"
+    else
+        oc_mirror_platform="rhel8"
+    fi
+    echo "Container glibc version: ${glibc_version:-unknown}; downloading the ${oc_mirror_platform} oc-mirror build"
+
     CGWURL="https://mirror.openshift.com/pub/cgw"
     oc_mirror_download_dir=$(mktemp -d)
     pushd "${oc_mirror_download_dir}"
     echo "Downloading oc-mirror from ${CGWURL}/oc-mirror/${oc_mirror_version}/"
     curl -fL --retry 5 --connect-timeout 30 -o oc-mirror.tar.gz \
-        "${CGWURL}/oc-mirror/${oc_mirror_version}/oc-mirror-rhel9-linux-${ARCH}.tar.gz"
+        "${CGWURL}/oc-mirror/${oc_mirror_version}/oc-mirror-${oc_mirror_platform}-linux-${ARCH}.tar.gz"
 
     echo "Verifying oc-mirror.tar.gz integrity..."
     curl -fL --retry 5 --connect-timeout 30 -o sha256sum.txt \
         "${CGWURL}/oc-mirror/${oc_mirror_version}/sha256sum.txt"
-    grep "oc-mirror-rhel9-linux-${ARCH}.tar.gz" sha256sum.txt | sed "s/oc-mirror-rhel9-linux-${ARCH}.tar.gz/oc-mirror.tar.gz/" | sha256sum -c - || {
+    grep "oc-mirror-${oc_mirror_platform}-linux-${ARCH}.tar.gz" sha256sum.txt | sed "s/oc-mirror-${oc_mirror_platform}-linux-${ARCH}.tar.gz/oc-mirror.tar.gz/" | sha256sum -c - || {
         echo "ERROR: oc-mirror.tar.gz checksum verification failed"
         exit 1
     }
