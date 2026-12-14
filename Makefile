@@ -106,6 +106,7 @@ checkconfig:
 
 jobs:  ci-operator-checkconfig
 	$(MAKE) ci-operator-prowgen
+	$(MAKE) private-multi-jobs
 	$(MAKE) sanitize-prow-jobs
 	#$(MAKE) tide-config-manager-verified
 
@@ -121,6 +122,10 @@ ci-operator-config:
 ci-operator-prowgen: 
 	$(SKIP_PULL) || $(CONTAINER_ENGINE) pull $(CONTAINER_ENGINE_OPTS) quay.io/openshift/ci-public:ci_auto-config-brancher_latest
 	$(CONTAINER_ENGINE) run $(CONTAINER_ENGINE_OPTS) $(CONTAINER_USER) --rm -v "$(CURDIR):/go/src/github.com/openshift/release$(VOLUME_MOUNT_FLAGS)" -e GOPATH=/go --entrypoint=/usr/bin/ci-operator-prowgen quay.io/openshift/ci-public:ci_auto-config-brancher_latest --from-release-repo --to-release-repo --registry /go/src/github.com/openshift/release/ci-operator/step-registry --managed-repos-config /go/src/github.com/openshift/release/core-services/prow/_managed-repos.yaml --known-infra-file infra-build-farm-periodics.yaml --known-infra-file infra-periodics.yaml --known-infra-file infra-periodics-migrated.yaml --known-infra-file infra-image-mirroring.yaml --known-infra-file infra-periodics-origin-release-images.yaml $(WHAT)
+
+.PHONY: private-multi-jobs
+private-multi-jobs:
+	python3 hack/generators/private-multi-jobs/generate.py .
 
 sanitize-prow-jobs: 
 	$(SKIP_PULL) || $(CONTAINER_ENGINE) pull $(CONTAINER_ENGINE_OPTS) quay.io/openshift/ci-public:ci_auto-config-brancher_latest
