@@ -1481,6 +1481,26 @@ if [[ -n "${RELABELER_PID}" ]]; then
 	RELABELER_PID=""
 fi
 
+if [[ -f "${DIR}/auth/kubeconfig" ]]; then
+	log_info "Recording worker zone labels and ingress router placement..."
+	oc --kubeconfig "${DIR}/auth/kubeconfig" --request-timeout=20s get nodes -l node-role.kubernetes.io/worker= \
+		-L topology.kubernetes.io/zone -L failure-domain.beta.kubernetes.io/zone || true
+
+	oc --kubeconfig "${DIR}/auth/kubeconfig" --request-timeout=20s -n openshift-ingress get pods \
+		-l ingresscontroller.operator.openshift.io/deployment-ingresscontroller=default \
+		-o wide -L topology.kubernetes.io/zone || true
+
+	# who last set the zone label, and when (gather-extra strips managedFields)
+	oc --kubeconfig "${DIR}/auth/kubeconfig" --request-timeout=20s get nodes -l node-role.kubernetes.io/worker= \
+		-o json --show-managed-fields 2>/dev/null |
+		jq -r '.items[] | .metadata.name as $n | .metadata.managedFields[]?
+			| select(.fieldsV1["f:metadata"]?["f:labels"]?["f:topology.kubernetes.io/zone"]? != null)
+			| "\($n) \(.manager) \(.operation) \(.time)"' || true
+
+	oc --kubeconfig "${DIR}/auth/kubeconfig" --request-timeout=20s get nodes -o yaml --show-managed-fields \
+		> "${ARTIFACT_DIR}/nodes-managedfields.yaml" 2>/dev/null || true
+fi
+
 # Record installation end time
 date "+%s" > "${SHARED_DIR}/TEST_TIME_INSTALL_END"
 date "+%F %X" > "${SHARED_DIR}/CLUSTER_INSTALL_END_TIME"
