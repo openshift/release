@@ -607,12 +607,12 @@ git clone --single-branch --branch OPERATOR_VERSION PTP_REPO_URL ptp-operator
 cd ptp-operator
 sed -i "s/\(CGO_ENABLED=\${CGO_ENABLED}\) \(GOOS=\${GOOS}\)/\1 CC=\"gcc -fuse-ld=gold\" \2/" hack/build.sh
 if [[ "$T5CI_VERSION" =~ 4.1[2-8]+ || "${USE_UPSTREAM:-false}" == "true" ]]; then
-  sed -i "/ENV GO111MODULE=off/ a\ENV GOMAXPROCS=20" Dockerfile
+  if [ -f Dockerfile ]; then sed -i "/ENV GO111MODULE=off/ a\ENV GOMAXPROCS=20" Dockerfile; fi
   make docker-build
 else
-  if [ -f "Dockerfile.ocp" ]; then DOCKERFILE="Dockerfile.ocp"; else DOCKERFILE="Dockerfile.ci"; fi
+  if [ -f "build/Containerfile.ocp" ]; then DOCKERFILE="build/Containerfile.ocp"; elif [ -f "Dockerfile.ocp" ]; then DOCKERFILE="Dockerfile.ocp"; else DOCKERFILE="Dockerfile.ci"; fi
   sed -i "/ENV GO111MODULE=off/ a\ENV GOMAXPROCS=20" "$DOCKERFILE"
-  podman build -t "${IMG}" -f "$DOCKERFILE"
+  podman build -t "${IMG}" -f "$DOCKERFILE" .
 fi
 podman push "${IMG}" --tls-verify=false
 OPERATOR
