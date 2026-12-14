@@ -39,6 +39,10 @@ tests:
     mkdir -p "$HOME" "$ARTIFACT_DIR"
     # UBI's inherited virtualenv must not be used by install.sh (uv sync --active).
     unset VIRTUAL_ENV
+    # Temporary paired-PR rehearsal override; remove before merging.
+    git fetch --no-tags https://github.com/shruti-rh/art-tools.git art-26557-prow-tests
+    git checkout --detach FETCH_HEAD
+    test "$(git rev-parse HEAD)" = 112f004506e0ab54290cecc6f3e208ba0659e3ed
     time make venv PYTHON_VERSION="$PYTHON_VERSION"
     time make test
     time make audit PYTHON_VERSION="$PYTHON_VERSION" || echo "WARNING: Dependency audit failed (non-blocking)."
