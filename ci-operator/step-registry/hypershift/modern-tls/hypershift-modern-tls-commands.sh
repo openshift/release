@@ -39,13 +39,84 @@ echo "Hosted control plane namespace: ${HCP_NAMESPACE}"
 # NO_PROXY + pause workaround before guest stability checks. Other modern-tls
 # consumers (no pausedUntil / no test-apps LB) are unaffected.
 HOSTEDCLUSTER_CLEARED_PAUSE=false
+HCPVIRT_OZ_LB_IP=""
+HCPVIRT_OZ_RESTORE_NOPROXY=false
+
+# Lookup test-apps LB. Distinguishes absence vs API failure (do not || true).
+# Sets HCPVIRT_OZ_LB_IP on success. Returns:
+#   0 = LB IP available
+#   1 = service absent or IP empty/pending after retries (genuine no-workaround path)
+#   2 = oc/API failure
+lookup_test_apps_lb_ip() {
+  local attempt err_file out rc
+  err_file="$(mktemp)"
+  for attempt in $(seq 1 12); do
+    out=""
+    set +e
+    out="$(oc get svc test-apps -n "${HCP_NAMESPACE}" -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>"${err_file}")"
+    rc=$?
+    set -e
+    if [[ ${rc} -ne 0 ]]; then
+      if grep -qiE 'not found|NotFound' "${err_file}"; then
+        rm -f "${err_file}"
+        HCPVIRT_OZ_LB_IP=""
+        return 1
+      fi
+      echo "  test-apps LB lookup failed (attempt ${attempt}/12): $(tr '\n' ' ' <"${err_file}")"
+      sleep 5
+      continue
+    fi
+    if [[ -n "${out}" && "${out}" != "<pending>" ]]; then
+      rm -f "${err_file}"
+      HCPVIRT_OZ_LB_IP="${out}"
+      return 0
+    fi
+    echo "  test-apps LB IP not ready yet ('${out:-<empty>}'), retrying... (${attempt}/12)"
+    sleep 5
+  done
+  if [[ -s "${err_file}" ]] && ! grep -qiE 'not found|NotFound' "${err_file}"; then
+    echo "Error: failed to look up test-apps LB in ${HCP_NAMESPACE}: $(tr '\n' ' ' <"${err_file}")"
+    rm -f "${err_file}"
+    return 2
+  fi
+  rm -f "${err_file}"
+  HCPVIRT_OZ_LB_IP=""
+  return 1
+}
 
 ensure_hostedcluster_unpaused() {
-  local paused_until
-  paused_until="$(oc get hostedcluster -n "${HOSTED_CLUSTER_NAMESPACE}" "${HOSTED_CLUSTER_NAME}" -o jsonpath='{.spec.pausedUntil}' 2>/dev/null || true)"
+  local paused_until err_file rc
+  err_file="$(mktemp)"
+  set +e
+  paused_until="$(oc get hostedcluster -n "${HOSTED_CLUSTER_NAMESPACE}" "${HOSTED_CLUSTER_NAME}" -o jsonpath='{.spec.pausedUntil}' 2>"${err_file}")"
+  rc=$?
+  set -e
+  if [[ ${rc} -ne 0 ]]; then
+    echo "Error: failed to read HostedCluster ${HOSTED_CLUSTER_NAMESPACE}/${HOSTED_CLUSTER_NAME}: $(tr '\n' ' ' <"${err_file}")"
+    rm -f "${err_file}"
+    exit 1
+  fi
+  rm -f "${err_file}"
+
   if [[ -z "${paused_until}" ]]; then
     echo "HostedCluster is not paused (spec.pausedUntil unset)"
     return 0
+  fi
+
+  # Capture LB before clearing pause so restore does not depend on a later lookup.
+  echo "Capturing test-apps LB IP before clearing pausedUntil..."
+  set +e
+  lookup_test_apps_lb_ip
+  rc=$?
+  set -e
+  if [[ ${rc} -eq 2 ]]; then
+    exit 1
+  fi
+  if [[ ${rc} -eq 0 ]]; then
+    HCPVIRT_OZ_RESTORE_NOPROXY=true
+    echo "  Saved test-apps LB IP ${HCPVIRT_OZ_LB_IP} for post-TLS NO_PROXY restore"
+  else
+    echo "  test-apps LB not present; will not restore NO_PROXY after TLS rollout"
   fi
 
   echo "HostedCluster spec.pausedUntil='${paused_until}' — removing so TLS/NodePool rollout can proceed"
@@ -71,7 +142,7 @@ ensure_hostedcluster_unpaused() {
 }
 
 # Mirror of hypershift-mce-ibmz-create-hcpvirt-oz ingress canary workaround. Only runs
-# when this step cleared pausedUntil and the hcpvirt-oz test-apps LB is present.
+# when this step cleared pausedUntil and a test-apps LB was captured (or is still available).
 restore_hcpvirt_oz_ingress_workaround() {
   if [[ "${HOSTEDCLUSTER_CLEARED_PAUSE}" != "true" ]]; then
     return 0
@@ -79,11 +150,26 @@ restore_hcpvirt_oz_ingress_workaround() {
 
   export KUBECONFIG="${SHARED_DIR}/kubeconfig"
 
-  local lb_ip apps_domain noproxy_cur
-  lb_ip="$(oc get svc test-apps -n "${HCP_NAMESPACE}" -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null || true)"
+  local lb_ip apps_domain noproxy_cur rc
+  lb_ip="${HCPVIRT_OZ_LB_IP}"
   if [[ -z "${lb_ip}" || "${lb_ip}" == "<pending>" ]]; then
-    echo "HostedCluster was unpaused for TLS rollout, but test-apps LB was not found in ${HCP_NAMESPACE}; skipping NO_PROXY restore"
-    return 0
+    if [[ "${HCPVIRT_OZ_RESTORE_NOPROXY}" != "true" ]]; then
+      echo "HostedCluster was unpaused for TLS rollout without a prior test-apps LB; skipping NO_PROXY restore"
+      return 0
+    fi
+    echo "Cached test-apps LB IP missing; retrying lookup before NO_PROXY restore..."
+    set +e
+    lookup_test_apps_lb_ip
+    rc=$?
+    set -e
+    if [[ ${rc} -eq 2 ]]; then
+      exit 1
+    fi
+    lb_ip="${HCPVIRT_OZ_LB_IP}"
+    if [[ -z "${lb_ip}" || "${lb_ip}" == "<pending>" ]]; then
+      echo "Error: HostedCluster was unpaused and test-apps LB was required for NO_PROXY restore, but LB IP is unavailable"
+      exit 1
+    fi
   fi
 
   apps_domain="apps.${HOSTED_CLUSTER_NAME}.phc-cicd.cis.ibm.net"
