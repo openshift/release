@@ -124,6 +124,10 @@ case "${EVAL_SUITE:-}" in
         kiali_cp_namespace="${KIALI_CP_NAMESPACE:-istio-system}"
         bookinfo_namespace="${BOOKINFO_NAMESPACE:-bookinfo}"
         bookinfo_istio_revision="${BOOKINFO_ISTIO_REVISION:-default}"
+        # setup-kiali-openshift resolves Istio "latest" via the Sail CRD and needs jq.
+        if ! command -v jq >/dev/null 2>&1; then
+            dnf install -y jq
+        fi
         # Make targets use BOOKINFO_CP_NAMESPACE (default istio-system). Keep
         # setup/cleanup/port-forward on the same control-plane namespace.
         if ! oc -n "${kiali_cp_namespace}" get deployment/kiali >/dev/null 2>&1; then
