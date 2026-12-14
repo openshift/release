@@ -24,7 +24,7 @@ set -o pipefail
 # this diagnostic can never change the conformance result.
 
 SCHEMA="rosa-hcp-lb-readiness/v1"
-SCOPE_NOTE="Counts describe only the objects that still existed when this post step ran, after the conformance suite finished. The LoadBalancer Services that conformance creates in per-test namespaces are normally deleted by the test framework before this point, so any non_platform counts here are leftovers, such as a namespace still terminating or a Service still held by its cloud-provider finalizer."
+SCOPE_NOTE="Single snapshot taken after the conformance suite finished. It counts only objects that still existed at that moment; it recovers neither objects already deleted nor events emitted while the suite was running, and it is not a time series. The LoadBalancer Services that conformance creates in per-test namespaces are normally deleted by the test framework before this point, so any non_platform count here is a leftover, such as a namespace still terminating or a Service still held by its cloud-provider finalizer."
 
 OUT_FILE=""
 
@@ -35,6 +35,13 @@ log() {
 # Installed before anything that could fail, so that even an unset ARTIFACT_DIR
 # under `nounset` leaves this step exiting 0.
 finish() {
+  # Never publish an empty file: every writer below truncates before it writes,
+  # so if the last one failed (for example jq is missing from the image) the
+  # artifact would be zero bytes, which a consumer would read as malformed
+  # JSON rather than as "no data".
+  if [[ -n "${OUT_FILE}" && -f "${OUT_FILE}" && ! -s "${OUT_FILE}" ]]; then
+    rm -f -- "${OUT_FILE}"
+  fi
   if [[ -n "${OUT_FILE}" && -s "${OUT_FILE}" ]]; then
     log "Wrote ${OUT_FILE##*/}"
   else

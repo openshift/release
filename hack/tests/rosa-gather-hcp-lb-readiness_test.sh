@@ -302,10 +302,19 @@ EOF
 
   # The scope note must state the deleted-namespace limitation rather than let
   # a reader assume the per-test LoadBalancer Services were inspected.
-  if jq -r '.scope_note' "${artifact}" | grep -qi 'normally deleted by the test framework'; then
+  note="$(jq -r '.scope_note' "${artifact}")"
+  if grep -qi 'normally deleted by the test framework' <<<"${note}"; then
     pass "observed: scope_note records that conformance test objects are usually gone"
   else
     fail "observed: scope_note does not record the deleted-object limitation"
+  fi
+  # It must also be explicit that this is a post-test snapshot which recovers
+  # neither deleted objects nor events from while the suite was running.
+  if grep -qi 'snapshot taken after the conformance suite' <<<"${note}" \
+     && grep -qi 'recovers neither objects already deleted nor events' <<<"${note}"; then
+    pass "observed: scope_note states it is a post-test snapshot, not a recording"
+  else
+    fail "observed: scope_note does not disclaim deleted objects and test-time events"
   fi
 fi
 
@@ -459,7 +468,42 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# Case 7: the in-script privacy guard rejects tampered documents
+# Case 7: jq missing from the image - exit 0 and publish nothing at all,
+#         rather than leave a zero-byte file a consumer would read as
+#         malformed JSON
+# ---------------------------------------------------------------------------
+
+nojq_dir="${work_root}/no-jq"
+mkdir -p "${nojq_dir}/shared" "${nojq_dir}/artifacts" "${nojq_dir}/bin"
+# A deliberately minimal PATH: everything the script needs except jq.
+for tool in bash cat chmod date grep mkdir mktemp printf rm sed; do
+  tool_path="$(command -v "${tool}" || true)"
+  [[ -n "${tool_path}" ]] && ln -sf "${tool_path}" "${nojq_dir}/bin/${tool}"
+done
+printf 'apiVersion: v1\nkind: Config\n' >"${nojq_dir}/shared/kubeconfig"
+printf '#!/usr/bin/env bash\necho "{\\"items\\":[]}"\n' >"${nojq_dir}/bin/oc"
+chmod 0755 "${nojq_dir}/bin/oc"
+nojq_rc=0
+(
+  export PATH="${nojq_dir}/bin"
+  export SHARED_DIR="${nojq_dir}/shared"
+  export ARTIFACT_DIR="${nojq_dir}/artifacts"
+  bash "${script}"
+) >"${nojq_dir}/step.log" 2>&1 || nojq_rc=$?
+if [[ "${nojq_rc}" == "0" ]]; then
+  pass "no-jq: step exited 0 even with jq absent from the image"
+else
+  fail "no-jq: step exited ${nojq_rc} with jq absent from the image"
+fi
+nojq_artifact="${nojq_dir}/artifacts/lb-readiness/hcp-lb-readiness.json"
+if [[ -e "${nojq_artifact}" ]]; then
+  fail "no-jq: published $(wc -c <"${nojq_artifact}") byte(s) instead of no artifact"
+else
+  pass "no-jq: published no artifact rather than an empty, unparseable one"
+fi
+
+# ---------------------------------------------------------------------------
+# Case 8: the in-script privacy guard rejects tampered documents
 # ---------------------------------------------------------------------------
 
 guard_chunk="${work_root}/guard.sh"
