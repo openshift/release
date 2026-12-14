@@ -256,8 +256,12 @@ if ! oc --request-timeout=30s -n openshift-dns rollout restart daemonset/dns-def
   echo 'Could not refresh cluster DNS pods' >&2
   exit 1
 fi
-if ! timeout --kill-after=10s 330s oc --request-timeout=30s -n openshift-dns rollout status daemonset/dns-default --timeout=5m >/dev/null 2>&1; then
+if ! timeout --kill-after=10s 630s oc --request-timeout=30s -n openshift-dns rollout status daemonset/dns-default --timeout=10m >/dev/null 2>&1; then
   echo 'Cluster DNS pods did not finish rolling out' >&2
+  oc --request-timeout=30s -n openshift-dns get daemonset/dns-default 2>/dev/null ||
+    echo 'Could not get cluster DNS DaemonSet status' >&2
+  oc --request-timeout=30s -n openshift-dns get pods -l dns.operator.openshift.io/daemonset-dns=default 2>/dev/null ||
+    echo 'Could not get cluster DNS pod status' >&2
   exit 1
 fi
 echo 'Cluster DNS pods refreshed successfully'
