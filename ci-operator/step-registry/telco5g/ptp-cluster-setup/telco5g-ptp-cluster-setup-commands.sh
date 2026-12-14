@@ -517,11 +517,10 @@ step_marker() {
 # log relay (/v1/logs/cluster-setup) can then follow the install live instead
 # of the stream existing only in the launcher step's stdout.
 installer_ssh() {
-  local quoted
-  # kcli parses its own options before the remote command, so flags such as
-  # `-n`/`-F` would be eaten by argparse unless the command is one quoted arg.
-  printf -v quoted '%q' "$*"
-  kcli ssh root@"${CLUSTER_NAME}-installer" ${quoted}
+  # kcli parses its own options before the remote command, so pass the command
+  # as a single argument; flags such as `-n`/`-F` would otherwise be eaten by
+  # argparse.
+  kcli ssh root@"${CLUSTER_NAME}-installer" "$*"
 }
 
 # kcli ssh exits 0 even when the VM does not exist (it prints "VM ... not
