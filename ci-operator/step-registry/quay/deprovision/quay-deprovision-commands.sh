@@ -24,10 +24,12 @@ if [[ "$QUAY_STORAGE_PROVIDER" == 'gcp' ]]; then
     # service-account key (gce.json) in the cluster's project/region, and keeps it
     # out of the archived terraform. Restore the same credential for terraform
     # destroy from the profile; fall back to the legacy mounted secret if the
-    # profile is not present. Do not echo the key material.
+    # profile is not present (cluster-claim tests set no CLUSTER_PROFILE_DIR, so
+    # the reference must be :-guarded under set -o nounset). Do not echo the key
+    # material.
     mkdir -p QUAY_GCP && cd QUAY_GCP
-    if [[ -r "${CLUSTER_PROFILE_DIR}/gce.json" ]]; then
-        cp "${CLUSTER_PROFILE_DIR}/gce.json" auth.json
+    if [[ -r "${CLUSTER_PROFILE_DIR:-}/gce.json" ]]; then
+        cp "${CLUSTER_PROFILE_DIR:-}/gce.json" auth.json
     else
         cp /var/run/quay-qe-gcp-secret/auth.json .
     fi
@@ -47,9 +49,11 @@ if [[ "$QUAY_STORAGE_PROVIDER" == 'azure' ]]; then
     # archived Terraform files. Restore them for terraform destroy from the same
     # source the deploy step used: the azure-quay-qe cluster profile's
     # osServicePrincipal.json (the installer SP that created the storage). Fall
-    # back to the legacy mounted secret if the profile is not present. This script
-    # does not enable command tracing.
-    AZURE_AUTH_LOCATION="${CLUSTER_PROFILE_DIR}/osServicePrincipal.json"
+    # back to the legacy mounted secret if the profile is not present
+    # (cluster-claim tests set no CLUSTER_PROFILE_DIR, so the reference must
+    # be :-guarded under set -o nounset). This script does not enable command
+    # tracing.
+    AZURE_AUTH_LOCATION="${CLUSTER_PROFILE_DIR:-}/osServicePrincipal.json"
     if [[ -r "${AZURE_AUTH_LOCATION}" ]]; then
         ARM_SUBSCRIPTION_ID=$(jq -r .subscriptionId "${AZURE_AUTH_LOCATION}")
         ARM_TENANT_ID=$(jq -r .tenantId "${AZURE_AUTH_LOCATION}")
