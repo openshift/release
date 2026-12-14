@@ -95,12 +95,6 @@ DISKGB="${DISKGB:-1024}"
 # Media, from the Ansible's group_vars/all.yml vc_assets. The OVA host is the
 # one the Ansible downloaded from (httpova).
 case "${VCENTER_VERSION:-8}" in
-  7)
-    ESXI_OVA="Nested_ESXi7.0u3q_Appliance_Template_v1.ova"
-    VCENTER_OVA="VMware-vCenter-Server-Appliance-7.0.3.01400-21477706_OVF10.ova"
-    ESXI_VERSION="7.0u3q"
-    VCENTER_VERSION_STRING="7.0.3"
-    ;;
   8)
     ESXI_OVA="Nested_ESXi8.0u2c_Appliance_Template_v1.ova"
     VCENTER_OVA="VMware-vCenter-Server-Appliance-8.0.2.00100-22617221_OVF10.ova"
@@ -108,7 +102,7 @@ case "${VCENTER_VERSION:-8}" in
     VCENTER_VERSION_STRING="8.0.2"
     ;;
   *)
-    echo "unsupported VCENTER_VERSION '${VCENTER_VERSION}', valid options are 7 or 8"
+    echo "unsupported VCENTER_VERSION '${VCENTER_VERSION}', the only supported version is 8"
     exit 1
     ;;
 esac
