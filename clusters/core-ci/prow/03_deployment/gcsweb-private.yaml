@@ -22,7 +22,7 @@ objects:
     name: gcsweb-private
     namespace: ${namespace}
   spec:
-    replicas: 1
+    replicas: 2
     selector:
       matchLabels:
         component: gcsweb-private
@@ -32,10 +32,29 @@ objects:
           app: prow
           component: gcsweb-private
       spec:
+        affinity:
+          podAntiAffinity:
+            preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchExpressions:
+                  - key: component
+                    operator: In
+                    values:
+                    - gcsweb-private
+                topologyKey: kubernetes.io/hostname
         serviceAccountName: gcsweb-private
         containers:
         - image: quay.io/openshift/ci:ci_gcsweb_latest
           name: gcsweb-private
+          resources:
+            requests:
+              cpu: 100m
+              memory: 400Mi
+            limits:
+              cpu: 200m
+              memory: 600Mi
           args:
           - "-b"
           - "origin-ci-private"
