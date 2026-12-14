@@ -742,6 +742,14 @@ def test_master_presubmit_expands_all_clouds() -> None:
         assert test["cluster_claim"]["version"] == "5.0"
         assert test["cluster_claim"]["owner"] == "quay-qe"
         assert "cluster_profile" not in test["steps"]
+        # Gathers first, then the in-cluster Quay teardown (stops the
+        # writers), then the external storage teardown.
+        assert [s["ref"] for s in test["steps"]["post"]] == [
+            "quay-gather-jaeger-traces",
+            "quay-gather",
+            "quay-deprovision-incluster",
+            "quay-deprovision",
+        ]
 
     gcp_test = by_as["gcp-gcs"]
     assert gcp_test["steps"]["env"]["QUAY_GCP_REGION"] == "us-central1"

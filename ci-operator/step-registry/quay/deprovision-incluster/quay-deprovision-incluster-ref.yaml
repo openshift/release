@@ -1,0 +1,41 @@
+ref:
+  as: quay-deprovision-incluster
+  cli: latest
+  from_image:
+    name: quay-test-omr
+    namespace: ci
+    tag: latest
+  commands: quay-deprovision-incluster-commands.sh
+  grace_period: 5m
+  resources:
+    requests:
+      cpu: 10m
+      memory: 100Mi
+  timeout: 30m0m0s
+  env:
+  - name: QUAY_OPERATOR_SOURCE
+    default: ""
+    documentation: |-
+      The CatalogSource name the install created (e.g. fbc-operator-catalog).
+      The step deletes it only when its display name matches the Quay ART FBC
+      catalog, so platform catalogs such as redhat-operators are never touched.
+  documentation: |-
+    Remove the Quay resources this CI run deployed, inside the cluster,
+    mirroring how the deploy steps installed them: the QuayRegistry(ies)
+    found in the cluster, the quay-enterprise namespace holding the quay
+    operator (Subscription/CSV), its pods, mailpit and jaeger, and the ART
+    FBC CatalogSource the install created in openshift-marketplace.
+
+    Discovery based - the step checks which Quay the run actually deployed
+    and removes exactly that - and best-effort throughout: cleanup failures
+    never fail the post phase. Deletions are asynchronous (wait=false) to
+    keep the post phase fast.
+
+    Runs in the post phase of the cluster-claim storage presubmits before
+    quay-deprovision, so the Quay writers are stopped before the external
+    storage buckets are torn down. Claimed pool clusters are single-use -
+    Hive destroys each one at most 4h after the claim - so this is prompt
+    hygiene for the claimed window and a guard against any future
+    pool-reuse semantics, not a leak guard. The external buckets, which
+    outlive every cluster, remain quay-deprovision's job. Profile-based
+    periodics keep their current post phase and are unaffected.
