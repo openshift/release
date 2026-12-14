@@ -39,9 +39,9 @@ chmod 0600 "${auth_dir}/auth.json"
 export REGISTRY_AUTH_FILE="${auth_dir}/auth.json"
 
 echo "==> Configure rootless podman (the step runs as an arbitrary UID)"
-export CONTAINERS_STORAGE_CONF=/tmp/hyperfleet-storage.conf
 storage_config="$(podman info --format '{{.Store.ConfigFile}}')"
 test -r "${storage_config}"
+export CONTAINERS_STORAGE_CONF=/tmp/hyperfleet-storage.conf
 awk '
   /^\[storage.options.overlay\]$/ {
     in_overlay = 1
