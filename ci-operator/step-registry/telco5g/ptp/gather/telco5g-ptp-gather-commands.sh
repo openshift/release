@@ -153,11 +153,12 @@ fi
 
 step_marker "Verify the tests ran for this build"
 # Same run id the tests step uses; the local-<namespace> fallback is shared by
-# both steps when BUILD_ID and PROW_JOB_ID are unset. Reject the "unknown"
-# placeholder so an identifier-free run cannot accept an earlier run's stamp.
+# both steps when BUILD_ID and PROW_JOB_ID are unset. Reject the placeholder ids
+# (unknown and local-unknown) so an identifier-free run cannot accept an earlier
+# run's stamp.
 run_id="${BUILD_ID:-${PROW_JOB_ID:-local-${NAMESPACE:-unknown}}}"
 tests_ran=false
-if [[ "${run_id}" != "unknown" ]] && hv_ssh "grep -qx 'build=${run_id}' ~/runner/artifacts/test-run.env 2>/dev/null"; then
+if [[ "${run_id}" != "unknown" && "${run_id}" != "local-unknown" ]] && hv_ssh "grep -qx 'build=${run_id}' ~/runner/artifacts/test-run.env 2>/dev/null"; then
   tests_ran=true
 else
   # No stamp for this build means the tests step never started (for example a
