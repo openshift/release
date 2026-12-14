@@ -1,0 +1,24 @@
+build_root:
+  project_image:
+    dockerfile_literal: |
+      FROM registry.access.redhat.com/ubi9/ubi:latest
+      RUN dnf module enable -y nodejs:20 && \
+            dnf install -y git make npm && \
+            dnf clean all
+prowgen:
+  expose: true
+  private: true
+resources:
+  '*':
+    requests:
+      cpu: 100m
+      memory: 200Mi
+tests:
+- as: markdownlint
+  commands: make lint
+  container:
+    from: src
+zz_generated_metadata:
+  branch: main
+  org: openshift-eng
+  repo: metal-platform-context
