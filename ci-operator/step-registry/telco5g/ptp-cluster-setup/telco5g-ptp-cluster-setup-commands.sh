@@ -610,8 +610,15 @@ fi
 install_stream_pid=""
 if [[ "${SKIP_OCP_INSTALL:-false}" != "true" ]]; then
   step_marker "Stream the installer log (redacted)"
+  # Run the streamer in its own process group so the loop and the ssh/tail +
+  # redactor pipeline it spawns can be stopped together by PGID. Do not match
+  # on the command line (`pkill -f cloud-init-output.log`): ci-operator runs
+  # this step as `bash -c "<whole script>"`, so the pattern also matches this
+  # script and SIGTERMs the step (exit 255) once the setup container finishes.
+  set -m
   stream_installer_log &
   install_stream_pid=$!
+  set +m
 fi
 
 status=0
@@ -619,10 +626,16 @@ step_marker "Run the cluster setup container"
 hv_ssh "podman run --rm --replace --name telco5g-ptp-cluster-setup --net=host --userns=keep-id --user 1000:1000 --security-opt label=disable -e HOME=/home/kni -e LOGNAME=kni -e USER=kni -e LIBVIRT_DEFAULT_URI=qemu:///system -e SKIP_OCP_INSTALL=${SKIP_OCP_INSTALL} -e JOB_TYPE=${JOB_TYPE:-} -e CLUSTER_NAME=${CLUSTER_NAME} -v /home/kni:/home/kni -v /var/run/libvirt:/var/run/libvirt -v /storage:/storage -v /home/kni/runner:/runner ${CLUSTER_SETUP_IMAGE} /bin/bash /runner/cluster-setup/run.sh" || status=$?
 
 if [[ -n "${install_stream_pid}" ]]; then
-  kill "${install_stream_pid}" 2>/dev/null || true
+  # Stop the streamer's whole process group (loop, ssh/tail and redactor). Fall
+  # back to the single PID if job control did not establish a separate group.
+  stream_pgid="$(ps -o pgid= -p "${install_stream_pid}" 2>/dev/null | tr -d '[:space:]' || true)"
+  if [[ "${stream_pgid}" == "${install_stream_pid}" ]]; then
+    kill -- -"${install_stream_pid}" 2>/dev/null || true
+  else
+    kill "${install_stream_pid}" 2>/dev/null || true
+  fi
   wait "${install_stream_pid}" 2>/dev/null || true
 fi
-pkill -f "cloud-init-output.log" 2>/dev/null || true
 
 step_marker "Collect the cluster kubeconfig"
 if hv_ssh "test -f /home/kni/runner/cluster-setup/kubeconfig"; then
