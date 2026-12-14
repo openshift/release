@@ -37,7 +37,9 @@ spec:
   remoteWrite:
     - url: "https://thanos-receive.core.ci.devcluster.openshift.com:19291/api/v1/receive"
       queueConfig:
-        sampleAgeLimit: 10m
+        # Receive WAL replay / hashring flaps can lag remote-write past 10m; dropping
+        # those samples blanks up{} in Thanos and pages false *-Down alerts.
+        sampleAgeLimit: 1h
       tlsConfig:
         ca:
           secret:
