@@ -42,6 +42,7 @@ print_diagnostic() {
 }
 
 cd /eco-ci-cd
+# The default network client is amd64-only; the TAP pods run on ARM64 workers.
 extra_vars="kubeconfig=${SPOKE_KUBECONFIG_PATH} \
   features=cni \
   labels=tap \
@@ -50,7 +51,8 @@ extra_vars="kubeconfig=${SPOKE_KUBECONFIG_PATH} \
   eco_worker_label=worker \
   report_test_case_tag= \
   report_parameter_tag= \
-  report_tc_prefix="
+  report_tc_prefix= \
+  additional_test_env_variables='-e ECO_CNF_CORE_NET_TEST_CONTAINER=quay.io/ocp-edge-qe/eco-gotests-network-client:multi-arch'"
 if [[ -n "${ECO_GOTESTS_TAG}" ]]; then
   extra_vars+=" eco_gotests_tag=${ECO_GOTESTS_TAG}"
 fi
