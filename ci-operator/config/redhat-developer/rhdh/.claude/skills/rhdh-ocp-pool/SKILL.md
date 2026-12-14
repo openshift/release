@@ -118,10 +118,11 @@ clusters/hosted-mgmt/hive-pools-rhdh/
 ├── rhdh-aws-us-east-2.yaml
 ├── rhdh-aws-arm64-us-east-2.yaml
 ├── rhdh-fips-aws-us-east-2.yaml
+├── rhdh-single-az-aws-us-east-2.yaml
 └── rhdh-ocp-<major>-<minor>-0-<architecture>-aws-us-east-2_clusterpool.yaml
 ```
 
-ARM64 and FIPS pools have their own install-config and pool files in the same directory.
+ARM64, FIPS and single-AZ pools have their own install-config and pool files in the same directory. The single-AZ pool (`variant: single-az`) is pinned to `us-east-2a`.
 
 ## Key Details
 
