@@ -4,12 +4,26 @@
 Run from the repository root:
 
     python3 ci-operator/step-registry/rosa/cluster-lease/health/\
-rosa-cluster-lease-health-test-commands.py
+rosa-cluster-lease-health-commands.py
 
 This harness is not a registry step. It lives beside the step it exercises so
-that it stays inside the rosa OWNERS scope, and it carries the
-`rosa-cluster-lease-health*-commands.py` name because the step-registry loader
-rejects any other file name in a step directory.
+that it stays inside the rosa OWNERS scope, which constrains its file name
+twice over:
+
+* `load.Registry` walks every file under the registry and fails with "invalid
+  file name" on anything other than `OWNERS`, Markdown, the registry
+  YAML/metadata files, and `<dir-prefix>-commands.<ext>`. Only that last slot
+  fits a helper script, so the name must keep the `-commands.py` suffix.
+* `config.GetChangedRegistrySteps` turns a changed `*-commands.<ext>` file into
+  the ref named by the part before `-commands`, and fails pj-rehearse outright
+  when no such ref exists. The prefix must therefore be exactly
+  `rosa-cluster-lease-health`, naming the real ref this harness exercises,
+  rather than a `-test` variant that resolves to nothing.
+
+ci-operator ignores this file: the ref's `commands` field points at
+`rosa-cluster-lease-health-commands.sh`. Pairing an auxiliary `-commands.py`
+with the step's `-commands.sh` follows existing registry practice, for example
+`ipi/conf/vsphere/dns`.
 """
 
 import json
