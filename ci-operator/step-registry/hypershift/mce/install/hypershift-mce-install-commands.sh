@@ -229,6 +229,23 @@ oc wait --timeout=5m --for=condition=ManagedClusterConditionAvailable -n local-c
 oc wait --timeout=5m --for=condition=ManagedClusterJoined -n local-cluster ManagedCluster/local-cluster
 echo "MCE local-cluster is ready!"
 
+# Apply before hypershift-addon so the first HO install picks up TP CRDs when requested.
+# Without this, HostedCluster rejects spec.configuration.apiServer.tlsAdherence as an
+# unknown field (Default CRD schema).
+if [[ "${TECH_PREVIEW_NO_UPGRADE:-false}" == "true" ]]; then
+  echo "Applying hypershift-operator-install-flags with --tech-preview-no-upgrade"
+  oc apply -f - <<EOF
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hypershift-operator-install-flags
+  namespace: local-cluster
+data:
+  installFlagsToAdd: "--tech-preview-no-upgrade"
+  installFlagsToRemove: ""
+EOF
+fi
+
 oc apply -f - <<EOF
 apiVersion: addon.open-cluster-management.io/v1alpha1
 kind: ManagedClusterAddOn
@@ -323,6 +340,44 @@ EOF
       sleep 10
   done
   oc wait deployment -n hypershift operator --for=condition=Available --timeout=5m
+fi
+
+# When TechPreview was requested, ensure the addon reconciled install flags and the
+# HostedCluster CRD includes tlsAdherence before any HostedCluster is created.
+if [[ "${TECH_PREVIEW_NO_UPGRADE:-false}" == "true" ]]; then
+  echo "Reconciling hypershift-addon so --tech-preview-no-upgrade is applied"
+  if oc get deploy -n open-cluster-management-agent-addon hypershift-addon-agent &>/dev/null; then
+    oc -n open-cluster-management-agent-addon rollout restart deploy/hypershift-addon-agent
+    oc -n open-cluster-management-agent-addon rollout status deploy/hypershift-addon-agent --timeout=5m
+  else
+    echo "hypershift-addon-agent deploy not found; listing open-cluster-management-agent-addon resources"
+    oc get deploy,po -n open-cluster-management-agent-addon || true
+    # Fall back: delete addon agent pods so the addon controller recreates them.
+    oc delete pod -n open-cluster-management-agent-addon -l app=hypershift-addon-agent --ignore-not-found=true --wait=true || true
+  fi
+  oc wait deployment operator -n hypershift --for=condition=Available=True --timeout=5m
+
+  echo "Waiting for HostedCluster CRD to expose apiServer.tlsAdherence"
+  _tls_adherence_ready=0
+  set +e
+  for ((i=1; i<=40; i++)); do
+    if oc explain hostedcluster.spec.configuration.apiServer.tlsAdherence &>/dev/null; then
+      _tls_adherence_ready=1
+      break
+    fi
+    echo "  tlsAdherence not in CRD yet ($i/40); rechecking in 15s"
+    sleep 15
+  done
+  set -e
+  if [ "${_tls_adherence_ready}" -eq 0 ]; then
+    echo "ERROR: HostedCluster apiServer.tlsAdherence did not appear after enabling --tech-preview-no-upgrade"
+    oc get cm hypershift-operator-install-flags -n local-cluster -o yaml || true
+    oc get deploy -n hypershift operator -o wide || true
+    oc explain hostedcluster.spec.configuration.apiServer || true
+    exit 1
+  fi
+  echo "✓ HostedCluster apiServer.tlsAdherence is present"
+  oc explain hostedcluster.spec.configuration.apiServer.tlsAdherence | head -50 || true
 fi
 
 # display HyperShift cli version
