@@ -2,14 +2,16 @@
 set -euo pipefail
 set -x
 
+# MicroShift CI Doctor: analyzes periodic jobs and pull requests.
+#
+# CI_DOCTOR_HARNESS and CI_DOCTOR_MODEL select the analyzer runtime.
+# CI_DOCTOR_PARALLELISM limits concurrent analyzer sessions.
+
 # Set global variables
-WORKDIR="/tmp/microshift-ci-claude-workdir.$(date +%y%m%d)"
+WORKDIR="/tmp/microshift-ci-doctor-workdir.$(date +%y%m%d)"
 mkdir -p "${WORKDIR}"
 
 CLAUDE_HOME="/home/claude/.claude"
-mkdir -p "${CLAUDE_HOME}"
-
-MCP_JIRA_LOG="${WORKDIR}/mcp-jira.log"
 
 # The procedure to copy reports and session logs to artifacts, executed at exit
 atexit_handler() {
@@ -25,18 +27,9 @@ atexit_handler() {
             "${WORKDIR}/" "${ARTIFACT_DIR}/"
     fi
 
-    # Archive the full Claude session directory (including subagent logs) for session continuation.
-    # These are used by the openshift-claude-post step to generate the continue-session page.
-    if [[ -d "${CLAUDE_HOME}/projects" ]]; then
-        echo "Archiving Claude session logs..."
-        if tar -czf "${ARTIFACT_DIR}/claude-sessions-$(date +%Y%m%d-%H%M%S).tar.gz" -C "${CLAUDE_HOME}" projects/ 2>/dev/null; then
-            touch "${SHARED_DIR}/claude-session-available"
-        fi
-    fi
-
     # Check if the HTML report was produced
     if ls "${WORKDIR}"/*.html &>/dev/null; then
-        touch "${SHARED_DIR}/claude-report-available"
+        touch "${SHARED_DIR}/ci-doctor-report-available"
         echo "Analysis complete"
     else
         echo "ERROR: No HTML report was generated"
@@ -113,31 +106,10 @@ load_secrets() {
     fi
 }
 
-wait_for_mcp_status() {
-    local -r service="$1"
-    local -r status="$2"
-    local -r timeout="${3:-120}"  # seconds
-    local -r interval="${4:-5}"   # seconds
-
-    local -r attempts=$((timeout / interval))
-    for ((i=0; i<attempts; i++)); do
-        if claude mcp list | grep "^${service}:" | grep -q "${status}"; then
-            return 0
-        fi
-        sleep "${interval}"
-    done
-
-    echo "ERROR: MCP service '${service}' did not reach status '${status}' after ${timeout} seconds."
-    return 1
-}
-
 configure_claude() {
-    # Disable command tracing to prevent leaking credentials in logs
-    # and restore it after the function is executed
-    trap 'set -x' RETURN
-    set +x
-
     echo "Configuring Claude..."
+
+    mkdir -p "${CLAUDE_HOME}"
 
     # Create an empty configuration file to avoid the "Claude configuration file
     # not found at: /home/claude/.claude/.claude.json" warning
@@ -154,40 +126,81 @@ configure_claude() {
       "Write(//tmp/**)",
       "Bash(bash plugins/*/scripts/*)",
       "Bash(python3 plugins/*/scripts/*)",
-      "Skill(microshift-ci:*)",
-      "mcp__jira__*"
+      "Skill(microshift-ci:*)"
     ]
   }
 }
 EOF
     echo "Claude permissions configured."
     cat "${CLAUDE_HOME}/settings.json"
+}
 
-    # Configure JIRA MCP, redirecting stderr to the JIRA MCP log file.
-    # Set MCP_VERBOSE=true to enable verbose logging.
-    if [[ -n "${JIRA_API_TOKEN:-}" ]] && [[ -n "${JIRA_USERNAME:-}" ]]; then
-        echo "Configuring JIRA MCP..."
-        claude mcp add \
-            -e JIRA_URL="${JIRA_URL}" \
-            -e JIRA_API_TOKEN="${JIRA_API_TOKEN}" \
-            -e JIRA_USERNAME="${JIRA_USERNAME}" \
-            -e MCP_VERBOSE=true \
-            --scope user \
-            --transport stdio \
-            jira -- bash -c "uvx mcp-atlassian@0.21.0 2>>${MCP_JIRA_LOG}"
+configure_opencode() {
+    echo "Configuring OpenCode..."
 
-        echo "Waiting for JIRA MCP to become available..."
-        wait_for_mcp_status "jira" "Connected"
-        echo "JIRA MCP is available."
-    else
-        echo "WARNING: Jira API token or username not available. Jira MCP will not be available."
+    export GOOGLE_VERTEX_PROJECT="${ANTHROPIC_VERTEX_PROJECT_ID}"
+    export GOOGLE_VERTEX_LOCATION="${CLOUD_ML_REGION}"
+
+    # Prow's runtime user cannot write to the image's /home/claude.
+    local runtime_dir
+    runtime_dir="$(mktemp -d /tmp/ci-doctor-opencode.XXXXXX)"
+    export XDG_CONFIG_HOME="${runtime_dir}/config"
+    export XDG_DATA_HOME="${runtime_dir}/data"
+    export XDG_CACHE_HOME="${runtime_dir}/cache"
+    export XDG_STATE_HOME="${runtime_dir}/state"
+    mkdir -p "${XDG_CONFIG_HOME}" "${XDG_DATA_HOME}" \
+        "${XDG_CACHE_HOME}" "${XDG_STATE_HOME}"
+}
+
+configure_harness() {
+    # Disable command tracing to prevent leaking credentials in logs
+    # and restore it after the function is executed
+    trap 'set -x' RETURN
+    set +x
+
+    echo "Configuring the '${CI_DOCTOR_HARNESS}' harness..."
+
+    case "${CI_DOCTOR_HARNESS}" in
+        opencode|claude)
+            ;;
+        *)
+            echo "ERROR: Unsupported CI_DOCTOR_HARNESS '${CI_DOCTOR_HARNESS}' (expected 'opencode' or 'claude')" >&2
+            return 1
+            ;;
+    esac
+
+    if ! command -v "${CI_DOCTOR_HARNESS}" &>/dev/null; then
+        echo "ERROR: The '${CI_DOCTOR_HARNESS}' executable was not found on PATH" >&2
+        return 1
     fi
+
+    # The Google service account mounted at GOOGLE_APPLICATION_CREDENTIALS
+    # provides Vertex AI access for both harnesses through Application
+    # Default Credentials. Only verify its presence; never print its contents.
+    if [[ ! -r "${GOOGLE_APPLICATION_CREDENTIALS}" ]]; then
+        echo "ERROR: Google credentials not readable at ${GOOGLE_APPLICATION_CREDENTIALS}" >&2
+        return 1
+    fi
+
+    case "${CI_DOCTOR_HARNESS}" in
+        opencode)
+            configure_opencode
+            ;;
+        claude)
+            configure_claude
+            ;;
+    esac
 }
 
 #
 # Main
 #
-echo "Starting MicroShift Claude CI Doctor"
+if [[ -z "${CI_DOCTOR_HARNESS:-}" || -z "${CI_DOCTOR_MODEL:-}" || -z "${CI_DOCTOR_PARALLELISM:-}" ]]; then
+    echo "ERROR: CI_DOCTOR_HARNESS, CI_DOCTOR_MODEL, and CI_DOCTOR_PARALLELISM must be set" >&2
+    exit 1
+fi
+
+echo "Starting MicroShift CI Doctor (harness: ${CI_DOCTOR_HARNESS}, model: ${CI_DOCTOR_MODEL})"
 
 # This job should only run from the main branch
 if [[ "${JOB_NAME}" != *-main-microshift-ci-doctor ]]; then
@@ -199,10 +212,11 @@ fi
 trap atexit_handler EXIT TERM INT
 
 load_secrets
-configure_claude
+configure_harness
 
 # Use the edge-tooling source pre-installed in the image
 SRC_DIR="${EDGE_TOOLING_DIR}"
+
 PLUGIN_DIR="${SRC_DIR}/plugins/microshift-ci"
 cd "${SRC_DIR}"
 
@@ -222,7 +236,9 @@ echo "Running CI doctor pipeline..."
 python3 "${PLUGIN_DIR}/scripts/run-doctor.py" \
     --releases "${RELEASE_VERSIONS}" \
     --workdir "${WORKDIR}" \
-    --model "${CLAUDE_MODEL}" \
+    --harness "${CI_DOCTOR_HARNESS}" \
+    --model "${CI_DOCTOR_MODEL}" \
+    --parallel "${CI_DOCTOR_PARALLELISM}" \
     --pull-requests \
     --repo openshift/microshift
 echo "CI doctor pipeline completed"

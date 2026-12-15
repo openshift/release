@@ -1,0 +1,27 @@
+ref:
+  as: rosa-e2e-hcp-external-oidc-provider-delete
+  from: rosa-aws-cli
+  grace_period: 10m
+  commands: rosa-e2e-hcp-external-oidc-provider-delete-commands.sh
+  resources:
+    requests:
+      cpu: 100m
+      memory: 100Mi
+  env:
+  - name: OCM_LOGIN_ENV
+    default: "staging"
+    documentation: OCM environment the cluster lives in.
+  - name: EXTERNAL_OIDC_PROVIDER_NAME
+    default: "rosa-e2e-own"
+    documentation: >-
+      Name of the external auth provider to delete; overridden by the name
+      recorded in ${SHARED_DIR}/external-oidc-provider-name when present.
+  documentation: |-
+    Delete the external auth provider created by
+    rosa-e2e-hcp-external-oidc-provider-create and the dedicated unmanaged
+    OIDC config it provisioned (S3 discovery bucket in the CI AWS account),
+    before the cluster deprovision. Best-effort and idempotent: a provider
+    that survives this step is removed by the cluster deprovision that
+    follows, so a failure is logged loudly but does not fail the post chain;
+    the dedicated OIDC config is independent of the cluster, so a failure to
+    delete it would leak the bucket and is logged as a warning.

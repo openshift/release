@@ -9,17 +9,54 @@ resources:
       cpu: 500m
       memory: 1Gi
 tests:
-- as: image-updater-tooling
-  cron: 0 6,14,22 * * 1-5
+- as: image-updater-add-ons
+  cron: 0 6 * * *
+  max_concurrency: 1
   reporter_config:
     channel: '#aro-hcp-failures-dev'
     job_states_to_report:
     - failure
     - error
-    report_template: ':failed: Job *{{.Spec.Job}}* ended with *{{.Status.State}}*.
+    report_template: ':failed: Job *{{.Spec.Job}}* (bundle add-ons) ended with *{{.Status.State}}*.
       <{{.Status.URL}}|View logs>'
   steps:
     env:
+      BUNDLE: add-ons
+      PROW_JOB_URL: https://prow.ci.openshift.org/?job=periodic-ci-Azure-ARO-HCP-main-image-updater-image-updater-add-ons
+      VERBOSITY: "0"
+    test:
+    - ref: aro-hcp-automation-image-update
+- as: image-updater-control-plane
+  cron: 0 6,10,14,18,22 * * *
+  max_concurrency: 1
+  reporter_config:
+    channel: '#aro-hcp-failures-dev'
+    job_states_to_report:
+    - failure
+    - error
+    report_template: ':failed: Job *{{.Spec.Job}}* (bundle control-plane) ended with
+      *{{.Status.State}}*. <{{.Status.URL}}|View logs>'
+  steps:
+    env:
+      BUNDLE: control-plane
+      PROW_JOB_URL: https://prow.ci.openshift.org/?job=periodic-ci-Azure-ARO-HCP-main-image-updater-image-updater-control-plane
+      VERBOSITY: "0"
+    test:
+    - ref: aro-hcp-automation-image-update
+- as: image-updater-observability
+  cron: 0 6,18 * * *
+  max_concurrency: 1
+  reporter_config:
+    channel: '#aro-hcp-failures-dev'
+    job_states_to_report:
+    - failure
+    - error
+    report_template: ':failed: Job *{{.Spec.Job}}* (bundle observability) ended with
+      *{{.Status.State}}*. <{{.Status.URL}}|View logs>'
+  steps:
+    env:
+      BUNDLE: observability
+      PROW_JOB_URL: https://prow.ci.openshift.org/?job=periodic-ci-Azure-ARO-HCP-main-image-updater-image-updater-observability
       VERBOSITY: "0"
     test:
     - ref: aro-hcp-automation-image-update

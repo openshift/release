@@ -1,0 +1,28 @@
+workflow:
+  as: vcf-migration-e2e-vmotion-upi
+  steps:
+    pre:
+    - chain: vcf-migration-pre-upi
+    test:
+    - ref: vcf-migration-deploy
+    - ref: vcf-migration-execute
+    - ref: vcf-migration-verify
+    post:
+    - chain: gather-network
+    - chain: gather-core-dump
+    - chain: gather
+    - ref: upi-deprovision-vsphere
+    - ref: upi-deprovision-vsphere-dns
+    - ref: ipi-deprovision-vsphere-lease
+    env:
+      DEFAULT_NETWORK_TYPE: "single-tenant"
+      MIN_VCENTERS: "2"
+      POOL_COUNT: "2"
+      VSPHERE_UPI_SOURCE_VCENTER_ONLY: "true"
+      VCF_MIGRATION_NODE_MIGRATION_TYPE: "VMotion"
+      VCF_MIGRATION_VMOTION_MODE: "Hot"
+  documentation: |-
+    Provisions a UPI cluster on the source vCenter, deploys the
+    vcf-migration-operator, executes a Hot cross-vCenter vMotion migration of
+    all node VMs to the target vCenter, and verifies the relocated cluster is
+    healthy afterwards.

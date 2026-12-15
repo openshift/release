@@ -78,8 +78,23 @@ done
 
 RELEASE_BRANCH_NAME=$(echo "${JOB_SPEC}" | jq -r '.extra_refs[].base_ref' 2>/dev/null || echo "${JOB_SPEC}" | jq -r '.refs.base_ref')
 
+if [[ -f "${SHARED_DIR}/osl-rc.env" ]]; then
+    # shellcheck source=/dev/null
+    source "${SHARED_DIR}/osl-rc.env"
+    if [[ "${GITHUB_ORG_NAME}/${GITHUB_REPOSITORY_NAME}" != redhat-developer/rhdh-plugin-export-overlays ]]; then
+        echo "ERROR: RC runs must use redhat-developer/rhdh-plugin-export-overlays" >&2
+        exit 1
+    fi
+    if [[ -n "${OVERLAY_BRANCH}" && "${OVERLAY_BRANCH}" != "${RELEASE_BRANCH_NAME}" ]]; then
+        echo "ERROR: RC branch override must match the configured overlays branch (${RELEASE_BRANCH_NAME})" >&2
+        exit 1
+    fi
+fi
+
 # Determine job mode
-if [[ "$JOB_NAME" == *-nightly-pr-scoped ]]; then
+if [[ -n "${E2E_WORKSPACE:-}" ]]; then
+    JOB_MODE="nightly"
+elif [[ "$JOB_NAME" == *-nightly-pr-scoped ]]; then
     JOB_MODE="nightly-pr-scoped"
 elif [[ "$JOB_TYPE" == "periodic" ]] || [[ "$JOB_NAME" == *nightly* ]]; then
     JOB_MODE="nightly"
@@ -90,7 +105,7 @@ fi
 # Parse PR number for presubmit jobs (needed for checkout)
 # Rehearse jobs get PR number from release repo (not overlay), so use REHEARSE_PR_NUMBER override
 GIT_PR_NUMBER=""
-if [[ "$JOB_TYPE" == "presubmit" ]]; then
+if [[ -z "${E2E_WORKSPACE:-}" && "$JOB_TYPE" == "presubmit" ]]; then
     if [[ "$JOB_NAME" == rehearse-* ]]; then
         GIT_PR_NUMBER="${REHEARSE_PR_NUMBER:-}"
     else
@@ -242,7 +257,17 @@ if [[ "$JOB_MODE" == "nightly" ]]; then
     echo "Nightly mode: running selected workspace E2E tests..."
     export E2E_NIGHTLY_MODE="true"
 
-    bash ./run-e2e.sh --workers=4 || TEST_EXIT_CODE=$?
+    if [[ -n "${E2E_WORKSPACE:-}" ]]; then
+        export E2E_COLLECT_COVERAGE=false
+        echo "Testing ${E2E_WORKSPACE} at $(git rev-parse HEAD)"
+        args=(-w "${E2E_WORKSPACE}" --workers=1)
+        if [[ -n "${LOGIC_OPERATOR_SOURCE:-}" ]]; then
+            args+=(--install-logic-candidate)
+        fi
+        bash ./run-e2e.sh "${args[@]}" || TEST_EXIT_CODE=$?
+    else
+        bash ./run-e2e.sh --workers=4 || TEST_EXIT_CODE=$?
+    fi
     collect_artifacts
     post_github_comment "Nightly E2E Tests" || echo "WARNING: Failed to post GitHub comment"
     exit $TEST_EXIT_CODE

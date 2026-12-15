@@ -1,0 +1,43 @@
+workflow:
+  as: hypershift-aws-conformance-private
+  documentation: |-
+    The HyperShift AWS conformance private workflow executes upstream conformance
+    tests against an ephemeral, fully private HyperShift cluster.
+
+    The HostedCluster is created with ENDPOINT_ACCESS=Private, so neither its
+    kube-apiserver nor its ingress endpoints are reachable from outside the VPC.
+    Both DNS zones the cluster relies on are pre-existing Route53 private hosted
+    zones that the job neither creates nor deletes: HYPERSHIFT_BASE_DOMAIN carries
+    the cluster FQDN, and HYPERSHIFT_EXTERNAL_DNS_DOMAIN is the domain filter the
+    HyperShift operator's external-dns provider publishes control plane service
+    records into. Both defaults come from the provisioning chain.
+
+    Because the cluster is not directly reachable, the provisioning chain also
+    stands up a bastion host inside the VPC and writes a proxy configuration to
+    ${SHARED_DIR}/proxy-conf.sh, which the conformance chain sources before running
+    the suite against the guest cluster.
+  steps:
+    env:
+      HYPERSHIFT_FEATURE_SET: TechPreviewNoUpgrade
+      HYPERSHIFT_GUEST_INFRA_OCP_ACCOUNT: "true"
+      BASE_DOMAIN: qe.devcluster.openshift.com
+      # The in-cluster apiserver availability monitor cannot reach the private
+      # kube-apiserver endpoint. The other private conformance jobs disable it too.
+      TEST_ARGS: --disable-monitor=apiserver-incluster-availability
+      # FIXME: Remove test skips when those are fixed. Each test skip must be anchored to a issue:
+      # CCM-AWS (upstream): https://issues.redhat.com/browse/OCPBUGS-74537 for upstream CCM tests not supported by Hypershift
+      # FIPS: Remove when https://github.com/openshift/origin/pull/31288 is merged and propagated to older branches.
+      # readyz test lists KAS pods across all namespaces: https://redhat.atlassian.net/browse/OCPBUGS-91633
+      IGNORE_EMPTY_TEST_SKIPS: "true"
+      TEST_SKIPS: loadbalancer NLB should be reachable with target-node-labels\|
+        loadbalancer NLB internal should be reachable with hairpinning traffic\|
+        FIPS TestFIPS\|
+        API LBs follow /readyz of kube-apiserver and stop sending requests before server shutdowns for external clients
+    pre:
+    - chain: cucushift-installer-rehearse-aws-ipi-ovn-hypershift-private-provision
+    - ref: cucushift-hypershift-extended-enable-guest
+    test:
+    - chain: hypershift-conformance
+    post:
+    - ref: cucushift-hypershift-extended-disable-guest
+    - chain: cucushift-installer-rehearse-aws-ipi-ovn-hypershift-private-deprovision

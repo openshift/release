@@ -97,10 +97,37 @@ DEPENDENCIES: dict[str, dict[str, Any]] = {
         "file": ".devcontainer/Dockerfile",
         "pattern": r"^ARG GOLANGCI_LINT_VERSION=(?P<version>\S+)$",
         "source": "golangci-lint",
-        "policy": {"min_inclusive": "2.0.0", "max_exclusive": "3.0.0"},
+        "policy": {"min_inclusive": "2.0.0"},
+        "ceiling": {
+            "file": "Dockerfile.buildroot",
+            "pattern": (
+                r"^ARG GOLANGCI_LINT_VERSION=(?P<quote>\"?)(?P<version>[^\"\s]+)"
+                r"(?P=quote)$"
+            ),
+        },
         "rationale": (
-            "Report a stable 2.x candidate only; maintainers must validate the lint "
-            "configuration and repository code."
+            "Report a stable candidate no newer than the repository's CI build root "
+            "pin, so the devcontainer lints with the version CI uses."
+        ),
+    },
+    "golangci-lint-tool-module": {
+        "name": "golangci-lint",
+        "classification": "pinned",
+        "file": ".devcontainer/Dockerfile",
+        "pattern": r"^ARG GOLANGCI_LINT_VERSION=(?P<version>\S+)$",
+        "source": "golangci-lint",
+        "policy": {"min_inclusive": "2.0.0"},
+        "ceiling": {
+            "file": "test/shared/go.mod",
+            "pattern": (
+                r"^(?:require)?[ \t]+github\.com/golangci/golangci-lint(?:/v[0-9]+)?[ \t]+"
+                r"v(?P<version>\S+)(?:[ \t]+//[ \t]*indirect)?[ \t]*$"
+            ),
+        },
+        "rationale": (
+            "Report a stable candidate no newer than the golangci-lint tool pinned "
+            "in the repository's Go module, so the devcontainer lints with the "
+            "version the repository uses."
         ),
     },
     "github-cli": {
@@ -274,7 +301,7 @@ REPOSITORIES: dict[str, list[str]] = {
     ],
     "openshift/origin": [
         "fedora-base",
-        "golangci-lint",
+        "golangci-lint-tool-module",
         "github-cli",
         "gotestsum-pinned",
         "gopls",
@@ -330,11 +357,18 @@ def parse_version(value: str, prefix: str = "") -> tuple[int, int, int]:
 
 
 def version_in_policy(version: tuple[int, int, int], policy: dict[str, str]) -> bool:
-    return (
-        parse_version(policy["min_inclusive"])
-        <= version
-        < parse_version(policy["max_exclusive"])
+    if version < parse_version(policy["min_inclusive"]):
+        return False
+    # No max_exclusive only with a ceiling: the repository pin is the upper bound.
+    return "max_exclusive" not in policy or version < parse_version(
+        policy["max_exclusive"]
     )
+
+
+def policy_range_text(policy: dict[str, str]) -> str:
+    if "max_exclusive" not in policy:
+        return f"at or above {policy['min_inclusive']}"
+    return f"inside [{policy['min_inclusive']}, {policy['max_exclusive']})"
 
 
 def validate_repository_name(repository: str) -> None:
@@ -346,6 +380,20 @@ def require_string(value: Any, description: str) -> str:
     if not isinstance(value, str) or not value:
         raise CheckError(f"{description} must be a non-empty string")
     return value
+
+
+def ceiling_pattern_key(dependency_id: str) -> str:
+    return f"{dependency_id}#ceiling"
+
+
+def required_files(dependencies: list[tuple[str, dict[str, Any]]]) -> list[str]:
+    """Every file the selected rows read: declarations and repository pin ceilings."""
+    file_paths: list[str] = []
+    for _, dependency in dependencies:
+        file_paths.append(dependency["file"])
+        if dependency.get("ceiling"):
+            file_paths.append(dependency["ceiling"]["file"])
+    return file_paths
 
 
 def validate_policy() -> dict[str, re.Pattern[str]]:
@@ -413,19 +461,55 @@ def validate_policy() -> dict[str, re.Pattern[str]]:
             policy = dependency.get("policy")
             if not isinstance(policy, dict):
                 raise CheckError(f"dependency {dependency_id!r} requires policy bounds")
-            minimum = require_string(
-                policy.get("min_inclusive"),
-                f"dependency {dependency_id!r} minimum policy bound",
+            minimum = parse_version(
+                require_string(
+                    policy.get("min_inclusive"),
+                    f"dependency {dependency_id!r} minimum policy bound",
+                )
             )
-            maximum = require_string(
-                policy.get("max_exclusive"),
-                f"dependency {dependency_id!r} maximum policy bound",
-            )
-            if parse_version(minimum) >= parse_version(maximum):
-                raise CheckError(f"dependency {dependency_id!r} policy range is empty")
-        elif "source" in dependency or "policy" in dependency:
+            ceiling = dependency.get("ceiling")
+            if not set(policy) <= {"min_inclusive", "max_exclusive"}:
+                raise CheckError(
+                    f"dependency {dependency_id!r} has unknown policy bounds"
+                )
+            if "max_exclusive" in policy or ceiling is None:
+                # Only a ceiling, the repository's own pin, may stand in for the
+                # upper bound.
+                maximum = require_string(
+                    policy.get("max_exclusive"),
+                    f"dependency {dependency_id!r} maximum policy bound",
+                )
+                if minimum >= parse_version(maximum):
+                    raise CheckError(
+                        f"dependency {dependency_id!r} policy range is empty"
+                    )
+            if ceiling is not None:
+                if not isinstance(ceiling, dict) or set(ceiling) != {"file", "pattern"}:
+                    raise CheckError(
+                        f"dependency {dependency_id!r} ceiling requires exactly "
+                        "file and pattern"
+                    )
+                for field in ("file", "pattern"):
+                    require_string(
+                        ceiling.get(field),
+                        f"dependency {dependency_id!r} ceiling {field}",
+                    )
+                try:
+                    ceiling_pattern = re.compile(ceiling["pattern"], re.MULTILINE)
+                except re.error as exc:
+                    raise CheckError(
+                        f"dependency {dependency_id!r} has invalid ceiling regex: {exc}"
+                    ) from exc
+                if "version" not in ceiling_pattern.groupindex:
+                    raise CheckError(
+                        f"dependency {dependency_id!r} ceiling requires a named "
+                        "version group"
+                    )
+                patterns[ceiling_pattern_key(dependency_id)] = ceiling_pattern
+        elif any(field in dependency for field in ("source", "policy", "ceiling")):
             raise CheckError(
-                f"dependency {dependency_id!r} may not define source or policy"
+                f"dependency {dependency_id!r} may not define source, policy, "
+                "or ceiling"
             )
         if classification == "repo-coupled":
             require_string(
@@ -864,7 +948,10 @@ def source_versions(source: dict[str, str], fetcher: Fetcher) -> list[str]:
 
 
 def latest_allowed(
-    source: dict[str, str], policy: dict[str, str], fetcher: Fetcher
+    source: dict[str, str],
+    policy: dict[str, str],
+    fetcher: Fetcher,
+    ceiling: Optional[tuple[int, int, int]] = None,
 ) -> tuple[str, tuple[int, int, int]]:
     prefix = source.get("tag_prefix", "")
     candidates: list[tuple[tuple[int, int, int], str]] = []
@@ -873,11 +960,12 @@ def latest_allowed(
             parsed = parse_version(value, prefix)
         except CheckError:
             continue
-        if version_in_policy(parsed, policy):
+        if version_in_policy(parsed, policy) and (ceiling is None or parsed <= ceiling):
             candidates.append((parsed, value.removeprefix(prefix)))
     if not candidates:
         raise CheckError(
             "version source returned no stable version inside the policy range"
+            + ("" if ceiling is None else " at or below the repository pin")
         )
     parsed, rendered = max(candidates)
     return rendered, parsed
@@ -990,7 +1078,27 @@ def check(
 ) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     file_cache: dict[str, Union[str, CheckError]] = {}
-    source_cache: dict[tuple[str, str, str], tuple[str, tuple[int, int, int]]] = {}
+    source_cache: dict[
+        tuple[str, str, str, Optional[tuple[int, int, int]]],
+        tuple[str, tuple[int, int, int]],
+    ] = {}
+
+    def read_file(file_path: str) -> str:
+        if file_path not in file_cache:
+            try:
+                captured = captured_files[file_path]
+                if isinstance(captured, CheckError):
+                    raise captured
+                file_cache[file_path] = captured.decode("utf-8")
+            except (CheckError, UnicodeError) as exc:
+                file_cache[file_path] = CheckError(
+                    f"could not read local repository file {file_path}: {exc}"
+                )
+        content = file_cache[file_path]
+        if isinstance(content, CheckError):
+            raise content
+        return content
+
     for dependency_id, dependency in dependencies:
         file_path = dependency["file"]
         row: dict[str, Any] = {
@@ -1009,20 +1117,7 @@ def check(
             "error": None,
         }
         try:
-            if file_path not in file_cache:
-                try:
-                    captured = captured_files[file_path]
-                    if isinstance(captured, CheckError):
-                        raise captured
-                    file_cache[file_path] = captured.decode("utf-8")
-                except (CheckError, UnicodeError) as exc:
-                    file_cache[file_path] = CheckError(
-                        f"could not read local repository file {file_path}: {exc}"
-                    )
-            content = file_cache[file_path]
-            if isinstance(content, CheckError):
-                raise content
-            current = extract_current(content, patterns[dependency_id])
+            current = extract_current(read_file(file_path), patterns[dependency_id])
             row["current"] = current
             if dependency["classification"] == "pinned":
                 source_name = dependency["source"]
@@ -1033,30 +1128,66 @@ def check(
                     raise CheckError(
                         "current version is outside the explicit policy range"
                     )
+                ceiling_parsed: Optional[tuple[int, int, int]] = None
+                ceiling_text = ""
+                if dependency.get("ceiling"):
+                    ceiling_file = dependency["ceiling"]["file"]
+                    try:
+                        ceiling = extract_current(
+                            read_file(ceiling_file),
+                            patterns[ceiling_pattern_key(dependency_id)],
+                        )
+                    except CheckError as exc:
+                        raise CheckError(
+                            f"repository pin in {ceiling_file}: {exc}"
+                        ) from exc
+                    ceiling_parsed = parse_version(ceiling)
+                    if not version_in_policy(ceiling_parsed, dependency["policy"]):
+                        raise CheckError(
+                            f"repository pin {ceiling} in {ceiling_file} is outside "
+                            "the explicit policy range"
+                        )
+                    ceiling_text = (
+                        f" and at or below the {ceiling} pinned in {ceiling_file}"
+                    )
+                    if current_parsed >= ceiling_parsed:
+                        # Already at (or past) the repository pin: nothing newer
+                        # may be proposed, and a downgrade never is.
+                        row["proposed"] = current
+                        row["status"] = "no_change"
+                        row["rationale"] = (
+                            f"{dependency['rationale']} The current version already "
+                            f"reaches the {ceiling} pinned in {ceiling_file}; "
+                            "downgrades are never proposed."
+                        )
+                        results.append(row)
+                        continue
                 cache_key = (
                     source_name,
                     dependency["policy"]["min_inclusive"],
-                    dependency["policy"]["max_exclusive"],
+                    dependency["policy"].get("max_exclusive", ""),
+                    ceiling_parsed,
                 )
                 if cache_key not in source_cache:
                     source_cache[cache_key] = latest_allowed(
-                        source, dependency["policy"], fetcher
+                        source, dependency["policy"], fetcher, ceiling_parsed
                     )
                 proposed, proposed_parsed = source_cache[cache_key]
                 if proposed_parsed > current_parsed:
                     row["proposed"] = proposed
                     row["status"] = "update_available"
                     row["rationale"] = (
-                        f"{dependency['rationale']} Newest stable version inside "
-                        f"[{dependency['policy']['min_inclusive']}, "
-                        f"{dependency['policy']['max_exclusive']}) is {proposed}."
+                        f"{dependency['rationale']} Newest stable version "
+                        f"{policy_range_text(dependency['policy'])}{ceiling_text} "
+                        f"is {proposed}."
                     )
                 else:
                     row["proposed"] = current
                     row["status"] = "no_change"
                     row["rationale"] = (
                         f"{dependency['rationale']} No newer stable version was found "
-                        "inside the explicit policy range; downgrades are never proposed."
+                        f"inside the explicit policy range{ceiling_text}; downgrades "
+                        "are never proposed."
                     )
         except (CheckError, re.error) as exc:
             row["status"] = "error"
@@ -1414,7 +1545,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             )
         phase = "selecting repository policy"
         dependencies = selected_dependencies(args.repository)
-        file_paths = [dependency["file"] for _, dependency in dependencies]
+        file_paths = required_files(dependencies)
         phase = "validating target checkout"
         if not args.repository_root.is_dir():
             raise CheckError(

@@ -1,0 +1,41 @@
+# Generated with `make TEAM=quay-qe new-pool-admins`, then unwrapped to the
+# List-free format used by the other hive-pools-* directories and annotated
+# with the gitops-managed label (see admins_konflux-cluster-pool_rbac.yaml).
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
+  name: quay-qe-cluster-pool
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
+  name: quay-qe-pool-admins
+  namespace: quay-qe-cluster-pool
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: hive-cluster-pool-admin
+subjects:
+- apiGroup: rbac.authorization.k8s.io
+  kind: Group
+  name: quay-qe-pool-admins
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
+  name: quay-qe-pool-admins
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-namespace-view
+subjects:
+- apiGroup: rbac.authorization.k8s.io
+  kind: Group
+  name: quay-qe-pool-admins

@@ -134,19 +134,22 @@ cleanup() {
 }
 trap cleanup EXIT
 
-needs_sso=false
-if [[ "${args[0]:-}" = "login" ]]; then
-    needs_sso=true
-elif [[ "${args[0]:-}" = "list" ]]; then
-    for arg in ${args[@]+"${args[@]}"}; do
-        case "$arg" in
-            -c*|--collection|--collection=*) needs_sso=true ;;
-        esac
-    done
+mkdir -p "$SSO_AUTH_CONFIG_PATH"
+chmod 700 "$SSO_AUTH_CONFIG_PATH"
+case "$(basename "$CONTAINER_ENGINE")" in
+    docker) auth_flags=(--user "$(id -u):$(id -g)") ;;
+    *) auth_flags=(--userns=keep-id:uid=1001,gid=1001) ;;
+esac
+auth_flags+=(-v "$SSO_AUTH_CONFIG_PATH:/auth:z" -e SM_AUTH_DIR=/auth)
+
+needs_login=true
+if [[ "${args[0]:-}" != "login" ]] &&
+    "$CONTAINER_ENGINE" run --rm --network=none "${auth_flags[@]}" \
+        --entrypoint python3 "$IMAGE" -c \
+        'import sys; import proxy_auth; sys.exit(0 if proxy_auth.cached_token() else 1)'; then
+    needs_login=false
 fi
-if [[ "$needs_sso" = true ]]; then
-    mkdir -p "$SSO_AUTH_CONFIG_PATH"
-    chmod 700 "$SSO_AUTH_CONFIG_PATH"
+if [[ "$needs_login" = true ]]; then
     browser_dir="$(mktemp -d "$SSO_AUTH_CONFIG_PATH/browser.XXXXXX")"
     (
         while true; do
@@ -169,16 +172,9 @@ if [[ "$needs_sso" = true ]]; then
         done
     ) &
     browser_pid=$!
-    # Map the host user to the image's UID 1001 so it can write the mode-700 SSO directories.
-    case "$(basename "$CONTAINER_ENGINE")" in
-        docker) auth_flags=(--user "$(id -u):$(id -g)") ;;
-        *) auth_flags=(--userns=keep-id:uid=1001,gid=1001) ;;
-    esac
     auth_flags+=(-p 127.0.0.1:8085:8085
-        -v "$SSO_AUTH_CONFIG_PATH:/auth:z"
         -v "$browser_dir:/browser:z"
-        -e SM_AUTH_DIR=/auth -e SM_CALLBACK_HOST=0.0.0.0
-        -e SM_BROWSER_REQUEST=/browser/url)
+        -e SM_CALLBACK_HOST=0.0.0.0 -e SM_BROWSER_REQUEST=/browser/url)
 fi
 
 "$CONTAINER_ENGINE" run --rm ${tty_flags[@]+"${tty_flags[@]}"} \

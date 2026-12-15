@@ -11,7 +11,7 @@ set -x
 
 # shellcheck disable=SC2154
 _opp_cleanup() {
-  _exit_code=$?
+  _exit_code="${1:-$?}"
   set +x 2>/dev/null
   # Scrub credentials before copying
   sed -i -E \
@@ -35,7 +35,7 @@ OCP_MAJOR_MINOR=$(echo "${CLUSTER_VERSION}" | cut -d '.' -f1,2)
 OCP_VERSION="${OCP_MAJOR_MINOR}"
 
 OCS_VERSION=$(
-  oc get csv -n openshift-storage -o json 2>/dev/null |
+  oc get csv -n openshift-storage -o json 2>>"${ARTIFACT_DIR}/oc-read-errors.log" |
     jq -r '
       [ .items[] | select(.metadata.name | test("^(ocs-(client-)?|odf-)operator")) ] |
       first | .spec.version // empty
@@ -78,6 +78,23 @@ _propagate_junit() {
     fi
 }
 
+_restore_acm_subscription() {
+    # Restores the ACM openshift-plus Subscription removed for the OCS run.
+    # Runs first in the EXIT trap: a failure in the later, fallible cleanup
+    # and JUnit propagation steps must not skip the restore. A failed
+    # restore is reported, never silent (CodeRabbit 4831934851 follow-up).
+    if [[ -f /tmp/acm-policy-subscription-backup.yaml ]]; then
+        if ! oc apply -f /tmp/acm-policy-subscription-backup.yaml 2>/dev/null; then
+            echo "WARNING: failed to restore the ACM openshift-plus subscription from its backup" >&2
+        fi
+    fi
+}
+
+# Initialize before the trap registration: shellcheck does not register
+# assignments made inside trap bodies (SC2154), and the EXIT traps below
+# assign _jrc from $? at trap time.
+_jrc=0
+
 if [ "${MAP_TESTS}" = "true" ]; then
     # Avoid conflicts with the older versioned yq from the image:
     # Write /tmp/bin/yq as a tiny script (#!/bin/sh; exit 1), so yq --version fails and ExitTrap EnsureReqs downloads latest yq (replacing the stub).
@@ -85,7 +102,10 @@ if [ "${MAP_TESTS}" = "true" ]; then
         curl -fsSL https://raw.githubusercontent.com/RedHatQE/OpenShift-LP-QE--Tools/refs/heads/main/libs/bash/ci-operator/interop/common/ExitTrap--PostProcessPrep.sh
     )"
     trap '
-        _opp_cleanup
+        _jrc=$?
+        set +e
+        _restore_acm_subscription
+        _opp_cleanup "${_jrc}"
         cleanup
         _propagate_junit
         mkdir -p /tmp/bin
@@ -93,9 +113,10 @@ if [ "${MAP_TESTS}" = "true" ]; then
         PATH="/tmp/bin:${PATH}"
         LP_IO__ET_PPP__NEW_TS_NAME="${LP_QE__CR__TS_NAME__PFX__ODF:+${LP_QE__CR__TS_NAME__PFX__ODF}--}%s" \
             ExitTrap--PostProcessPrep junit--odf__interop-tests__ocs-tests__interop-tests-ocs-tests.xml
+        exit "${_jrc}"
     ' EXIT
 else
-    trap '_opp_cleanup; cleanup; _propagate_junit' EXIT
+    trap '_jrc=$?; set +e; _restore_acm_subscription; _opp_cleanup "${_jrc}"; cleanup; _propagate_junit; exit "${_jrc}"' EXIT
 fi
 
 #
@@ -195,6 +216,31 @@ run-ci --color=yes -o cache_dir=/tmp tests/ -m 'acceptance and not ui' -k '' \
   --junit-xml    "${CLUSTER_PATH}/junit.xml"         \
   ${EXTRA_ARGS} \
   || /bin/true
+
+# Rewrite JUnit classname to step name (INTEROP-9729): preserve name and suite
+python3 <<'PYEOF' 2>/dev/null || true
+import os, pathlib, xml.etree.ElementTree as ET
+artifact_dir = os.environ.get("ARTIFACT_DIR", "/tmp/artifacts")
+candidates = []
+candidates.extend(pathlib.Path(f"{artifact_dir}/ocs-tests").glob("junit*.xml"))
+candidates.extend(pathlib.Path(f"{artifact_dir}/ocs-tests").glob("junit-*.xml"))
+seen = set()
+for jf in candidates:
+    if str(jf) in seen:
+        continue
+    seen.add(str(jf))
+    try:
+        tree = ET.parse(str(jf))
+        root = tree.getroot()
+        changed = 0
+        for tc in root.iter("testcase"):
+            tc.set("classname", "interop-tests-ocs-tests")
+            changed += 1
+        if changed:
+            tree.write(str(jf), encoding="utf-8", xml_declaration=True)
+    except Exception:
+        continue
+PYEOF
 
 FINISH_TIME=$(date "+%s")
 DIFF_TIME=$((FINISH_TIME-START_TIME))

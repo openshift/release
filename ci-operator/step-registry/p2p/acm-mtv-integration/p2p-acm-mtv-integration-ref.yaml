@@ -23,9 +23,15 @@ ref:
         fine-grained VM RBAC (kubevirtprojects).
 
     This step waits until MultiClusterHub is Running, the mtv-operator add-on is Available on
-    local-cluster, the ACM ForkliftController is reconciled with CCLM enabled, and the Plan
-    webhook has ready endpoints. It replaces installing mtv-operator via install-operators and
-    p2p-mtv-additional-config.
+    local-cluster, the add-on ManifestApplied condition is True, the ACM ForkliftController is
+    reconciled with CCLM enabled, and the Plan webhook has ready endpoints. Emits
+    junit_cclm_acm_mtv_integration.xml under ARTIFACT_DIR (suite/classname prefixed with
+    LP_QE__CR__TS_NAME__PFX__ACM, e.g. lp-interop--ACM--ACM+Virt--cclm-acm-mtv-integration).
+
+    ACM-52359 (work-agent cannot apply ForkliftController): hard-fails immediately when
+    ManifestApplied is not True (Available alone is insufficient). No CI RBAC workaround.
+
+    It replaces installing mtv-operator via install-operators and p2p-mtv-additional-config.
 
     Requires acm-mch.
   env:
@@ -50,5 +56,12 @@ ref:
   - name: P2P_ACM_MTV_WAIT_TIMEOUT
     default: "10m"
     documentation: >-
-      Timeout for each wait (MCH Running, add-on Available, ForkliftController, webhook).
-      Accepts h/m/s units, alone or combined (e.g. 30m, 1h30m, 1h0m0s).
+      Timeout for each wait (MCH Running, add-on Available, add-on ManifestApplied,
+      ForkliftController, webhook). Accepts h/m/s units, alone or combined (e.g. 30m, 1h30m, 1h0m0s).
+  - name: LP_QE__CR__TS_NAME__PFX__ACM
+    default: ""
+    documentation: |-
+      Set by the job config to match ci-test-mapping (e.g. lp-interop--ACM--ACM+Virt).
+      When set, the JUnit suite and classname are prefixed as
+      "<LP_QE__CR__TS_NAME__PFX__ACM>--<original suite>". Empty leaves the
+      original suite name unchanged for other callers.

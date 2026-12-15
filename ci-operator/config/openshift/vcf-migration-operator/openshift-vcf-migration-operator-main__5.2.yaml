@@ -49,6 +49,24 @@ tests:
       PERSISTENT_MONITORING: "false"
       SETUP_IMAGE_REGISTRY_WITH_PVC: "false"
     workflow: vcf-migration-e2e
+- as: e2e-vsphere-vcf-migration-vmotion-upi
+  cron: 0 7 * * *
+  reporter_config:
+    channel: '#forum-ocp-splat-alerts'
+    job_states_to_report:
+    - failure
+    - error
+    report_template: |
+      :red_jenkins_circle: :vsphere: Periodical job *{{.Spec.Job}}* ended with *{{.Status.State}}*. (<{{.Status.URL}}|View logs>) (<https://prow.ci.openshift.org/job-history/gs/test-platform-results-public/logs/{{.Spec.Job}}|View history>)
+  steps:
+    cluster_profile: vsphere-elastic
+    dependencies:
+      VCF_MIGRATION_OPERATOR_IMAGE: pipeline:vcf-migration-operator
+    env:
+      CSI_MANAGEMENT_REMOVED: "true"
+      PERSISTENT_MONITORING: "false"
+      SETUP_IMAGE_REGISTRY_WITH_PVC: "false"
+    workflow: vcf-migration-e2e-vmotion-upi
 zz_generated_metadata:
   branch: main
   org: openshift

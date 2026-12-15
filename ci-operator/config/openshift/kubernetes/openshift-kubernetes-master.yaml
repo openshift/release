@@ -233,7 +233,7 @@ resources:
   unit:
     requests:
       cpu: "6"
-      memory: 12Gi
+      memory: 14Gi
   verify:
     requests:
       cpu: "3"
@@ -245,7 +245,7 @@ tests:
   container:
     from: src
     memory_backed_volume:
-      size: 12Gi
+      size: 14Gi
 - as: integration
   commands: ARTIFACTS="${ARTIFACT_DIR}" TMPDIR=/tmp/volume openshift-hack/test-integration.sh
   container:
@@ -540,7 +540,7 @@ tests:
   as: e2e-openstack-csi-cinder
   optional: true
   steps:
-    cluster_profile: openstack-vh-mecha-central
+    cluster_profile: openstack-vexxhost
     workflow: openshift-e2e-openstack-csi-cinder
 - always_run: false
   as: e2e-openstack-csi-manila
@@ -576,6 +576,15 @@ tests:
     cluster_profile: openshift-org-gcp
     env:
       CRIO_VERSION: v1.37.3
+    workflow: openshift-kubernetes-e2e-node-gcp
+- as: k8s-e2e-node-slow
+  interval: 48h
+  steps:
+    cluster_profile: openshift-org-gcp
+    env:
+      CRIO_VERSION: v1.37.3
+      NODE_E2E_FOCUS: \[Slow\]
+      NODE_E2E_SKIP: \[Flaky\]|\[Serial\]|\[Disruptive\]
     workflow: openshift-kubernetes-e2e-node-gcp
 - as: perfscale-control-plane-6nodes
   optional: true

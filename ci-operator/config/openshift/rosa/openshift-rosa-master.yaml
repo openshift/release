@@ -1,5 +1,6 @@
 build_root:
-  from_repository: true
+  project_image:
+    dockerfile_path: build/custom-ci-build-root.Dockerfile
 images:
   items:
   - dockerfile_path: Dockerfile.clients
@@ -59,6 +60,15 @@ tests:
   container:
     from: rosa-clients
   postsubmit: true
+  reporter_config:
+    channel: C0CKCMM0Q1J
+    job_states_to_report:
+    - failure
+    - error
+    report_template: '{{if eq .Status.State "success"}} :green_jenkins_circle: Job
+      *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs>
+      :rainbow: {{else}} :red_jenkins_circle: Job *{{.Spec.Job}}* ended with *{{.Status.State}}*.
+      <{{.Status.URL}}|View logs> :volcano: {{end}}'
   secret:
     collection: rosa
     group: rosa-codecov-token

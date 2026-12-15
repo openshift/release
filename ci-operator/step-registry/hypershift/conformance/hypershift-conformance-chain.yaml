@@ -145,6 +145,15 @@ chain:
       if [ -f "${SHARED_DIR}/proxy-conf.sh" ] ; then
         source "${SHARED_DIR}/proxy-conf.sh"
       fi
+      if [[ -f "${SHARED_DIR}/nutanix_context.sh" ]]; then
+        # The Nutanix API name is under openshift.com, but CI must reach its private IP through Squid.
+        for proxy_var in NO_PROXY no_proxy; do
+          proxy_list=",${!proxy_var},"
+          proxy_list="${proxy_list//,openshift.com,/,}"
+          proxy_list="${proxy_list#,}"
+          export "${proxy_var}=${proxy_list%,}"
+        done
+      fi
       if [ -f "${SHARED_DIR}/ds-vars.conf" ] ; then
         source "${SHARED_DIR}/ds-vars.conf"
       fi
@@ -155,8 +164,12 @@ chain:
       DEADLINE=$((SECONDS + 1200))
       while true; do
         OUTPUT="$(oc get infrastructure cluster -ojsonpath='{.status.platform}' 2>&1)" && break
-        if [[ "${OUTPUT}" == *"no such host"* ]] && (( SECONDS < DEADLINE )); then
-          echo "Retrying oc get infrastructure (no such host)..."
+        # After a restore, the hosted API can return 503 while bootstrap waits
+        # for the compatibility requirements webhook to become ready.
+        if [[ "${OUTPUT}" == *"no such host"* ||
+              "${OUTPUT}" == *"Service Unavailable"* ||
+              "${OUTPUT}" == *"(ServiceUnavailable):"* ]] && (( SECONDS < DEADLINE )); then
+          echo "Hosted API unavailable, retrying oc get infrastructure in 30 seconds" >&2
           sleep 30
           continue
         fi

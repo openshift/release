@@ -43,6 +43,10 @@ workflow:
         best_effort: true
       - ref: rosa-gap-analysis-cluster-install-delete-metrics
         best_effort: true
+      # Remove the external auth provider before the cluster deprovision;
+      # best-effort, the deprovision removes any survivor.
+      - ref: rosa-e2e-hcp-external-oidc-provider-delete
+        best_effort: true
       - chain: rosa-cluster-deprovision
         best_effort: true
       - chain: rosa-sts-oidc-config-delete
@@ -55,9 +59,13 @@ workflow:
         best_effort: true
   documentation: |-
     This workflow provisions a ROSA HCP cluster with external authentication
-    (external OIDC) enabled at provision time via the rosa-CLI head
+    (external OIDC) enabled at provision time via the rosa-CLI head, with the
+    external auth provider served by a dedicated unmanaged OIDC issuer
+    (S3-backed discovery document in the CI AWS account, created and cleaned
+    up by rosa-e2e-hcp-external-oidc-provider-create/-delete) — no shared IdP
+    secret collection
     (rosa-e2e-hcp-rosa-cli-external-oidc-provision), which also configures an
-    external auth provider via rosa-conf-external-oidc-create, mints the
+    external auth provider via rosa-e2e-hcp-external-oidc-provider-create, mints the
     customer-plane kubeconfig via rosa-cluster-credentials-backplane (elevated
     backplane-cluster-admin — external-auth clusters have no OAuth stack, and
     the raw bp-kubeconfig lacks the RBAC the customer-plane specs need), and

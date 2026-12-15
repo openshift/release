@@ -5,23 +5,18 @@ metadata:
     ci.openshift.io/gitops-managed: 'true'
   annotations:
     cert-manager.io/cluster-issuer: cert-issuer
-    # Although we need longer timeout only for prow.ci.openshift.org
-    # it will apply to all hosts below.
-    # Or we have to separate it to another ingress.
-    haproxy.router.openshift.io/timeout: "90s"
+    haproxy.router.openshift.io/timeout: 90s
   name: prow
   namespace: ci
 spec:
   ingressClassName: openshift-default
   tls:
-    - secretName: prow-tls
-      hosts:
-        - prow.ci.openshift.org
-        - hook.ci.openshift.org
-        - bugs.ci.openshift.org
-        - slack.ci.openshift.org
-        - selfservice.vault.ci.openshift.org
-        - helpdesk-faq.ci.openshift.org
+  - secretName: prow-tls
+    hosts:
+    - prow.ci.openshift.org
+    - hook.ci.openshift.org
+    - slack.ci.openshift.org
+    - helpdesk-faq.ci.openshift.org
   rules:
   - host: prow.ci.openshift.org
     http:
@@ -41,15 +36,6 @@ spec:
             port:
               number: 8888
         pathType: ImplementationSpecific
-  - host: bugs.ci.openshift.org
-    http:
-      paths:
-      - backend:
-          service:
-            name: bugzilla-backporter
-            port:
-              number: 80
-        pathType: ImplementationSpecific
   - host: slack.ci.openshift.org
     http:
       paths:
@@ -58,15 +44,6 @@ spec:
             name: slack-bot
             port:
               number: 8888
-        pathType: ImplementationSpecific
-  - host: selfservice.vault.ci.openshift.org
-    http:
-      paths:
-      - backend:
-          service:
-            name: vault-secret-collection-manager
-            port:
-              number: 4180
         pathType: ImplementationSpecific
   - host: helpdesk-faq.ci.openshift.org
     http:

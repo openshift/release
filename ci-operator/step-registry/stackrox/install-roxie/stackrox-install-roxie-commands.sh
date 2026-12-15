@@ -49,7 +49,8 @@ function fetch_last_nightly_tag() {
     acs_tag_suffix="$(date -d "-${days_in_past} day" +"%Y%m%d" || gdate -d "-${days_in_past} day" +"%Y%m%d")"
 
     # Quay API info: https://docs.quay.io/api/swagger/#!/tag/listRepoTags
-    ACS_VERSION_TAG=$(curl --silent "https://quay.io/api/v1/repository/stackrox-io/main/tag/?onlyActiveTags=true&limit=1&filter_tag_name=like:%-nightly-${acs_tag_suffix}" | jq '.tags[0].name' --raw-output)
+    ACS_VERSION_TAG=$(curl -fsS --retry 5 --retry-all-errors "https://quay.io/api/v1/repository/stackrox-io/main/tag/?onlyActiveTags=true&filter_tag_name=like:-nightly-${acs_tag_suffix}" |
+      jq -r --arg suffix "-nightly-${acs_tag_suffix}" 'first(.tags[]?.name | select(endswith($suffix)))')
     if [[ "${ACS_VERSION_TAG}" != "" && "${ACS_VERSION_TAG}" != "null" ]]; then
       break
     fi

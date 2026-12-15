@@ -5,7 +5,7 @@
 import sys
 import yaml
 
-# Console URLs must match blackbox targets (see clusters/app.ci/.../blackbox_probe.yaml).
+# Console URLs must match clusters/core-ci/ci-monitoring/build-farm-console-probe.yaml.
 # Clusters with blocked: true in _clusters.yaml are emitted as commented YAML blocks.
 CONSOLE_URLS = {
     "build01": "https://console.build01.ci.openshift.org",
@@ -57,6 +57,15 @@ def yaml_comment_block(body: str) -> str:
     return "".join(out)
 
 
+def console_query(console_url: str) -> str:
+    return f"""\
+        - query: 'probe_success{{job="blackbox",clusterName="core-ci",namespace="ci",instance="{console_url}"}} > 0'
+          duration: "5m"
+          step: "30s"
+          severity: "Down"
+"""
+
+
 def monitor_entry(cluster_name: str, console_url: str) -> str:
     scheduling_webhook_query = ""
     if cluster_name not in NO_SCHEDULING_WEBHOOK_MONITOR:
@@ -72,15 +81,12 @@ def monitor_entry(cluster_name: str, console_url: str) -> str:
     sub_component_slug: "{cluster_name}"
     prometheus_monitor:
       prometheus_location:
-        cluster: "app.ci"
-        namespace: "openshift-monitoring"
-        route: "thanos-querier"
+        cluster: in-cluster
+        namespace: ci-monitoring
+        service: thanos-query-frontend-ci-query
       queries:
-        - query: "probe_success{{job=\\"blackbox\\",instance=\\"{console_url}\\"}} > 0"
-          duration: "5m"
-          step: "30s"
-          severity: "Down"
-        - query: "rate(prowjob_state_transitions{{cluster=\\"{cluster_name}\\",state=\\"success\\"}}[2h]) > 0"
+{console_query(console_url)}\
+        - query: 'rate(prowjob_state_transitions{{job="prow-controller-manager",clusterName="core-ci",namespace="ci",cluster="{cluster_name}",state="success"}}[2h]) > 0'
           duration: "2h"
           step: "5m"
           severity: "Degraded"
@@ -95,6 +101,16 @@ def monitor_entry(cluster_name: str, console_url: str) -> str:
       artifact_url_style: "gcs"
       history_runs: 5
       failed_runs_threshold: 3
+  - component_slug: "build-farm"
+    sub_component_slug: "{cluster_name}"
+    prometheus_monitor:
+      prometheus_location:
+        url: "http://thanos-query-frontend-ci-query.ci-monitoring.svc.cluster.local:9090"
+      queries:
+        - query: 'rate(prowjob_state_transitions{{job="prow-controller-manager",clusterName="core-ci",namespace="ci",cluster="{cluster_name}",state="success"}}[2h]) > 0'
+          duration: "2h"
+          step: "5m"
+          severity: "Degraded"
   - component_slug: "build-farm"
     sub_component_slug: "{cluster_name}"
     prometheus_monitor:
@@ -127,14 +143,11 @@ def mgmt_monitor_entry(cluster_name: str, console_url: str) -> str:
     sub_component_slug: "{cluster_name}"
     prometheus_monitor:
       prometheus_location:
-        cluster: "app.ci"
-        namespace: "openshift-monitoring"
-        route: "thanos-querier"
+        cluster: in-cluster
+        namespace: ci-monitoring
+        service: thanos-query-frontend-ci-query
       queries:
-        - query: "probe_success{{job=\\"blackbox\\",instance=\\"{console_url}\\"}} > 0"
-          duration: "5m"
-          step: "30s"
-          severity: "Down"
+{console_query(console_url)}\
   - component_slug: "build-farm"
     sub_component_slug: "{cluster_name}"
     prometheus_monitor:

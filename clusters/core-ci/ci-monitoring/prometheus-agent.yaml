@@ -10,11 +10,26 @@ spec:
   replicas: 2
   resources:
     limits:
-      cpu: 500m
-      memory: 512Mi
+      cpu: "2"
+      memory: 4Gi
+    requests:
+      cpu: "1"
+      memory: 4Gi
   serviceAccountName: prometheus-agent
   serviceMonitorNamespaceSelector: {}
   serviceMonitorSelector:
+    matchLabels:
+      app.kubernetes.io/managed-by: custom-prometheus-operator
+  probeNamespaceSelector:
+    matchLabels:
+      kubernetes.io/metadata.name: ci
+  probeSelector:
+    matchLabels:
+      app.kubernetes.io/managed-by: custom-prometheus-operator
+  podMonitorNamespaceSelector:
+    matchLabels:
+      kubernetes.io/metadata.name: ci
+  podMonitorSelector:
     matchLabels:
       app.kubernetes.io/managed-by: custom-prometheus-operator
   externalLabels:
@@ -22,7 +37,9 @@ spec:
   remoteWrite:
     - url: "https://thanos-receive.core.ci.devcluster.openshift.com:19291/api/v1/receive"
       queueConfig:
-        sampleAgeLimit: 10m
+        # Receive WAL replay / hashring flaps can lag remote-write past 10m; dropping
+        # those samples blanks up{} in Thanos and pages false *-Down alerts.
+        sampleAgeLimit: 1h
       tlsConfig:
         ca:
           secret:

@@ -29,6 +29,10 @@ fi
 typeset mchNs="" mchName="" localCluster=""
 typeset -i waitTimeoutSeconds=0
 
+# Temp file accumulating tab-separated JUnit records (PASS/FAIL\tname\telapsed\t[msg]).
+typeset -r junitFile="${TMPDIR:-/tmp}/acm-mtv-integration-junit-$$.tsv"
+: > "${junitFile}"
+
 # DumpDiagnosticsOnExit — best-effort diagnostics dump on script exit.
 function DumpDiagnosticsOnExit () {
     DumpDiagnostics
@@ -84,12 +88,60 @@ function WaitMchRunning () {
 }
 
 # WaitMtvAddonAvailable — the mtv-operator add-on is placed on local-cluster only.
+# Available alone is not enough for ACM-52359 (can be True while ManifestApplied=False).
 function WaitMtvAddonAvailable () {
     oc wait clustermanagementaddon/mtv-operator --for=create --timeout="${P2P_ACM_MTV_WAIT_TIMEOUT}"
     oc -n "${localCluster}" wait managedclusteraddon/mtv-operator --for=create \
         --timeout="${P2P_ACM_MTV_WAIT_TIMEOUT}"
     oc -n "${localCluster}" wait managedclusteraddon/mtv-operator --for=condition=Available \
         --timeout="${P2P_ACM_MTV_WAIT_TIMEOUT}"
+}
+
+# MtvAddonManifestAppliedStatus — print ManifestApplied status (True/False/empty).
+function MtvAddonManifestAppliedStatus () {
+    oc -n "${localCluster}" get managedclusteraddon/mtv-operator \
+        -o jsonpath='{.status.conditions[?(@.type=="ManifestApplied")].status}' 2>/dev/null || true
+}
+
+# DumpMtvAddonManifestAppliedFailure — print ACM-52359 fingerprint + ManifestWork denials.
+function DumpMtvAddonManifestAppliedFailure () {
+    typeset status reason message
+    status="$(MtvAddonManifestAppliedStatus)"
+    reason="$(oc -n "${localCluster}" get managedclusteraddon/mtv-operator \
+        -o jsonpath='{.status.conditions[?(@.type=="ManifestApplied")].reason}' 2>/dev/null || true)"
+    message="$(oc -n "${localCluster}" get managedclusteraddon/mtv-operator \
+        -o jsonpath='{.status.conditions[?(@.type=="ManifestApplied")].message}' 2>/dev/null || true)"
+    printf 'ERROR: mtv-operator ManifestApplied=%s reason=%s (ACM-52359: MTV add-on fails to apply ForkliftController due to missing work-agent RBAC). message=%s\n' \
+        "${status:-unknown}" "${reason:-}" "${message:-}" >&2
+    oc -n "${localCluster}" get manifestwork -o wide >&2 || true
+    oc -n "${localCluster}" get manifestwork -o json 2>/dev/null |
+        jq -r --arg addon mtv-operator '
+            .items[]
+            | select(.metadata.name | test($addon; "i"))
+            | . as $mw
+            | ($mw.status.resourceStatus.manifests // [])[]
+            | select((.conditions // [])[]? | .type == "Applied" and .status == "False")
+            | "ManifestWork \($mw.metadata.name) resource=\(.resourceMeta.group)/\(.resourceMeta.version)/\(.resourceMeta.kind) \(.resourceMeta.name // "") Applied=False: \((.conditions[] | select(.type=="Applied")).message // "")"
+        ' >&2 || true
+}
+
+# WaitMtvAddonManifestApplied — ACM-52359 gate: work-agent must apply add-on manifests
+# (including ForkliftController). Available=True with ManifestApplied=False is a known failure mode.
+function WaitMtvAddonManifestApplied () {
+    typeset -i deadline
+    typeset status=""
+    deadline=$(( SECONDS + waitTimeoutSeconds ))
+
+    while (( SECONDS < deadline )); do
+        status="$(MtvAddonManifestAppliedStatus)"
+        if [[ "${status}" == "True" ]]; then
+            return 0
+        fi
+        sleep 10
+    done
+
+    DumpMtvAddonManifestAppliedFailure
+    return 1
 }
 
 # WaitForkliftController — ACM-applied ForkliftController reconciled with CCLM enabled.
@@ -166,37 +218,141 @@ function DumpDiagnostics () {
     mkdir -p "${diagDir}"
     [[ -n "${mchNs}" ]] && oc -n "${mchNs}" get "multiclusterhub/${mchName}" -o json |
         jq '{components: .spec.overrides.components, phase: .status.phase,
-             conditions: [.status.conditions[]? | {type, status, reason}]}' \
+             conditions: [.status.conditions[]? | {type, status, reason, message}]}' \
         > "${diagDir}/multiclusterhub-status.json" 2>&1 || true
     oc get clustermanagementaddon > "${diagDir}/clustermanagementaddons.txt" 2>&1 || true
     [[ -n "${localCluster}" ]] && oc -n "${localCluster}" get managedclusteraddon -o json |
         jq '[.items[] | {name: .metadata.name,
-             conditions: [.status.conditions[]? | {type, status, reason}]}]' \
+             conditions: [.status.conditions[]? | {type, status, reason, message}]}]' \
         > "${diagDir}/local-cluster-addons-status.json" 2>&1 || true
+    [[ -n "${localCluster}" ]] && oc -n "${localCluster}" get manifestwork -o json 2>/dev/null |
+        jq --arg addon mtv-operator '
+            [.items[]
+             | select(.metadata.name | test($addon; "i"))
+             | {name: .metadata.name,
+                conditions: [.status.conditions[]? | {type, status, reason, message}],
+                failedManifests: [
+                    (.status.resourceStatus.manifests // [])[]
+                    | select((.conditions // [])[]? | .type == "Applied" and .status == "False")
+                    | {gvk: "\(.resourceMeta.group)/\(.resourceMeta.version)/\(.resourceMeta.kind)",
+                       name: (.resourceMeta.name // ""),
+                       namespace: (.resourceMeta.namespace // ""),
+                       message: ((.conditions[] | select(.type=="Applied")).message // "")}
+                ]}]' \
+        > "${diagDir}/mtv-manifestworks-status.json" 2>&1 || true
     oc get operatorpolicy -A > "${diagDir}/operatorpolicies.txt" 2>&1 || true
     oc -n "${MTV_INSTALL_NAMESPACE}" get subscription,csv,forkliftcontroller,deploy,pods \
         > "${diagDir}/mtv-install-namespace.txt" 2>&1 || true
 }
 
-waitTimeoutSeconds="$(ParseDurationSeconds "${P2P_ACM_MTV_WAIT_TIMEOUT}")"
-ResolveMultiClusterHub
+# JStep — run a function, append PASS/FAIL record to junitFile.
+# On failure, exit the enclosing subshell so later JSteps do not run.
+# Use --allow-fail to record FAIL and continue (return 0) only for non-product soft probes.
+# ACM-52359 ManifestApplied is a hard fail (no workaround).
+function JStep () {
+    typeset isFailAllowed=false
+    if [[ "${1:-}" == '--allow-fail' ]]; then
+        isFailAllowed=true
+        shift
+    fi
+    typeset name="${1:?}"; shift
+    typeset -i t0=$SECONDS rc=0
+    "$@" || rc=$?
+    typeset -i elapsed=$(( SECONDS - t0 ))
+    if (( rc == 0 )); then
+        printf 'PASS\t%s\t%d\t\n' "${name}" "${elapsed}" >> "${junitFile}"
+        return 0
+    fi
+    printf 'FAIL\t%s\t%d\tFailed (rc=%d); see diagnostics in acm-mtv-integration-diagnostics/\n' \
+        "${name}" "${elapsed}" "${rc}" >> "${junitFile}"
+    if [[ "${isFailAllowed}" == 'true' ]]; then
+        return 0
+    fi
+    exit "${rc}"
+}
 
-# errexit is ignored inside a subshell used as the left side of ||, so capture $? separately.
-typeset -i stepRc=0
-set +e
-(
-    set -e
+# XmlEscape — replace XML special characters for attribute/text values.
+function XmlEscape () {
+    typeset s="${1}"
+    s="${s//&/\&amp;}"
+    s="${s//</\&lt;}"
+    s="${s//>/\&gt;}"
+    s="${s//\"/\&quot;}"
+    s="${s//\'/\&apos;}"
+    printf '%s' "${s}"
+}
+
+# WriteJunit — emit JUnit XML from accumulated junitFile records.
+function WriteJunit () {
+    [[ -n "${ARTIFACT_DIR}" ]] || return 0
+    [[ -f "${junitFile}" ]] || return 0
+
+    typeset xmlFile="${ARTIFACT_DIR}/junit_cclm_acm_mtv_integration.xml"
+    mkdir -p "${ARTIFACT_DIR}"
+
+    typeset -i total=0 failures=0 totalTime=0
+    typeset status name elapsed failMsg
+
+    while IFS=$'\t' read -r status name elapsed failMsg; do
+        [[ -z "${status}" ]] && continue
+        (( total++ )) || true
+        (( totalTime += elapsed )) || true
+        [[ "${status}" == "FAIL" ]] && (( failures++ )) || true
+    done < "${junitFile}"
+
+    {
+        typeset suiteName="${LP_QE__CR__TS_NAME__PFX__ACM:+${LP_QE__CR__TS_NAME__PFX__ACM}--}cclm-acm-mtv-integration"
+        typeset escapedSuiteName; escapedSuiteName="$(XmlEscape "${suiteName}")"
+        printf '<?xml version="1.0" encoding="UTF-8"?>\n'
+        printf '<testsuite name="%s" tests="%d" failures="%d" errors="0" skipped="0" time="%d">\n' \
+            "${escapedSuiteName}" "${total}" "${failures}" "${totalTime}"
+        while IFS=$'\t' read -r status name elapsed failMsg; do
+            [[ -z "${status}" ]] && continue
+            typeset escapedName; escapedName="$(XmlEscape "${name}")"
+            printf '  <testcase name="%s" classname="%s" time="%d">\n' \
+                "${escapedName}" "${escapedSuiteName}" "${elapsed}"
+            if [[ "${status}" == "FAIL" ]]; then
+                typeset escapedMsg; escapedMsg="$(XmlEscape "${failMsg}")"
+                printf '    <failure message="%s">%s</failure>\n' \
+                    "${escapedMsg}" "${escapedMsg}"
+            fi
+            printf '  </testcase>\n'
+        done < "${junitFile}"
+        printf '</testsuite>\n'
+    } > "${xmlFile}"
+
+    : "JUnit XML written -> ${xmlFile} (${total} tests, ${failures} failures, ${totalTime}s total)"
+    rm -f "${junitFile}"
+}
+
+# EnableAndWaitMch — enable MTV MCH components then wait Running.
+function EnableAndWaitMch () {
     typeset -a mchComponentsArr=()
     read -r -a mchComponentsArr <<<"${MTV_MCH_COMPONENTS}"
     EnableMchComponents "${mchComponentsArr[@]}"
     WaitMchRunning
-    WaitMtvAddonAvailable
-    WaitForkliftController
-    WaitControllerLiveMigrationEnv
-    WaitPlanWebhookServing
-)
-stepRc=$?
-set -e
+}
+
+waitTimeoutSeconds="$(ParseDurationSeconds "${P2P_ACM_MTV_WAIT_TIMEOUT}")"
+ResolveMultiClusterHub
+
+typeset -i stepRc=0
+(
+    set -e
+    JStep "MCH: cnv-mtv-integrations Running" EnableAndWaitMch
+    JStep "Add-on: mtv-operator Available" WaitMtvAddonAvailable
+
+    # ACM-52359: hard-fail immediately when ManifestApplied is not True (no RBAC workaround).
+    JStep "Add-on: mtv-operator ManifestApplied (ACM-52359)" WaitMtvAddonManifestApplied
+
+    JStep "ForkliftController: created with CCLM gate" WaitForkliftController
+    JStep "ForkliftController: FEATURE_OCP_LIVE_MIGRATION env" WaitControllerLiveMigrationEnv
+    JStep "Plan webhook: ready endpoints" WaitPlanWebhookServing
+    true
+) || stepRc=$?
+
+# Always write JUnit XML — on success and on failure.
+WriteJunit
 
 if [[ -n "${ARTIFACT_DIR}" ]]; then
     oc -n "${MTV_INSTALL_NAMESPACE}" get csv,forkliftcontroller \

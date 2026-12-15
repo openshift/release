@@ -1,3 +1,8 @@
+base_images:
+  commitchecker:
+    name: commitchecker
+    namespace: ci
+    tag: latest
 build_root:
   from_repository: true
 canonical_go_repository: k8s.io/cloud-provider-openstack
@@ -56,7 +61,7 @@ tests:
   optional: true
   pipeline_run_if_changed: (^pkg/csi/cinder/)|(^images/cinder-csi-plugin/)
   steps:
-    cluster_profile: openstack-vh-mecha-central
+    cluster_profile: openstack-vexxhost
     env:
       TEST_SKIPS: should concurrently access the volume and restored snapshot from
         pods on the same node
@@ -71,6 +76,12 @@ tests:
       CONFIG_TYPE: minimal
       MANILA_SHARE_NETWORK_ID: b4b69cfe-b06e-4b01-ac34-4faa4bf94503
     workflow: openshift-e2e-openstack-csi-manila
+- as: verify-commits
+  commands: |
+    commitchecker --start ${PULL_BASE_SHA:-release-5.0}
+  container:
+    from: commitchecker
+  optional: true
 - as: security
   optional: true
   steps:

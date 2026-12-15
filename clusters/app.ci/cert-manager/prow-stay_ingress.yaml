@@ -1,0 +1,36 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
+  annotations:
+    cert-manager.io/cluster-issuer: cert-issuer
+    haproxy.router.openshift.io/timeout: "90s"
+  name: prow-stay
+  namespace: ci
+spec:
+  ingressClassName: openshift-default
+  tls:
+    - secretName: prow-stay-tls
+      hosts:
+        - bugs.ci.openshift.org
+        - selfservice.vault.ci.openshift.org
+  rules:
+  - host: bugs.ci.openshift.org
+    http:
+      paths:
+      - backend:
+          service:
+            name: bugzilla-backporter
+            port:
+              number: 80
+        pathType: ImplementationSpecific
+  - host: selfservice.vault.ci.openshift.org
+    http:
+      paths:
+      - backend:
+          service:
+            name: vault-secret-collection-manager
+            port:
+              number: 4180
+        pathType: ImplementationSpecific

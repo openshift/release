@@ -1,0 +1,43 @@
+ref:
+  as: sandboxed-containers-operator-mirror-konflux
+  from_image:
+    name: rhdh-e2e-runner
+    namespace: ci
+    tag: main
+  timeout: 1h30m0s
+  grace_period: 10m
+  commands: sandboxed-containers-operator-mirror-konflux-commands.sh
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  env:
+  - name: OSC_INSTALL
+    default: "false"
+    documentation: |-
+      Set to "true" when the OSC operator will be installed. The step is a
+      no-op otherwise, so it can live in the shared
+      sandboxed-containers-operator-pre chain.
+  - name: CATALOG_SOURCE_IMAGE
+    default: ""
+    documentation: |-
+      The Pre-GA Konflux catalog image, when one is used. The Konflux image
+      mirror sets redirect released images to the builds this catalog names.
+      Leave empty for GA runs, which use redhat-operators as published and
+      need no mirrors.
+  documentation: |-
+    Applies the Konflux ImageTagMirrorSet/ImageDigestMirrorSet published by the
+    sandboxed-containers-operator and trustee-fbc repositories, waits for the
+    MachineConfigPool rollout to finish, then waits for the restarted
+    catalog-operator, the catalog pods, and every CatalogSource in
+    openshift-marketplace to be READY or IDLE and to stay so for a hold period.
+
+    A mirror set rewrites /etc/containers/registries.conf, so every node
+    reboots and the OLM catalog pods restart. OLM resolves a Subscription
+    against every catalog in openshift-marketplace, so a Subscription created
+    during that window fails with ErrorPreventedResolution and backs off. Doing
+    the rollout here, ahead of the operator installs, keeps them from racing a
+    cold catalog. The step records completion in
+    ${SHARED_DIR}/konflux-mirrors-applied; install-osc-operator and
+    install-trustee-operator read that marker and skip their own mirror
+    handling.

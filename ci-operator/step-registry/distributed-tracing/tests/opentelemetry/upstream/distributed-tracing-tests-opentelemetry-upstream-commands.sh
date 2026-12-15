@@ -47,14 +47,14 @@ trap notify_qe_agent EXIT
 OPERATOR_NAMESPACE="opentelemetry-operator-system"
 OPERATOR_DEPLOYMENT="opentelemetry-operator-controller-manager"
 WEBHOOK_DEPLOYMENT="opentelemetry-operator-webhook"
-# The full suite. Three directories run on their own: tests/e2e-instrumentation-go is a Go test suite, not chainsaw
-# tests (see below), tests/e2e-metadata-filters needs the metadata filter variables set on the operator first, and
-# tests/e2e-openshift-tls-profile changes the cluster-wide TLS profile, which rolls out a MachineConfig update that
-# disrupts any test running next to it, so it runs last.
+# The full suite. Four directories run on their own: tests/e2e-instrumentation-go and tests/e2e-ta-standalone are Go
+# test suites, not chainsaw tests (see below), tests/e2e-metadata-filters needs the metadata filter variables set on the
+# operator first, and tests/e2e-openshift-tls-profile changes the cluster-wide TLS profile, which rolls out a
+# MachineConfig update that disrupts any test running next to it, so it runs last.
 FULL_SUITE="tests/e2e tests/e2e-autoscale tests/e2e-crd-validations tests/e2e-openshift tests/e2e-instrumentation
 tests/e2e-instrumentation-go tests/e2e-pdb tests/e2e-opampbridge tests/e2e-otel tests/e2e-multi-instrumentation
-tests/e2e-targetallocator-cr tests/e2e-targetallocator tests/e2e-prometheuscr tests/e2e-sidecar tests/e2e-metadata-filters
-tests/e2e-openshift-tls-profile"
+tests/e2e-targetallocator-cr tests/e2e-targetallocator tests/e2e-ta-collector-mtls tests/e2e-ta-standalone
+tests/e2e-prometheuscr tests/e2e-sidecar tests/e2e-metadata-filters tests/e2e-openshift-tls-profile"
 METADATA_FILTERS_DIR="tests/e2e-metadata-filters"
 # The instrumentation tests run twice in the full suite: first with the default auto-instrumentation images of the
 # operator, then with the images built in this CI run (see below).
@@ -64,6 +64,11 @@ INSTRUMENTATION_DIRS=("tests/e2e-instrumentation" "tests/e2e-multi-instrumentati
 # repository, which write a JUnit report: e2e-instrumentation-go-default with the default auto-instrumentation images
 # of the operator, e2e-instrumentation-go with the images built in this CI run.
 GO_INSTRUMENTATION_DIR="tests/e2e-instrumentation-go"
+# The standalone target allocator suite deploys the target allocator built in this CI run (TARGETALLOCATOR_IMG) and
+# collectors directly, not through the operator, into a namespace of its own per test, and asserts on how the target
+# allocator assigns the targets. The collector image is the default of the make target, the core collector release that
+# the repository pins. It runs through the make target e2e-ta-standalone, which writes a JUnit report.
+TA_STANDALONE_DIR="tests/e2e-ta-standalone"
 TLS_PROFILE_DIR="tests/e2e-openshift-tls-profile"
 
 for required in OPERATOR_IMG TARGETALLOCATOR_IMG OPERATOROPAMPBRIDGE_IMG OPAMP_BRIDGE_SERVER INSTRUMENTATION_JAVA_IMG \
@@ -99,21 +104,40 @@ mv /tmp/distributed-tracing-qe/tests/e2e-otel tests/
 # the ve2e tag, and use main since the e2e test apps were moved to tests/test-e2e-apps.
 find . -path ./.git -prune -o -type f -exec sed -i -E "s|ghcr.io/open-telemetry/opentelemetry-operator/e2e-test-app-bridge-server:[A-Za-z0-9._-]+|${OPAMP_BRIDGE_SERVER}|g" {} +
 
+# Skipped in every job: the must-gather test, until the jobs pass it a must-gather image with the fix for TRACING-7108
+# (open-telemetry/opentelemetry-operator#6042). The released image stops gathering at a collector pod whose logs cannot
+# be read yet, such as a pod of another test that is still starting, so the test fails on that known bug. To re-enable
+# the test, remove this block and set MUSTGATHER_IMG to an image with the fix.
+MUSTGATHER_TEST_DIR="tests/e2e-openshift/must-gather"
+if [[ -d "${MUSTGATHER_TEST_DIR}" ]]; then
+  echo "Skipping ${MUSTGATHER_TEST_DIR} in every job until the test uses a must-gather image with the fix (TRACING-7108)."
+  rm -rf -- "${MUSTGATHER_TEST_DIR}"
+fi
+
 # The tests to run: exactly RUN_TESTS, or the full suite minus SKIP_TESTS.
 if [[ -n "${RUN_TESTS:-}" ]]; then
   echo "Running the tests of RUN_TESTS: ${RUN_TESTS}"
   # shellcheck disable=SC2206 # RUN_TESTS is a space separated list
-  selected=(${RUN_TESTS})
-  # A trailing slash is removed: the directories that run on their own are told apart by their exact names.
-  for i in "${!selected[@]}"; do
-    selected[i]="${selected[i]%/}"
-  done
-  for dir in "${selected[@]}"; do
+  requested=(${RUN_TESTS})
+  selected=()
+  for dir in "${requested[@]}"; do
+    # A trailing slash is removed: the directories that run on their own are told apart by their exact names.
+    dir="${dir%/}"
+    # The must-gather test stays skipped when RUN_TESTS names it; the other tests of RUN_TESTS still run.
+    if [[ "${dir}" == "${MUSTGATHER_TEST_DIR}" || "${dir}" == "${MUSTGATHER_TEST_DIR}"/* ]]; then
+      echo "Not running ${dir} of RUN_TESTS: the must-gather test is skipped in every job (TRACING-7108)."
+      continue
+    fi
     if [[ ! -d "${dir}" ]]; then
       echo "ERROR: the test directory ${dir} of RUN_TESTS does not exist in the repository."
       exit 1
     fi
+    selected+=("${dir}")
   done
+  if [[ ${#selected[@]} -eq 0 ]]; then
+    echo "ERROR: RUN_TESTS names no test that runs: the must-gather test is skipped in every job (TRACING-7108)."
+    exit 1
+  fi
 else
   echo "Running the full suite: ${FULL_SUITE}"
   # Remove the tests that cannot run on this OpenShift version, platform or architecture. Only paths under tests/
@@ -155,14 +179,16 @@ else
   done
 fi
 
-# The Go instrumentation suite, the metadata filters and the TLS profile tests run on their own after the rest, in that
-# order (see FULL_SUITE).
+# The standalone target allocator suite, the Go instrumentation suite, the metadata filters and the TLS profile tests
+# run on their own after the rest, in that order (see FULL_SUITE).
 main_dirs=()
+run_ta_standalone=false
 run_go_instrumentation=false
 run_metadata_filters=false
 run_tls_profile=false
 for dir in "${selected[@]}"; do
   case "${dir}" in
+    "${TA_STANDALONE_DIR}") run_ta_standalone=true ;;
     "${GO_INSTRUMENTATION_DIR}") run_go_instrumentation=true ;;
     "${METADATA_FILTERS_DIR}") run_metadata_filters=true ;;
     "${TLS_PROFILE_DIR}") run_tls_profile=true ;;
@@ -184,23 +210,106 @@ oc get nodes -l node-role.kubernetes.io/worker -o jsonpath='{range .items[*]}{.m
 
 # The tests are only meaningful if the installed operator is the image built from the PR. The bundle references it
 # through the ci-operator substitution, so fail loudly when the substitution did not apply.
-# For multi-arch images OPERATOR_IMG is a manifest list digest while OLM resolves it to the per-arch member digest
-# in the deployment. Collect all valid digests (the manifest list itself and every per-arch member) so the check
-# works regardless of whether OLM kept the manifest list digest or resolved it.
-valid_digests="${OPERATOR_IMG##*@}"
-if resolved_digest=$(oc image info "${OPERATOR_IMG}" -o json 2>/dev/null | jq -r '.digest // empty' 2>/dev/null) && [[ -n "${resolved_digest}" ]]; then
-  valid_digests+=$'\n'"${resolved_digest}"
-else
-  echo "WARNING: could not resolve OPERATOR_IMG via oc image info; multi-arch digest check may fail"
-fi
+# An image built for more than one architecture is a manifest list. Every ci-operator run that shares the test
+# namespace pushes that list again, and the pushes can get different digests for the same per-architecture images, so
+# the bundle can reference another list digest than OPERATOR_IMG. When the digests differ, every per-architecture
+# image of the installed image must be one of OPERATOR_IMG. Reading the build farm registry needs a login: with an
+# empty KUBECONFIG, oc logs in to the registry of OPERATOR_IMG with the service account of this step.
+
+# Prints the digests of the per-architecture images of an image: the members of a manifest list, or the image itself.
+image_digests() {
+  oc image info --registry-config "${registry_config}" --show-multiarch -o json "$1" |
+    jq -r 'if type == "array" then .[].digest // empty else .digest // empty end' | sort -u
+}
+
+registry_config=""
+operator_digests=""
 for deployment in "${OPERATOR_DEPLOYMENT}" "${WEBHOOK_DEPLOYMENT}"; do
   installed_image=$(oc -n "${OPERATOR_NAMESPACE}" get deployment "${deployment}" -o jsonpath='{.spec.template.spec.containers[0].image}')
   echo "Image of ${deployment}: ${installed_image}"
-  if ! grep -qF "${installed_image##*@}" <<< "${valid_digests}"; then
+  if [[ "${installed_image##*@}" == "${OPERATOR_IMG##*@}" ]]; then
+    continue
+  fi
+  if [[ -z "${registry_config}" ]]; then
+    registry_config=$(mktemp)
+    echo '{}' > "${registry_config}"
+    if ! KUBECONFIG="" oc registry login --registry "${OPERATOR_IMG%%/*}" --to "${registry_config}"; then
+      echo "ERROR: could not log in to the build farm registry to compare ${installed_image} with ${OPERATOR_IMG}."
+      exit 1
+    fi
+    if ! operator_digests=$(image_digests "${OPERATOR_IMG}") || [[ -z "${operator_digests}" ]]; then
+      echo "ERROR: could not read the per-architecture images of ${OPERATOR_IMG}."
+      exit 1
+    fi
+  fi
+  if ! installed_digests=$(image_digests "${installed_image}") || [[ -z "${installed_digests}" ]] ||
+    [[ -n "$(comm -23 <(echo "${installed_digests}") <(echo "${operator_digests}"))" ]]; then
     echo "ERROR: ${deployment} does not run the operator image built from the PR (${OPERATOR_IMG})."
     exit 1
   fi
+  echo "The per-architecture images of ${deployment} are images of ${OPERATOR_IMG}."
 done
+if [[ -n "${registry_config}" ]]; then
+  rm -f "${registry_config}"
+fi
+
+# If cert-manager CRDs are installed (from install-operators), grant the operator cert-manager RBAC and restart it
+# so it detects cert-manager at startup. The operator checks for cert-manager CRDs only once, at startup.
+# Also download cmctl, which the e2e-ta-collector-mtls tests use to renew certificates.
+if oc get crd certificates.cert-manager.io > /dev/null 2>&1; then
+  echo "Cert-manager CRDs detected, granting the operator cert-manager RBAC and restarting."
+  for _ in $(seq 1 60); do
+    oc -n cert-manager get deployment cert-manager-webhook > /dev/null 2>&1 && break
+    sleep 5
+  done
+  oc -n cert-manager wait --for=condition=Available deployment --all --timeout=5m
+  # cmctl moved to github.com/cert-manager/cmctl after cert-manager v1.14. The cert-manager v1.10.0 build (Go 1.19)
+  # crashes under x86 emulation (fatal error: lfstack.push); a current release runs there and natively. The binary
+  # follows the architecture of the runner.
+  if [[ ! -x bin/cmctl ]]; then
+    case "$(uname -m)" in
+      x86_64) cmctl_arch=amd64 ;;
+      aarch64 | arm64) cmctl_arch=arm64 ;;
+      ppc64le | s390x) cmctl_arch=$(uname -m) ;;
+      *) echo "ERROR: no cmctl build for the runner architecture $(uname -m)."; exit 1 ;;
+    esac
+    mkdir -p bin
+    curl -fSL --retry 5 --retry-delay 2 --retry-all-errors -o bin/cmctl \
+      "https://github.com/cert-manager/cmctl/releases/download/v2.6.2/cmctl_linux_${cmctl_arch}"
+    chmod +x bin/cmctl
+  fi
+  sa=$(oc -n "${OPERATOR_NAMESPACE}" get deployment "${OPERATOR_DEPLOYMENT}" -o jsonpath='{.spec.template.spec.serviceAccountName}')
+  jq -n --arg sa "${sa}" --arg ns "${OPERATOR_NAMESPACE}" '{
+    apiVersion: "v1",
+    kind: "List",
+    items: [
+      {apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRole", metadata: {name: "opentelemetry-operator-cert-manager-permissions"},
+       rules: [{apiGroups: ["cert-manager.io"], resources: ["issuers", "certificaterequests", "certificates"],
+                verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]}]},
+      {apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRoleBinding", metadata: {name: "opentelemetry-operator-cert-manager-permissions"},
+       roleRef: {apiGroup: "rbac.authorization.k8s.io", kind: "ClusterRole", name: "opentelemetry-operator-cert-manager-permissions"},
+       subjects: [{kind: "ServiceAccount", name: $sa, namespace: $ns}]}
+    ]}' | oc apply -f -
+  oc -n "${OPERATOR_NAMESPACE}" delete pods -l app.kubernetes.io/name=opentelemetry-operator
+  for operator_deployment in "${OPERATOR_DEPLOYMENT}" "${WEBHOOK_DEPLOYMENT}"; do
+    pod_selector=$(oc -n "${OPERATOR_NAMESPACE}" get deployment "${operator_deployment}" -o json |
+      jq -r '.spec.selector.matchLabels | to_entries | map("\(.key)=\(.value)") | join(",")')
+    deadline=$((SECONDS + 300))
+    pods_ready=false
+    while (( SECONDS < deadline )); do
+      if oc -n "${OPERATOR_NAMESPACE}" wait --for=condition=Ready pod -l "${pod_selector}" --timeout=10s 2>/dev/null; then
+        pods_ready=true
+        break
+      fi
+      sleep 5
+    done
+    if [[ "${pods_ready}" != "true" ]]; then
+      echo "ERROR: the replacement pods of ${operator_deployment} did not become ready after cert-manager RBAC grant."
+      exit 1
+    fi
+    oc -n "${OPERATOR_NAMESPACE}" rollout status "deployment/${operator_deployment}" --timeout=300s
+  done
+fi
 
 # Sets environment variables on the operator: set_operator_env NAME=VALUE [NAME=VALUE ...]
 # The product CSV (bundle/art.yaml) sets the RELATED_IMAGE_* variables on the manager and on the webhook deployment,
@@ -269,22 +378,16 @@ instrumentation_env=(
   "RELATED_IMAGE_AUTO_INSTRUMENTATION_APACHE_HTTPD=${INSTRUMENTATION_APACHE_HTTPD_IMG}"
 )
 
-# Runs the Go instrumentation suite through the make target $1 and copies its JUnit report to ARTIFACT_DIR as $2.xml,
-# also when tests failed. Returns non-zero when the tests failed or no report was written.
-# e2e-instrumentation-go sets the images built in this CI run in the Instrumentation CRs. The suite sets every
-# INSTRUMENTATION_*_IMG variable of its environment in the CRs, so e2e-instrumentation-go-default runs without them, and
-# the agents come from the operator.
-function go_instrumentation_suite() {
-  local target=$1 report=$2 rc=0
+# Runs a Go test suite: go_suite DIR TARGET REPORT COMMAND... runs COMMAND, which runs the make target TARGET of the
+# suite directory DIR, and copies the JUnit report of the target to ARTIFACT_DIR as REPORT.xml, also when tests failed.
+# Returns non-zero when the tests failed or no report was written.
+function go_suite() {
+  local dir=$1 target=$2 report=$3 rc=0
+  shift 3
   local junit=".testresults/e2e/${target}.xml"
-  local make_env=(env)
-  if [[ "${target}" == "e2e-instrumentation-go-default" ]]; then
-    make_env+=(-u INSTRUMENTATION_JAVA_IMG -u INSTRUMENTATION_NODEJS_IMG -u INSTRUMENTATION_PYTHON_IMG
-      -u INSTRUMENTATION_DOTNET_IMG -u INSTRUMENTATION_APACHE_HTTPD_IMG)
-  fi
-  echo "=== Running: ${GO_INSTRUMENTATION_DIR} (make ${target})"
+  echo "=== Running: ${dir} (make ${target})"
   rm -f "${junit}"
-  "${make_env[@]}" make "${target}" OTLPSINK_IMG="${OTLPSINK_IMG}" || rc=$?
+  "$@" || rc=$?
   if [[ -s "${junit}" ]]; then
     cp "${junit}" "${ARTIFACT_DIR}/${report}.xml" || rc=1
   else
@@ -292,6 +395,21 @@ function go_instrumentation_suite() {
     rc=1
   fi
   return "${rc}"
+}
+
+# Runs the Go instrumentation suite through the make target $1 and copies its JUnit report to ARTIFACT_DIR as $2.xml.
+# e2e-instrumentation-go sets the images built in this CI run in the Instrumentation CRs. The suite sets every
+# INSTRUMENTATION_*_IMG variable of its environment in the CRs, so e2e-instrumentation-go-default runs without them, and
+# the agents come from the operator.
+function go_instrumentation_suite() {
+  local target=$1 report=$2
+  local make_env=(env)
+  if [[ "${target}" == "e2e-instrumentation-go-default" ]]; then
+    make_env+=(-u INSTRUMENTATION_JAVA_IMG -u INSTRUMENTATION_NODEJS_IMG -u INSTRUMENTATION_PYTHON_IMG
+      -u INSTRUMENTATION_DOTNET_IMG -u INSTRUMENTATION_APACHE_HTTPD_IMG)
+  fi
+  go_suite "${GO_INSTRUMENTATION_DIR}" "${target}" "${report}" \
+    "${make_env[@]}" make "${target}" OTLPSINK_IMG="${OTLPSINK_IMG}"
 }
 
 # Point the operator at the target allocator and OpAMP bridge images built in this CI run. The collector image is the
@@ -332,6 +450,13 @@ if [[ ${#main_dirs[@]} -gt 0 ]]; then
     --selector "${selector}" \
     --test-dir \
     "${main_dirs[@]}" || any_errors=true
+fi
+
+# The standalone target allocator suite does not use the operator, so the operator state of the later phases does not
+# matter to it.
+if [[ "${run_ta_standalone}" == "true" ]]; then
+  go_suite "${TA_STANDALONE_DIR}" e2e-ta-standalone junit_otel_e2e_ta_standalone \
+    make e2e-ta-standalone TARGETALLOCATOR_IMG="${TARGETALLOCATOR_IMG}" || any_errors=true
 fi
 
 # The Go instrumentation suite runs once for a job with RUN_TESTS, with the auto-instrumentation images built in this CI

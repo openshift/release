@@ -16,7 +16,7 @@ These should merge first so the component-monitor has kubeconfigs for the new cl
 
 The component-monitor's blackbox probe checks console reachability. Without the target, `probe_success` returns empty and the cluster reports as Down.
 
-- **`clusters/app.ci/openshift-user-workload-monitoring/blackbox_probe.yaml`** -- add the cluster's console URL to the `blackbox` Probe's `staticConfig.static` list.
+- Add the cluster's console URL to the `staticConfig.static` list in `clusters/core-ci/ci-monitoring/build-farm-console-probe.yaml`. The core-ci Prometheus agent scrapes the Probe through `blackbox-prober.ci.svc` and sends the results to Thanos for the component-monitor to query.
 
 ### 3. Canary job
 

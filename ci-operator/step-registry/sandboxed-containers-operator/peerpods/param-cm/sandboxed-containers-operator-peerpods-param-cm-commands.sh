@@ -125,7 +125,8 @@ EOF
       "iam:ListAttachedRolePolicies",
       "iam:DetachRolePolicy",
       "iam:DeleteRolePolicy",
-      "iam:DeleteRole"
+      "iam:DeleteRole",
+      "iam:PassRole"
     ],
     "Resource": "arn:aws:iam::*:role/vmimport"
   }]

@@ -11,6 +11,10 @@ base_images:
     name: "5.1"
     namespace: ocp
     tag: upi-installer
+  wmco-tests:
+    name: "5.1"
+    namespace: ocp
+    tag: wmco-tests
 build_root:
   image_stream_tag:
     name: release
@@ -35,75 +39,137 @@ tests:
   commands: ./lint.sh
   container:
     from: src
-- as: aws-ipi-ovn-winc
-  postsubmit: true
-  skip_if_only_changed: ^(?:hack|\.tekton)/
-  steps:
-    allow_best_effort_post_steps: true
-    cluster_profile: openshift-org-aws
-    env:
-      BASE_DOMAIN: qe.devcluster.openshift.com
-      FORCE_SUCCESS_EXIT: "no"
-      TEST_FILTERS: ~ChkUpgrade&;~ConnectedOnly&;Smokerun&
-      TEST_SCENARIOS: Windows_Containers
-      TEST_TIMEOUT: "50"
-    test:
-    - ref: openshift-extended-test
-    workflow: cucushift-installer-rehearse-aws-ipi-ovn-winc
-- as: aws-upi-ovn-winc
+- as: ote-aws-ipi-postsubmit
   postsubmit: true
   skip_if_only_changed: ^(?:hack|\.tekton)/
   steps:
     cluster_profile: openshift-org-aws
+    dependencies:
+      EXTENSION_IMAGE: wmco-tests
     env:
-      BASE_DOMAIN: qe.devcluster.openshift.com
-      FORCE_SUCCESS_EXIT: "no"
-      TEST_FILTERS: ~ChkUpgrade&;~ConnectedOnly&;Smokerun&
-      TEST_SCENARIOS: Windows_Containers
-      TEST_TIMEOUT: "50"
+      EXTENSION_BINARY_OVERRIDE_EXCLUDE_TAGS: ovn-kubernetes
+      EXTENSION_BINARY_PATH: /usr/bin/wmco-tests-ext.gz
+      EXTENSION_COMPONENT_NAME: windows-machine-config-operator
+      SUB_CHANNEL: stable
+      SUB_INSTALL_NAMESPACE: openshift-windows-machine-config-operator
+      SUB_PACKAGE: windows-machine-config-operator
+      SUB_SOURCE: wmco
+      SUB_TARGET_NAMESPACES: '!install'
+      TEST_ARGS: --monitor=e2e-test-analyzer
+      TEST_SKIPS: \[node-proxy\]\|\[tls-adherence\]
+      TEST_SUITE: windows-machine-config-operator/release-verification
     test:
-    - ref: openshift-extended-test
-    workflow: cucushift-installer-rehearse-aws-upi-ovn-winc
-- as: gcp-ipi-ovn-winc
+    - ref: openshift-windows-setup-wmco-konflux
+    - ref: operatorhub-subscribe
+    - ref: windows-conf-operator
+    - as: wmco-setup
+      cli: latest
+      commands: |
+        export KUBE_SSH_KEY_PATH=${CLUSTER_PROFILE_DIR}/ssh-privatekey
+        export AWS_SHARED_CREDENTIALS_FILE=${CLUSTER_PROFILE_DIR}/.awscred
+        hack/run-ci-e2e-test.sh -t setup-only -s -m 2
+      dependencies:
+      - env: OPERATOR_IMAGE
+        name: wmco-tests
+      env:
+      - default: TestWMCO/create/Creation/Machine_controller
+        documentation: Ginkgo run filter for the setup-only creation path.
+        name: SETUP_ONLY_GINKGO_RUN
+      from: wmco-tests
+      resources:
+        requests:
+          cpu: 1000m
+          memory: 400Mi
+      timeout: 2h15m0s
+    - ref: openshift-tests-extension-setup-out-of-payload
+    - ref: openshift-e2e-test
+    workflow: ipi-aws-ovn-hybrid
+- as: ote-aws-upi-postsubmit
   postsubmit: true
   skip_if_only_changed: ^(?:hack|\.tekton)/
   steps:
-    cluster_profile: openshift-org-gcp
+    cluster_profile: openshift-org-aws
+    dependencies:
+      EXTENSION_IMAGE: wmco-tests
     env:
-      FORCE_SUCCESS_EXIT: "no"
-      TEST_FILTERS: ~ChkUpgrade&;~ConnectedOnly&;Smokerun&
-      TEST_SCENARIOS: Windows_Containers
-      TEST_TIMEOUT: "50"
+      EXTENSION_BINARY_OVERRIDE_EXCLUDE_TAGS: ovn-kubernetes
+      EXTENSION_BINARY_PATH: /usr/bin/wmco-tests-ext.gz
+      EXTENSION_COMPONENT_NAME: windows-machine-config-operator
+      TEST_ARGS: --monitor=e2e-test-analyzer
+      TEST_SKIPS: \[node-proxy\]\|\[tls-adherence\]
+      TEST_SUITE: windows-machine-config-operator/release-verification
     test:
-    - ref: openshift-extended-test
-    workflow: cucushift-installer-rehearse-gcp-ipi-ovn-winc
-- as: azure-ipi-ovn-winc
+    - ref: openshift-tests-extension-setup-out-of-payload
+    - ref: openshift-e2e-test
+    workflow: windows-e2e-ote-byoh-pool-aws-upi-postsubmit
+- as: ote-aws-node-pool-postsubmit
   postsubmit: true
   skip_if_only_changed: ^(?:hack|\.tekton)/
   steps:
-    cluster_profile: openshift-org-azure
+    cluster_profile: openshift-org-aws
+    dependencies:
+      EXTENSION_IMAGE: wmco-tests
     env:
-      BASE_DOMAIN: qe.azure.devcluster.openshift.com
-      FORCE_SUCCESS_EXIT: "no"
-      TEST_FILTERS: ~ChkUpgrade&;~ConnectedOnly&;Smokerun&
-      TEST_SCENARIOS: Windows_Containers
-      TEST_TIMEOUT: "50"
+      EXTENSION_BINARY_OVERRIDE_EXCLUDE_TAGS: ovn-kubernetes
+      EXTENSION_BINARY_PATH: /usr/bin/wmco-tests-ext.gz
+      EXTENSION_COMPONENT_NAME: windows-machine-config-operator
+      TEST_ARGS: --monitor=e2e-test-analyzer
+      TEST_SUITE: windows-machine-config-operator/byoh-pool
     test:
-    - ref: openshift-extended-test
-    workflow: cucushift-installer-rehearse-azure-ipi-ovn-winc
-- as: vsphere-ipi-ovn-winc
+    - ref: openshift-tests-extension-setup-out-of-payload
+    - ref: openshift-e2e-test
+    workflow: windows-e2e-ote-byoh-pool-aws-upi-postsubmit
+- as: vsphere-disconnected-ote
   postsubmit: true
   skip_if_only_changed: ^(?:hack|\.tekton)/
   steps:
-    cluster_profile: vsphere-connected-2
+    cluster_profile: vsphere-dis-2
+    dependencies:
+      EXTENSION_IMAGE: wmco-tests
     env:
-      FORCE_SUCCESS_EXIT: "no"
-      TEST_FILTERS: ~ChkUpgrade&;~ConnectedOnly&;Smokerun&
-      TEST_SCENARIOS: Windows_Containers
-      TEST_TIMEOUT: "50"
+      ENABLE_IDMS: "yes"
+      EXTENSION_BINARY_OVERRIDE_EXCLUDE_TAGS: ovn-kubernetes
+      EXTENSION_BINARY_PATH: /usr/bin/wmco-tests-ext.gz
+      EXTENSION_COMPONENT_NAME: windows-machine-config-operator
+      MIRROR_BIN: oc-mirror
+      PAUSE_IMAGE_ORG: test-org
+      SETUP_ONLY_GINKGO_RUN: TestWMCO/create/Creation/Machine_controller
+      TEST_ARGS: --monitor=e2e-test-analyzer
+      TEST_SKIPS: ChkUpgrade\|ConnectedOnly\|Disruptive\|Serial\|\[node-proxy\]\|\[tls-adherence\]
+      TEST_SUITE: windows-machine-config-operator/smokerun
+    leases:
+    - env: VSPHERE_BASTION_LEASED_RESOURCE
+      resource_type: vsphere-connected-2-quota-slice
+    pre:
+    - chain: windows-e2e-ote-vsphere-disconnected-pre
     test:
-    - ref: openshift-extended-test
-    workflow: cucushift-installer-rehearse-vsphere-ipi-ovn-winc
+    - ref: windows-e2e-operator-test-mirror-extension
+    - as: wmco-setup-and-test
+      cli: latest
+      commands: |
+        # Set up WMCO and two Windows nodes using the profile SSH key, without
+        # running the source e2e suite. Workflow post steps own cluster cleanup.
+        export KUBE_SSH_KEY_PATH=${CLUSTER_PROFILE_DIR}/ssh-privatekey
+        hack/run-ci-e2e-test.sh -t setup-only -s -m 2
+      dependencies:
+      - env: OPERATOR_IMAGE
+        name: wmco-tests
+      env:
+      - default: TestWMCO/create/Creation
+        documentation: Ginkgo run filter for the setup-only creation path. OTE jobs
+          narrow it to the Machine controller so the BYOH ConfigMap subtest, which
+          disables the cluster machine approver, does not run during setup.
+        name: SETUP_ONLY_GINKGO_RUN
+      from: wmco-tests
+      resources:
+        requests:
+          cpu: 1000m
+          memory: 400Mi
+      timeout: 2h15m0s
+    - ref: windows-node-readiness
+    - ref: openshift-tests-extension-setup-out-of-payload
+    - ref: openshift-e2e-test
+    workflow: windows-e2e-operator-test-vsphere-disconnected
 zz_generated_metadata:
   branch: main
   org: openshift
