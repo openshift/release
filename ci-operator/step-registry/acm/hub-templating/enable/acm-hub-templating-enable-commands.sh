@@ -40,13 +40,21 @@ spec:
 EOF
 done
 
-# Wait for add-ons to become available (best-effort, 2m timeout per cluster)
+# Wait for add-ons to become available (2m timeout per cluster)
+failed_clusters=""
 for cluster in ${clusters}; do
   echo "Waiting for governance-standalone-hub-templating on ${cluster}"
   if ! oc wait --for=condition=Available --timeout=2m -n "${cluster}" ManagedClusterAddOn/governance-standalone-hub-templating 2>&1; then
-    echo "Warning: governance-standalone-hub-templating not Available on ${cluster} within 2m (continuing)" >&2
-    oc get ManagedClusterAddOn -n "${cluster}" governance-standalone-hub-templating -o yaml 2>&1 || true
+    echo "ERROR: governance-standalone-hub-templating not Available on ${cluster} within 2m" >&2
+    oc get ManagedClusterAddOn -n "${cluster}" governance-standalone-hub-templating -o yaml >&2 2>&1 || true
+    failed_clusters="${failed_clusters} ${cluster}"
   fi
 done
+
+if [[ -n "${failed_clusters}" ]]; then
+  failed_clusters="${failed_clusters# }"
+  echo "ERROR: governance-standalone-hub-templating failed to become Available on cluster(s): ${failed_clusters}" >&2
+  exit 1
+fi
 
 echo "hub-templating enablement complete for clusters: ${clusters}"
