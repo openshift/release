@@ -73,6 +73,8 @@ tests:
 
         # Standalone prerequisites for DataConnectService reconciliation. Keep
         # PostgreSQL outside SCAN_NAMESPACE because it is not a DCH endpoint.
+        # DCH's FIPS SQLx build deliberately omits password authentication, so
+        # use the client-certificate flow exercised by DCH's own CI.
         oc create namespace opendatahub --dry-run=client -o yaml | oc apply -f -
         database_password="$(tr -d '-' </proc/sys/kernel/random/uuid)"
         hack/install-postgresql.sh \
@@ -81,18 +83,36 @@ tests:
           -u dch_user \
           -p "${database_password}" \
           -d dch_db \
-          -t 300s 2>&1 | sed "s/${database_password}/[REDACTED]/g"
+          -t 300s \
+          --ssl \
+          --client-cert-auth 2>&1 | sed "s/${database_password}/[REDACTED]/g"
+        unset database_password
 
-        secret_config="$(mktemp)"
-        chmod 600 "${secret_config}"
+        database_material="$(mktemp -d)"
+        chmod 700 "${database_material}"
+        oc -n dch-test-db get secret dch-postgres-tls \
+          -o jsonpath='{.data.ca\.crt}' | base64 -d \
+          >"${database_material}/postgresql-ca.crt"
+        oc -n dch-test-db get secret dch-postgres-client-tls \
+          -o jsonpath='{.data.client\.crt}' | base64 -d \
+          >"${database_material}/postgresql-client.crt"
+        oc -n dch-test-db get secret dch-postgres-client-tls \
+          -o jsonpath='{.data.client\.key}' | base64 -d \
+          >"${database_material}/postgresql-client.key"
+        chmod 600 "${database_material}/postgresql-client.key"
+
+        secret_config="${database_material}/secret-config.toml"
         cat > "${secret_config}" <<EOF
         [database]
-        url = "postgresql://dch_user:${database_password}@dch-postgres.dch-test-db.svc:5432/dch_db"
+        url = "postgresql://dch_user@dch-postgres.dch-test-db.svc.cluster.local:5432/dch_db?sslmode=verify-full&sslrootcert=/secrets/postgresql-ca.crt&sslcert=/secrets/postgresql-client.crt&sslkey=/secrets/postgresql-client.key"
         EOF
+        chmod 600 "${secret_config}"
         oc -n opendatahub create secret generic dch-database-config \
-          --from-file=secret-config.toml="${secret_config}"
-        rm -f "${secret_config}"
-        unset database_password
+          --from-file=secret-config.toml="${secret_config}" \
+          --from-file=postgresql-ca.crt="${database_material}/postgresql-ca.crt" \
+          --from-file=postgresql-client.crt="${database_material}/postgresql-client.crt" \
+          --from-file=postgresql-client.key="${database_material}/postgresql-client.key"
+        rm -rf "${database_material}"
 
         # DCH's Flight gateway requires the OpenShift router to advertise
         # HTTP/2. Without this annotation the controller keeps the
@@ -103,50 +123,34 @@ tests:
         test "$(oc get ingresses.config.openshift.io/cluster \
           -o jsonpath='{.metadata.annotations.ingress\.operator\.openshift\.io/default-enable-http2}')" = "true"
 
-        # HTTP/2 is disabled by the OpenShift router when a Route uses the
-        # shared default certificate. Reuse the configured ingress certificate
-        # on the ODH gateway Route so the controller can verify the gRPC
-        # prerequisite and the Flight scanner can negotiate HTTP/2.
-        gateway_route_name=odh-gateway
-        gateway_route_namespace=opendatahub
-        oc -n "${gateway_route_namespace}" get route "${gateway_route_name}"
-        ingress_cert="$(oc get ingresscontroller default \
-          -n openshift-ingress-operator \
-          -o jsonpath='{.spec.defaultCertificate.name}')"
-        if [ -z "${ingress_cert}" ]; then
-          ingress_cert="$(oc -n openshift-ingress get deployment router-default \
-            -o jsonpath='{.spec.template.spec.volumes[?(@.name=="default-certificate")].secret.secretName}')"
-        fi
-        test -n "${ingress_cert}"
-        route_cert="$(mktemp)"
-        route_key="$(mktemp)"
-        chmod 600 "${route_cert}" "${route_key}"
-        oc -n openshift-ingress get secret "${ingress_cert}" \
-          -o jsonpath='{.data.tls\.crt}' | base64 -d >"${route_cert}"
-        oc -n openshift-ingress get secret "${ingress_cert}" \
-          -o jsonpath='{.data.tls\.key}' | base64 -d >"${route_key}"
-        {
-          echo 'spec:'
-          echo '  tls:'
-          echo '    certificate: |-'
-          sed 's/^/      /' "${route_cert}"
-          echo '    key: |-'
-          sed 's/^/      /' "${route_key}"
-        } | oc -n "${gateway_route_namespace}" patch route "${gateway_route_name}" \
-          --type=merge --patch-file=/dev/stdin
-        rm -f "${route_cert}" "${route_key}"
-
         oc apply -f dc-controller/config/samples/dataconnecthub.opendatahub.io_v1alpha1_dataconnectservice.yaml
-        oc -n opendatahub wait --for=condition=Ready \
-          dataconnectservice/default-dataconnectservice --timeout=15m
+        if ! oc -n opendatahub wait --for=condition=Ready \
+          dataconnectservice/default-dataconnectservice --timeout=15m; then
+          echo "DataConnectService did not become Ready; collecting diagnostics"
+          oc -n opendatahub get \
+            dataconnectservice/default-dataconnectservice -o yaml || true
+          oc -n opendatahub get deployments,pods,services,events -o wide || true
+          oc -n opendatahub describe deployment/dch-rest-service || true
+          oc -n opendatahub describe \
+            deployment/dch-default-dataconnectservice-flight || true
+          oc -n opendatahub logs deployment/dch-rest-service \
+            --all-containers --tail=-1 || true
+          oc -n opendatahub logs \
+            deployment/dch-default-dataconnectservice-flight \
+            --all-containers --tail=-1 || true
+          oc -n dc-controller-system logs deployment/dc-controller-manager \
+            --all-containers --tail=-1 || true
+          exit 1
+        fi
         oc -n opendatahub wait --for=condition=Available \
           deployment/dch-rest-service --timeout=5m
         oc -n opendatahub wait --for=condition=Available \
           deployment/dch-default-dataconnectservice-flight --timeout=5m
 
-        # The operands normally accept TLS traffic only from DCH components.
-        # Admit the test scanner pod to their TLS proxy ports without opening
-        # access to other namespaces, pods, or ports.
+        # DCH normally restricts its TLS endpoints to component traffic and
+        # metrics collectors. Admit only the test scanner pod to port 8443 on
+        # the operand and controller pods so every selected DCH endpoint is
+        # reachable without opening access to other namespaces, pods, or ports.
         oc apply -f - <<'EOF'
         apiVersion: networking.k8s.io/v1
         kind: NetworkPolicy
@@ -161,6 +165,30 @@ tests:
               values:
               - rest-service
               - flight-service
+          policyTypes:
+          - Ingress
+          ingress:
+          - from:
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: tls-scanner
+              podSelector:
+                matchLabels:
+                  app: tls-scanner
+            ports:
+            - protocol: TCP
+              port: 8443
+        ---
+        apiVersion: networking.k8s.io/v1
+        kind: NetworkPolicy
+        metadata:
+          name: allow-tls-scanner-controller
+          namespace: dc-controller-system
+        spec:
+          podSelector:
+            matchLabels:
+              control-plane: manager
+              app.kubernetes.io/name: dc-controller
           policyTypes:
           - Ingress
           ingress:
