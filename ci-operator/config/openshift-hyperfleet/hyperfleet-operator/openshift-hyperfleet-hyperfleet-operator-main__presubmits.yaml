@@ -1,4 +1,8 @@
 base_images:
+  nested-podman:
+    name: nested-podman
+    namespace: ci
+    tag: latest
   operator-sdk:
     name: "4.19"
     namespace: origin
@@ -13,10 +17,20 @@ images:
   - dockerfile_path: Dockerfile
     to: hyperfleet-operator
   - dockerfile_literal: |
-      FROM src
-      USER 0
-      RUN dnf install -y podman skopeo && dnf clean all
-    from: src
+      FROM registry.ci.openshift.org/ocp/builder:rhel-9-golang-1.26-openshift-4.23 AS go-builder
+      FROM nested-podman
+      USER root
+      COPY --from=go-builder /usr/lib/golang /usr/local/go
+      ENV PATH="/usr/local/go/bin:${PATH}"
+      RUN dnf install -y ca-certificates curl git make skopeo && dnf clean all
+      COPY --chown=1000:0 hyperfleet-operator/ /go/src/github.com/openshift-hyperfleet/hyperfleet-operator/
+      WORKDIR /go/src/github.com/openshift-hyperfleet/hyperfleet-operator
+    from: nested-podman
+    inputs:
+      src:
+        paths:
+        - destination_dir: hyperfleet-operator
+          source_path: /go/src/github.com/openshift-hyperfleet/hyperfleet-operator/.
     to: hyperfleet-catalog-builder
 operator:
   bundles:
@@ -36,6 +50,8 @@ resources:
       memory: 200Mi
 tests:
 - as: e2e-olmv1
+  capabilities:
+  - nested-podman
   cluster_claim:
     architecture: amd64
     cloud: aws
