@@ -49,23 +49,34 @@ mcp_configuration() {
   oc get mcp "${mcp}" -o jsonpath='{.status.configuration.name}'
 }
 
-# Snapshot MCP status before mutating the pull secret so rollout waits require
-# post-update evidence rather than a pre-existing converged state.
-WORKER_UPDATING_BEFORE=""
-WORKER_UPDATED_BEFORE=""
+# True when the rendered MachineConfig's kubelet pull secret contains the merged registry auth.
+rendered_config_has_merged_auth() {
+  local mc="$1"
+  local machine_config
+  machine_config=$(oc get mc "${mc}" -o json 2>/dev/null) || return 1
+  jq -e --arg reg "${QUAY_REGISTRY}" --slurpfile merged "${TMP_DIR}/merged.json" '
+    ($merged[0].auths[$reg].auth) as $expected
+    | if ($expected | type) != "string" or $expected == "" then false
+      else
+        any(
+          .spec.config.storage.files[]?;
+          .path == "/var/lib/kubelet/config.json"
+          and ((.contents.source // "") | contains(";base64,"))
+          and (
+            try (
+              (.contents.source | split(",")[1] | @base64d | fromjson | .auths[$reg].auth) == $expected
+            ) catch false
+          )
+        )
+      end
+  ' <<< "${machine_config}" >/dev/null 2>&1
+}
+
+# Snapshot the rendered configuration before mutating the pull secret so a later
+# rollout must be a new MachineConfig that actually contains the merged credentials.
 WORKER_CONFIG_BEFORE=""
-MASTER_UPDATING_BEFORE=""
-MASTER_UPDATED_BEFORE=""
 MASTER_CONFIG_BEFORE=""
 
-if ! MASTER_UPDATING_BEFORE="$(mcp_condition master Updating)"; then
-  echo "Failed to read Updating condition for MCP master" >&2
-  exit 1
-fi
-if ! MASTER_UPDATED_BEFORE="$(mcp_condition master Updated)"; then
-  echo "Failed to read Updated condition for MCP master" >&2
-  exit 1
-fi
 if ! MASTER_CONFIG_BEFORE="$(mcp_configuration master)"; then
   echo "Failed to read configuration for MCP master" >&2
   exit 1
@@ -73,14 +84,6 @@ fi
 
 NUM_WORKERS="$(oc get mcp worker -ojsonpath='{.status.machineCount}')"
 if [[ "${NUM_WORKERS}" != "0" ]]; then
-  if ! WORKER_UPDATING_BEFORE="$(mcp_condition worker Updating)"; then
-    echo "Failed to read Updating condition for MCP worker" >&2
-    exit 1
-  fi
-  if ! WORKER_UPDATED_BEFORE="$(mcp_condition worker Updated)"; then
-    echo "Failed to read Updated condition for MCP worker" >&2
-    exit 1
-  fi
   if ! WORKER_CONFIG_BEFORE="$(mcp_configuration worker)"; then
     echo "Failed to read configuration for MCP worker" >&2
     exit 1
@@ -92,12 +95,11 @@ oc set data secret/pull-secret -n openshift-config \
 
 wait_for_mcp_rollout() {
   local mcp="$1"
-  local updating_before="$2"
-  local updated_before="$3"
-  local config_before="$4"
+  local config_before="$2"
   local updating updated config_now
   local counter=0
-  local observation_seconds=120
+  # 120s observation + 300s for Updating=True + 600s for Updated=True.
+  local timeout_seconds=1020
 
   read_mcp_status() {
     if ! updating=$(mcp_condition "${mcp}" Updating); then
@@ -114,67 +116,33 @@ wait_for_mcp_rollout() {
     fi
   }
 
+  # Succeed only when this pool is converged on a new rendered config that
+  # contains the merged pull-secret credentials. A different MachineConfig
+  # rollout does not count.
   pull_secret_config_applied() {
     [[ -n "${config_now}" && "${config_now}" != "${config_before}" \
-      && "${updating}" == "False" && "${updated}" == "True" ]]
+      && "${updating}" == "False" && "${updated}" == "True" ]] || return 1
+    rendered_config_has_merged_auth "${config_now}"
   }
 
-  post_update_rollout_evidence() {
-    [[ "${config_now}" != "${config_before}" \
-      || "${updating}" != "${updating_before}" || "${updated}" != "${updated_before}" ]]
-  }
-
-  wait_for_convergence() {
-    if pull_secret_config_applied; then
-      echo "MCP ${mcp} applied pull-secret configuration (${config_now})"
-      return 0
-    fi
-    echo "MCP ${mcp} reacted to pull-secret update; waiting for Updated=True..."
-    oc wait "mcp/${mcp}" --for=condition=UPDATED=True --timeout=600s
-  }
-
-  echo "Waiting up to ${observation_seconds}s for MCP ${mcp} to react to pull-secret update..."
-  while [[ ${counter} -lt ${observation_seconds} ]]; do
+  echo "Waiting up to ${timeout_seconds}s for MCP ${mcp} to apply the merged pull secret..."
+  while [[ ${counter} -lt ${timeout_seconds} ]]; do
     read_mcp_status
-
     if pull_secret_config_applied; then
       echo "MCP ${mcp} applied pull-secret configuration (${config_now})"
       return 0
     fi
-
-    if [[ "${updating}" == "True" && "${updating_before}" != "True" ]]; then
-      echo "MCP ${mcp} rollout started (Updating=True after pull-secret update)"
-      oc wait "mcp/${mcp}" --for=condition=UPDATED=True --timeout=600s
-      return 0
-    fi
-
-    if post_update_rollout_evidence; then
-      wait_for_convergence
-      return 0
-    fi
-
     sleep 5
     counter=$((counter + 5))
   done
 
-  read_mcp_status
-  if pull_secret_config_applied; then
-    echo "MCP ${mcp} applied pull-secret configuration (${config_now})"
-    return 0
-  fi
-  if [[ "${config_now}" != "${config_before}" ]]; then
-    wait_for_convergence
-    return 0
-  fi
-
-  echo "MCP ${mcp} did not show rollout activity during observation; waiting for rollout to start and complete..."
-  oc wait "mcp/${mcp}" --for=condition=UPDATING=True --timeout=300s
-  oc wait "mcp/${mcp}" --for=condition=UPDATED=True --timeout=600s
+  echo "ERROR: MCP ${mcp} did not converge on a configuration containing the merged pull secret" >&2
+  exit 1
 }
 
 if [[ "${NUM_WORKERS}" != "0" ]]; then
-  wait_for_mcp_rollout worker "${WORKER_UPDATING_BEFORE}" "${WORKER_UPDATED_BEFORE}" "${WORKER_CONFIG_BEFORE}"
+  wait_for_mcp_rollout worker "${WORKER_CONFIG_BEFORE}"
 else
   echo "SNO or compact cluster; skipping worker MCP rollout wait"
 fi
-wait_for_mcp_rollout master "${MASTER_UPDATING_BEFORE}" "${MASTER_UPDATED_BEFORE}" "${MASTER_CONFIG_BEFORE}"
+wait_for_mcp_rollout master "${MASTER_CONFIG_BEFORE}"
