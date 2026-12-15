@@ -347,7 +347,11 @@ function suite() {
     # those tests are expected to pass and only TEST_SKIPS applies.
     local skips="${TEST_SKIPS:-}"
     if [[ -n "${LEGACY_TEST_SKIPS:-}" ]] && { [[ -z "${DS_OPENSHIFT_VERSION:-}" ]] || ! is_openshift_version_gte "5.1"; }; then
-        skips="${skips:+${skips}\\|}${LEGACY_TEST_SKIPS//$'\n'/\\|}"
+        # A YAML | block override keeps a trailing newline; without stripping
+        # it, the conversion below would append an empty regex alternative
+        # that matches every test, so grep -v would drop the whole suite.
+        local legacy="${LEGACY_TEST_SKIPS%$'\n'}"
+        skips="${skips:+${skips}\\|}${legacy//$'\n'/\\|}"
     fi
 
     if [[ -n "${skips}" && ("${TEST_SUITE}" == "openshift/conformance/parallel" || "${TEST_SUITE}" == "openshift/conformance/serial" || "${TEST_SUITE}" == "openshift/auth/external-oidc" || "${TEST_SUITE}" ==  "openshift/two-node") ]]; then
