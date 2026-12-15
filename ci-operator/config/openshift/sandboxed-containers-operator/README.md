@@ -28,7 +28,7 @@ Example overrides:
           # Use channel: stable/candidate
           channel: stable
           # Use version: "4.20", "4.21", ...
-          version: "4.18"
+          version: "4.20"
     tests:
     - as: azure-ipi-kata
       steps:
@@ -36,7 +36,7 @@ Example overrides:
           # Set RPM version and checksum
           # An test case will use that to check the expected operator
           # version is installed
-          KATA_RPM_VERSION: 4.2.0-2.rhaos4.20.el9
+          KATA_RPM_VERSION: 4.2.0-3.rhaos4.20.el9
           # Add sleep here if you need to do manual testing
           # connect to cluster and delete the sandboxed-containers-operator-post-wait pod when done
            SLEEP_DURATION: "0h"
