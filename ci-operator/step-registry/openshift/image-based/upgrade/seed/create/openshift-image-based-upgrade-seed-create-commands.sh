@@ -52,6 +52,8 @@ echo "${target_version}" > "${SHARED_DIR}/target_version"
 echo "${target_image}" > "${SHARED_DIR}/target_image"
 
 # Calculate the tag for the seed
+# Prow does not set PULL_PULL_SHA when tide tests several PRs together in a batch job.
+pull_sha="${PULL_PULL_SHA:-batch}"
 SEED_IMAGE_TAG="unknown"
 case $SEED_IMAGE_TAG_FORMAT in
   "latest")
@@ -64,10 +66,10 @@ case $SEED_IMAGE_TAG_FORMAT in
     SEED_IMAGE_TAG="e2e-${SEED_VERSION}-$(date +%F)"
     ;;
   "presubmit")
-    SEED_IMAGE_TAG="pre-${SEED_VERSION}-${PULL_PULL_SHA}"
+    SEED_IMAGE_TAG="pre-${SEED_VERSION}-${pull_sha}"
     ;;
   "release")
-    SEED_IMAGE_TAG="rel-${SEED_VERSION}-${PULL_PULL_SHA}"
+    SEED_IMAGE_TAG="rel-${SEED_VERSION}-${pull_sha}"
     ;;
   *)
     echo "Unknown image tag format specified ${SEED_IMAGE_TAG_FORMAT}"
