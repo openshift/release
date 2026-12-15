@@ -44,12 +44,19 @@ mcp_condition() {
   oc get mcp "${mcp}" -o "jsonpath={.status.conditions[?(@.type==\"${condition}\")].status}"
 }
 
-# Snapshot MCP conditions before mutating the pull secret so rollout waits require
+mcp_configuration() {
+  local mcp="$1"
+  oc get mcp "${mcp}" -o jsonpath='{.status.configuration.name}'
+}
+
+# Snapshot MCP status before mutating the pull secret so rollout waits require
 # post-update evidence rather than a pre-existing converged state.
 WORKER_UPDATING_BEFORE=""
 WORKER_UPDATED_BEFORE=""
+WORKER_CONFIG_BEFORE=""
 MASTER_UPDATING_BEFORE=""
 MASTER_UPDATED_BEFORE=""
+MASTER_CONFIG_BEFORE=""
 
 if ! MASTER_UPDATING_BEFORE="$(mcp_condition master Updating)"; then
   echo "Failed to read Updating condition for MCP master" >&2
@@ -57,6 +64,10 @@ if ! MASTER_UPDATING_BEFORE="$(mcp_condition master Updating)"; then
 fi
 if ! MASTER_UPDATED_BEFORE="$(mcp_condition master Updated)"; then
   echo "Failed to read Updated condition for MCP master" >&2
+  exit 1
+fi
+if ! MASTER_CONFIG_BEFORE="$(mcp_configuration master)"; then
+  echo "Failed to read configuration for MCP master" >&2
   exit 1
 fi
 
@@ -70,6 +81,10 @@ if [[ "${NUM_WORKERS}" != "0" ]]; then
     echo "Failed to read Updated condition for MCP worker" >&2
     exit 1
   fi
+  if ! WORKER_CONFIG_BEFORE="$(mcp_configuration worker)"; then
+    echo "Failed to read configuration for MCP worker" >&2
+    exit 1
+  fi
 fi
 
 oc set data secret/pull-secret -n openshift-config \
@@ -79,12 +94,12 @@ wait_for_mcp_rollout() {
   local mcp="$1"
   local updating_before="$2"
   local updated_before="$3"
-  local updating updated
+  local config_before="$4"
+  local updating updated config_now
   local counter=0
   local observation_seconds=120
 
-  echo "Waiting up to ${observation_seconds}s for MCP ${mcp} to react to pull-secret update..."
-  while [[ ${counter} -lt ${observation_seconds} ]]; do
+  read_mcp_status() {
     if ! updating=$(mcp_condition "${mcp}" Updating); then
       echo "Failed to read Updating condition for MCP ${mcp}" >&2
       exit 1
@@ -93,6 +108,39 @@ wait_for_mcp_rollout() {
       echo "Failed to read Updated condition for MCP ${mcp}" >&2
       exit 1
     fi
+    if ! config_now=$(mcp_configuration "${mcp}"); then
+      echo "Failed to read configuration for MCP ${mcp}" >&2
+      exit 1
+    fi
+  }
+
+  pull_secret_config_applied() {
+    [[ -n "${config_now}" && "${config_now}" != "${config_before}" \
+      && "${updating}" == "False" && "${updated}" == "True" ]]
+  }
+
+  post_update_rollout_evidence() {
+    [[ "${config_now}" != "${config_before}" \
+      || "${updating}" != "${updating_before}" || "${updated}" != "${updated_before}" ]]
+  }
+
+  wait_for_convergence() {
+    if pull_secret_config_applied; then
+      echo "MCP ${mcp} applied pull-secret configuration (${config_now})"
+      return 0
+    fi
+    echo "MCP ${mcp} reacted to pull-secret update; waiting for Updated=True..."
+    oc wait "mcp/${mcp}" --for=condition=UPDATED=True --timeout=600s
+  }
+
+  echo "Waiting up to ${observation_seconds}s for MCP ${mcp} to react to pull-secret update..."
+  while [[ ${counter} -lt ${observation_seconds} ]]; do
+    read_mcp_status
+
+    if pull_secret_config_applied; then
+      echo "MCP ${mcp} applied pull-secret configuration (${config_now})"
+      return 0
+    fi
 
     if [[ "${updating}" == "True" && "${updating_before}" != "True" ]]; then
       echo "MCP ${mcp} rollout started (Updating=True after pull-secret update)"
@@ -100,10 +148,8 @@ wait_for_mcp_rollout() {
       return 0
     fi
 
-    if [[ "${updating}" != "${updating_before}" || "${updated}" != "${updated_before}" ]]; then
-      echo "MCP ${mcp} conditions changed after pull-secret update; waiting for rollout..."
-      oc wait "mcp/${mcp}" --for=condition=UPDATING=True --timeout=300s
-      oc wait "mcp/${mcp}" --for=condition=UPDATED=True --timeout=600s
+    if post_update_rollout_evidence; then
+      wait_for_convergence
       return 0
     fi
 
@@ -111,14 +157,24 @@ wait_for_mcp_rollout() {
     counter=$((counter + 5))
   done
 
+  read_mcp_status
+  if pull_secret_config_applied; then
+    echo "MCP ${mcp} applied pull-secret configuration (${config_now})"
+    return 0
+  fi
+  if [[ "${config_now}" != "${config_before}" ]]; then
+    wait_for_convergence
+    return 0
+  fi
+
   echo "MCP ${mcp} did not show rollout activity during observation; waiting for rollout to start and complete..."
   oc wait "mcp/${mcp}" --for=condition=UPDATING=True --timeout=300s
   oc wait "mcp/${mcp}" --for=condition=UPDATED=True --timeout=600s
 }
 
 if [[ "${NUM_WORKERS}" != "0" ]]; then
-  wait_for_mcp_rollout worker "${WORKER_UPDATING_BEFORE}" "${WORKER_UPDATED_BEFORE}"
+  wait_for_mcp_rollout worker "${WORKER_UPDATING_BEFORE}" "${WORKER_UPDATED_BEFORE}" "${WORKER_CONFIG_BEFORE}"
 else
   echo "SNO or compact cluster; skipping worker MCP rollout wait"
 fi
-wait_for_mcp_rollout master "${MASTER_UPDATING_BEFORE}" "${MASTER_UPDATED_BEFORE}"
+wait_for_mcp_rollout master "${MASTER_UPDATING_BEFORE}" "${MASTER_UPDATED_BEFORE}" "${MASTER_CONFIG_BEFORE}"
