@@ -731,6 +731,22 @@ function create_bastion() {
 	log_info "  Cloud: ${CLOUD}"
 	log_info "  Key: ${CLUSTER_NAME}-key"
 
+	# Clean up any leftover bastion VM from a prior job holding this lease
+	if openstack --os-cloud="${CLOUD}" server show "${CLUSTER_NAME}" >/dev/null 2>&1; then
+		log_warning "Found leftover bastion VM for ${CLUSTER_NAME} from a prior lease; deleting for clean creation..."
+		if ! openstack --os-cloud="${CLOUD}" server delete --wait "${CLUSTER_NAME}"; then
+			log_error "Failed to delete leftover bastion instance ${CLUSTER_NAME}"
+			exit 1
+		fi
+		log_info "✓ Leftover bastion VM ${CLUSTER_NAME} deleted successfully"
+	fi
+
+	# Clean up any leftover port associated with the cluster bastion
+	if openstack --os-cloud="${CLOUD}" port show "${CLUSTER_NAME}-port" >/dev/null 2>&1; then
+		log_info "Deleting leftover port: ${CLUSTER_NAME}-port"
+		openstack --os-cloud="${CLOUD}" port delete "${CLUSTER_NAME}-port" 2>/dev/null || log_warning "Failed to delete port ${CLUSTER_NAME}-port"
+	fi
+
 	# Note: an empty --bastionRsa is for remote creation
 	cd ${HOME} || {
 		log_error "Failed to change directory to ${HOME}"
