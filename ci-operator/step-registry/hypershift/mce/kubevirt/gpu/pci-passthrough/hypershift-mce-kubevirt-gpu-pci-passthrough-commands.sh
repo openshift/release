@@ -5,7 +5,23 @@ set -o errexit
 set -o pipefail
 set -x
 
-curl -sSL "https://openshift-mirror-list.ci-systems.workers.dev/pub/openshift-v4/clients/butane/latest/butane" --output /tmp/butane && chmod +x /tmp/butane
+os=$(uname -s)
+arch=$(uname -m)
+case "${os}/${arch}" in
+  Linux/x86_64)
+    butane_arch=amd64
+    ;;
+  Linux/aarch64|Linux/ppc64le|Linux/s390x)
+    butane_arch=${arch}
+    ;;
+  *)
+    printf 'No Butane binary is available for the CI step on %s/%s\n' "${os}" "${arch}" >&2
+    exit 1
+    ;;
+esac
+
+curl -fsSL "https://openshift-mirror-list.ci-systems.workers.dev/pub/openshift-v4/x86_64/clients/butane/latest/butane-${butane_arch}" --output /tmp/butane
+chmod +x /tmp/butane
 
 # generate array with current version + previous one, this is needed for non-GA releases where Butane doesn't support yet the latest version
 VERSION=$(oc get clusterversion version -o jsonpath='{.status.desired.version}' | awk -F. -v OFS=. '{$2=$2-1; print $1,$2".0"}')
