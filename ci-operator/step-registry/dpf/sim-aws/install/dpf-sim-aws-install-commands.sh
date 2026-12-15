@@ -85,6 +85,8 @@ chmod 600 "${overrides}"
   echo "WORKER_PROVISIONING=virtual-media"
   # Current HCP provisioner ignition requires the deploymentMode API, absent in DPF 26.4.
   echo "DPF_VERSION=v26.8.0"
+  # The TLS certificate's DNS SAN survives registry leader moves; its IP SAN does not.
+  echo "DPF_SIM_BFB_STABLE_DNS=true"
   # Keep the configured starting CSV for this test instead of upgrading mid-install.
   echo "GITOPS_OPERATOR_APPROVAL=Manual"
   echo "SIMULATED_DPUS_ONLY=true"
