@@ -22,12 +22,117 @@ export E2E_PROVIDER_APP_LABEL=csi-secrets-store-e2e-provider
 export E2E_PROVIDER_SELECTOR="app=${E2E_PROVIDER_APP_LABEL}"
 
 # Require OLMConfig roleAggregation.disable=true for provider e2es
-# (azure/aws/gcp/vault/coverage), and verify owned-CRD admin/edit/view
-# ClusterRoles no longer carry aggregation labels.
+# (azure/aws/gcp/vault/coverage), verify owned-CRD admin/edit/view ClusterRoles
+# no longer carry aggregation labels, and verify default admin/edit/view no
+# longer grant SecretProviderClass / SecretProviderClassPodStatus access.
 #
-# Checked roles (CSV owned CRDs):
+# Checked generated roles (CSV owned CRDs):
 #   SecretProviderClass / SecretProviderClassPodStatus × admin|edit|view
 # crdview roles are intentionally excluded (CRD get into view, not CR verbs).
+SPC_API_GROUP="secrets-store.csi.x-k8s.io"
+
+# Returns 0 when ClusterRole $1 has no rules for SPC_API_GROUP resources.
+clusterrole_has_no_spc_rules() {
+	local clusterrole=$1
+	local matched
+	# Portable dump of apiGroups|resources per rule; match the owned API group.
+	matched=$(oc get clusterrole "${clusterrole}" -o jsonpath='{range .rules[*]}{.apiGroups}{"|"}{.resources}{"\n"}{end}' \
+		| grep -F "${SPC_API_GROUP}" || true)
+	if [[ -n "${matched}" ]]; then
+		echo "  FAIL ClusterRole/${clusterrole}: still has ${SPC_API_GROUP} rules:"
+		echo "${matched}" | sed 's/^/    /'
+		return 1
+	fi
+	echo "  OK   ClusterRole/${clusterrole}: no ${SPC_API_GROUP} rules"
+	return 0
+}
+
+# Effect check: aggregated admin/edit/view must drop owned-CR rules, and subjects
+# bound only to edit/view must not can-i SecretProviderClass / SPCPodStatus.
+verify_default_roles_deny_spc_access() {
+	local check_ns="sscsi-olm-agg-check"
+	local sa_edit="tenant-edit"
+	local sa_view="tenant-view"
+	local as_edit="system:serviceaccount:${check_ns}:${sa_edit}"
+	local as_view="system:serviceaccount:${check_ns}:${sa_view}"
+
+	echo "Verifying default admin/edit/view ClusterRoles no longer include owned-CR rules"
+	local aggregated
+	for aggregated in admin edit view; do
+		if ! clusterrole_has_no_spc_rules "${aggregated}"; then
+			return 1
+		fi
+	done
+
+	echo "Creating temporary namespace ${check_ns} for can-i checks"
+	oc delete namespace "${check_ns}" --ignore-not-found=true --wait=false >/dev/null 2>&1 || true
+	local waited=0
+	while oc get namespace "${check_ns}" >/dev/null 2>&1; do
+		if [[ "${waited}" -ge 60 ]]; then
+			echo "ERROR: namespace ${check_ns} still exists after delete wait"
+			return 1
+		fi
+		sleep 2
+		waited=$((waited + 2))
+	done
+	oc create namespace "${check_ns}"
+	oc create serviceaccount "${sa_edit}" -n "${check_ns}"
+	oc create serviceaccount "${sa_view}" -n "${check_ns}"
+	oc adm policy add-role-to-user edit -z "${sa_edit}" -n "${check_ns}"
+	oc adm policy add-role-to-user view -z "${sa_view}" -n "${check_ns}"
+
+	echo "Waiting for edit/view bindings to deny SecretProviderClass and SecretProviderClassPodStatus access"
+	local i remaining resource verb result as_user role_name rest entry
+	local -a checks=(
+		"edit:${as_edit}:create:secretproviderclasses"
+		"edit:${as_edit}:get:secretproviderclasses"
+		"edit:${as_edit}:create:secretproviderclasspodstatuses"
+		"edit:${as_edit}:get:secretproviderclasspodstatuses"
+		"view:${as_view}:get:secretproviderclasses"
+		"view:${as_view}:list:secretproviderclasses"
+		"view:${as_view}:get:secretproviderclasspodstatuses"
+		"view:${as_view}:list:secretproviderclasspodstatuses"
+	)
+	for i in $(seq 1 30); do
+		remaining=0
+		echo "--- can-i attempt ${i}/30 ---"
+		for entry in "${checks[@]}"; do
+			role_name="${entry%%:*}"
+			rest="${entry#*:}"
+			as_user="${rest%%:*}"
+			rest="${rest#*:}"
+			verb="${rest%%:*}"
+			resource="${rest#*:}"
+			result=$(oc auth can-i "${verb}" "${resource}.${SPC_API_GROUP}" --as="${as_user}" -n "${check_ns}" 2>/dev/null || echo "no")
+			if [[ "${result}" != "no" ]]; then
+				echo "  FAIL role=${role_name} as=${as_user} can-i ${verb} ${resource}: got '${result}', expected 'no'"
+				remaining=$((remaining + 1))
+			else
+				echo "  OK   role=${role_name} as=${as_user} can-i ${verb} ${resource}: no"
+			fi
+		done
+		if [[ "${remaining}" -eq 0 ]]; then
+			echo "Default edit/view bindings deny owned-CR access"
+			oc delete namespace "${check_ns}" --ignore-not-found=true --wait=false >/dev/null 2>&1 || true
+			return 0
+		fi
+		echo "${remaining} can-i check(s) still allowed; retrying in 2s (aggregation reconcile may lag)"
+		sleep 2
+		for aggregated in admin edit view; do
+			clusterrole_has_no_spc_rules "${aggregated}" || true
+		done
+	done
+
+	echo "ERROR: default edit/view still allow owned-CR access after roleAggregation.disable"
+	for aggregated in admin edit view; do
+		echo "--- ClusterRole/${aggregated} ---"
+		oc get clusterrole "${aggregated}" -o jsonpath='{range .rules[*]}{.apiGroups}{"|"}{.resources}{"|"}{.verbs}{"\n"}{end}' \
+			| grep -F "${SPC_API_GROUP}" || echo "(no ${SPC_API_GROUP} rules in dump)"
+	done
+	oc delete namespace "${check_ns}" --ignore-not-found=true --wait=false >/dev/null 2>&1 || true
+	return 1
+}
+
 disable_olm_role_aggregation() {
 	echo "=== OLM role aggregation disable (required) ==="
 	echo "Requiring OLMConfig.spec.features.roleAggregation.disable=true"
@@ -71,7 +176,7 @@ disable_olm_role_aggregation() {
 	local i remaining label labels
 	for i in $(seq 1 30); do
 		remaining=0
-		echo "--- attempt ${i}/30 ---"
+		echo "--- label attempt ${i}/30 ---"
 		for entry in "${roles[@]}"; do
 			role="${entry%%:*}"
 			label_key="${entry##*:}"
@@ -86,6 +191,9 @@ disable_olm_role_aggregation() {
 		done
 		if [[ "${remaining}" -eq 0 ]]; then
 			echo "All owned-CRD admin/edit/view aggregation labels cleared"
+			if ! verify_default_roles_deny_spc_access; then
+				return 1
+			fi
 			echo "=== OLM role aggregation disable PASSED ==="
 			return 0
 		fi
