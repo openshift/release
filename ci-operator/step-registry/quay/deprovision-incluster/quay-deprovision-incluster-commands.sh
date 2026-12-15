@@ -26,6 +26,18 @@ done < <(oc get quayregistry -A -o jsonpath='{range .items[*]}{.metadata.namespa
 if oc get namespace quay-enterprise >/dev/null 2>&1; then
     echo "Deleting namespace quay-enterprise (quay operator subscription, CSV, pods, mailpit, jaeger)..."
     oc delete namespace quay-enterprise --ignore-not-found --wait=false || true
+    # Bounded wait: quay-deprovision (the next post step) tears down the
+    # external storage buckets, and a Quay pod that is still terminating can
+    # keep writing to them, making the bucket deletion fail silently (its
+    # errors are || true). The QuayRegistry deletion above lets the operator
+    # finalize its resources, and the namespace goes once its contents are
+    # gone - so waiting for the namespace bounds the wait for the writers.
+    # A hung finalizer must not block the post phase forever: cap the wait
+    # and proceed with a warning.
+    echo "Waiting up to 10m for quay-enterprise to terminate before the storage teardown..."
+    if ! oc wait namespace/quay-enterprise --for=delete --timeout=600s 2>/dev/null; then
+        echo "WARNING: quay-enterprise is still terminating after 10m; proceeding with the storage teardown anyway." >&2
+    fi
 fi
 
 # Only the CatalogSource this run created is removed, matched by the display

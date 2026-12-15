@@ -28,8 +28,11 @@ ref:
 
     Discovery based - the step checks which Quay the run actually deployed
     and removes exactly that - and best-effort throughout: cleanup failures
-    never fail the post phase. Deletions are asynchronous (wait=false) to
-    keep the post phase fast.
+    never fail the post phase. Deletions are requested asynchronously, but
+    the step then waits (bounded, 10m) for the quay-enterprise namespace to
+    terminate before exiting, so the storage teardown in the next post step
+    cannot race Quay writers that are still running; a hung finalizer only
+    downgrades to a warning.
 
     Runs in the post phase of the cluster-claim storage presubmits before
     quay-deprovision, so the Quay writers are stopped before the external
