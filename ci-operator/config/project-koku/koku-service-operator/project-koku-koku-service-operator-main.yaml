@@ -46,8 +46,10 @@ images:
       COPY --from=bundle / /bundle
       RUN opm render /bundle -o yaml > /tmp/bundle.yaml && \
           { echo '---'; echo 'schema: olm.package'; echo 'name: koku-service-operator'; echo 'defaultChannel: beta'; } > /configs/index.yaml && \
+          csv=$(sed -n 's/^name: //p' /tmp/bundle.yaml) && \
+          test -n "$csv" && \
           cat /tmp/bundle.yaml >> /configs/index.yaml && \
-          printf '%s\n' '---' 'schema: olm.channel' 'package: koku-service-operator' 'name: beta' 'entries:' '- name: koku-service-operator.v0.0.1' >> /configs/index.yaml && \
+          printf '%s\n' '---' 'schema: olm.channel' 'package: koku-service-operator' 'name: beta' 'entries:' "- name: $csv" >> /configs/index.yaml && \
           opm validate /configs
       FROM registry
       SHELL ["/busybox/sh", "-c"]
@@ -79,7 +81,9 @@ operator:
     skip_building_index: true
     skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$
   substitutions:
-  - pullspec: quay.io/project-koku/koku-service-operator:v0.0.1
+  - pullspec: quay[.]io/project-koku/koku-service-operator:v[0-9][0-9.]*
+    with: pipeline:koku-service-operator
+  - pullspec: quay[.]io/project-koku/koku-service-operator@sha256:[a-f0-9][a-f0-9]*
     with: pipeline:koku-service-operator
 releases:
   arm64-latest:
@@ -130,7 +134,8 @@ tests:
           --install-mode AllNamespaces \
           --timeout 10m \
           --security-context-config restricted
-        oc wait csv/koku-service-operator.v0.0.1 -n "${NS}" \
+        CSV=$(oc get csv -n "${NS}" -o name | grep -E '/koku-service-operator[.]v[0-9]+[.][0-9]+[.][0-9]+$')
+        oc wait "$CSV" -n "${NS}" \
           --for=jsonpath='{.status.phase}'=Succeeded --timeout=10m
         oc wait deployment/koku-service-operator-controller-manager -n "${NS}" \
           --for=condition=Available --timeout=5m
@@ -173,7 +178,8 @@ tests:
           --install-mode AllNamespaces \
           --timeout 10m \
           --security-context-config restricted
-        oc wait csv/koku-service-operator.v0.0.1 -n "${NS}" \
+        CSV=$(oc get csv -n "${NS}" -o name | grep -E '/koku-service-operator[.]v[0-9]+[.][0-9]+[.][0-9]+$')
+        oc wait "$CSV" -n "${NS}" \
           --for=jsonpath='{.status.phase}'=Succeeded --timeout=10m
         oc wait deployment/koku-service-operator-controller-manager -n "${NS}" \
           --for=condition=Available --timeout=5m
