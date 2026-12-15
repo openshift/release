@@ -50,7 +50,7 @@ extra_vars="kubeconfig=${SPOKE_KUBECONFIG_PATH} \
   mirror_registry=${MIRROR_REGISTRY} \
   eco_worker_label=worker \
   report_test_case_tag= \
-  report_parameter_tag= \
+  report_parameter_tag=parameter \
   report_tc_prefix= \
   additional_test_env_variables='-e ECO_CNF_CORE_NET_TEST_CONTAINER=quay.io/ocp-edge-qe/eco-gotests-network-client:multi-arch'"
 if [[ -n "${ECO_GOTESTS_TAG}" ]]; then
