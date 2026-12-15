@@ -72,6 +72,12 @@ releases:
       product: ocp
       stream: nightly
       version: "5.0"
+  ocp-5-0:
+    candidate:
+      architecture: multi
+      product: ocp
+      stream: nightly
+      version: "5.0"
 resources:
   '*':
     requests:
@@ -119,15 +125,12 @@ tests:
     test:
     - ref: fips-check-image-scan
 - as: e2e-operator
-  cluster_claim:
-    architecture: amd64
-    cloud: aws
-    owner: openshift-ci
-    product: ocp
-    timeout: 3h0m0s
-    version: "5.0"
   skip_if_only_changed: ^(docs/|deploy/|jsonnet/)|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$
   steps:
+    cluster_profile: openshift-org-aws
+    dependencies:
+      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:ocp-5-0
+      RELEASE_IMAGE_LATEST: release:ocp-5-0
     test:
     - ref: merge-stage-registry-credentials
     - as: install
@@ -143,6 +146,7 @@ tests:
       resources:
         requests:
           cpu: 100m
+    - ref: cert-manager-olm-role-aggregation-disable
     - as: test
       cli: latest
       commands: |
@@ -152,17 +156,15 @@ tests:
         requests:
           cpu: 100m
       timeout: 3h0m0s
-    workflow: generic-claim
+    workflow: openshift-e2e-aws-ovn
 - always_run: false
   as: e2e-operator-coverage
-  cluster_claim:
-    architecture: amd64
-    cloud: aws
-    owner: openshift-ci
-    product: ocp
-    timeout: 3h0m0s
-    version: "5.0"
   steps:
+    allow_best_effort_post_steps: true
+    cluster_profile: openshift-org-aws
+    dependencies:
+      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:ocp-5-0
+      RELEASE_IMAGE_LATEST: release:ocp-5-0
     post:
     - as: collect-coverage
       best_effort: true
@@ -177,7 +179,9 @@ tests:
         requests:
           cpu: 100m
       timeout: 15m0s
-    - chain: gather
+    - chain: gather-network
+    - chain: gather-core-dump
+    - chain: ipi-deprovision
     test:
     - as: install
       cli: latest
@@ -202,6 +206,7 @@ tests:
       resources:
         requests:
           cpu: 100m
+    - ref: cert-manager-olm-role-aggregation-disable
     - as: test
       cli: latest
       commands: |
@@ -211,7 +216,7 @@ tests:
         requests:
           cpu: 100m
       timeout: 3h0m0s
-    workflow: generic-claim
+    workflow: openshift-e2e-aws-ovn
 - as: publish-e2e-coverage
   cluster_claim:
     architecture: amd64
@@ -278,12 +283,14 @@ tests:
     cluster_profile: openshift-org-aws
     dependencies:
       OO_BUNDLE: cert-manager-operator-bundle
+      RELEASE_IMAGE_LATEST: release:ocp-5-0
     env:
       GUEST_FEATURE_SET: TechPreviewNoUpgrade
       OO_INSTALL_MODE: AllNamespaces
       OO_INSTALL_NAMESPACE: cert-manager-operator
       OO_SECURITY_CONTEXT: restricted
     test:
+    - ref: cert-manager-olm-role-aggregation-disable
     - as: test
       cli: latest
       commands: |
@@ -301,6 +308,8 @@ tests:
     cluster_profile: openshift-org-aws
     dependencies:
       OO_BUNDLE: cert-manager-operator-bundle
+      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:ocp-5-0
+      RELEASE_IMAGE_LATEST: release:ocp-5-0
     env:
       ADDITIONAL_ENABLED_CAPABILITIES: marketplace CloudControllerManager CloudCredential
         OperatorLifecycleManager Ingress MachineAPI ImageRegistry Storage
@@ -311,6 +320,7 @@ tests:
     test:
     - ref: merge-stage-registry-credentials
     - ref: optional-operators-operator-sdk
+    - ref: cert-manager-olm-role-aggregation-disable
     - as: test
       cli: latest
       commands: |
@@ -328,6 +338,8 @@ tests:
     cluster_profile: openshift-org-aws
     dependencies:
       OO_BUNDLE: cert-manager-operator-bundle
+      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:ocp-5-0
+      RELEASE_IMAGE_LATEST: release:ocp-5-0
     env:
       OO_INSTALL_MODE: AllNamespaces
       OO_INSTALL_NAMESPACE: cert-manager-operator
@@ -335,6 +347,7 @@ tests:
     test:
     - ref: merge-stage-registry-credentials
     - ref: optional-operators-operator-sdk
+    - ref: cert-manager-olm-role-aggregation-disable
     - as: test
       cli: latest
       commands: |
@@ -352,6 +365,7 @@ tests:
     cluster_profile: openshift-org-aws
     dependencies:
       OO_BUNDLE: cert-manager-operator-bundle
+      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:ocp-5-0
     env:
       OO_INSTALL_MODE: AllNamespaces
       OO_INSTALL_NAMESPACE: cert-manager-operator
@@ -359,6 +373,7 @@ tests:
     test:
     - ref: merge-stage-registry-credentials
     - ref: optional-operators-operator-sdk
+    - ref: cert-manager-olm-role-aggregation-disable
     - as: test
       cli: latest
       commands: |
@@ -376,6 +391,8 @@ tests:
     cluster_profile: openshift-org-aws
     dependencies:
       OO_BUNDLE: cert-manager-operator-bundle
+      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:ocp-5-0
+      RELEASE_IMAGE_LATEST: release:ocp-5-0
     env:
       OO_INSTALL_MODE: AllNamespaces
       OO_INSTALL_NAMESPACE: cert-manager-operator
@@ -383,6 +400,7 @@ tests:
     test:
     - ref: merge-stage-registry-credentials
     - ref: optional-operators-operator-sdk
+    - ref: cert-manager-olm-role-aggregation-disable
     - as: test
       cli: latest
       commands: |
@@ -400,6 +418,8 @@ tests:
     cluster_profile: openshift-org-gcp
     dependencies:
       OO_BUNDLE: cert-manager-operator-bundle
+      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:ocp-5-0
+      RELEASE_IMAGE_LATEST: release:ocp-5-0
     env:
       OO_INSTALL_MODE: AllNamespaces
       OO_INSTALL_NAMESPACE: cert-manager-operator
@@ -407,6 +427,7 @@ tests:
     test:
     - ref: merge-stage-registry-credentials
     - ref: optional-operators-operator-sdk
+    - ref: cert-manager-olm-role-aggregation-disable
     - as: test
       cli: latest
       commands: |
@@ -424,6 +445,8 @@ tests:
     cluster_profile: openshift-org-gcp
     dependencies:
       OO_BUNDLE: cert-manager-operator-bundle
+      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:ocp-5-0
+      RELEASE_IMAGE_LATEST: release:ocp-5-0
     env:
       OO_INSTALL_MODE: AllNamespaces
       OO_INSTALL_NAMESPACE: cert-manager-operator
@@ -431,6 +454,7 @@ tests:
     test:
     - ref: merge-stage-registry-credentials
     - ref: optional-operators-operator-sdk
+    - ref: cert-manager-olm-role-aggregation-disable
     - as: test
       cli: latest
       commands: |
