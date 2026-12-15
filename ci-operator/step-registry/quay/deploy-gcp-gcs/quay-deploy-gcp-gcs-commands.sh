@@ -246,12 +246,19 @@ mkdir -p /tmp/QUAY_GCP && cd /tmp/QUAY_GCP
 if [[ -r "${CLUSTER_PROFILE_DIR:-}/gce.json" ]]; then
   cp "${CLUSTER_PROFILE_DIR}/gce.json" auth.json
   GCP_PROJECT="$(< "${CLUSTER_PROFILE_DIR}/openshift_gcp_project")"
+elif [[ -r /var/run/quay-qe-gcp-installer-credentials/gce.json ]]; then
+  # Cluster-claim tests: the same installer service account the quay-qe Hive
+  # pool used to install the claimed cluster (quay-tests/gcp-quay-qe), so the
+  # bucket lands in the same project as with the profile path. The project is
+  # read from the service-account key itself.
+  cp /var/run/quay-qe-gcp-installer-credentials/gce.json auth.json
+  GCP_PROJECT="$(jq -r '.project_id' auth.json)"
 else
   if [[ ! -r /var/run/quay-qe-gcp-secret/auth.json ]]; then
     echo "ERROR: no GCP service-account key found for storage provisioning." >&2
-    echo "       Neither \${CLUSTER_PROFILE_DIR}/gce.json (cluster profile tests)" >&2
-    echo "       nor /var/run/quay-qe-gcp-secret/auth.json (cluster-claim tests)" >&2
-    echo "       is available." >&2
+    echo "       Neither \${CLUSTER_PROFILE_DIR}/gce.json (cluster profile tests)," >&2
+    echo "       nor /var/run/quay-qe-gcp-installer-credentials/gce.json (cluster-claim" >&2
+    echo "       tests), nor /var/run/quay-qe-gcp-secret/auth.json (legacy) is available." >&2
     exit 1
   fi
   cp /var/run/quay-qe-gcp-secret/auth.json auth.json

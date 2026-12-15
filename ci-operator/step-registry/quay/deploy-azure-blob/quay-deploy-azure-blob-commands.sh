@@ -180,6 +180,17 @@ if [[ -r "${CLUSTER_PROFILE_DIR:-}/osServicePrincipal.json" ]]; then
   ARM_TENANT_ID=$(jq -r .tenantId "${AZURE_AUTH_LOCATION}")
   ARM_CLIENT_SECRET=$(jq -r .clientSecret "${AZURE_AUTH_LOCATION}")
   ARM_CLIENT_ID=$(jq -r .clientId "${AZURE_AUTH_LOCATION}")
+elif [[ -r /var/run/quay-qe-azure-installer-credentials/osServicePrincipal.json ]]; then
+  # Cluster-claim tests: the same installer SP the quay-qe Hive pool used to
+  # install the claimed cluster (quay-tests/azure-quay-qe). The storage
+  # account is created inside the cluster's resource group, so the SP must
+  # see the installer subscription; the legacy storage SP in the last branch
+  # belongs to a different subscription and cannot resolve that RG.
+  AZURE_AUTH_LOCATION=/var/run/quay-qe-azure-installer-credentials/osServicePrincipal.json
+  ARM_SUBSCRIPTION_ID=$(jq -r .subscriptionId "${AZURE_AUTH_LOCATION}")
+  ARM_TENANT_ID=$(jq -r .tenantId "${AZURE_AUTH_LOCATION}")
+  ARM_CLIENT_SECRET=$(jq -r .clientSecret "${AZURE_AUTH_LOCATION}")
+  ARM_CLIENT_ID=$(jq -r .clientId "${AZURE_AUTH_LOCATION}")
 elif [[ -r /var/run/quay-qe-azure-secret/client_id ]]; then
   ARM_SUBSCRIPTION_ID=$(cat /var/run/quay-qe-azure-secret/subscription_id)
   ARM_TENANT_ID=$(cat /var/run/quay-qe-azure-secret/tenant_id)

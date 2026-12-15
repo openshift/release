@@ -14,6 +14,9 @@ ref:
       memory: 100Mi
   credentials:
   - collection: quay-tests
+    group: gcp-quay-qe
+    mount_path: /var/run/quay-qe-gcp-installer-credentials
+  - collection: quay-tests
     group: gcp
     mount_path: /var/run/quay-qe-gcp-secret
   documentation: |-
@@ -22,8 +25,11 @@ ref:
     name is written to ${SHARED_DIR}/QUAY_GCP_STORAGE_ID and the terraform state to
     ${SHARED_DIR}/terraform.tgz so the quay-deprovision step (QUAY_STORAGE_PROVIDER=gcp)
     can tear the bucket down. The storage bucket is created with the gcp-quay-qe
-    profile's service-account key when a cluster profile is in use, or with the
-    mounted quay-tests/gcp auth.json key on cluster-claim tests; the job's test
+    profile's service-account key when a cluster profile is in use; on
+    cluster-claim tests with the mounted quay-tests/gcp-quay-qe installer
+    service account (the one the quay-qe Hive pool installed the claimed
+    cluster with, so the bucket lands in the same project), falling back to
+    the legacy quay-tests/gcp storage key. The job's test
     env must set QUAY_GCP_REGION (the pool region) when claiming, since no
     Boskos lease provides it there. Also merges ${SHARED_DIR}/quay-mail-config.yaml and
     ${SHARED_DIR}/quay-otel-config.yaml into the config bundle when present

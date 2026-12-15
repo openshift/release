@@ -23,13 +23,14 @@ if [[ "$QUAY_STORAGE_PROVIDER" == 'gcp' ]]; then
     # The deploy step creates the bucket with the gcp-quay-qe cluster profile's
     # service-account key (gce.json) in the cluster's project/region, and keeps it
     # out of the archived terraform. Restore the same credential for terraform
-    # destroy from the profile; fall back to the legacy mounted secret if the
-    # profile is not present (cluster-claim tests set no CLUSTER_PROFILE_DIR, so
-    # the reference must be :-guarded under set -o nounset). Do not echo the key
-    # material.
+    # destroy from the profile; fall back to the mounted installer service
+    # account (cluster-claim tests) and then the legacy storage secret. Do not
+    # echo the key material.
     mkdir -p QUAY_GCP && cd QUAY_GCP
     if [[ -r "${CLUSTER_PROFILE_DIR:-}/gce.json" ]]; then
         cp "${CLUSTER_PROFILE_DIR:-}/gce.json" auth.json
+    elif [[ -r /var/run/quay-qe-gcp-installer-credentials/gce.json ]]; then
+        cp /var/run/quay-qe-gcp-installer-credentials/gce.json auth.json
     else
         cp /var/run/quay-qe-gcp-secret/auth.json .
     fi
@@ -54,6 +55,13 @@ if [[ "$QUAY_STORAGE_PROVIDER" == 'azure' ]]; then
     # be :-guarded under set -o nounset). This script does not enable command
     # tracing.
     AZURE_AUTH_LOCATION="${CLUSTER_PROFILE_DIR:-}/osServicePrincipal.json"
+    if [[ ! -r "${AZURE_AUTH_LOCATION}" ]] && [[ -r /var/run/quay-qe-azure-installer-credentials/osServicePrincipal.json ]]; then
+        # Cluster-claim tests: the same installer SP the quay-qe Hive pool used
+        # to install the claimed cluster; the storage account lives in the
+        # cluster's resource group, so only an SP on the installer subscription
+        # can resolve and delete it.
+        AZURE_AUTH_LOCATION=/var/run/quay-qe-azure-installer-credentials/osServicePrincipal.json
+    fi
     if [[ -r "${AZURE_AUTH_LOCATION}" ]]; then
         ARM_SUBSCRIPTION_ID=$(jq -r .subscriptionId "${AZURE_AUTH_LOCATION}")
         ARM_TENANT_ID=$(jq -r .tenantId "${AZURE_AUTH_LOCATION}")
