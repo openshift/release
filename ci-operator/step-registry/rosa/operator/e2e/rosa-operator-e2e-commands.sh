@@ -103,17 +103,44 @@ sa_token_status_count() {
     fi
 }
 
-# Read one jsonpath expression from one object. Echoes the value and returns 0
-# when the object was read, and returns 1 when it was not -- not found,
-# forbidden, timed out. An empty echo therefore means an unset field on an
-# object that was read, which the callers keep distinct from a failed read.
+# The literal marker sa_token_read puts in front of every jsonpath it sends.
+# Text outside a jsonpath's braces is copied to the output verbatim -- the
+# workload read below already relies on that for its "|" field separators -- so
+# an object that was read always answers with this marker in front of it. A
+# read that comes back empty is therefore an object that was not there, not a
+# field that was unset. The marker is stripped again before the value is
+# returned, so callers see exactly what the cluster holds.
+SA_TOKEN_READ_MARKER="@"
+
+# Read one jsonpath expression from one object, keeping apart the three answers
+# the callers must not confuse:
+#
+#   0 -- the object was read, and its value is echoed. An empty echo is an
+#        unset field on an object that exists.
+#   2 -- the object is verifiably not there.
+#   1 -- the read did not come back with an answer at all: forbidden, timed
+#        out, or anything else. Callers record an unknown for this, never a
+#        negative result.
+#
+# `--ignore-not-found` is what separates 2 from 1 without reading any error
+# text: the CLI filters NotFound, and only NotFound, out of the result, so an
+# absent named object exits 0 having printed nothing while a forbidden or
+# timed-out read still exits nonzero. A CLI too old to know the flag rejects it
+# and exits nonzero, which lands on 1 -- an unknown, never a false missing.
 sa_token_read() {
     local kube_cmd="$1" kind="$2" name="$3" ns="$4" jsonpath="$5" out
-    if out=$(${kube_cmd} get "${kind}" "${name}" -n "${ns}" --request-timeout=30s -o jsonpath="${jsonpath}" 2>/dev/null); then
-        printf '%s' "${out}"
-        return 0
+    out=$(${kube_cmd} get "${kind}" "${name}" -n "${ns}" --request-timeout=30s \
+        --ignore-not-found -o jsonpath="${SA_TOKEN_READ_MARKER}${jsonpath}" 2>/dev/null) || return 1
+    if [[ -z "${out}" ]]; then
+        return 2
     fi
-    return 1
+    if [[ "${out}" != "${SA_TOKEN_READ_MARKER}"* ]]; then
+        # An answer, but not to this request. Reported as no answer rather
+        # than parsed for what it might have been.
+        return 1
+    fi
+    printf '%s' "${out#"${SA_TOKEN_READ_MARKER}"}"
+    return 0
 }
 
 # Echo the workload's equality label selector, or return 1 when it cannot be
@@ -183,7 +210,7 @@ collect_sa_token_diagnostics() {
     local signal="${2:-}"
     local ns="${OPERATOR_NAMESPACE:-openshift-${OPERATOR_NAME:-}}"
     local workload="${SA_TOKEN_DIAGNOSTICS_DEPLOYMENT:-}"
-    local kube_cmd out status reason
+    local kube_cmd out status reason read_status
     local workload_name="unknown" workload_found="unknown"
     local sa_name="" sa_usable=false sa_kind="unknown" sa_found="unknown"
     local workload_automount="unknown" sa_automount="unknown" effective_automount="unknown"
@@ -236,13 +263,31 @@ collect_sa_token_diagnostics() {
         # One read for the whole workload. Nine reads of the same object would
         # each carry their own 30s timeout, and this runs on the way out of a
         # step that may already be out of time.
-        if out=$(sa_token_read "${kube_cmd}" deployment "${workload}" "${ns}" \
-            '{.metadata.name}|{.spec.template.spec.serviceAccountName}|{.spec.template.spec.automountServiceAccountToken}|{.spec.replicas}|{.status.replicas}|{.status.readyReplicas}|{.status.availableReplicas}|{.status.unavailableReplicas}|{.spec.template.spec.volumes[*].projected.sources[*].serviceAccountToken.expirationSeconds}'); then
-            workload_found="true"
-        else
-            workload_found="false"
-            reason="workload_not_found"
-        fi
+        read_status=0
+        out=$(sa_token_read "${kube_cmd}" deployment "${workload}" "${ns}" \
+            '{.metadata.name}|{.spec.template.spec.serviceAccountName}|{.spec.template.spec.automountServiceAccountToken}|{.spec.replicas}|{.status.replicas}|{.status.readyReplicas}|{.status.availableReplicas}|{.status.unavailableReplicas}|{.spec.template.spec.volumes[*].projected.sources[*].serviceAccountToken.expirationSeconds}') || read_status=$?
+        case "${read_status}" in
+            0)
+                workload_found="true"
+                ;;
+            2)
+                # The API server answered that the workload is not there,
+                # which is an observation and worth reporting as one.
+                workload_found="false"
+                reason="workload_not_found"
+                ;;
+            *)
+                # Forbidden, timed out, or otherwise unanswered. A workload
+                # the step could not read is not a workload that is missing,
+                # and calling it missing would send the reader of a failed
+                # job after a deployment that is very likely running.
+                workload_found="unknown"
+                reason="workload_read_failed"
+                # The non-ok reason already settles the status below; this
+                # keeps the flag true to its name if that ladder ever changes.
+                SA_TOKEN_DIAGNOSTICS_INCOMPLETE=true
+                ;;
+        esac
     fi
 
     if [[ "${workload_found}" == "true" ]]; then
@@ -299,15 +344,30 @@ collect_sa_token_diagnostics() {
     fi
 
     if [[ "${sa_usable}" == "true" ]]; then
-        if out=$(sa_token_read "${kube_cmd}" serviceaccount "${sa_name}" "${ns}" '{.automountServiceAccountToken}'); then
-            sa_found="true"
-            sa_automount=$(sa_token_tristate "${out}")
-        else
-            # A ServiceAccount the step may not read is not a missing one, so
-            # this stays unknown rather than claiming the account is absent.
-            sa_found="unknown"
-            SA_TOKEN_DIAGNOSTICS_INCOMPLETE=true
-        fi
+        read_status=0
+        out=$(sa_token_read "${kube_cmd}" serviceaccount "${sa_name}" "${ns}" \
+            '{.automountServiceAccountToken}') || read_status=$?
+        case "${read_status}" in
+            0)
+                sa_found="true"
+                sa_automount=$(sa_token_tristate "${out}")
+                ;;
+            2)
+                # The account the workload asks for is not there. That is an
+                # observation, but its automount setting still is not one:
+                # there is no object to hold a value, unset or otherwise, so
+                # it stays unknown and the artifact is marked incomplete.
+                sa_found="false"
+                SA_TOKEN_DIAGNOSTICS_INCOMPLETE=true
+                ;;
+            *)
+                # A ServiceAccount the step may not read is not a missing one,
+                # so this stays unknown rather than claiming the account is
+                # absent.
+                sa_found="unknown"
+                SA_TOKEN_DIAGNOSTICS_INCOMPLETE=true
+                ;;
+        esac
     fi
 
     # The pod template's setting wins over the ServiceAccount's, and both unset
@@ -431,7 +491,9 @@ collect_sa_token_diagnostics() {
         echo "# integer. Nothing read from the cluster is reproduced verbatim;"
         echo "# workload_name is the name this step was configured with."
         echo "# \"unknown\" means the fact was not observed -- forbidden, unavailable"
-        echo "# or ambiguous -- and never that the answer is negative."
+        echo "# or ambiguous -- and never that the answer is negative. A \"false\" for"
+        echo "# workload_found or service_account_found is the other way round: the"
+        echo "# API server answered that the object is not there."
         echo "schema=1"
         echo "status=${status}"
         echo "reason=${reason}"

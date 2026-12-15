@@ -64,7 +64,7 @@ assert_not_contains() {
 #
 # The only exception is workload_name, which is the name the step was
 # configured with in the public ci-operator config, not a cluster read.
-SA_TOKEN_VOCABULARY='unknown|unset|true|false|none|mixed|default|named|collected|incomplete|unavailable|ok|deployment|cli_unavailable|workload_not_selected|workload_not_found|namespace_unavailable|[0-9]{1,10}'
+SA_TOKEN_VOCABULARY='unknown|unset|true|false|none|mixed|default|named|collected|incomplete|unavailable|ok|deployment|cli_unavailable|workload_not_selected|workload_not_found|workload_read_failed|namespace_unavailable|[0-9]{1,10}'
 assert_bounded_records() {
   local file="$1" line
   assert_file_present "${file}"
@@ -121,15 +121,28 @@ assert_exact_keys() {
 }
 
 # A mock `oc` that answers only the read-only calls the step makes. Each answer
-# comes from a file in MOCK_DIR: an absent file is a read that succeeded with an
-# unset field, and a <key>.fail file is a read that did not succeed at all,
-# which is how forbidden and not-found are simulated.
+# comes from a file in MOCK_DIR, and the suffix picks which of the three
+# answers the step has to tell apart:
+#
+#   <key>           the read succeeds and returns this content
+#   (no file)       the read succeeds and the field is unset
+#   <key>.absent    the object does not exist
+#   <key>.fail      the read is refused
+#   <key>.timeout   the read does not complete
+#   <key>.unmarked  the read answers, but drops the literal text it was asked
+#                   for, as a CLI that prefixed a warning to stdout would
+#   old_cli         the CLI is too old to know --ignore-not-found
+#
+# The absent, refused and timed-out cases are deliberately distinct, because
+# the whole point of the diagnostics is that only the first of them is a
+# negative result.
 install_mock_oc() {
   local bin_dir="$1"
   mkdir -p "${bin_dir}"
   cat > "${bin_dir}/oc" <<'EOF'
 #!/bin/bash
 set -o nounset
+argv=("$@")
 args="$*"
 mock="${MOCK_DIR}"
 
@@ -137,12 +150,72 @@ mock="${MOCK_DIR}"
 # not ask the cluster for.
 printf '%s\n' "${args}" >> "${mock}/argv.log"
 
+# True when the request asked for NotFound to be treated as success. The mock
+# honours the flag the way `kubectl get` does rather than assuming it: a named
+# GET of an absent object succeeds with no output when the flag is set, and
+# fails when it is not.
+wants_ignore_not_found() {
+  local arg
+  for arg in "${argv[@]}"; do
+    [[ "${arg}" != "--ignore-not-found" ]] || return 0
+  done
+  return 1
+}
+
+# A CLI that predates --ignore-not-found rejects the flag outright rather than
+# ignoring it, which is what makes the step's degradation safe: no answer at
+# all, rather than a wrong one.
+if [[ -f "${mock}/old_cli" ]] && wants_ignore_not_found; then
+  echo "mock: unknown flag: --ignore-not-found" >&2
+  exit 1
+fi
+
+# Echo the literal text the printer would copy to the output verbatim, which
+# is everything in the jsonpath ahead of its first "{". Deriving it from the
+# request instead of hard-coding it keeps the tests honest about whatever
+# marker the step chooses, and about it being literal text.
+#
+# Only the leading run is emulated. The "|" separators the workload read puts
+# between its braces are literal text too, but the answers below spell those
+# out themselves rather than deriving them.
+literal_prefix() {
+  local arg
+  [[ ! -f "${mock}/$1.unmarked" ]] || return 0
+  for arg in "${argv[@]}"; do
+    case "${arg}" in
+      jsonpath=*)
+        arg="${arg#jsonpath=}"
+        printf '%s' "${arg%%\{*}"
+        return 0
+        ;;
+    esac
+  done
+}
+
+# An object that is not there. The error text names one, to prove the step
+# never passes any of it on.
+respond_absent() {
+  if wants_ignore_not_found; then
+    exit 0
+  fi
+  echo "mock: Error from server (NotFound): $1 \"secret-object-name-xyz\" not found" >&2
+  exit 1
+}
+
 respond() {
   local key="$1"
   if [[ -f "${mock}/${key}.fail" ]]; then
     echo "mock: error reading ${key}: pods \"secret-pod-name-xyz\" is forbidden" >&2
     exit 1
   fi
+  if [[ -f "${mock}/${key}.timeout" ]]; then
+    echo "mock: error reading ${key}: Client.Timeout exceeded while awaiting headers" >&2
+    exit 1
+  fi
+  if [[ -f "${mock}/${key}.absent" ]]; then
+    respond_absent "${key}"
+  fi
+  literal_prefix "${key}"
   if [[ -f "${mock}/${key}" ]]; then
     cat "${mock}/${key}"
   fi
@@ -174,15 +247,24 @@ case "${args}" in
     ;;
   "get deployment "*)
     if [[ -f "${mock}/deployment.fail" ]]; then
-      echo "mock: deployments.apps \"x\" not found" >&2
+      echo "mock: Error from server (Forbidden): deployments.apps \"secret-object-name-xyz\" is forbidden" >&2
       exit 1
+    fi
+    if [[ -f "${mock}/deployment.timeout" ]]; then
+      echo "mock: Get \"https://secret.cluster.example.com/apis/apps/v1\": Client.Timeout exceeded while awaiting headers" >&2
+      exit 1
+    fi
+    if [[ -f "${mock}/deployment.absent" ]]; then
+      respond_absent deployments.apps
     fi
     case "${args}" in
       *go-template*)
         respond selector
         ;;
       *jsonpath*)
-        # The step reads the whole workload in a single call.
+        # The step reads the whole workload in a single call, behind whatever
+        # literal text its jsonpath puts in front of the fields.
+        literal_prefix deployment
         printf '%s|%s|%s|%s|%s|%s|%s|%s|%s' \
           "$(field deployment_name)" \
           "$(field deployment_sa)" \
@@ -422,17 +504,94 @@ assert_kv "${ARTIFACT}" ready_replicas unknown
 pass
 
 # ---------------------------------------------------------------------------
-# Workload missing: the one case where a negative is actually observed.
+# Workload missing: the one case where a negative is actually observed. The
+# API server answered that the deployment is not there, so the artifact may
+# say so.
 # ---------------------------------------------------------------------------
 new_case "workload-not-found"
 write_healthy_mock "${MOCK_DIR}"
-touch "${MOCK_DIR}/deployment.fail"
+touch "${MOCK_DIR}/deployment.absent"
 run_collect 1 ""
 assert_kv "${ARTIFACT}" status unavailable
 assert_kv "${ARTIFACT}" reason workload_not_found
 assert_kv "${ARTIFACT}" workload_found false
 assert_kv "${ARTIFACT}" workload_name ocm-agent
 assert_kv "${ARTIFACT}" pods_observed unknown
+assert_kv "${ARTIFACT}" service_account_found unknown
+assert_exact_keys "${ARTIFACT}"
+assert_bounded_records "${ARTIFACT}"
+# The step asked for NotFound to be an answer rather than an error on the
+# object read itself, which is what makes this absence a verified one instead
+# of a guess. Anchored to the workload read: the flag being on some other call
+# would not make this absence verified.
+grep -qE '^get deployment .*--ignore-not-found' "${MOCK_DIR}/argv.log" \
+  || fail "the workload read did not ask for not-found to be distinguishable"
+# A workload that is not there has no ServiceAccount and no pods to read.
+assert_not_contains "${MOCK_DIR}/argv.log" "get serviceaccount"
+assert_not_contains "${MOCK_DIR}/argv.log" "get pods"
+pass
+
+# ---------------------------------------------------------------------------
+# A forbidden workload read is NOT a missing workload. The step could not see
+# the deployment; saying it is absent would point the reader of a failed job
+# at a deployment that is very likely running.
+# ---------------------------------------------------------------------------
+new_case "workload-forbidden"
+write_healthy_mock "${MOCK_DIR}"
+touch "${MOCK_DIR}/deployment.fail"
+run_collect 1 ""
+assert_kv "${ARTIFACT}" status unavailable
+assert_kv "${ARTIFACT}" reason workload_read_failed
+assert_kv "${ARTIFACT}" workload_found unknown
+assert_kv "${ARTIFACT}" workload_name ocm-agent
+assert_kv "${ARTIFACT}" pods_observed unknown
+assert_kv "${ARTIFACT}" desired_replicas unknown
+assert_kv "${ARTIFACT}" effective_automount_service_account_token unknown
+# None of the server's error text, including the object name it quotes, may
+# reach the artifact.
+assert_not_contains "${ARTIFACT}" "secret-object-name-xyz"
+assert_not_contains "${ARTIFACT}" "is forbidden"
+assert_bounded_records "${ARTIFACT}"
+assert_exact_keys "${ARTIFACT}"
+pass
+
+# ---------------------------------------------------------------------------
+# A timed-out workload read is an unknown for the same reason: no answer came
+# back, so there is nothing to report but that.
+# ---------------------------------------------------------------------------
+new_case "workload-read-times-out"
+write_healthy_mock "${MOCK_DIR}"
+touch "${MOCK_DIR}/deployment.timeout"
+run_collect 1 ""
+assert_kv "${ARTIFACT}" status unavailable
+assert_kv "${ARTIFACT}" reason workload_read_failed
+assert_kv "${ARTIFACT}" workload_found unknown
+assert_kv "${ARTIFACT}" workload_name ocm-agent
+assert_kv "${ARTIFACT}" desired_replicas unknown
+assert_kv "${ARTIFACT}" pods_observed unknown
+assert_kv "${ARTIFACT}" effective_automount_service_account_token unknown
+# The timeout message carries a cluster URL; none of it may be reproduced.
+assert_not_contains "${ARTIFACT}" "secret.cluster.example.com"
+assert_not_contains "${ARTIFACT}" "Client.Timeout"
+assert_exact_keys "${ARTIFACT}"
+assert_bounded_records "${ARTIFACT}"
+pass
+
+# ---------------------------------------------------------------------------
+# A CLI too old to know --ignore-not-found rejects it outright. The step must
+# degrade to an unknown, which is the safe direction: it never reports a
+# healthy workload as missing just because it could not ask the question.
+# ---------------------------------------------------------------------------
+new_case "cli-too-old-for-ignore-not-found"
+write_healthy_mock "${MOCK_DIR}"
+touch "${MOCK_DIR}/old_cli"
+run_collect 1 ""
+assert_kv "${ARTIFACT}" status unavailable
+assert_kv "${ARTIFACT}" reason workload_read_failed
+assert_kv "${ARTIFACT}" workload_found unknown
+assert_not_contains "${ARTIFACT}" "unknown flag"
+assert_exact_keys "${ARTIFACT}"
+assert_bounded_records "${ARTIFACT}"
 pass
 
 # ---------------------------------------------------------------------------
@@ -452,6 +611,93 @@ assert_kv "${ARTIFACT}" effective_automount_service_account_token unknown
 assert_not_contains "${ARTIFACT}" "secret-pod-name-xyz"
 assert_not_contains "${ARTIFACT}" "mock: error"
 assert_not_contains "${ARTIFACT}" "is forbidden"
+assert_bounded_records "${ARTIFACT}"
+pass
+
+# ---------------------------------------------------------------------------
+# A ServiceAccount that is verifiably not there is a negative the artifact may
+# report. Its automount value still is not: there is no object to hold one, so
+# it stays unknown and the artifact says it is incomplete.
+# ---------------------------------------------------------------------------
+new_case "serviceaccount-not-found"
+write_healthy_mock "${MOCK_DIR}"
+touch "${MOCK_DIR}/sa_automount.absent"
+run_collect 1 ""
+assert_kv "${ARTIFACT}" status incomplete
+assert_kv "${ARTIFACT}" reason ok
+assert_kv "${ARTIFACT}" workload_found true
+assert_kv "${ARTIFACT}" service_account named
+assert_kv "${ARTIFACT}" service_account_found false
+assert_kv "${ARTIFACT}" service_account_automount_service_account_token unknown
+assert_kv "${ARTIFACT}" effective_automount_service_account_token unknown
+assert_not_contains "${ARTIFACT}" "secret-object-name-xyz"
+assert_bounded_records "${ARTIFACT}"
+pass
+
+# ---------------------------------------------------------------------------
+# The regression this separation must not introduce: a ServiceAccount that
+# EXISTS with automountServiceAccountToken unset reads back as an empty value,
+# exactly like an object that is not there. Telling them apart on emptiness
+# alone would report a healthy account as missing, so the read is required to
+# answer with the literal marker its jsonpath asked for.
+# ---------------------------------------------------------------------------
+new_case "serviceaccount-present-with-unset-automount"
+write_healthy_mock "${MOCK_DIR}"
+# An existing object whose selected field is unset: the read returns the
+# marker and nothing else, which is the shape an absent object would have
+# had without it. Spelled out rather than left implicit in the healthy
+# fixture, because this empty answer is the whole hazard.
+: > "${MOCK_DIR}/sa_automount"
+run_collect 1 ""
+assert_kv "${ARTIFACT}" status collected
+assert_kv "${ARTIFACT}" reason ok
+assert_kv "${ARTIFACT}" service_account_found true
+assert_kv "${ARTIFACT}" service_account_automount_service_account_token unset
+assert_kv "${ARTIFACT}" effective_automount_service_account_token true
+assert_bounded_records "${ARTIFACT}"
+pass
+
+# ---------------------------------------------------------------------------
+# An answer that is not an answer to this request: a CLI that dropped the
+# literal text the jsonpath asked for, as one prefixing a warning to stdout
+# would. The step reports no answer rather than parsing what it got, so a
+# ServiceAccount is never recorded as read on the strength of it.
+# ---------------------------------------------------------------------------
+new_case "serviceaccount-answer-without-marker"
+write_healthy_mock "${MOCK_DIR}"
+echo -n "true" > "${MOCK_DIR}/sa_automount"
+touch "${MOCK_DIR}/sa_automount.unmarked"
+run_collect 1 ""
+assert_kv "${ARTIFACT}" status incomplete
+assert_kv "${ARTIFACT}" reason ok
+assert_kv "${ARTIFACT}" workload_found true
+assert_kv "${ARTIFACT}" service_account_found unknown
+assert_kv "${ARTIFACT}" service_account_automount_service_account_token unknown
+assert_bounded_records "${ARTIFACT}"
+pass
+
+# ---------------------------------------------------------------------------
+# A workload that answers to no name is an unknown, not a missing workload and
+# not a read one. This is the guard on the name the object answered with, which
+# the marker does not cover: every field, including the name, reads back unset,
+# so the answer is well-formed but cannot be confirmed to describe the workload
+# that was asked for.
+# ---------------------------------------------------------------------------
+new_case "workload-answering-to-no-name"
+write_healthy_mock "${MOCK_DIR}"
+for field in deployment_name deployment_sa deployment_spec_replicas \
+  deployment_status_replicas deployment_ready_replicas \
+  deployment_available_replicas; do
+  rm -f "${MOCK_DIR}/${field}"
+done
+run_collect 1 ""
+# The object answered to no name at all, which is not the name that was asked
+# for, so the workload record is an unknown rather than a missing workload.
+assert_kv "${ARTIFACT}" reason ok
+assert_kv "${ARTIFACT}" workload_found unknown
+assert_kv "${ARTIFACT}" status incomplete
+assert_kv "${ARTIFACT}" service_account default
+assert_kv "${ARTIFACT}" service_account_found true
 assert_bounded_records "${ARTIFACT}"
 pass
 
