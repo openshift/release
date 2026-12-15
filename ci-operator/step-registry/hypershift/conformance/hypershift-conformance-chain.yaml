@@ -243,6 +243,29 @@ chain:
       *) echo >&2 "Unsupported cluster type '${CLUSTER_TYPE}'"; exit 1;;
       esac
 
+      # Workaround for the ovn-kubernetes-tests-ext panic on non-OVN clusters:
+      # https://redhat.atlassian.net/browse/OCPBUGS-148123
+      # Opt-in via ANNOTATE_NODE_PRIMARY_IFADDR so only the Cilium jobs that
+      # need the annotation get it; other HYPERSHIFT_NETWORK_TYPE=Other callers
+      # (e.g. Calico) keep their current behavior.
+      if [[ "${ANNOTATE_NODE_PRIMARY_IFADDR:-false}" == "true" ]]; then
+        for NODE in $(oc get nodes -o name); do
+          if oc get "${NODE}" -o jsonpath='{.metadata.annotations.k8s\.ovn\.org/node-primary-ifaddr}' | grep -q ipv4; then
+            continue
+          fi
+          # Select an IPv4 InternalIP only, so an IPv6-first node is not
+          # annotated with an IPv6 address under the "ipv4" key.
+          NODE_IP=$(oc get "${NODE}" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}' \
+            | tr ' ' '\n' \
+            | grep -E '^([0-9]{1,3}\.){3}[0-9]{1,3}$' | head -n 1 || true)
+          if [[ -z "${NODE_IP}" ]]; then
+            echo "WARNING: no IPv4 InternalIP found for ${NODE}, skipping node-primary-ifaddr annotation"
+            continue
+          fi
+          oc annotate "${NODE}" k8s.ovn.org/node-primary-ifaddr='{"ipv4":"'"${NODE_IP}"'/32"}'
+        done
+      fi
+
       if [[ "${TEST_SUITE}" == "openshift/conformance/parallel/minimal" ]]; then
         TEST_SKIPS="${TEST_SKIPS:+${TEST_SKIPS}\|}\[Suite:openshift/conformance/parallel\]"
         TEST_SUITE="openshift/conformance/parallel"
@@ -323,6 +346,18 @@ chain:
     - name: HYPERSHIFT_CLUSTER_ROLE
       default: ''
       documentation: Optional management cluster role used to select a role-specific kubeconfig.
+    - name: HYPERSHIFT_NETWORK_TYPE
+      default: ''
+      documentation: Network type of the hosted cluster (e.g. "Other" for bring-your-own CNI).
+    - name: ANNOTATE_NODE_PRIMARY_IFADDR
+      default: "false"
+      documentation: |-
+        When set to "true", annotates each node that does not already carry it with
+        k8s.ovn.org/node-primary-ifaddr, using the node's first IPv4 InternalIP. This
+        is a workaround for the ovn-kubernetes-tests-ext panic on clusters running a
+        non-OVN CNI such as Cilium (OCPBUGS-148123) and is meant to be set only by
+        the bring-your-own-CNI conformance jobs that need it. Nodes without an IPv4
+        InternalIP are left unannotated.
     - name: TEST_ARGS
       default: ""
       documentation: |-
