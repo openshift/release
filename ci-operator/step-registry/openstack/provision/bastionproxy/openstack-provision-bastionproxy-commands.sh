@@ -219,10 +219,115 @@ $SSH_CMD chmod +x /tmp/deploy_squid.sh
 $SSH_CMD bash -c /tmp/deploy_squid.sh
 $SCP_CMD $BASTION_USER@$bastion_fip:/etc/squid/certs/domain.crt ${SHARED_DIR}/
 
-if [[ -f "${SHARED_DIR}/osp-ca.crt" ]]; then
-  printf "\n" >> "${SHARED_DIR}/osp-ca.crt"
-  cat "${SHARED_DIR}"/domain.crt >> "${SHARED_DIR}/osp-ca.crt"
+# TODO: Remove this workaround once the installer's OpenStack bootstrap Ignition
+# shim honours additionalTrustBundle for HTTPS proxy trust independently of cacert.
+# For now the cloud CA bundle must also contain the proxy CA. Select only the
+# cloud's required system roots: the full trust store exceeds Nova's user-data limit.
+if [[ ! -f "${SHARED_DIR}/osp-ca.crt" ]]; then
+  (
+    ca_workdir=$(mktemp -d)
+
+    # Unlike "service list" or "endpoint list", catalog reads the authenticated
+    # user's token catalog and does not require Keystone administrator privileges.
+    openstack catalog list -f json > "$ca_workdir/catalog.json"
+    openstack configuration show -f json -c region_name -c auth.auth_url > "$ca_workdir/config.json"
+    region=$(jq -r '.region_name // ""' "$ca_workdir/config.json")
+    jq -r --arg region "$region" '
+      .[].Endpoints[] | select(.interface == "public") |
+      select($region == "" or (.region // .region_id) == $region) | .url
+    ' "$ca_workdir/catalog.json" > "$ca_workdir/urls"
+    jq -er '."auth.auth_url"' "$ca_workdir/config.json" >> "$ca_workdir/urls"
+
+    # Retain only HTTPS authorities, including explicit ports and bracketed IPv6.
+    while IFS= read -r url; do
+      [[ $url != https://* ]] && continue
+      authority=${url#https://}
+      authority=${authority%%[/?#]*}
+      if [[ $authority =~ ^(\[[0-9a-fA-F:.]+\]|[[:alnum:]._-]+)(:([0-9]+))?$ ]]; then
+        printf '%s %s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[3]:-443}"
+      else
+        echo "Invalid public OpenStack endpoint authority" >&2
+        exit 1
+      fi
+    done < "$ca_workdir/urls" | sort -u > "$ca_workdir/endpoints"
+    if [[ ! -s "$ca_workdir/endpoints" ]]; then
+      echo "No HTTPS OpenStack endpoints found" >&2
+      exit 1
+    fi
+
+    # Split only the locally trusted roots. Never trust a certificate merely
+    # because an endpoint sent it; servers normally omit their root certificate.
+    awk -v directory="$ca_workdir" '
+      /-----BEGIN CERTIFICATE-----/ { file = sprintf("%s/root-%04d.pem", directory, ++count) }
+      file { print > file }
+      /-----END CERTIFICATE-----/ { close(file); file = "" }
+    ' /etc/pki/tls/certs/ca-bundle.crt
+    roots=("$ca_workdir"/root-*.pem)
+    if [[ ! -f ${roots[0]} ]]; then
+      echo "No system CA roots found" >&2
+      exit 1
+    fi
+    touch "$ca_workdir/selected.pem"
+    root_count=0
+    endpoint_count=0
+    while read -r authority port; do
+      host=${authority#\[}
+      host=${host%\]}
+      if ! timeout 30s openssl s_client -connect "$authority:$port" -servername "$host" \
+          -showcerts </dev/null > "$ca_workdir/peer.pem" 2> "$ca_workdir/peer.log"; then
+        echo "Failed to retrieve an OpenStack endpoint certificate chain" >&2
+        exit 1
+      fi
+      rm -f "$ca_workdir/leaf.pem" "$ca_workdir/intermediates.pem"
+      awk -v directory="$ca_workdir" '
+        /-----BEGIN CERTIFICATE-----/ {
+          file = directory (++count == 1 ? "/leaf.pem" : "/intermediates.pem")
+        }
+        file { print >> file }
+        /-----END CERTIFICATE-----/ { close(file); file = "" }
+      ' "$ca_workdir/peer.pem"
+      if [[ ! -s "$ca_workdir/leaf.pem" ]]; then
+        echo "OpenStack endpoint did not provide a certificate" >&2
+        exit 1
+      fi
+
+      verify_args=(-purpose sslserver -verify_hostname "$host")
+      if [[ $host == *:* || $host =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then
+        verify_args=(-purpose sslserver -verify_ip "$host")
+      fi
+      if [[ -s "$ca_workdir/intermediates.pem" ]]; then
+        verify_args+=(-untrusted "$ca_workdir/intermediates.pem")
+      fi
+      verify_endpoint() {
+        # -trusted disables default trust sources, so success identifies a root
+        # in the supplied file, not an unrelated certificate from the system store.
+        openssl verify -trusted "$1" "${verify_args[@]}" "$ca_workdir/leaf.pem" >/dev/null 2>&1
+      }
+      if ! verify_endpoint "$ca_workdir/selected.pem"; then
+        verified=false
+        for root in "${roots[@]}"; do
+          if verify_endpoint "$root"; then
+            cat "$root" >> "$ca_workdir/selected.pem"
+            root_count=$((root_count + 1))
+            verified=true
+            break
+          fi
+        done
+        if [[ $verified != true ]]; then
+          echo "OpenStack endpoint certificate is not verifiable with system roots" >&2
+          exit 1
+        fi
+      fi
+      endpoint_count=$((endpoint_count + 1))
+    done < "$ca_workdir/endpoints"
+    cat "$ca_workdir/selected.pem" > "${SHARED_DIR}/osp-ca.crt"
+    echo "Selected $root_count system CA roots for $endpoint_count OpenStack endpoints"
+    rm -rf "$ca_workdir"
+  )
 fi
+printf '\n' >> "${SHARED_DIR}/osp-ca.crt"
+cat "${SHARED_DIR}/domain.crt" >> "${SHARED_DIR}/osp-ca.crt"
+yq --yaml-output --in-place ".clouds.\"${OS_CLOUD}\".cacert = \"${SHARED_DIR}/osp-ca.crt\"" "${OS_CLIENT_CONFIG_FILE}"
 
 echo "Bastion proxy is ready!"
 
