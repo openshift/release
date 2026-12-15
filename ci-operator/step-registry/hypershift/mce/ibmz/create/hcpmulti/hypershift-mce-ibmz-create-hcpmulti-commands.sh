@@ -46,6 +46,13 @@ else
 fi
 
 echo "$(date) Using HC_NAME=${HC_NAME}, HC_NS=${HC_NS}"
+
+# Persist cluster identity early so post steps (such as hypershift-mce-dump)
+# and hypershift-conformance-chain can resolve HYPERSHIFT_MANAGEMENT_CLUSTER_NAMESPACE
+# and locate the HostedCluster even if creation or KAPI Service wait fails.
+echo -n "${HC_NAME}" > "${SHARED_DIR}/cluster-name"
+echo -n "${HC_NS}"   > "${SHARED_DIR}/cluster-namespace"
+
 MGMT_HOST_IP=10.0.1.12
 
 # --- Derive the fixed NodePort from the lease ---
@@ -133,12 +140,6 @@ hcp create nodepool kubevirt \
   --memory 16Gi \
   --cores 4 \
   --root-volume-size 60
-
-# Persist cluster identity early so post steps (like hypershift-mce-dump)
-# and hypershift-conformance-chain can resolve HYPERSHIFT_MANAGEMENT_CLUSTER_NAMESPACE
-# and locate the HostedCluster even if creation or availability wait times out.
-echo -n "${HC_NAME}" > "${SHARED_DIR}/cluster-name"
-echo -n "${HC_NS}"   > "${SHARED_DIR}/cluster-namespace"
 
 oc wait --timeout=45m --for=condition=Available --namespace="${HC_NS}" hostedclusters.hypershift.openshift.io/"${HC_NAME}"
 echo "$(date) Kubevirt cluster is available"
