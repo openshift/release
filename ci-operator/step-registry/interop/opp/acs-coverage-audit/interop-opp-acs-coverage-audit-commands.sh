@@ -12,7 +12,7 @@ _SUITE_READINESS="lp-interop--ACS--OPP--stackrox-opp-readiness"
 _SUITE_SMOKE="lp-interop--ACS--OPP--stackrox-opp-smoke"
 _CARRIER_READINESS="${ARTIFACT_DIR}/junit_lp-interop--ACS--OPP--stackrox-opp-readiness.xml"
 _CARRIER_SMOKE="${ARTIFACT_DIR}/junit_lp-interop--ACS--OPP--stackrox-opp-smoke.xml"
-_DECLARATION="ci-operator/config/RedHatQE/interop-testing/opp-acs-coverage-claims.yaml"
+_DECLARATION="$(dirname "${BASH_SOURCE[0]}")/opp-acs-coverage-claims.yaml"
 
 # JUnit helper: extract classification case name from carrier
 _extract_classification() {
