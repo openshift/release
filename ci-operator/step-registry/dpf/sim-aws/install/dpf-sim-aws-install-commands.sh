@@ -24,8 +24,8 @@ echo "Management cluster ${CLUSTER_NAME}.${BASE_DOMAIN}"
 pull_secret="${SHARED_DIR}/pull-secret-with-ci"
 [[ -f "${pull_secret}" ]] || pull_secret="${CLUSTER_PROFILE_DIR}/pull-secret"
 
-# The global cluster pull secret was set at install time. Use a fresh CI
-# token only in the provisioner namespace; do not copy it to the hypervisor.
+# Authorize the provisioner pod and its ARM OVN payload lookup with fresh CI
+# credentials. Keep the token on the CI pod and cluster, not the hypervisor.
 override_file="${SHARED_DIR}/dpf-hcp-provisioner-operator-override"
 image=""
 provisioner_pull_secret=""
@@ -45,6 +45,16 @@ if [[ -s "$override_file" ]]; then
       oc create secret generic "$provisioner_pull_secret" -n "$namespace" \
         --type=kubernetes.io/dockerconfigjson --from-file=".dockerconfigjson=$auth_dir/config.json" \
         --dry-run=client -o yaml | oc apply -f -
+
+      release=$(oc get clusterversion version -o jsonpath='{.status.desired.image}')
+      if [[ "${release%%/*}" == "$registry" ]]; then
+        # The operator resolves the ARM OVN component using the global pull
+        # secret, not the pod's imagePullSecrets. Preserve other registry entries.
+        oc extract secret/pull-secret -n openshift-config --to="$auth_dir" --confirm >/dev/null
+        KUBECONFIG="" oc registry login --registry="$registry" --to="$auth_dir/.dockerconfigjson"
+        oc adm release info --registry-config="$auth_dir/.dockerconfigjson" "$release" >/dev/null
+        oc set data secret/pull-secret -n openshift-config --from-file=".dockerconfigjson=$auth_dir/.dockerconfigjson"
+      fi
     )
   fi
 fi
