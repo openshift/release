@@ -23,14 +23,14 @@ esac
 curl -fsSL "https://openshift-mirror-list.ci-systems.workers.dev/pub/openshift-v4/x86_64/clients/butane/latest/butane-${butane_arch}" --output /tmp/butane
 chmod +x /tmp/butane
 
-# generate array with current version + previous one, this is needed for non-GA releases where Butane doesn't support yet the latest version
-VERSION=$(oc get clusterversion version -o jsonpath='{.status.desired.version}' | awk -F. -v OFS=. '{$2=$2-1; print $1,$2".0"}')
+# Use the stable Butane schema for OpenShift 4.17, the oldest release using this workflow.
+BUTANE_SCHEMA_VERSION=4.17.0
 GPU_NODE=$(oc get node --no-headers | grep -v "control-plane" | head -1 | awk '{print $1}')
 IDS=$(oc debug node/"${GPU_NODE}" -n default -- chroot /host/ bash -c 'lspci -nnv' | grep -i nvidia | head -n 1 | sed -n 's/.*\[\(.*:[0-9a-f]*\)\].*/\1/p')
 
 cat <<EOF >> "/tmp/100-worker-iommu.bu"
 variant: openshift
-version: ${VERSION}
+version: ${BUTANE_SCHEMA_VERSION}
 metadata:
   name: 100-worker-iommu
   labels:
@@ -42,7 +42,7 @@ EOF
 
 cat <<EOF >> "/tmp/100-worker-vfiopci.bu"
 variant: openshift
-version: ${VERSION}
+version: ${BUTANE_SCHEMA_VERSION}
 metadata:
   name: 100-worker-vfiopci
   labels:
