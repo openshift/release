@@ -27,6 +27,34 @@ if name=='oc':
     elif 'storageclasses' in a:
         items=[] if scenario=='no-storage' else [{'metadata':{'annotations':{'storageclass.kubernetes.io/is-default-class':'true'}},'provisioner':'fixture.dynamic'}]
         print(json.dumps({'items':items}))
+    elif 'wait' in a and 'kv/kubevirt' in a:
+        if scenario=='kubevirt-unavailable': sys.exit(8)
+    elif 'get' in a and 'crd' in a:
+        assert 'cdis.cdi.kubevirt.io' in a and '--ignore-not-found' in a
+        if scenario=='crd-read-error': sys.exit(8)
+        if (p/'operator').exists(): print('customresourcedefinition.apiextensions.k8s.io/cdis.cdi.kubevirt.io')
+    elif 'get' in a and 'cdis.cdi.kubevirt.io' in a:
+        assert (p/'operator').exists()
+        if scenario=='cdi-read-error': sys.exit(8)
+        if (p/'cdi').exists(): print('cdi.cdi.kubevirt.io/cdi')
+    elif 'get' in a and 'cdi-operator' in a:
+        if (p/'operator').exists(): print('deployment.apps/cdi-operator')
+    elif 'create' in a:
+        assert a==['create','namespace','cdi','--dry-run=client','-o','yaml']
+        print('namespace: cdi')
+    elif 'apply' in a:
+        assert '--server-side' in a
+        if a[-1]=='-':
+            assert sys.stdin.read().strip()=='namespace: cdi'
+        elif a[-1].endswith('/cdi-operator.yaml'):
+            (p/'operator').touch()
+        elif a[-1].endswith('/cdi-cr.yaml'):
+            assert (p/'operator').exists()
+            (p/'cdi').touch()
+        else: sys.exit(10)
+    elif 'wait' in a and a[-1].endswith('/cdi'):
+        assert (p/'cdi').exists()
+        if scenario=='cdi-unavailable': sys.exit(8)
     elif 'rollout' in a and scenario=='rollout-failure': sys.exit(5)
     else: print(json.dumps({'status':{'observedVersion':'v1','observedKubeVirtVersion':'v2'}}))
 elif name=='make' and a==['functest']:
@@ -48,9 +76,11 @@ class Tests(unittest.TestCase):
             (self.root/directory).mkdir(parents=True)
         for name in ['bin/oc','bin/make','automation/common/deploy-kubevirt-and-cdi.sh','hack/install-network-policy.sh']:
             p=self.root/name;p.write_text(SHIM);p.chmod(0o755)
+        (self.root/'automation/common/versions.sh').write_text('CDI_VERSION=v1.2.3\n')
         (self.root/'internal_ip').write_text('192.0.2.10\n')
         (self.root/'shared/kubeconfig').write_text('fixture')
         self.env=dict(os.environ,FIXTURE=str(self.root),CLUSTER_PROFILE_DIR=str(self.root),NO_PROXY='registry.test',SHARED_DIR=str(self.root/'shared'),ARTIFACT_DIR=str(self.root/'artifacts'),PATH=str(self.root/'bin')+os.pathsep+os.environ['PATH'],CI_OPERATOR_IMG='registry.test:5000/job/operator:latest',CI_VALIDATOR_IMG='registry.test:5000/job/validator@sha256:'+'b'*64)
+        self.env['CLUSTER_API_ACTION']='rebuild'
     # Helpers launch the real shell steps. e2e() first creates the image handoff,
     # matching the prerequisite that the full job has before reaching its test step.
     def run_step(self,step,scenario=''):
@@ -84,6 +114,48 @@ class Tests(unittest.TestCase):
         self.assertLess(dep,calls.index(['make','deploy']))
         self.assertLess(calls.index(['make','deploy']),calls.index(['make','functest']))
         self.assertEqual(json.loads((self.root/'artifacts/ssp-result.json').read_text()),{'phase':'complete','exit_code':0})
+    def test_reuse_installs_cdi_once_before_functests(self):
+        self.env['CLUSTER_API_ACTION']='reuse'
+        result=self.e2e()
+        self.assertEqual(result.returncode,0,result.stderr)
+        calls=self.calls()
+        release='https://github.com/kubevirt/containerized-data-importer/releases/download/v1.2.3'
+        self.assertEqual([c[-1] for c in calls if 'apply' in c],
+                         ['-',release+'/cdi-operator.yaml',release+'/cdi-cr.yaml'])
+        self.assertFalse(any(c[0]=='deploy-kubevirt-and-cdi.sh' or 'patch' in c for c in calls))
+        self.assertEqual([c[-1] for c in calls if 'wait' in c or 'apply' in c or c[0]=='make'],
+                         ['kv/kubevirt','-',release+'/cdi-operator.yaml','crd/cdis.cdi.kubevirt.io',
+                          release+'/cdi-cr.yaml','cdi/cdi','deploy','functest'])
+
+        # The same cluster now has CDI. Even looking up new releases is unnecessary.
+        (self.root/'automation/common/versions.sh').unlink()
+        result=self.e2e()
+        self.assertEqual(result.returncode,0,result.stderr)
+        repeat=self.calls()[len(calls):]
+        self.assertFalse(any(c[0]=='deploy-kubevirt-and-cdi.sh' or 'apply' in c or 'patch' in c for c in repeat))
+        self.assertEqual([c[-1] for c in repeat if 'wait' in c or c[0]=='make'],
+                         ['kv/kubevirt','cdi.cdi.kubevirt.io/cdi','deploy','functest'])
+
+    def test_reuse_resumes_an_incomplete_cdi_install(self):
+        self.env['CLUSTER_API_ACTION']='reuse'
+        (self.root/'operator').touch()
+        result=self.e2e()
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual([c[-1].split('/')[-1] for c in self.calls() if 'apply' in c],['cdi-cr.yaml'])
+        self.assertIn(['make','functest'],self.calls())
+
+    def test_reuse_stops_on_lookup_or_readiness_errors(self):
+        self.env['CLUSTER_API_ACTION']='reuse'
+        (self.root/'operator').touch()
+        (self.root/'cdi').touch()
+        for scenario in ['kubevirt-unavailable','crd-read-error','cdi-read-error','cdi-unavailable']:
+            with self.subTest(scenario=scenario):
+                self.assertEqual(self.e2e(scenario).returncode,8)
+                self.assertFalse(any('apply' in c or 'patch' in c or c[0] in ('make','deploy-kubevirt-and-cdi.sh')
+                                     for c in self.calls()))
+                self.assertEqual(json.loads((self.root/'artifacts/ssp-result.json').read_text()),
+                                 {'phase':'dependencies','exit_code':8})
+
     def test_missing_storage_stops_before_dependency_install(self):
         self.assertNotEqual(self.e2e('no-storage').returncode,0)
         self.assertFalse(any(c[0]=='deploy-kubevirt-and-cdi.sh' for c in self.calls()))
