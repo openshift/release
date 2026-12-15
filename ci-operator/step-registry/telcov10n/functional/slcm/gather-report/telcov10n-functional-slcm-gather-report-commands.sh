@@ -14,6 +14,17 @@ export GDRIVE_FOLDER_NAME GDRIVE_PARENT_ID LOCAL_DOWNLOAD_DIR GOOGLE_SERVICE_ACC
 echo "Running script to download report"
 python3 scripts/slcm/download_from_gdrive.py
 
+
+# TEMPORARY REHEARSAL DEBUG AID: pause the step so the container can be
+# inspected while it is alive (oc exec into the test container of the
+# gather-report pod). Delete /tmp/pause_gather to let the step continue.
+touch /tmp/pause_gather
+echo "Debug pause: delete /tmp/pause_gather in this container to continue"
+while [[ -f /tmp/pause_gather ]]; do
+  sleep 10
+done
+echo "Debug pause released"
+
 echo "Storing cluster-context.xml reports in shared directory"
 context_count=0
 while IFS= read -r -d '' xml; do
