@@ -322,13 +322,15 @@ quay:
   - branch: master
     layout: base
     env:
-      QUAY_OPERATOR_CHANNEL: stable-3.18
+      QUAY_OPERATOR_CHANNEL: stable-5.0
       # Presubmit jobs render no source layer, so the ART FBC env that periodics
       # get from templates/sources/nightly.yaml.j2 must be set here instead.
       # master has no quay_version to derive the FBC tag from, so pin it to the
-      # onboarded quay-3.18 FBC group (OCP v4.22 matches the job's ocp below).
+      # quay-5.0 FBC group on the OCP v5.0 catalog - the same combination the
+      # redhat-5.0 periodics use (matches the job's ocp and claimed 5.0 pool
+      # clusters, so the operator matches the platform under test).
       QUAY_INDEX_IMAGE_REPO: quay.io/redhat-user-workloads/ocp-art-tenant/art-fbc
-      QUAY_INDEX_IMAGE_TAG: quay-3.18__v4.22__quay-rhel9-operator
+      QUAY_INDEX_IMAGE_TAG: quay-5.0__v5.0__quay-rhel9-operator
       QUAY_OPERATOR_SOURCE: fbc-operator-catalog
     jobs:
       # The pipeline controller (core-services/pipeline-controller/config.yaml)
@@ -343,12 +345,12 @@ quay:
       # pool (PR adding clusters/hosted-mgmt/hive-pools-quay-qe/) instead of
       # installing one via the cloud's cluster profile — it removes the ~50min
       # IPI install from these merge-gating jobs (the required "CI / Prow /
-      # E2E" status aggregates ci/prow/{aws-s3,gcp-gcs,azure-blob}). The claim
-      # version is the pool's ClusterImageSet payload, independent of `ocp`,
-      # which keeps pinning the build tooling (build root, cli) on 4.22.
+      # E2E" status aggregates ci/prow/{aws-s3,gcp-gcs,azure-blob}). ocp: "5.0"
+      # aligns the job toolchain (release payload, cli, build root) and the
+      # operator FBC with the claimed 5.0 pool clusters.
       - kind: presubmit
         clouds: [aws, gcp, azure]
-        ocp: ["4.22"]
+        ocp: ["5.0"]
         test: e2e-install
         claim: "5.0"
         always_run: false
@@ -356,7 +358,7 @@ quay:
         pipeline_run_if_changed: '^(?:requirements(?:-build)?\.txt|constraints\.txt|pyproject\.toml|(?:_init|active_migration|app|config|path_converters|registry|web)\.py|alembic\.ini|quay-entrypoint\.sh|conf/init/(?:d_validate_config_bundle\.sh|data_migration\.py|runmigration\.sh)|config-tool/(?:go\.mod|go\.sum|(?:cmd/config-tool|commands|pkg/lib)/.*)|(?:data|endpoints|util/config)/.*|web/playwright(?:\.config\.ts|/.*))$'
       - kind: presubmit
         clouds: [aws]
-        ocp: ["4.22"]
+        ocp: ["5.0"]
         test: e2e-install
         storage: odf
         claim: "5.0"
