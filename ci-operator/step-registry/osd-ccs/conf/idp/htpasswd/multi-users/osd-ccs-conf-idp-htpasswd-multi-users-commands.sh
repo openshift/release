@@ -38,9 +38,12 @@ MAX_ATTEMPTS="${HTPASSWD_USER_MAX_ATTEMPTS:-5}"
 INITIAL_DELAY_SECONDS="${HTPASSWD_USER_RETRY_INITIAL_DELAY_SECONDS:-5}"
 MAX_DELAY_SECONDS="${HTPASSWD_USER_RETRY_MAX_DELAY_SECONDS:-30}"
 
-# Holds the request body between an attempt and the next one. `mktemp -d`
-# creates the directory with mode 0700, so the body stays unreadable to anything
-# else that shares the pod, and the trap removes it however the step ends.
+# Holds the `ocm post` diagnostics of the attempt being classified. Nothing
+# from the request body is kept here: the body carries a plaintext password,
+# and unlinking a file does not erase what was written to the filesystem, so
+# the body never leaves this process. `mktemp -d` creates the directory with
+# mode 0700, so the diagnostics stay unreadable to anything else that shares
+# the pod, and the trap removes it however the step ends.
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "${WORK_DIR}"' EXIT
 
@@ -77,16 +80,18 @@ is_retryable_refusal() {
 # Create one htpasswd user, sending the request again only for the refusal
 # described above.
 #
-# The request body is read from a file so that a second attempt sends exactly
-# the bytes the first one did, and so that the password never reaches an
-# argument list. Only stderr is captured, and only so that it can be
-# classified; it is written back out for the attempt that decided the outcome,
-# whether that attempt succeeded or failed, so a warning does not disappear
-# just because the stream was captured. The bodies of refusals that were sent
-# again are dropped; the line logged before each wait is what records those.
-# Stdout is not redirected at all. Nothing from the request body is logged.
+# The request body is passed in as a string and handed to each attempt on its
+# standard input through a pipe, so that a second attempt sends exactly the
+# bytes the first one did, the password never reaches an argument list, and
+# the body is never written to the filesystem. Only stderr is captured, and
+# only so that it can be classified; it is written back out for the attempt
+# that decided the outcome, whether that attempt succeeded or failed, so a
+# warning does not disappear just because the stream was captured. The bodies
+# of refusals that were sent again are dropped; the line logged before each
+# wait is what records those. Stdout is not redirected at all. Nothing from
+# the request body is logged.
 post_htpasswd_user() {
-  local username="${1}" payload_file="${2}" endpoint="${3}"
+  local username="${1}" payload="${2}" endpoint="${3}"
   local attempt=1 delay status sleep_status diagnostics_file
 
   diagnostics_file="${WORK_DIR}/ocm-post-stderr"
@@ -100,11 +105,15 @@ post_htpasswd_user() {
 
   while true; do
     status=0
-    # Emptied first: redirections are applied left to right, so a failure to
-    # open the body would otherwise leave the previous attempt's bytes in
-    # place for the classifier to read as if they were this attempt's.
+    # Emptied first, so that an attempt which fails before `ocm post` writes
+    # anything cannot leave the previous attempt's bytes in place for the
+    # classifier to read as if they were this attempt's.
     : >"${diagnostics_file}"
-    ocm post "${endpoint}" <"${payload_file}" 2>"${diagnostics_file}" || status=$?
+    # Process substitution rather than a pipeline: the body reaches the
+    # request on a pipe without a file behind it, and the status the caller
+    # sees stays the CLI's own, which a pipeline would let `printf` displace
+    # if the CLI closed the pipe early.
+    ocm post "${endpoint}" < <(printf '%s\n' "${payload}") 2>"${diagnostics_file}" || status=$?
     if [[ "${status}" -eq 0 ]]; then
       # A successful request can still have written a warning. Capturing
       # stderr must not be the reason it disappears from the job log.
@@ -165,7 +174,6 @@ CLUSTER_ID=$(cat "${SHARED_DIR}/cluster-id")
 IDP_ID=$(ocm get "/api/clusters_mgmt/v1/clusters/${CLUSTER_ID}/identity_providers" --parameter search="type is 'HTPasswdIdentityProvider'" | jq -r '.items[].id' | head -n 1)
 IDP_INFO=$(ocm get "/api/clusters_mgmt/v1/clusters/${CLUSTER_ID}/identity_providers/${IDP_ID}")
 HTPASSWD_USERS_ENDPOINT="/api/clusters_mgmt/v1/clusters/${CLUSTER_ID}/identity_providers/${IDP_ID}/htpasswd_users"
-PAYLOAD_FILE="${WORK_DIR}/htpasswd-user.json"
 # Generate mulitple users
 echo "Generate the mulitple users under ${IDP_INFO} the htpasswd idp ..."
 users=""
@@ -186,13 +194,16 @@ do
   users+="${username}:${password},"
   # Built with jq rather than string interpolation so the values are escaped as
   # JSON, and handed over in the environment rather than in argv, because
-  # /proc/<pid>/cmdline is world readable while /proc/<pid>/environ is not.
-  HTPASSWD_USERNAME="${username}" HTPASSWD_PASSWORD="${password}" \
-    jq -nc '{username: $ENV.HTPASSWD_USERNAME, password: $ENV.HTPASSWD_PASSWORD}' >"${PAYLOAD_FILE}"
+  # /proc/<pid>/cmdline is world readable while /proc/<pid>/environ is not. The
+  # result is kept in a variable rather than a file: a file would put the
+  # password on the pod's filesystem, where removing it afterwards does not
+  # erase what was written.
+  payload="$(HTPASSWD_USERNAME="${username}" HTPASSWD_PASSWORD="${password}" \
+    jq -nc '{username: $ENV.HTPASSWD_USERNAME, password: $ENV.HTPASSWD_PASSWORD}')"
 
   echo "Adding user ${username}"
   post_status=0
-  post_htpasswd_user "${username}" "${PAYLOAD_FILE}" "${HTPASSWD_USERS_ENDPOINT}" || post_status=$?
+  post_htpasswd_user "${username}" "${payload}" "${HTPASSWD_USERS_ENDPOINT}" || post_status=$?
   if [[ "${post_status}" -ne 0 ]]; then
     exit "${post_status}"
   fi

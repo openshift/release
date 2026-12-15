@@ -82,8 +82,27 @@ assert_file_lacks() {
   fi
 }
 
-# The stub `ocm`. `ocm post` consumes the request body on stdin, records it, and
-# serves the next scripted response for that user.
+# As above, for an extended regular expression. Used where the thing that must
+# be absent is a shape rather than a literal, so that the test never has to
+# hold the value it is checking for.
+assert_file_lacks_pattern() {
+  local file="${1}" unexpected="${2}" description="${3}"
+  if [[ ! -f "${file}" ]]; then
+    fail "${description}: ${file} does not exist"
+    return
+  fi
+  if grep -Eq -- "${unexpected}" "${file}"; then
+    fail "${description}: did not expect /${unexpected}/ in ${file}"
+  fi
+}
+
+# Every password the step generates is this shape, so a search for it finds any
+# of them without this process ever being told one. The step builds them as
+# HTPasswd_ followed by six characters drawn from A-Za-z0-9.
+GENERATED_PASSWORD_PATTERN='HTPasswd_[A-Za-z0-9]{6}'
+
+# The stub `ocm`. `ocm post` consumes the request body on stdin, records a
+# digest of it, and serves the next scripted response for that user.
 #
 # The error bodies reproduce what the shipped CLI actually emits: for any status
 # >= 400 `ocm post` writes the response body to stderr and nothing to stdout,
@@ -121,8 +140,11 @@ case "${1:-}" in
     body="$(cat)"
     username="$(printf '%s' "${body}" | jq -r '.username // "unknown"')"
     echo "post ${username}" >>"${state}/posts"
-    printf '%s' "${body}" >>"${state}/bodies"
-    printf '\n' >>"${state}/bodies"
+    # A digest of the body, not the body: it carries a plaintext password, and
+    # the test harness must no more put one on disk than the step does. A
+    # digest is still enough to prove that two attempts sent the same bytes,
+    # and enough to tie a body to a password the test already knows.
+    printf '%s\n' "${body}" | sha256sum | cut -d' ' -f1 >>"${state}/body-digests"
 
     attempt=1
     if [[ -f "${state}/attempts-${username}" ]]; then
@@ -289,7 +311,7 @@ setup_case() {
   echo "stub-cluster-id" >"${SHARED_DIR}/cluster-id"
   echo "stub-offline-token" >"${CLUSTER_PROFILE_DIR}/ocm-token"
   : >"${MOCK_STATE}/posts"
-  : >"${MOCK_STATE}/bodies"
+  : >"${MOCK_STATE}/body-digests"
   : >"${MOCK_STATE}/calls"
   : >"${MOCK_STATE}/sleeps"
   write_ocm_stub
@@ -422,12 +444,6 @@ total_posts() {
   wc -l <"${MOCK_STATE}/posts" | tr -d ' '
 }
 
-# Every password the stub was actually sent, so a test can assert that none of
-# them reached the job log.
-sent_passwords() {
-  jq -r '.password' <"${MOCK_STATE}/bodies"
-}
-
 # The step's contract is that a terminal failure leaves the log saying what it
 # always said, so stderr has to be the CLI's output exactly: not a summary of
 # it, and not the diagnostics of several attempts concatenated.
@@ -436,13 +452,12 @@ assert_stderr_is_the_api_response() {
   assert_equals "$(cat "${STDERR_FILE}")" "$(cat "${MOCK_STATE}/last-stderr")" "${description}"
 }
 
+# Searching for the shape of a generated password rather than for the ones a
+# particular case produced: it covers every password the run generated, including
+# any the stub was never sent, and it needs no password recorded anywhere.
 assert_no_credentials_in_the_log() {
-  local password
-  while read -r password; do
-    [[ -n "${password}" ]] || continue
-    assert_file_lacks "${STDOUT_FILE}" "${password}" "a generated password reached stdout"
-    assert_file_lacks "${STDERR_FILE}" "${password}" "a generated password reached stderr"
-  done < <(sent_passwords)
+  assert_file_lacks_pattern "${STDOUT_FILE}" "${GENERATED_PASSWORD_PATTERN}" "a generated password reached stdout"
+  assert_file_lacks_pattern "${STDERR_FILE}" "${GENERATED_PASSWORD_PATTERN}" "a generated password reached stderr"
   assert_file_lacks "${STDOUT_FILE}" '"password"' "a request body reached stdout"
   assert_file_lacks "${STDERR_FILE}" '"password"' "a request body reached stderr"
 }
@@ -740,23 +755,44 @@ test_logs_never_expose_credentials() {
 }
 
 # --------------------------------------------------------------------------
-# The request body carries a plaintext password, so it must not outlive the
-# step anywhere on disk.
+# The request body carries a plaintext password, so it must never be written
+# to disk at all. Removing it afterwards is not enough: unlinking a file
+# leaves what was written to be read back off the filesystem.
+#
+# The step is caught in the middle of the work, parked in the backoff between
+# a refused attempt and its replay, which is the point at which a body held
+# for the replay would have to exist somewhere. TMPDIR is searched there, and
+# again after the step has exited.
 # --------------------------------------------------------------------------
-test_request_body_is_removed_from_disk() {
-  setup_case "request-body-is-removed-from-disk"
-  plan_for_user "testuser-2" busy ok
+test_request_body_never_reaches_disk() {
+  setup_case "request-body-never-reaches-disk"
+  plan_for_user "testuser-1" busy ok
   USER_COUNT=3
   HTPASSWD_USER_MAX_ATTEMPTS=5
-  run_step
+  HTPASSWD_USER_RETRY_INITIAL_DELAY_SECONDS=3
+  HTPASSWD_USER_RETRY_MAX_DELAY_SECONDS=3
+
+  arm_sleep_handshake
+  run_step_in_background
+  if ! wait_for_sleeping_step; then
+    abandon_step
+    fail "the step never reached its first backoff"
+    return
+  fi
+  local in_flight
+  in_flight="$(grep -rlE -- "${GENERATED_PASSWORD_PATTERN}" "${STEP_TMPDIR}" 2>/dev/null || true)"
+  release_sleep_handshake
+
+  if ! wait_for_step_exit; then
+    fail "the step did not finish"
+    return
+  fi
 
   assert_equals "${STATUS}" "0" "the step succeeds"
-  local password leftovers
-  while read -r password; do
-    [[ -n "${password}" ]] || continue
-    leftovers="$(grep -rlF -- "${password}" "${STEP_TMPDIR}" 2>/dev/null || true)"
-    assert_equals "${leftovers}" "" "a password was left behind under TMPDIR"
-  done < <(sent_passwords)
+  assert_equals "${in_flight}" "" "a password was on disk under TMPDIR while the replay was pending"
+  local leftovers
+  leftovers="$(grep -rlE -- "${GENERATED_PASSWORD_PATTERN}" "${STEP_TMPDIR}" 2>/dev/null || true)"
+  assert_equals "${leftovers}" "" "a password was left behind under TMPDIR"
   assert_equals "$(find "${STEP_TMPDIR}" -mindepth 1 | wc -l | tr -d ' ')" "0" \
     "the step's work directory is removed when it exits"
 }
@@ -774,15 +810,22 @@ test_replay_resends_the_same_body() {
 
   assert_equals "${STATUS}" "0" "the step succeeds"
   assert_equals "$(posts_for_user testuser-1)" "3" "the user is sent three times"
-  assert_equals "$(sort -u "${MOCK_STATE}/bodies" | wc -l | tr -d ' ')" "1" "every attempt sends an identical body"
+  assert_equals "$(sort -u "${MOCK_STATE}/body-digests" | wc -l | tr -d ' ')" "1" \
+    "every attempt sends an identical body"
 
   # And the password the API finally accepted is the one handed to later steps.
-  local sent recorded
-  sent="$(jq -r '.password' <"${MOCK_STATE}/bodies" | head -n 1)"
+  # Checked by rebuilding the body the step would have sent for the password it
+  # recorded and comparing digests, so the comparison never needs the body the
+  # stub received.
+  local recorded expected
   # Guarded: without runtime_env this is a failed assertion, not an errexit
   # abort that would skip every test after this one.
   recorded="$(sed -n 's/^export USERS=testuser-1:\([^,]*\),$/\1/p' "${SHARED_DIR}/runtime_env" 2>/dev/null || true)"
-  assert_equals "${recorded}" "${sent}" "the recorded password is the one the API accepted"
+  expected="$(HTPASSWD_USERNAME="testuser-1" HTPASSWD_PASSWORD="${recorded}" \
+    jq -nc '{username: $ENV.HTPASSWD_USERNAME, password: $ENV.HTPASSWD_PASSWORD}' |
+    sha256sum | cut -d' ' -f1)"
+  assert_equals "$(head -n 1 "${MOCK_STATE}/body-digests")" "${expected}" \
+    "the recorded password is the one the API accepted"
 }
 
 # --------------------------------------------------------------------------
@@ -838,7 +881,7 @@ test_default_attempt_limit_applies
 test_no_retry_for_terminal_failures
 test_success_keeps_what_ocm_wrote_to_stderr
 test_logs_never_expose_credentials
-test_request_body_is_removed_from_disk
+test_request_body_never_reaches_disk
 test_replay_resends_the_same_body
 test_step_declares_its_retry_defaults
 
