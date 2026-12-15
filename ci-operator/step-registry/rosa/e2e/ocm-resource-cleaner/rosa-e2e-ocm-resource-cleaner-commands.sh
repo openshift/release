@@ -7,20 +7,22 @@ export AWS_SHARED_CREDENTIALS_FILE="${OCM_CLEANER_CREDENTIALS_FILE:-/usr/local/c
 REGIONS="${OCM_CLEANER_REGIONS:-us-west-2 us-east-1 us-east-2 eu-west-1 ap-southeast-1}"
 HOURS_OLD="${OCM_CLEANER_HOURS_OLD:-12}"
 
-# VPC profile names created by OCM backend FVT tests (kept in sync with vpc_cleanup.py)
-PROFILE_NAMES=(
-  "sdq-rosa-hcp-ad" "sdq-rosa-sts-ad" "sdq-rosa-sts-shared-vpc" "sdq-rosa-sts-pl"
-  "sdq-rosa-hcp-pl" "sdq-rosa-ad" "sdq-rosa-hcp-z-upg" "sdq-rosa-hcp-y-upg"
-  "sdq-rosa-sts-upgrade" "sdq-rosa-hcp-ibm" "sdq-osd-ccs-gcp-marketplace"
-  "sdq-rosa-hcp-adobe" "sdq-rosa-hcp-arm" "sdq-osd-gcp-wif-sv" "sdq-osd-ccs-gcp-ad"
-  "sdq-osd-rh-aws" "sdq-osd-ccs-aws-ad" "sdq-osd-rh-gcp" "sdq-osd-gcp-psc-wif-sv"
-  "sdq-rosa-hcp-zero-egress" "sdq-rosa-hcp-shared-vpc" "sdq-rosa-sts-upgrade-sdn"
-  "sdq-osd-gcp-non-cross-project-wif" "sdq-rosa-hcp-bkp" "sdq-rosa-hcp-zero-egress-upgrade"
+# FVT VPC Name tags are composed as:
+#   [QE_FLAG-]NamePrefix-JOB_NAME[-QE_USAGE]
+# e.g. sdq-cs-rosa-hcp-nx-y-upgrade-ocp51-latest-rc-staging-main-gating-test
+# Exact short profile names never match those gated job tags, so match by
+# NamePrefix / QE_FLAG wildcards on this dedicated OCP5 test account instead.
+NAME_PREFIX_FILTERS=(
+  "sdq*"
+  "gate-stg*"
+  "sanity-stg*"
+  "local-debug*"
 )
 
 cutoff_epoch=$(date -u -d "${HOURS_OLD} hours ago" '+%s')
 echo "Cleaning resources older than ${HOURS_OLD}h (cutoff epoch: ${cutoff_epoch})"
 echo "Regions: ${REGIONS}"
+echo "VPC Name filters: ${NAME_PREFIX_FILTERS[*]}"
 echo ""
 
 overall_exit=0
@@ -68,15 +70,18 @@ aws_query() {
 for region in ${REGIONS}; do
   echo "=== Region: ${region} ==="
 
-  for profile_name in "${PROFILE_NAMES[@]}"; do
-    vpc_ids=$(aws_query "VPCs (${profile_name})" ec2 describe-vpcs --region "${region}" \
-      --filters "Name=tag:Name,Values=${profile_name}" \
-      --query 'Vpcs[].VpcId' --output text) || continue
+  # One describe with all wildcards; AWS EC2 tag filters support * / ?
+  filter_values=$(IFS=,; echo "${NAME_PREFIX_FILTERS[*]}")
+  vpc_rows=$(aws_query "VPCs (${filter_values})" ec2 describe-vpcs --region "${region}" \
+    --filters "Name=tag:Name,Values=${filter_values}" \
+    --query 'Vpcs[].[VpcId,Tags[?Key==`Name`]|[0].Value]' --output text) || continue
 
-    [[ -z "${vpc_ids}" || "${vpc_ids}" == "None" ]] && continue
-
-    for vpc_id in ${vpc_ids}; do
-      echo "  VPC ${vpc_id} (${profile_name})"
+  if [[ -z "${vpc_rows}" || "${vpc_rows}" == "None" ]]; then
+    echo "  No matching VPCs"
+  else
+    while IFS=$'\t' read -r vpc_id vpc_name; do
+      [[ -z "${vpc_id}" || "${vpc_id}" == "None" ]] && continue
+      echo "  VPC ${vpc_id} (${vpc_name})"
 
       # Delete ALB/NLB load balancers older than threshold
       alb_output=$(aws_query "ALBs in ${vpc_id}" elbv2 describe-load-balancers --region "${region}" \
@@ -107,8 +112,8 @@ for region in ${REGIONS}; do
         delete_if_old "NAT-gateway" "${nat_id}" "${create_time}" \
           "aws ec2 delete-nat-gateway --region ${region} --nat-gateway-id ${nat_id}"
       done <<< "${nat_output}"
-    done
-  done
+    done <<< "${vpc_rows}"
+  fi
 
   # Release unassociated EIPs (dedicated OCP5 test account — all unassociated EIPs are stale)
   echo "  Releasing unassociated EIPs in ${region}..."
