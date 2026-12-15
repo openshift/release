@@ -5,11 +5,11 @@ metadata:
     app: grafana
     ci.openshift.io/gitops-managed: "true"
   name: plank
-  namespace: ci-grafana
+  namespace: ci-monitoring
 spec:
   instanceSelector:
     matchLabels:
-      dashboards: grafana
+      dashboards: ci-monitoring
   json: |
     {
        "__inputs": [ ],
@@ -29,8 +29,8 @@ spec:
              "bars": false,
              "dashLength": 10,
              "dashes": false,
-             "datasource": "prometheus",
-             "description": "sum(prowjobs{job=\"prow-controller-manager\", cluster=~\"${cluster}\"}) by (type)",
+             "datasource": "thanos-query",
+             "description": "sum(prowjobs{clusterName=\"core-ci\", namespace=\"ci\", job=\"prow-controller-manager\", cluster=~\"${cluster}\"}) by (type)",
              "fill": 1,
              "fillGradient": 0,
              "gridPos": {
@@ -67,7 +67,7 @@ spec:
              "steppedLine": false,
              "targets": [
                 {
-                   "expr": "sum(prowjobs{job=\"prow-controller-manager\", cluster=~\"${cluster}\"}) by (type)",
+                   "expr": "sum(prowjobs{clusterName=\"core-ci\", namespace=\"ci\", job=\"prow-controller-manager\", cluster=~\"${cluster}\"}) by (type)",
                    "format": "time_series",
                    "intervalFactor": 2,
                    "legendFormat": "{{type}}",
@@ -115,8 +115,8 @@ spec:
              "bars": false,
              "dashLength": 10,
              "dashes": false,
-             "datasource": "prometheus",
-             "description": "sum(prowjobs{job=\"prow-controller-manager\", cluster=~\"${cluster}\"}) by (state)",
+             "datasource": "thanos-query",
+             "description": "sum(prowjobs{clusterName=\"core-ci\", namespace=\"ci\", job=\"prow-controller-manager\", cluster=~\"${cluster}\"}) by (state)",
              "fill": 1,
              "fillGradient": 0,
              "gridPos": {
@@ -153,7 +153,7 @@ spec:
              "steppedLine": false,
              "targets": [
                 {
-                   "expr": "sum(prowjobs{job=\"prow-controller-manager\", cluster=~\"${cluster}\"}) by (state)",
+                   "expr": "sum(prowjobs{clusterName=\"core-ci\", namespace=\"ci\", job=\"prow-controller-manager\", cluster=~\"${cluster}\"}) by (state)",
                    "format": "time_series",
                    "intervalFactor": 2,
                    "legendFormat": "{{state}}",
@@ -207,14 +207,14 @@ spec:
              {
                 "allValue": ".*",
                 "current": { },
-                "datasource": "prometheus",
+                "datasource": "thanos-query",
                 "hide": 0,
                 "includeAll": true,
                 "label": "cluster",
                 "multi": false,
                 "name": "cluster",
                 "options": [ ],
-                "query": "label_values(prowjobs{job=\"prow-controller-manager\"}, cluster)",
+                "query": "label_values(prowjobs{clusterName=\"core-ci\", namespace=\"ci\", job=\"prow-controller-manager\"}, cluster)",
                 "refresh": 2,
                 "regex": "",
                 "sort": 0,

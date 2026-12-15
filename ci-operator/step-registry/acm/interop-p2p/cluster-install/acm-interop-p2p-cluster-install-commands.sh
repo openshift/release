@@ -95,6 +95,11 @@ if (( ${#ACM_SPOKE_INSTALL_ATTEMPTS_LIMIT} > 10 )) \
     exit 1
 fi
 
+if [[ ! "${ACM_SPOKE_NODES_READY_TIMEOUT_MINUTES}" =~ ^[1-9][0-9]*$ ]]; then
+    : "ACM_SPOKE_NODES_READY_TIMEOUT_MINUTES must be a positive integer, got: '${ACM_SPOKE_NODES_READY_TIMEOUT_MINUTES}'"
+    exit 1
+fi
+
 # Limit maximum clusters to prevent resource exhaustion
 if [[ "${ACM_SPOKE_CLUSTER_COUNT}" -gt 3 ]]; then
     : "ACM_SPOKE_CLUSTER_COUNT exceeds maximum of 3, got: '${ACM_SPOKE_CLUSTER_COUNT}'"
@@ -188,7 +193,8 @@ fi
 # (names like img4.14.0-x86_64). When OPENSHIFT_INSTALL_EXPERIMENTAL_DISABLE_IMAGE_POLICY
 # is true, install from the hub payload instead so the spoke is the same unsigned
 # nightly as the hub (catalog image sets are signed GA and fail rpm-ostree rebase
-# onto nightlies). Hive does not pass that installer env into the spoke install.
+# onto nightlies). The same env is also injected into ClusterDeployment
+# provisioning.installerEnv so openshift-install opts out during bootstrap.
 if [[ -z "${ACM_SPOKE_CLUSTER_INITIAL_VERSION}" ]]; then
     : "ACM_SPOKE_CLUSTER_INITIAL_VERSION must be set (e.g. 4.20)"
     exit 1
@@ -545,6 +551,7 @@ ocEOF
             --arg clusterSet "${clusterName}-set" \
             --arg imageSet   "${clusterImagesetName}" \
             --argjson attempts "${ACM_SPOKE_INSTALL_ATTEMPTS_LIMIT}" \
+            --arg disableImagePolicy "${OPENSHIFT_INSTALL_EXPERIMENTAL_DISABLE_IMAGE_POLICY}" \
             '
             .metadata.name                                         = $name      |
             .metadata.namespace                                    = $name      |
@@ -554,7 +561,21 @@ ocEOF
             .spec.clusterName                                      = $name      |
             .spec.platform.aws.region                              = $region    |
             .spec.installAttemptsLimit                             = $attempts  |
-            .spec.provisioning.imageSetRef.name                    = $imageSet
+            .spec.provisioning.imageSetRef.name                    = $imageSet  |
+            # Pass the job/step env into Hive so openshift-install on the spoke
+            # opts out of ClusterImagePolicy during bootstrap (unsigned nightlies).
+            # Append (do not replace) so any future installerEnv entries are preserved.
+            if $disableImagePolicy == "true" then
+              .spec.provisioning.installerEnv =
+                ((.spec.provisioning.installerEnv // [])
+                  | map(select(.name != "OPENSHIFT_INSTALL_EXPERIMENTAL_DISABLE_IMAGE_POLICY"))
+                  + [{
+                      "name": "OPENSHIFT_INSTALL_EXPERIMENTAL_DISABLE_IMAGE_POLICY",
+                      "value": "true"
+                    }])
+            else
+              .
+            end
             ' |
         yq -p json -o yaml eval .
     } 0<<'ocEOF' | oc apply -f -
@@ -587,7 +608,8 @@ spec:
       name: install-config
     imageSetRef:
       name: placeholder
-    sshPrivateKeyRef:
+    # installerEnv is injected by jq when OPENSHIFT_INSTALL_EXPERIMENTAL_DISABLE_IMAGE_POLICY=true
+    sshPrivateKeySecretRef:
       name: ssh-private-key
 ocEOF
 
@@ -915,6 +937,68 @@ ExtractClusterCredentials() {
     true
 }
 
+#=====================
+# Function: WaitForSpokeNodesReady
+#=====================
+# After Hive Provisioned=True, wait until every spoke Node reports Ready=True.
+# Provisioned alone is not enough: workers can still be NotReady / SchedulingDisabled
+# during early MCP rollout, and later steps (CNV/ODF) must not start until nodes are Ready.
+#
+# Arguments:
+#   $1 - kubeconfig: Path to spoke admin kubeconfig
+#   $2 - clusterName: Spoke cluster name (logging)
+#   $3 - clusterIdx:  1-based index (logging)
+#
+WaitForSpokeNodesReady() {
+    typeset kubeconfig="${1:?}"
+    typeset clusterName="${2:?}"
+    typeset clusterIdx="${3:?}"
+    typeset -i pollInterval=30
+    typeset -i timeoutSecs=$(( ACM_SPOKE_NODES_READY_TIMEOUT_MINUTES * 60 ))
+    typeset -i expectedNodes=$(( ACM_SPOKE_CP_REPLICAS + ACM_SPOKE_WORKER_REPLICAS ))
+
+    : "Waiting for all ${expectedNodes} nodes Ready on spoke ${clusterIdx} (${clusterName}) (timeout=${ACM_SPOKE_NODES_READY_TIMEOUT_MINUTES}m)"
+
+    # Subshell isolates SECONDS so parallel waits (if ever used) stay independent.
+    (
+        SECONDS=0
+        typeset notReady=''
+        typeset -i readyCount=0 totalCount=0
+        typeset nodeSummary=''
+        while (( SECONDS < timeoutSecs )); do
+            nodeSummary="$(
+                oc --kubeconfig="${kubeconfig}" get nodes -o json |
+                jq -c '
+                    def ready: ((.status.conditions // [])
+                        | map(select(.type == "Ready"))
+                        | first
+                        | .status) == "True";
+                    {
+                        total: (.items | length),
+                        ready: ([.items[] | select(ready)] | length),
+                        notReady: ([.items[] | select(ready | not) | .metadata.name] | join(","))
+                    }'
+            )" || nodeSummary='{"total":0,"ready":0,"notReady":"<nodes-query-failed>"}'
+
+            totalCount="$(jq -r '.total // 0' <<<"${nodeSummary}")"
+            readyCount="$(jq -r '.ready // 0' <<<"${nodeSummary}")"
+            notReady="$(jq -r '.notReady // ""' <<<"${nodeSummary}")"
+
+            if [[ -z "${notReady}" ]] && (( readyCount >= expectedNodes && totalCount >= expectedNodes )); then
+                : "Cluster ${clusterIdx} (${clusterName}) - all ${readyCount}/${expectedNodes} nodes Ready"
+                exit 0
+            fi
+
+            : "Cluster ${clusterIdx} (${clusterName}) - waiting for nodes Ready: ready=${readyCount}/${expectedNodes} notReady=${notReady:-(none)} (${SECONDS}/${timeoutSecs}s)"
+            sleep "${pollInterval}"
+        done
+
+        : "Cluster ${clusterIdx} (${clusterName}) - timed out waiting for all nodes Ready (${ACM_SPOKE_NODES_READY_TIMEOUT_MINUTES}m; expected=${expectedNodes})"
+        oc --kubeconfig="${kubeconfig}" get nodes -o wide >&2 || true
+        exit 1
+    )
+}
+
 # Polls until every MachineConfigPool on the spoke is fully synchronized:
 #   - status.configuration.name == spec.configuration.name
 #   - Updated condition is True
@@ -1196,9 +1280,23 @@ for ((i = 0; i < ${#clusterNamesArr[@]}; i++)); do
     ExtractClusterCredentials "${clusterNamesArr[i]}" "${idx}"
 done
 
-: "All credentials extracted. Waiting for ACM klusterlet agents to become Available..."
+: "All credentials extracted. Waiting for all spoke nodes Ready..."
 
-# Phase 4: Wait for each ManagedCluster to show Available=True in ACM.
+# Phase 4: All Nodes Ready=True on each spoke (via extracted admin kubeconfig).
+# Hive Provisioned=True is not sufficient: workers may still be joining or
+# NotReady/SchedulingDisabled. Do not report install success until every node
+# is Ready.
+for ((i = 0; i < ${#clusterNamesArr[@]}; i++)); do
+    idx=$((i + 1))
+    WaitForSpokeNodesReady \
+        "${SHARED_DIR}/managed-cluster-kubeconfig-${idx}" \
+        "${clusterNamesArr[i]}" \
+        "${idx}"
+done
+
+: "All spoke nodes Ready. Waiting for ACM klusterlet agents to become Available..."
+
+# Phase 5: Wait for each ManagedCluster to show Available=True in ACM.
 # ClusterDeployment.Provisioned=True (Phase 2) only confirms the OCP bootstrap
 # completed. The ACM klusterlet agent on the spoke still needs to boot and
 # connect back to the hub. On bare-metal workers this can take significantly
@@ -1209,7 +1307,7 @@ for ((i = 0; i < ${#clusterNamesArr[@]}; i++)); do
     WaitForManagedClusterAvailable "${clusterNamesArr[i]}" "${idx}"
 done
 
-# Phase 5: Disable ClusterImagePolicy signature enforcement on spokes.
+# Phase 6: Disable ClusterImagePolicy signature enforcement on spokes.
 # DisableClusterImagePolicySignatureEnforcement marks the 'openshift' CIP unmanaged in the
 # CVO and deletes it, so CRI-O falls back to the permissive /etc/containers/policy.json
 # and unsigned nightly images can be pulled.
@@ -1230,7 +1328,7 @@ ln -sf "managed-cluster-metadata-1.json" "${SHARED_DIR}/managed-cluster-metadata
 
 # Print summary of created resources
 : "=========================================="
-: "All ${ACM_SPOKE_CLUSTER_COUNT} spoke cluster(s) provisioned and registered with ACM"
+: "All ${ACM_SPOKE_CLUSTER_COUNT} spoke cluster(s) provisioned, nodes Ready, and registered with ACM"
 : "=========================================="
 for ((i = 0; i < ${#clusterNamesArr[@]}; i++)); do
     idx=$((i + 1))

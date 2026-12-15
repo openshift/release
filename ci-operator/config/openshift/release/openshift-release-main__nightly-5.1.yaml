@@ -239,7 +239,7 @@ tests:
 - as: e2e-metal-ovn-single-node-customnoupgrade-unified-dns
   capabilities:
   - intranet
-  interval: 168h
+  interval: 72h
   steps:
     cluster_profile: equinix-edge-enablement
     env:
@@ -255,7 +255,9 @@ tests:
         FEATURE_SET=CustomNoUpgrade
         FEATURE_GATES=UnifiedClusterManagedDNSAndLB=true
         SNO_BIP_SKIP_DNSMASQ=true
-    workflow: baremetalds-sno
+      DEVSCRIPTS_TARGET: sno_bip
+    workflow: baremetalds-sno-unified-dns
+  timeout: 5h0m0s
 - as: e2e-metal-ovn-single-node-customnoupgrade-unified-dns-v4v6
   capabilities:
   - intranet
@@ -369,6 +371,8 @@ tests:
   shard_count: 2
   steps:
     cluster_profile: equinix-ocp-metal
+    env:
+      OPENSHIFT_ADDITIONAL_RELEASE_IMAGES: $(RELEASE_IMAGE_LATEST)
     observers:
       enable:
       - observers-resource-watch
@@ -1387,7 +1391,7 @@ tests:
           cpu: 100m
     workflow: ipi-vsphere
 - as: e2e-vsphere-ovn-csi
-  cron: 54 9 * * 5
+  cron: 54 9,21 * * *
   reporter_config:
     channel: '#team-ocp-storage-triage'
     job_states_to_report:
@@ -1725,7 +1729,7 @@ tests:
     - ref: fips-check
     workflow: openshift-upgrade-aws-ovn
 - as: e2e-gcp-ovn-upgrade
-  interval: 168h
+  cron: 20 22 * * 6
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -1735,7 +1739,7 @@ tests:
       - observers-resource-watch
     workflow: openshift-upgrade-gcp-ovn
 - as: e2e-gcp-ovn-fips
-  interval: 168h
+  cron: 7 14 * * 0
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -1748,7 +1752,7 @@ tests:
     - ref: fips-check
     workflow: openshift-e2e-gcp
 - as: e2e-gcp-ovn-csi
-  interval: 168h
+  cron: 27 7 * * 0
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -1797,7 +1801,7 @@ tests:
           memory: 200Mi
     workflow: ipi-aws
 - as: e2e-gcp-ovn-rt
-  interval: 168h
+  cron: 37 7 * * 6
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -1808,7 +1812,7 @@ tests:
       - observers-resource-watch
     workflow: openshift-e2e-gcp-realtime
 - as: e2e-gcp-ovn-xpn
-  interval: 168h
+  cron: 36 22 * * 2
   steps:
     cluster_profile: openshift-org-gcp
     workflow: openshift-e2e-gcp-xpn
@@ -1860,7 +1864,7 @@ tests:
       - observers-resource-watch
     workflow: openshift-e2e-aws-ovn-tls-13
 - as: e2e-aws-csi
-  cron: 44 0 * * 5
+  cron: 44 0,12 * * *
   steps:
     cluster_profile: openshift-org-aws
     env:
@@ -1990,21 +1994,6 @@ tests:
       enable:
       - observers-resource-watch
     workflow: telco5g-sno-cnf
-- as: e2e-telco5g-ptp
-  capabilities:
-  - intranet
-  cron: 0 8 * * 0,4
-  restrict_network_access: false
-  steps:
-    env:
-      EVENT_PROXY_IMAGE: registry.ci.openshift.org/ocp/5.1:cep
-      SKIP_OCP_INSTALL: "true"
-      T5CI_JOB_TYPE: ptp
-      T5CI_VERSION: "5.1"
-    observers:
-      enable:
-      - observers-resource-watch
-    workflow: telco5g-ptp
 - as: e2e-telco5g-hcp-cnftests
   capabilities:
   - intranet
@@ -2177,7 +2166,7 @@ tests:
       - observers-resource-watch
     workflow: openshift-e2e-ibmcloud-csi
 - as: e2e-aws-ovn-upi
-  cron: 58 0 * * 6
+  cron: 58 0,12 * * *
   steps:
     cluster_profile: openshift-org-aws
     observers:
@@ -2193,7 +2182,7 @@ tests:
       - observers-resource-watch
     workflow: openshift-e2e-azure-upi
 - as: e2e-gcp-ovn-upi
-  interval: 168h
+  cron: 52 4 * * 4
   steps:
     cluster_profile: openshift-org-gcp
     observers:
@@ -2219,7 +2208,7 @@ tests:
       - observers-resource-watch
     workflow: openshift-e2e-nutanix
 - as: e2e-gcp-ovn-serial
-  interval: 168h
+  cron: 1 19 * * 5
   steps:
     cluster_profile: openshift-org-gcp
     observers:
@@ -2236,7 +2225,7 @@ tests:
       - observers-resource-watch
     workflow: openshift-e2e-aws-etcd-scaling
 - as: e2e-gcp-ovn-etcd-scaling
-  interval: 168h
+  cron: 53 18 * * 1
   steps:
     cluster_profile: openshift-org-gcp
     observers:
@@ -2362,6 +2351,30 @@ tests:
   steps:
     cluster_profile: equinix-ocp-metal
     workflow: agent-e2e-compact-ipv4
+- as: e2e-agent-compact-ipv4-iscsi-dhcp
+  capabilities:
+  - intranet
+  cron: 53 3 * * Wed
+  steps:
+    cluster_profile: equinix-ocp-metal
+    env:
+      DEVSCRIPTS_CONFIG: |
+        AGENT_E2E_TEST_SCENARIO=COMPACT_IPV4_DHCP
+        AGENT_E2E_TEST_BOOT_MODE=ISCSI
+        AGENT_MINIMAL_ISO=true
+    workflow: agent-e2e-generic
+- as: e2e-agent-compact-ipv4-iscsi-static
+  capabilities:
+  - intranet
+  cron: 23 3 * * Wed
+  steps:
+    cluster_profile: equinix-ocp-metal
+    env:
+      DEVSCRIPTS_CONFIG: |
+        AGENT_E2E_TEST_SCENARIO=COMPACT_IPV4
+        AGENT_E2E_TEST_BOOT_MODE=ISCSI
+        AGENT_MINIMAL_ISO=true
+    workflow: agent-e2e-generic
 - as: e2e-agent-compact-iso-no-registry-fips
   capabilities:
   - intranet
@@ -2375,6 +2388,19 @@ tests:
         AGENT_CLEANUP_ISO_BUILDER_CACHE_LOCAL_DEV=true
         FIPS_MODE=true
       FIPS_MODE: "true"
+    workflow: agent-e2e-generic-conformance-iso-no-registry
+- as: e2e-agent-compact-iso-no-registry-techpreview
+  capabilities:
+  - intranet
+  cron: 0 4 * * Fri
+  steps:
+    cluster_profile: equinix-ocp-metal
+    env:
+      DEVSCRIPTS_CONFIG: |
+        AGENT_E2E_TEST_SCENARIO=COMPACT_IPV4
+        AGENT_E2E_TEST_BOOT_MODE=ISO_NO_REGISTRY
+        AGENT_CLEANUP_ISO_BUILDER_CACHE_LOCAL_DEV=true
+        FEATURE_SET=TechPreviewNoUpgrade
     workflow: agent-e2e-generic-conformance-iso-no-registry
 - as: e2e-agent-ha-dualstack-iso-no-registry
   capabilities:
@@ -2415,6 +2441,23 @@ tests:
         AGENT_CLEANUP_ISO_BUILDER_CACHE_LOCAL_DEV=true
         AGENT_PLATFORM_TYPE=none
     workflow: agent-e2e-generic-conformance-iso-no-registry
+- as: e2e-agent-sno-ipv4-customnoupgrade-unified-dns
+  capabilities:
+  - intranet
+  interval: 72h
+  steps:
+    cluster_profile: equinix-edge-enablement
+    env:
+      DEVSCRIPTS_CONFIG: |
+        AGENT_E2E_TEST_SCENARIO=SNO_IPV4
+        AGENT_PLATFORM_TYPE=none
+        FEATURE_SET=CustomNoUpgrade
+        FEATURE_GATES=UnifiedClusterManagedDNSAndLB=true
+      DEVSCRIPTS_TARGET: agent
+    post:
+    - chain: agent-post
+    workflow: baremetalds-sno-unified-dns
+  timeout: 5h0m0s
 - as: e2e-agent-single-node-ipv6-conformance
   capabilities:
   - intranet
@@ -2921,6 +2964,18 @@ tests:
     env:
       PLATFORM_EXTERNAL_CCM_ENABLED: "yes"
     workflow: openshift-e2e-external-aws
+- as: e2e-external-aws-disconnected
+  cron: 42 9 * * 3
+  reporter_config:
+    channel: '#forum-ocp-splat-alerts-aws'
+    job_states_to_report:
+    - failure
+    - error
+    report_template: |
+      :red_jenkins_circle: :external-link::aws: Periodical job *{{.Spec.Job}}* ended with *{{.Status.State}}*. (<{{.Status.URL}}|View logs>) (<https://prow.ci.openshift.org/job-history/gs/test-platform-results-public/logs/{{.Spec.Job}}|View history>)
+  steps:
+    cluster_profile: openshift-org-aws
+    workflow: openshift-e2e-external-aws-disconnected
 - as: e2e-aws-ovn-kube-apiserver-rollout
   cron: 24 0 * * 3
   steps:
@@ -3238,7 +3293,7 @@ tests:
       - observers-resource-watch
     workflow: openshift-e2e-aws-single-node
 - as: e2e-gcp-ovn-rhcos10-fips-techpreview-serial
-  interval: 168h
+  cron: 7 23 * * 1
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -3268,7 +3323,7 @@ tests:
       - observers-resource-watch
     workflow: baremetalds-e2e-ovn-ipv4
 - as: e2e-gcp-ovn-rt-rhcos10-techpreview
-  interval: 168h
+  cron: 18 11 * * 1
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -3348,7 +3403,7 @@ tests:
       - observers-resource-watch
     workflow: openshift-e2e-azure
 - as: e2e-gcp-disruptive-longrunning-techpreview
-  interval: 168h
+  cron: 36 20 * * 5
   shard_count: 2
   steps:
     cluster_profile: openshift-org-gcp

@@ -164,7 +164,10 @@ for i in $(seq 0 $((TOTAL - 1))); do
     # accessible), skip the CP check — do NOT mark the cluster as error.
     CLUSTER_KUBECONFIG=$(mktemp)
     CP_CHECK_SKIPPED=""
-    if ! ocm get "/api/clusters_mgmt/v1/clusters/${CLUSTER_ID}/credentials" 2>/dev/null | jq -r '.kubeconfig' > "${CLUSTER_KUBECONFIG}" 2>/dev/null || [[ ! -s "${CLUSTER_KUBECONFIG}" ]]; then
+    RBAC_RESULT=""
+    RBAC_REASON=""
+    RBAC_EXIT=0
+    if ! ocm get "/api/clusters_mgmt/v1/clusters/${CLUSTER_ID}/credentials" 2>/dev/null | jq -r '.kubeconfig // empty | select(length > 0)' > "${CLUSTER_KUBECONFIG}" 2>/dev/null || [[ ! -s "${CLUSTER_KUBECONFIG}" ]]; then
         log "WARNING: ${CM_NAME} could not fetch cluster kubeconfig from OCM, skipping ClusterPackage check"
         CP_CHECK_SKIPPED="true"
     fi
@@ -225,8 +228,48 @@ for i in $(seq 0 $((TOTAL - 1))); do
             log "WARNING: ${CM_NAME} could not list ClusterPackages, skipping CP check"
         fi
     fi
-    rm -f "${CLUSTER_KUBECONFIG}"
     # --- End ClusterPackage health check ---
+
+    # --- dedicated-admins RBAC verification ---
+    # Only leases already in error are gated here. A lease lands in error when
+    # the controller observes dedicated-admins losing their permissions, and
+    # neither OCM readiness nor ClusterPackage availability reports that those
+    # permissions came back — so clearing the error on those two signals alone
+    # hands the cluster to a job that cannot use it. Require a live, explicitly
+    # affirmative probe before recovering, and fail closed on every other
+    # outcome (kubeconfig unavailable, probe failed, denied, inconclusive) by
+    # keeping the error status, its annotations, and a reason in the report.
+    if [[ "${STATUS}" == "error" ]]; then
+        if [[ -n "${CP_CHECK_SKIPPED}" ]]; then
+            RBAC_REASON="cluster kubeconfig unavailable, probe skipped"
+        else
+            RBAC_RESULT=$(oc auth can-i create configmaps \
+                --as=dedicated-admin-check --as-group=dedicated-admins \
+                -n dedicated-admin --request-timeout=30s \
+                --kubeconfig="${CLUSTER_KUBECONFIG}" 2>/dev/null) || RBAC_EXIT=$?
+            # oc auth can-i exits non-zero when the answer is "no", so a denial
+            # has to be recognised by its output before the exit status is
+            # considered, the same way the lease controller classifies this
+            # probe. Never interpolate that output into the log or the report:
+            # only the fixed reasons below are safe to attribute to the cluster.
+            if [[ "${RBAC_RESULT}" == "no" ]]; then
+                RBAC_REASON="probe denied"
+            elif [[ "${RBAC_EXIT}" -ne 0 ]]; then
+                RBAC_REASON="probe failed"
+            elif [[ "${RBAC_RESULT}" != "yes" ]]; then
+                RBAC_REASON="probe inconclusive"
+            fi
+        fi
+        if [[ -n "${RBAC_REASON}" ]]; then
+            log "UNHEALTHY: ${CM_NAME} dedicated-admins RBAC not verified (${RBAC_REASON}), retaining error status"
+            echo "  RBAC: dedicated-admins permissions not verified: ${RBAC_REASON} (error retained)" >> "${REPORT}"
+            rm -f "${CLUSTER_KUBECONFIG}"
+            UNHEALTHY=$((UNHEALTHY + 1))
+            continue
+        fi
+    fi
+    # --- End dedicated-admins RBAC verification ---
+    rm -f "${CLUSTER_KUBECONFIG}"
 
     if [[ "${STATUS}" == "error" ]]; then
         log "RESTORED: ${CM_NAME} is healthy again, setting to available"

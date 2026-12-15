@@ -1,0 +1,34 @@
+ref:
+  as: interop-tests-opp-acm--policy--smoke
+  from: acm-policy-tests-composite
+  commands: interop-tests-opp-acm--policy--smoke-commands.sh
+  timeout: 30m0m0s
+  grace_period: 5m0s
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  env:
+  - name: LP_IO__ET_PPP__NEW_TS_NAME
+    default: 'lp-interop--ACM--OPP--%s'
+    documentation: |-
+      New name for the test suite inside the JUnit XML so a proper prefix (for
+      Component Readiness classification) can be set. See this
+      [Shell Library](https://github.com/RedHatQE/OpenShift-LP-QE--Tools/blob/main/libs/bash/ci-operator/interop/common/ExitTrap--PostProcessPrep.sh)
+      for details.
+  documentation: |-
+    Runs the acm/policy/smoke suite from the acm-policy-tests OTE binary
+    (standalone run-suite). Invocation context, for reviewers tracing how the
+    test executes: OTE suites are reached either directly through a producer
+    binary's run-suite verb or via openshift-tests orchestration of extension
+    binaries (info, list, run-test); the test content itself is data -
+    scenario JSONs declare each test's command and a generic exec adapter
+    runs it as a subprocess in the step pod (for this producer, the Go test
+    catalog in stolostron/policy-collection openshift-tests-ext). The native
+    openshift-tests form is not usable for this suite yet: suite discovery
+    walks the release payload only, so a suite that exists only in a local
+    extension binary cannot be selected (see the commands script header).
+    Every step on the lane emits JUnit with a component-first suite name
+    (lp-interop--ACM--OPP-*) which ci-test-mapping joins on to route the row
+    to its Component Readiness component; unprefixed names route to Unknown
+    and are invisible on the dashboards.

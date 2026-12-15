@@ -117,7 +117,7 @@ All commands use `oc` with the appropriate build-cluster context (`$ctx` or repl
 | MachineSets (capacity) | `oc --context $ctx get machinesets -n openshift-machine-api -o custom-columns='NAME:.metadata.name,REPLICAS:.spec.replicas,READY:.status.readyReplicas'` |
 | MachineAutoscalers (min/max) | `oc --context $ctx get machineautoscalers -n openshift-machine-api -o custom-columns='NAME:.metadata.name,MIN:.spec.minReplicas,MAX:.spec.maxReplicas'` |
 
-Plank/job-level view (on app.ci): [plank dashboard](https://ci-route-ci-grafana.apps.ci.l2s4.p1.openshiftapps.com/d/e1778910572e3552a935c2035ce80369/plank-dashboard) — triggered vs pending job counts; workqueue_depth for plank/crier in Prometheus indicates controller backlog.
+Use the Plank dashboard in core-ci Grafana to compare triggered and pending job counts. Check the Plank and Crier workqueue depths in the `thanos-query` data source for controller backlog. [Prow job state pileup](prow-job-state-pileup.md)
 
 ---
 

@@ -6,6 +6,73 @@ presubmits:
     - ^release-1\.4$
     - ^release-1\.4-
     cluster: build06
+    context: ci/prow/art-images
+    decorate: true
+    decoration_config:
+      oauth_token_secret:
+        key: oauth
+        name: github-credentials-openshift-ci-robot-private-git-cloner
+    hidden: true
+    labels:
+      capability/arm64: arm64
+      ci-operator.openshift.io/variant: art
+      ci.openshift.io/generator: prowgen
+      job-release: "4.22"
+      pj-rehearse.openshift.io/can-be-rehearsed: "true"
+    name: pull-ci-openshift-priv-kueue-operator-release-1.4-art-images
+    path_alias: github.com/openshift/kueue-operator
+    rerun_command: /test art-images
+    spec:
+      containers:
+      - args:
+        - --gcs-upload-secret=/secrets/gcs/service-account.json
+        - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
+        - --oauth-token-path=/usr/local/github-credentials/oauth
+        - --report-credentials-file=/etc/report/credentials
+        - --target=[images]
+        - --variant=art
+        command:
+        - ci-operator
+        image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
+        imagePullPolicy: Always
+        name: ""
+        resources:
+          requests:
+            cpu: 10m
+        volumeMounts:
+        - mountPath: /secrets/gcs
+          name: gcs-credentials
+          readOnly: true
+        - mountPath: /usr/local/github-credentials
+          name: github-credentials-openshift-ci-robot-private-git-cloner
+          readOnly: true
+        - mountPath: /secrets/manifest-tool
+          name: manifest-tool-local-pusher
+          readOnly: true
+        - mountPath: /etc/pull-secret
+          name: pull-secret
+          readOnly: true
+        - mountPath: /etc/report
+          name: result-aggregator
+          readOnly: true
+      serviceAccountName: ci-operator
+      volumes:
+      - name: manifest-tool-local-pusher
+        secret:
+          secretName: manifest-tool-local-pusher
+      - name: pull-secret
+        secret:
+          secretName: registry-pull-credentials
+      - name: result-aggregator
+        secret:
+          secretName: result-aggregator
+    trigger: (?m)^/test( | .* )art-images,?($|\s.*)
+  - agent: kubernetes
+    always_run: true
+    branches:
+    - ^release-1\.4$
+    - ^release-1\.4-
+    cluster: build10
     context: ci/prow/ci-bundle-kueue-bundle
     decorate: true
     decoration_config:
@@ -69,7 +136,7 @@ presubmits:
     branches:
     - ^release-1\.4$
     - ^release-1\.4-
-    cluster: build03
+    cluster: build06
     context: ci/prow/fips-image-scan-kueue-operator
     decorate: true
     decoration_config:
@@ -179,7 +246,7 @@ presubmits:
     branches:
     - ^release-1\.4$
     - ^release-1\.4-
-    cluster: build03
+    cluster: build06
     context: ci/prow/images
     decorate: true
     decoration_config:
@@ -244,7 +311,7 @@ presubmits:
     branches:
     - ^release-1\.4$
     - ^release-1\.4-
-    cluster: build06
+    cluster: build10
     context: ci/prow/libvirt-s390x-images
     decorate: true
     decoration_config:
@@ -312,7 +379,7 @@ presubmits:
     branches:
     - ^release-1\.4$
     - ^release-1\.4-
-    cluster: build03
+    cluster: build06
     context: ci/prow/lint
     decorate: true
     decoration_config:
@@ -385,7 +452,7 @@ presubmits:
     branches:
     - ^release-1\.4$
     - ^release-1\.4-
-    cluster: build06
+    cluster: build10
     context: ci/prow/security
     decorate: true
     decoration_config:
@@ -495,7 +562,7 @@ presubmits:
     branches:
     - ^release-1\.4$
     - ^release-1\.4-
-    cluster: build06
+    cluster: build10
     context: ci/prow/test
     decorate: true
     decoration_config:
@@ -567,7 +634,7 @@ presubmits:
     branches:
     - ^release-1\.4$
     - ^release-1\.4-
-    cluster: build03
+    cluster: build06
     context: ci/prow/test-e2e-ci-build-downstream-4-22
     decorate: true
     decoration_config:
@@ -678,7 +745,7 @@ presubmits:
     branches:
     - ^release-1\.4$
     - ^release-1\.4-
-    cluster: build03
+    cluster: build06
     context: ci/prow/test-e2e-ci-build-upstream-4-22
     decorate: true
     decoration_config:
@@ -789,7 +856,7 @@ presubmits:
     branches:
     - ^release-1\.4$
     - ^release-1\.4-
-    cluster: build06
+    cluster: build10
     context: ci/prow/test-generate
     decorate: true
     decoration_config:
@@ -861,7 +928,7 @@ presubmits:
     branches:
     - ^release-1\.4$
     - ^release-1\.4-
-    cluster: build06
+    cluster: build10
     context: ci/prow/upgrade-from-4.18-images
     decorate: true
     decoration_config:
@@ -927,7 +994,7 @@ presubmits:
     branches:
     - ^release-1\.4$
     - ^release-1\.4-
-    cluster: build06
+    cluster: build10
     context: ci/prow/upgrade-from-4.19-images
     decorate: true
     decoration_config:
@@ -993,7 +1060,7 @@ presubmits:
     branches:
     - ^release-1\.4$
     - ^release-1\.4-
-    cluster: build06
+    cluster: build10
     context: ci/prow/upgrade-from-4.20-images
     decorate: true
     decoration_config:
@@ -1059,7 +1126,7 @@ presubmits:
     branches:
     - ^release-1\.4$
     - ^release-1\.4-
-    cluster: build06
+    cluster: build10
     context: ci/prow/upgrade-from-4.21-images
     decorate: true
     decoration_config:
@@ -1125,7 +1192,7 @@ presubmits:
     branches:
     - ^release-1\.4$
     - ^release-1\.4-
-    cluster: build06
+    cluster: build10
     context: ci/prow/upgrade-from-4.22-images
     decorate: true
     decoration_config:
@@ -1191,7 +1258,7 @@ presubmits:
     branches:
     - ^release-1\.4$
     - ^release-1\.4-
-    cluster: build06
+    cluster: build10
     context: ci/prow/upgrade-from-5.0-images
     decorate: true
     decoration_config:

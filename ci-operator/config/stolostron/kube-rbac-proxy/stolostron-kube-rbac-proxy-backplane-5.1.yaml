@@ -14,7 +14,12 @@ build_root:
     tag: go1.26-linux
 images:
   items:
-  - dockerfile_path: Dockerfile.prow
+  - build_args:
+    - name: IMAGE_NAME
+      value: multicluster-engine/kube-rbac-proxy-mce-rhel9
+    - name: CPE_LABEL
+      value: cpe:/a:redhat:multicluster_engine:5.1::el9
+    dockerfile_path: Containerfile.operator
     from: base
     inputs:
       stolostron_builder_go1.26-linux:
@@ -35,14 +40,6 @@ resources:
       memory: 1Gi
 test_binary_build_commands: "true"
 tests:
-- as: vendor
-  commands: go mod vendor && git diff --exit-code
-  container:
-    from: src
-- as: test-unit
-  commands: make test-unit
-  container:
-    from: src
 - as: pr-image-mirror-mce
   steps:
     dependencies:

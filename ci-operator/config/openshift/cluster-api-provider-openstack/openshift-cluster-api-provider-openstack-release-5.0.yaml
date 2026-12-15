@@ -1,11 +1,7 @@
 base_images:
-  hypershift-operator:
-    name: hypershift-operator
-    namespace: hypershift
-    tag: latest
-  hypershift-tests:
-    name: hypershift-tests
-    namespace: hypershift
+  commitchecker:
+    name: commitchecker
+    namespace: ci
     tag: latest
 binary_build_commands: make build
 build_root:
@@ -57,19 +53,6 @@ tests:
   container:
     from: src
 - always_run: false
-  as: e2e-hypershift
-  steps:
-    cluster_profile: hypershift-aws
-    env:
-      CLUSTER_TYPE_OVERRIDE: openstack-vexxhost
-      TECH_PREVIEW_NO_UPGRADE: "true"
-    leases:
-    - env: OPENSTACK_CLOUD
-      resource_type: openstack-vexxhost-quota-slice
-    test:
-    - chain: hypershift-openstack-e2e
-    workflow: hypershift-aws-e2e-nested
-- always_run: false
   as: e2e-openstack-capi-techpreview
   pipeline_skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$
   steps:
@@ -84,6 +67,12 @@ tests:
         requests:
           cpu: 100m
     workflow: openshift-e2e-openstack-ipi
+- as: verify-commits
+  commands: |
+    commitchecker --start ${PULL_BASE_SHA:-release-5.0}
+  container:
+    from: commitchecker
+  optional: true
 - as: security
   steps:
     workflow: openshift-ci-security

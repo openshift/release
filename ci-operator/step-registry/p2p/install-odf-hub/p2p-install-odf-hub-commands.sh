@@ -27,6 +27,10 @@ typeset -i odfPkgPollMax="${ODF_PACKAGE_MANIFEST_POLL_TIMEOUT_SECONDS}"
 
 # Derive ODF major.minor from the channel (e.g. stable-4.21 → 4.21) for the must-gather image tag.
 typeset odfVersion="${ODF_OPERATOR_CHANNEL#stable-}"
+# Released ODF must-gather (pullable with cluster pull-secret). Assigned at script scope
+# so the EXIT trap can reference it without SC2154 (shellcheck does not see typeset
+# assignments inside single-quoted trap strings).
+typeset mustGatherImage="registry.redhat.io/odf4/odf-must-gather-rhel9:v${odfVersion}"
 
 # DumpHubOdfDiagnostics — write non-secret hub ODF state to ARTIFACT_DIR.
 # Called via EXIT trap on completion (success and failure).
@@ -66,10 +70,14 @@ DumpHubOdfDiagnostics() {
 trap '
     typeset _exitCode=$?
     DumpHubOdfDiagnostics
-    ((_exitCode)) &&
+    if ((_exitCode)); then
+        : "Collecting hub ODF must-gather with '"${mustGatherImage}"'"
         oc adm must-gather \
-            --image="quay.io/rhceph-dev/ocs-must-gather:latest-${odfVersion}" \
-            --dest-dir="${ARTIFACT_DIR}/ocs_must_gather" || true
+            --image="'"${mustGatherImage}"'" \
+            --dest-dir="${ARTIFACT_DIR}/ocs_must_gather" \
+            > "${ARTIFACT_DIR}/odf-hub/ocs_must_gather.log" 2>&1 || \
+            : "WARN: hub ODF must-gather failed (non-fatal); see ${ARTIFACT_DIR}/odf-hub/ocs_must_gather.log"
+    fi
 ' EXIT
 
 # ResolveStartingCsv — look up channel head CSV from packagemanifest on the hub.
@@ -79,13 +87,14 @@ ResolveStartingCsv() {
     (
         SECONDS=0
         while (( SECONDS < odfPkgPollMax )); do
+            # PackageManifest channels expose currentCSV (not currentCSVName).
             startingCsv="$(oc --kubeconfig="${KUBECONFIG}" get packagemanifest odf-operator \
                 -n openshift-marketplace \
-                -o jsonpath="{.status.channels[?(@.name==\"${ODF_OPERATOR_CHANNEL}\")].currentCSVName}" \
+                -o jsonpath="{.status.channels[?(@.name==\"${ODF_OPERATOR_CHANNEL}\")].currentCSV}" \
                 || true)"
             [[ -n "${startingCsv}" ]] && break
             : "Waiting for odf-operator packagemanifest (${SECONDS}/${odfPkgPollMax}s)"
-            # oc wait --for=jsonpath requires an exact value; currentCSVName is unknown
+            # oc wait --for=jsonpath requires an exact value; currentCSV is unknown
             # before the packagemanifest is populated, so a poll loop is necessary here.
             sleep "${odfPkgPollInt}"
         done

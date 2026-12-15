@@ -45,6 +45,8 @@ images:
       RUN cd frontend && \
           yarn install --immutable && \
           yarn playwright install chromium
+      # make the yarn global cache writable by arbitrary CI test pod UIDs (GID 0)
+      RUN chgrp -R 0 /opt/app-root/src/.yarn && chmod -R g=u /opt/app-root/src/.yarn
       RUN dnf install -y python3 git jq && dnf clean all
       RUN npm install -g @anthropic-ai/claude-code@2.1.273 && claude --version
     from: ocp_builder_rhel-9-base-nodejs-openshift-5.1
@@ -153,6 +155,7 @@ tests:
   optional: true
   pipeline_skip_if_only_changed: \.md$|(?:^|/)(?:\.gitignore|OWNERS|LICENSE)$
   steps:
+    allow_skip_on_success: true
     cluster_profile: openshift-org-gcp
     env:
       FEATURE_SET: TechPreviewNoUpgrade

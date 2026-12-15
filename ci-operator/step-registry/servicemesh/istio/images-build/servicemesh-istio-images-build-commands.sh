@@ -5,8 +5,17 @@ set -o errexit
 set -o pipefail
 set -o xtrace
 
+# IMAGE_TAG_SUFFIX additionally scopes the presubmit tag to a branch. Without it,
+# every branch job rehearsed from the same openshift/release PR shares PULL_PULL_SHA
+# (the release PR head), and parallel builds from different branches would overwrite
+# each other's images in the registry.
+TAG_SUFFIX=""
+if [[ -n "${IMAGE_TAG_SUFFIX:-}" ]]; then
+  TAG_SUFFIX="-${IMAGE_TAG_SUFFIX}"
+fi
+
 if [ -n "${PULL_PULL_SHA:-}" ]; then
-  export TAG="${PULL_PULL_SHA}"
+  export TAG="${PULL_PULL_SHA}${TAG_SUFFIX}"
 elif [ -n "${BUILD_ID:-}" ]; then
   export TAG="${BUILD_ID}"
 else

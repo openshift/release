@@ -1,7 +1,7 @@
 base_images:
   kubernetes-sigs-lws:
-    name: "5.1"
-    namespace: ocp-priv
+    name: 1.0.0
+    namespace: lws
     tag: kubernetes-sigs-lws
 build_root:
   from_repository: true
@@ -90,6 +90,16 @@ tests:
     - ref: fips-check
     test:
     - ref: openshift-tests-extension-setup-out-of-payload
+    - as: resolve-images
+      commands: |
+        echo "$RELATED_IMAGE_OPERAND_IMAGE" > "${SHARED_DIR}/operand-image"
+      dependencies:
+      - env: RELATED_IMAGE_OPERAND_IMAGE
+        name: pipeline:kubernetes-sigs-lws
+      from: src
+      resources:
+        requests:
+          cpu: 100m
     - ref: openshift-e2e-test
     workflow: ipi-aws
 zz_generated_metadata:

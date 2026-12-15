@@ -61,7 +61,7 @@ cd /eco-ci-cd
 set -x
 ansible-playbook ./playbooks/compute/deploy-nto-gotest.yml -i ./inventories/ocp-deployment/build-inventory.py \
     --extra-vars cluster_name=${CLUSTER_NAME} \
-    --extra-vars label_filter=${LABEL_FILTER} \
+    --extra-vars "label_filter=${LABEL_FILTER}" \
     --extra-vars artifacts_folder="${REPORT_DIR}" \
     --extra-vars kubeconfig=/home/telcov10n/project/generated/${CLUSTER_NAME}/auth/kubeconfig
 

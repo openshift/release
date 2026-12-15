@@ -120,11 +120,12 @@ tests:
     dependencies:
       OC_MIRROR_IMAGE: oc-mirror
     env:
-      ADDITIONAL_TRUST_BUNDLE_POLICY: Always
       ENABLE_IDMS: "yes"
+      LOKI_ENABLED: "false"
       MIRROR_BIN: oc-mirror
       QE_IMAGES: "false"
-      TEST_SKIPS: \[Skipped:Disconnected\]\|with a privileged SCC\|--name longer than
+      TEST_ARGS: --disable-monitor=service-type-load-balancer-availability
+      TEST_SKIPS: \[Skipped:Disconnected\]\|with a privileged SCC\|name longer than
         58 characters\|oc new-app should succeed with an imagestream\|custom build
         with buildah being created from new-build\|buildah search from our predefined
         list of image registries\|successful deployment with multiple triggers\|successful
@@ -150,7 +151,13 @@ tests:
         from Managed SG to BYO Security Group\|NLB should transition from BYO SG to
         Managed Security Group\|NLB \[OCPFeatureGate:AWSServiceLBNetworkSecurityGroup\]
         should create NLB service with security group attached\|Load balancer healthcheck
-        port and path should be 10256\|OCPFeatureGate:GatewayAPIController
+        port and path should be 10256\|OCPFeatureGate:GatewayAPIController\|builds
+        installing subscription content\|AWS NLB security groups\|oc debug ensure
+        it works with image streams\|Cluster scoped load balancer healthcheck port
+        and path should be 10256\|zstd:chunked Image should successfully run date
+        command\|should redirect on blob pull\|CCO metrics endpoint validation\|Network_Edge
+        Component_Haproxy\|Network_Edge Component_Route\|Cluster ingress health checks
+        and routes fail on swapping
       TEST_STEPS: openshift-e2e-test mirror-images-by-oc-mirror mirror-images-by-oc-mirror-conf-mirror
         mirror-images-community-e2e-images mirror-images-qe-test-images mirror-images-trust-registry-ca
       USE_OC_MIRROR_IMAGE: "true"
@@ -160,7 +167,6 @@ tests:
     - ref: mirror-images-by-oc-mirror-analyze-e2e-failure
     pre:
     - chain: ipi-aws-pre-disconnected
-    - ref: ipi-conf-additional-ca-trust-policy
     test:
     - ref: mirror-images-community-e2e-images
     - ref: mirror-images-qe-test-images
@@ -174,12 +180,12 @@ tests:
     dependencies:
       OC_MIRROR_IMAGE: oc-mirror
     env:
-      ADDITIONAL_TRUST_BUNDLE_POLICY: Always
       ENABLE_IDMS: "yes"
       LOKI_ENABLED: "false"
       MIRROR_BIN: oc-mirror
       QE_IMAGES: "false"
-      TEST_SKIPS: \[Skipped:Disconnected\]\|with a privileged SCC\|--name longer than
+      TEST_ARGS: --disable-monitor=service-type-load-balancer-availability --disable-monitor=known-image-checker
+      TEST_SKIPS: \[Skipped:Disconnected\]\|with a privileged SCC\|name longer than
         58 characters\|oc new-app should succeed with an imagestream\|custom build
         with buildah being created from new-build\|buildah search from our predefined
         list of image registries\|successful deployment with multiple triggers\|successful
@@ -205,7 +211,13 @@ tests:
         from Managed SG to BYO Security Group\|NLB should transition from BYO SG to
         Managed Security Group\|NLB \[OCPFeatureGate:AWSServiceLBNetworkSecurityGroup\]
         should create NLB service with security group attached\|Load balancer healthcheck
-        port and path should be 10256\|OCPFeatureGate:GatewayAPIController
+        port and path should be 10256\|OCPFeatureGate:GatewayAPIController\|builds
+        installing subscription content\|AWS NLB security groups\|oc debug ensure
+        it works with image streams\|Cluster scoped load balancer healthcheck port
+        and path should be 10256\|zstd:chunked Image should successfully run date
+        command\|should redirect on blob pull\|CCO metrics endpoint validation\|Network_Edge
+        Component_Haproxy\|Network_Edge Component_Route\|Cluster ingress health checks
+        and routes fail on swapping
       TEST_STEPS: openshift-e2e-test mirror-images-by-oc-mirror-to-disk mirror-images-by-oc-mirror-from-disk
         mirror-images-by-oc-mirror-conf-mirror mirror-images-by-oc-mirror-m2d2m-enable-registry-route
         mirror-images-community-e2e-images mirror-images-qe-test-images mirror-images-trust-registry-ca

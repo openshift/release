@@ -21,7 +21,9 @@ ref:
   - name: BACKPLANE_PROXY_URL
     default: "http://squid.corp.redhat.com:3128"
     documentation: |-
-      Corp proxy used to reach the backplane API from the build farm.
+      Corp proxy for Backplane access and OCM login with mounted-secret
+      credentials. OCM login with cluster-profile credentials inherits the
+      pod's network settings.
   - name: BACKPLANE_ELEVATE_REASON
     default: "https://issues.redhat.com/browse/ROSAENG-62717"
     documentation: Audit reason passed to ocm-backplane elevate.
@@ -34,9 +36,10 @@ ref:
       memory: 300Mi
   documentation: |-
     Gathers HyperShift Custom Resource statuses from the management cluster via
-    ocm-backplane. Connects to the MC using OCM credentials from
-    cs-qe-credentials, elevates with backplane-cluster-admin, and dumps key CR
-    statuses to ${ARTIFACT_DIR}/cr-status/:
+    Backplane, with a fallback to a usable shared management-cluster kubeconfig.
+    Backplane login prefers OCM credentials from the cluster profile and uses
+    the mounted secret if the profile lacks credentials. Writes CR statuses to
+    ${ARTIFACT_DIR}/cr-status/:
     - HostedClusters, HostedControlPlanes, NodePools (HyperShift)
     - Machines, MachineDeployments, MachineHealthChecks (CAPI)
     - Backups, Restores, VolumeSnapshots (Velero)

@@ -3,10 +3,6 @@ base_images:
     name: nested-podman
     namespace: ci
     tag: latest
-  ubi-python:
-    name: ubi-python-311
-    namespace: ocp
-    tag: "9"
 build_root:
   project_image:
     dockerfile_literal: |
@@ -20,13 +16,13 @@ build_root:
 images:
   items:
   - dockerfile_literal: |
-      FROM ubi-python
+      FROM registry.access.redhat.com/ubi9/python-314@sha256:acdf79742d615b8948a6957f8604800d55e87f29711c48e9480ad2aef8f92455
       USER 0
+      ENV UV_PYTHON=3.14
       RUN dnf install -y --nodocs make && dnf clean all
       COPY . /workspace/
       WORKDIR /workspace/rosa-boundary/lambda/create-investigation
-      RUN pip install uv && uv sync
-    from: ubi-python
+      RUN python3.14 -m pip install uv && uv sync
     inputs:
       src:
         paths:
@@ -97,7 +93,7 @@ tests:
     export UV_CACHE_DIR=/tmp/uv-cache
     export AWS_DEFAULT_REGION=us-east-1
     cd /workspace/rosa-boundary
-    make test-lambda-create-investigation
+    make test-lambda
   container:
     from: lambda-test-runner
   skip_if_only_changed: ^(components/trusted-actions/|hcp-terraform/rosa-trusted-actions/|\.tekton/rosa-trusted-actions-)

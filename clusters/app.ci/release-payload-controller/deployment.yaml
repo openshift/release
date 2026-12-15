@@ -34,6 +34,7 @@ spec:
       - command:
         - /usr/bin/release-payload-controller
         - start
+        - --prow-job-kubeconfig=/etc/kubeconfigs/sa.release-controller.core-ci.config
         - --release-qualifiers-config-path=/etc/qualifiers-config/release-qualifiers.yaml
         - --namespace=ci
         - -v=6
@@ -61,6 +62,9 @@ spec:
         - mountPath: /etc/qualifiers-config
           name: qualifiers-config
           readOnly: true
+        - mountPath: /etc/kubeconfigs
+          name: release-controller-kubeconfigs
+          readOnly: true
       serviceAccountName: release-payload-controller
       volumes:
       - name: google-credentials
@@ -70,6 +74,10 @@ spec:
       - configMap:
           name: release-controller-release-qualifiers
         name: qualifiers-config
+      - name: release-controller-kubeconfigs
+        secret:
+          defaultMode: 420
+          secretName: release-controller-kubeconfigs
 ---
 #---------------------------------------------------------------------------------
 # release_payload_controller_resources.py added the following resource
