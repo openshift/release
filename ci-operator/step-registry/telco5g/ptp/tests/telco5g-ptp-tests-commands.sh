@@ -1175,6 +1175,17 @@ print_time  # RTC logs
 # otherwise KEEP_PTPCONFIG=true reuses a stale config and skips the test fixes.
 oc -n openshift-ptp get ptpconfig -o name 2>/dev/null | grep '/test-' | xargs -r oc delete || true
 
+# Record provenance for this build before running any suite. The gather step
+# compares this stamp with its own run id so junit left on the hypervisor by an
+# earlier run is never published as this job's results (for example when a pre
+# step fails and the tests never start). Recording it before the loop also
+# keeps partial results attributable when a later mode times out.
+run_id="${BUILD_ID:-${PROW_JOB_ID:-local-${NAMESPACE:-unknown}}}"
+printf 'build=%s\njob=%s\nstarted=%s\n' \
+  "${run_id}" "${JOB_NAME:-}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  >"${ARTIFACT_DIR}/test-run.env"
+step_marker "Recorded the test run for build ${run_id}"
+
 step_marker "Run test suites"
 for mode in "${TEST_MODES[@]}"; do
   step_marker "Run PTP conformance tests (mode ${mode})"
@@ -1191,6 +1202,11 @@ for mode in "${TEST_MODES[@]}"; do
   # Get RTC logs
   print_time
 done
+
+# Record completion separately so partial results from a timed-out mode remain
+# attributable to this build and are still published by the gather step.
+printf 'completed=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"${ARTIFACT_DIR}/test-run.env"
+step_marker "Recorded the test run completion"
 
 # ---------------------------------------------------------------------------
 # Collect results and determine exit status

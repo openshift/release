@@ -94,6 +94,124 @@ spec:
     - kube-apiserver
 EOF
 
+# Workaround for https://redhat.atlassian.net/browse/OCPBUGS-150762
+# AAQ's NetworkPolicy selects kube-apiserver pods by label, but Cilium
+# identifies the host-networked API server through its kube-apiserver entity.
+# The KubeVirt install step applies this after creating openshift-cnv.
+cat > "${SHARED_DIR}/cilium-network-policy-aaq-allow-kube-apiserver.yaml" <<EOF
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: aaq-allow-kube-apiserver
+  namespace: openshift-cnv
+spec:
+  endpointSelector:
+    matchExpressions:
+    - key: aaq.kubevirt.io
+      operator: Exists
+  enableDefaultDeny:
+    egress: false
+  egress:
+  - toEntities:
+    - kube-apiserver
+    toPorts:
+    - ports:
+      - port: "443"
+        protocol: TCP
+      - port: "6443"
+        protocol: TCP
+EOF
+
+# Workaround for ACM-48279: Allow infrastructure-operator to access kube-apiserver.
+# The rendered assisted-service chart ships no baseline NetworkPolicy for this pod,
+# so keep the rule additive (enableDefaultDeny.egress=false): enabling egress
+# default-deny would also drop unrelated traffic such as DNS.
+# Keep this out of manifest_* so it is not applied before MCE creates its namespace.
+cat > "${SHARED_DIR}/cilium-network-policy-infrastructure-operator-allow-kube-apiserver.yaml" <<EOF
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: infrastructure-operator-allow-kube-apiserver
+  namespace: multicluster-engine
+spec:
+  endpointSelector:
+    matchLabels:
+      control-plane: infrastructure-operator
+  enableDefaultDeny:
+    egress: false
+  egress:
+  - toEntities:
+    - kube-apiserver
+    toPorts:
+    - ports:
+      - port: "443"
+        protocol: TCP
+      - port: "6443"
+        protocol: TCP
+EOF
+
+# Workaround for ACM-49941: Allow cross-node ingress to the HCP CLI download pod.
+# No baseline NetworkPolicy gates this pod on the MCE versions under test, so keep
+# the rule additive (enableDefaultDeny.ingress=false): enabling ingress default-deny
+# would drop traffic the pod currently serves.
+# Keep this out of manifest_* so it is applied after MCE creates its namespace.
+cat > "${SHARED_DIR}/cilium-network-policy-hcp-cli-download-allow-remote-nodes.yaml" <<EOF
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: hcp-cli-download-allow-remote-nodes
+  namespace: multicluster-engine
+spec:
+  endpointSelector:
+    matchLabels:
+      app: hcp-cli-download
+  enableDefaultDeny:
+    ingress: false
+  ingress:
+  - fromEntities:
+    - remote-node
+    toPorts:
+    - ports:
+      - port: "8080"
+        protocol: TCP
+EOF
+
+# Workaround for the 5.1+ https://redhat.atlassian.net/browse/OCPBUGS-147916
+# compatibility-requirements operator blocking CRD creation on Cilium clusters.
+# The operator's NetworkPolicy (allow-ingress-to-webhook) only admits pod identities,
+# so kube-apiserver (host-network) calls to its CRD-validating webhook are dropped and
+# every CRD create fails with a 10s webhook timeout.
+if OCP_RELEASE_VERSION=$(oc adm release info -a "${CLUSTER_PROFILE_DIR}/pull-secret" \
+    "${OPENSHIFT_INSTALL_RELEASE_IMAGE}" -o jsonpath='{.metadata.version}' 2>/dev/null); then
+  OCP_MAJOR=$(echo "${OCP_RELEASE_VERSION}" | cut -d. -f1)
+  OCP_MINOR=$(echo "${OCP_RELEASE_VERSION}" | cut -d. -f2)
+  if [[ "${OCP_MAJOR}" -gt 5 ]] || { [[ "${OCP_MAJOR}" -eq 5 ]] && [[ "${OCP_MINOR}" -ge 1 ]]; }; then
+    echo "Detected OpenShift ${OCP_RELEASE_VERSION}, adding the compatibility-requirements webhook CiliumNetworkPolicy"
+    cat > "${SHARED_DIR}/manifest_cilium-00-network-policy-compatibility-requirements-webhook.yaml" <<EOF
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: allow-kube-apiserver-to-compatibility-webhook
+  namespace: openshift-compatibility-requirements-operator
+spec:
+  endpointSelector:
+    matchLabels:
+      k8s-app: compatibility-requirements-controllers
+  ingress:
+  - fromEntities:
+    - host
+    - remote-node
+    - kube-apiserver
+    toPorts:
+    - ports:
+      - port: "9443"
+        protocol: TCP
+EOF
+  fi
+else
+  echo "WARNING: could not detect the OpenShift version from ${OPENSHIFT_INSTALL_RELEASE_IMAGE}, skipping the compatibility-requirements webhook CiliumNetworkPolicy"
+fi
+
 cat > "${SHARED_DIR}/manifest_cilium-00-scc-privileged.yaml" <<EOF
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

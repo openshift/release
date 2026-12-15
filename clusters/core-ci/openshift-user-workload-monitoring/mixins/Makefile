@@ -2,7 +2,7 @@
 SHELL=/usr/bin/env bash -o pipefail
 
 dashboards = build-cop canary deck e2e-template-jobs dptp ghproxy hook osde2e plank prow sinker tide cluster-pool ci-chat-bot osp-hive-dashboard rosa-cluster-lease ephemeralcluster
-core_ci_dashboards = deck hook plank sinker tide
+core_ci_dashboards = deck hook plank sinker tide ephemeralcluster
 dashboard_location = ci-grafana grafana
 
 all: $(dashboards) ci-alerts_prometheusrule.yaml alertmanager-user-workload-secret_template.yaml

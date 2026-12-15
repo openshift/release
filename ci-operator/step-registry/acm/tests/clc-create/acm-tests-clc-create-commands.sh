@@ -27,9 +27,25 @@ if [[ "${MAP_TESTS:-false}" == "true" ]]; then
             https://raw.githubusercontent.com/RedHatQE/OpenShift-LP-QE--Tools/be37e2f29a26c03f10dbcf27447f59db1df717bb/libs/bash/ci-operator/interop/common/ExitTrap--PostProcessPrep.sh
     )"
     if type -t ExitTrap--PostProcessPrep 1>/dev/null; then
+        # shellcheck disable=SC2154
         trap '
+            _clc_create_trap_rc=$?
+            _clc_create_helper_rc=0
+            set +e
             LP_IO__ET_PPP__NEW_TS_NAME="${LP_QE__CR__TS_NAME__PFX__ACM:+${LP_QE__CR__TS_NAME__PFX__ACM}--}%s" \
                 ExitTrap--PostProcessPrep junit--acm__tests__clc-create.xml
+            _clc_create_helper_rc=$?
+            # Remove degenerate zero-byte wrapper (rule-194b empty carrier; INTEROP-9665d)
+            if [[ -f "${ARTIFACT_DIR}/junit--acm__tests__clc-create.xml" && ! -s "${ARTIFACT_DIR}/junit--acm__tests__clc-create.xml" ]]; then
+                rm -f "${ARTIFACT_DIR}/junit--acm__tests__clc-create.xml"
+            fi
+            if [[ -f "${SHARED_DIR}/junit--acm__tests__clc-create.xml" && ! -s "${SHARED_DIR}/junit--acm__tests__clc-create.xml" ]]; then
+                rm -f "${SHARED_DIR}/junit--acm__tests__clc-create.xml"
+            fi
+            if (( _clc_create_helper_rc != 0 )); then
+                exit ${_clc_create_helper_rc}
+            fi
+            exit ${_clc_create_trap_rc}
         ' EXIT
     else
         echo "WARNING: ExitTrap--PostProcessPrep not available, skipping junit remapping" >&2
@@ -274,6 +290,8 @@ typeset _triageDir="${ARTIFACT_DIR}/reports"
 typeset -i _published_cases=0
 typeset -i _published_junit=0
 typeset -A _seenContent=()
+typeset -A _seenDest=()
+typeset -i _seq=0
 mkdir -p "${_junitDir}" "${_triageDir}"
 
 # _xml_root FILE: print the first element name of FILE ('testsuite',
@@ -296,47 +314,166 @@ except Exception:
 _junit_cases() {
     python3 -c '
 import sys, xml.etree.ElementTree as ET
+def _l(t):
+    return t.rsplit("}", 1)[-1] if "}" in t else t
 try:
     root = ET.parse(sys.argv[1]).getroot()
-    print(sum(1 for _ in root.iter("testcase")))
+    print(sum(1 for e in root.iter() if _l(e.tag) == "testcase"))
 except Exception:
     print(0)
 ' "$1" 2>/dev/null || true
 }
 
+# _junit_visible_cases FILE: cases the ACTIVE pipeline can show. When
+# MAP_TESTS remaps through the pinned helper, only unqualified elements are
+# discoverable by its prefix grep, so namespaced-only reports count zero
+# and the assertive floor fires instead of silently passing unmapped.
+# Coherent split: namespaced JUnit docs publish as-is to junit/ (classified,
+# counted via _junit_cases) but are invisible to the MAP_TESTS floor.
+_junit_visible_cases() {
+    python3 -c '
+import sys, xml.etree.ElementTree as ET
+mode = sys.argv[2]
+def _l(t):
+    return t.rsplit("}", 1)[-1] if "}" in t else t
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+    if mode == "true":
+        # Doc-level visibility, deliberately simple and monotone: a
+        # document with any qualified element anywhere is invisible
+        # (the assertive floor errs loud on namespace mixes rather
+        # than mirroring the shape-specific merge behavior of the helper
+        # on malformed JUnit: bare root-level cases, wrapped bare
+        # cases, and nested-suite rewrites each behave differently
+        # in the helper and none are shapes a producer emits). A
+        # fully-unqualified document counts all its cases; the
+        # floor then decides on real evidence, not helper quirks.
+        if any("}" in e.tag for e in root.iter()):
+            print(0)
+        else:
+            print(sum(1 for _ in root.iter("testcase")))
+    else:
+        print(sum(1 for e in root.iter() if _l(e.tag) == "testcase"))
+except Exception:
+    print(0)
+' "$1" "${MAP_TESTS:-false}" 2>/dev/null || true
+}
+
 # _relname PATH: stable publication file name for a path under reports/.
 _relname() {
     typeset _r="${1#"${_reportsDir}"/}"
-    printf '%s' "${_r//\//__}"
+    # Keep the flattened name within the 255-byte component limit measured
+    # in bytes, at a UTF-8 character boundary, leaving room for suffixes.
+    printf '%s' "${_r//\//__}" | python3 -c '
+import sys
+name = sys.stdin.buffer.read()
+if len(name) > 200:
+    head, ext = name, b""
+    if b"." in name and len(name.split(b".")[-1]) <= 11:
+        ext = b"." + name.split(b".")[-1]
+        head = name[: name.rfind(b".")]
+    budget = 200 - len(ext)
+    if budget < 40:
+        budget, ext = 200, b""
+    head = head[:budget]
+    while True:
+        try:
+            head.decode("utf-8")
+            break
+        except UnicodeDecodeError as e:
+            head = head[: e.start]
+    if not head:
+        # invalid-byte names must still publish to a unique nonempty file
+        import hashlib
+        head = b"report-" + hashlib.sha256(name).hexdigest()[:8].encode()
+    name = head + ext
+sys.stdout.buffer.write(name)
+'
 }
 
 if [[ -d "${_reportsDir}" ]]; then
-    while IFS= read -r -d '' _f; do
-        _sum="$(sha256sum -- "$_f")"
-        _sum="${_sum%% *}"
-        if [[ -n "${_seenContent[${_sum}]:-}" ]]; then
-            : "Skipping duplicate report document ${_f}"
-            continue
-        fi
-        _seenContent["${_sum}"]=1
-        _root="$(_xml_root "$_f")"
-        case "${_root}" in
-            (testsuite|testsuites)
-                _out="${_junitDir}/$(_relname "$_f")"
-                cp -f -- "$_f" "${_out}"
-                _cnt="$(_junit_cases "${_out}")"
-                _cnt="${_cnt//[^0-9]/}"
-                [[ -n "${_cnt}" ]] || _cnt=0
-                _published_cases+=${_cnt}
-                _published_junit+=1
-                ;;
-            (*)
-                _out="${_triageDir}/$(_relname "$_f")"
-                mkdir -p -- "$(dirname -- "${_out}")"
-                cp -f -- "$_f" "${_out}"
-                ;;
-        esac
-    done < <(find "${_reportsDir}" -type f -print0 | LC_ALL=C sort -z)
+    typeset _tmpFind=""
+    _tmpFind="$(mktemp)"
+    if ! find "${_reportsDir}" -type f -print0 | LC_ALL=C sort -z > "${_tmpFind}"; then
+        echo "WARNING: failed to list reports in ${_reportsDir}" >&2
+        _published_cases=0
+        _published_junit=0
+        rm -f "${_tmpFind}"
+    else
+        while IFS= read -r -d '' _f; do
+            # Fail closed: an unreadable report aborts under errexit,
+            # never omitted silently from a green run.
+            _sum="$(sha256sum < "$_f")"
+            _sum="${_sum%% *}"
+            if [[ -n "${_seenContent[${_sum}]:-}" ]]; then
+                : "Skipping duplicate report document ${_f}"
+                continue
+            fi
+            _root="$(_xml_root "$_f")"
+            case "${_root}" in
+                (testsuite|testsuites)
+                    _base="$(_relname "$_f")"
+                    # Normalize extensionless JUnit destinations to end in .xml so every
+                    # downstream *.xml filter (pinned helper, prow lens, _count_cases, _published_has_failures) coheres
+                    if [[ "${_base,,}" != *.xml ]]; then
+                        _base="${_base}.junit.xml"
+                    fi
+                    _out="${_junitDir}/${_base}"
+                    if [[ -n "${_seenDest[${_out}]:-}" ]]; then
+                        _suffix="${_sum:0:7}"
+                        _seq=1
+                        if [[ "${_base}" == *.* ]]; then
+                            _out="${_junitDir}/${_base%.*}-${_suffix}.${_base##*.}"
+                        else
+                            _out="${_junitDir}/${_base}-${_suffix}"
+                        fi
+                        while [[ -n "${_seenDest[${_out}]:-}" ]]; do
+                            if [[ "${_base}" == *.* ]]; then
+                                _out="${_junitDir}/${_base%.*}-${_suffix}-${_seq}.${_base##*.}"
+                            else
+                                _out="${_junitDir}/${_base}-${_suffix}-${_seq}"
+                            fi
+                            _seq+=1
+                        done
+                    fi
+                    _seenDest["${_out}"]=1
+                    cp -f -- "$_f" "${_out}"
+                    _seenContent["${_sum}"]=1
+                    _cnt="$(_junit_visible_cases "${_out}")"
+                    _cnt="${_cnt//[^0-9]/}"
+                    [[ -n "${_cnt}" ]] || _cnt=0
+                    _published_cases+=${_cnt}
+                    _published_junit+=1
+                    ;;
+                (*)
+                    _base="$(_relname "$_f")"
+                    _out="${_triageDir}/${_base}"
+                    if [[ -n "${_seenDest[${_out}]:-}" ]]; then
+                        _suffix="${_sum:0:7}"
+                        _seq=1
+                        if [[ "${_base}" == *.* ]]; then
+                            _out="${_triageDir}/${_base%.*}-${_suffix}.${_base##*.}"
+                        else
+                            _out="${_triageDir}/${_base}-${_suffix}"
+                        fi
+                        while [[ -n "${_seenDest[${_out}]:-}" ]]; do
+                            if [[ "${_base}" == *.* ]]; then
+                                _out="${_triageDir}/${_base%.*}-${_suffix}-${_seq}.${_base##*.}"
+                            else
+                                _out="${_triageDir}/${_base}-${_suffix}-${_seq}"
+                            fi
+                            _seq+=1
+                        done
+                    fi
+                    _seenDest["${_out}"]=1
+                    mkdir -p -- "$(dirname -- "${_out}")"
+                    cp -f -- "$_f" "${_out}"
+                    _seenContent["${_sum}"]=1
+                    ;;
+            esac
+        done < "${_tmpFind}"
+        rm -f "${_tmpFind}"
+    fi
 else
     echo "WARNING: no ${_reportsDir}/ directory present; publishing zero test cases" >&2
 fi
@@ -390,7 +527,7 @@ artifact_dir = os.environ.get("ARTIFACT_DIR", "/tmp/artifacts")
 candidates = []
 for base in ["reports", f"{artifact_dir}/reports", f"{artifact_dir}/junit"]:
     try:
-        candidates.extend(pathlib.Path(base).rglob("*.xml"))
+        candidates.extend(p for p in pathlib.Path(base).rglob("*") if p.name.lower().endswith('.xml'))
     except Exception:
         continue
 seen = set()
@@ -401,12 +538,29 @@ for jf in candidates:
     try:
         tree = ET.parse(str(jf))
         root = tree.getroot()
+        def _local(t):
+            return t.rsplit("}", 1)[-1] if "}" in t else t
+        if _local(root.tag) not in ("testsuite", "testsuites"):
+            continue
+        # Coherent split: namespaced JUnit docs publish as-is (classified,
+        # counted, never renamed, never remapped); see _junit_visible_cases.
+        if any("}" in elem.tag or any("}" in k and not k.startswith("{http://www.w3.org/XML/1998/namespace}") for k in elem.attrib) for elem in root.iter()):
+            continue
+        # Rewrite unqualified testcase elements only, leaving namespaced
+        # documents byte-untouched (re-serialization would emit ns0:
+        # prefixes the downstream remapper rejects).
         changed = 0
         for tc in root.iter("testcase"):
             tc.set("classname", "acm-tests-clc-create")
             changed += 1
         if changed:
-            tree.write(str(jf), encoding="utf-8", xml_declaration=True)
+            _tmp = jf.with_name(f".rt-{os.urandom(4).hex()}.tmp")
+            try:
+                tree.write(_tmp, encoding="utf-8", xml_declaration=True)
+                pathlib.Path(_tmp).replace(jf)
+            except Exception:
+                pathlib.Path(_tmp).unlink(missing_ok=True)
+                raise
     except Exception:
         continue
 PYEOF
