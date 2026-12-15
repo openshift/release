@@ -119,8 +119,10 @@ tests:
     test:
     - as: set-operator-override
       commands: |
-        echo "${IMAGE_DPF_HCP_PROVISIONER_OPERATOR}" > "${SHARED_DIR}/dpf-hcp-provisioner-operator-override"
-        echo "Operator image override: $(cat "${SHARED_DIR}/dpf-hcp-provisioner-operator-override")"
+        # Rehearsal only: drop this override when the provisioner pipeline includes PR #433.
+        provisioner_image=quay.io/otuchfel/dpf-hcp-provisioner-operator@sha256:f9e89e32ebe1fe7372097a7c49a34408b2af732903d0112c8d57afa043f8b45e
+        printf '%s\n' "${provisioner_image}" > "${SHARED_DIR}/dpf-hcp-provisioner-operator-override"
+        echo "Temporary stock DPF 26.8 compatibility image: ${provisioner_image}"
       dependencies:
       - env: IMAGE_DPF_HCP_PROVISIONER_OPERATOR
         name: dpf-hcp-provisioner-operator
