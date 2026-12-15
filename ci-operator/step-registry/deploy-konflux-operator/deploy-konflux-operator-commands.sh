@@ -26,9 +26,15 @@ declare -r MIRROR_REGISTRY_CREDS="${MIRROR_REGISTRY_DIR}/registry_creds"
 declare -r CI_USE_REGISTRY_PROXY="${KONFLUX_USE_REGISTRY_PROXY:-false}"
 declare -r REGISTRY_PROXY_HOST="${KONFLUX_REGISTRY_PROXY_HOST:-""}"
 declare -r REGISTRY_PROXY_PORT="${KONFLUX_REGISTRY_PROXY_PORT:-""}"
+declare -r OPERATOR_VERSION_OFFSET="${KONFLUX_OPERATOR_VERSION_OFFSET:-0}"
 
 if [[ -n "${KONFLUX_TARGET_OPERATORS:-}" && -n "${KONFLUX_TARGET_FBC_TAGS:-}" ]]; then
     echo "ERROR: KONFLUX_TARGET_OPERATORS and KONFLUX_TARGET_FBC_TAGS cannot be set at the same time"
+    exit 1
+fi
+
+if [[ ! "${OPERATOR_VERSION_OFFSET}" =~ ^[0-9]+$ ]]; then
+    echo "ERROR: KONFLUX_OPERATOR_VERSION_OFFSET must be zero or a positive whole number"
     exit 1
 fi
 
@@ -368,6 +374,36 @@ VERSION=$(oc get clusterversion version -o jsonpath='{.status.desired.version}' 
 [[ -z "$VERSION" ]] && { log "ERROR" "Could not detect cluster version"; exit 1; }
 log "SUCCESS" "Detected OpenShift version: $VERSION"
 
+# Releases that come right after a major bump have no x.-1, so name the
+# release before them here.
+declare -A PREVIOUS_RELEASE=( ["5.0"]="4.23" )
+
+# Walks back the requested number of releases, so 5.2 with an offset of 1
+# gives 5.1.
+older_release() {
+    local release=$1 steps=$2 major minor
+    while (( steps-- > 0 )); do
+        if [[ -n "${PREVIOUS_RELEASE[$release]:-}" ]]; then
+            release="${PREVIOUS_RELEASE[$release]}"
+            continue
+        fi
+        major="${release%%.*}"
+        minor="${release##*.}"
+        if (( minor == 0 )); then
+            log "ERROR" "No known release before $release, set KONFLUX_TARGET_FBC_TAGS instead" >&2
+            exit 1
+        fi
+        release="${major}.$(( minor - 1 ))"
+    done
+    echo "$release"
+}
+
+FBC_VERSION="$VERSION"
+if (( OPERATOR_VERSION_OFFSET > 0 )); then
+    FBC_VERSION=$(older_release "$VERSION" "$OPERATOR_VERSION_OFFSET")
+    log "INFO" "Using operator catalogs from OpenShift $FBC_VERSION instead of $VERSION"
+fi
+
 # Helper function to update cluster pull-secret with auth credentials
 # Helper function to get FBC tag for operator
 get_fbc_tag() {
@@ -604,7 +640,7 @@ declare -a DEPLOYMENT_KEYS=()
 if [[ ${#OPERATORS[@]} -gt 0 ]]; then
     # Operator mode: derive FBC tags from operator names
     for op in "${OPERATORS[@]}"; do
-        fbc_tag=$(get_fbc_tag "$op" "$VERSION")
+        fbc_tag=$(get_fbc_tag "$op" "$FBC_VERSION")
         DEPLOYMENT_KEYS+=("$op")
         OPERATOR_CATALOG_NAMES[$op]="${op}-konflux"
         set_fbc_target "$op" "$fbc_tag"
