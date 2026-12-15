@@ -82,28 +82,29 @@ verify_default_roles_deny_spc_access() {
 	oc adm policy add-role-to-user view -z "${sa_view}" -n "${check_ns}"
 
 	echo "Waiting for edit/view bindings to deny SecretProviderClass and SecretProviderClassPodStatus access"
-	local i remaining resource verb result as_user role_name rest entry
+	# Use '|' separators: system:serviceaccount:... contains colons.
+	local i remaining resource verb result as_user role_name entry
 	local -a checks=(
-		"edit:${as_edit}:create:secretproviderclasses"
-		"edit:${as_edit}:get:secretproviderclasses"
-		"edit:${as_edit}:create:secretproviderclasspodstatuses"
-		"edit:${as_edit}:get:secretproviderclasspodstatuses"
-		"view:${as_view}:get:secretproviderclasses"
-		"view:${as_view}:list:secretproviderclasses"
-		"view:${as_view}:get:secretproviderclasspodstatuses"
-		"view:${as_view}:list:secretproviderclasspodstatuses"
+		"edit|${as_edit}|create|secretproviderclasses"
+		"edit|${as_edit}|get|secretproviderclasses"
+		"edit|${as_edit}|create|secretproviderclasspodstatuses"
+		"edit|${as_edit}|get|secretproviderclasspodstatuses"
+		"view|${as_view}|get|secretproviderclasses"
+		"view|${as_view}|list|secretproviderclasses"
+		"view|${as_view}|get|secretproviderclasspodstatuses"
+		"view|${as_view}|list|secretproviderclasspodstatuses"
 	)
 	for i in $(seq 1 30); do
 		remaining=0
 		echo "--- can-i attempt ${i}/30 ---"
 		for entry in "${checks[@]}"; do
-			role_name="${entry%%:*}"
-			rest="${entry#*:}"
-			as_user="${rest%%:*}"
-			rest="${rest#*:}"
-			verb="${rest%%:*}"
-			resource="${rest#*:}"
-			result=$(oc auth can-i "${verb}" "${resource}.${SPC_API_GROUP}" --as="${as_user}" -n "${check_ns}" 2>/dev/null || echo "no")
+			IFS='|' read -r role_name as_user verb resource <<<"${entry}"
+			# oc auth can-i prints "no" and exits 1 when denied; do not append another "no".
+			result=$(oc auth can-i "${verb}" "${resource}.${SPC_API_GROUP}" --as="${as_user}" -n "${check_ns}" 2>/dev/null || true)
+			result=$(echo -n "${result}" | tr -d '[:space:]')
+			if [[ -z "${result}" ]]; then
+				result="no"
+			fi
 			if [[ "${result}" != "no" ]]; then
 				echo "  FAIL role=${role_name} as=${as_user} can-i ${verb} ${resource}: got '${result}', expected 'no'"
 				remaining=$((remaining + 1))
