@@ -199,9 +199,34 @@ echo "$(date) Creating agent hosted cluster manifests"
 oc create ns ${HOSTED_CONTROL_PLANE_NAMESPACE}
 mkdir /tmp/hc-manifests
 
+# The hosted cluster is auto-imported into the hub, which deploys the klusterlet addons
+# (cluster-proxy, managed-serviceaccount, klusterlet-addon-workmgr) on it. Their images are
+# pre-release digests under registry.redhat.io/multicluster-engine and rhacm2 that only exist in
+# the quay.io:443/acm-d (or brew) mirrors, otherwise they end up in ImagePullBackOff.
+# Always add these mirrors to the hosted cluster's image content sources, on top of the
+# management cluster's ICSP. The pull secret above carries the quay.io:443 and brew credentials.
 ICSP_COMMAND=""
 if [[ $ENABLE_ICSP == "true" ]]; then
-  ICSP_COMMAND=$(echo "--image-content-sources ${SHARED_DIR}/mgmt_icsp.yaml")
+  HC_ICSP_FILE="${SHARED_DIR}/hc_icsp.yaml"
+  if [[ -s "${SHARED_DIR}/mgmt_icsp.yaml" ]]; then
+    cp "${SHARED_DIR}/mgmt_icsp.yaml" "${HC_ICSP_FILE}"
+  else
+    : > "${HC_ICSP_FILE}"
+  fi
+  echo >> "${HC_ICSP_FILE}"
+  cat >> "${HC_ICSP_FILE}" <<EOF
+- mirrors:
+  - quay.io:443/acm-d
+  - brew.registry.redhat.io/multicluster-engine
+  source: registry.redhat.io/multicluster-engine
+- mirrors:
+  - quay.io:443/acm-d
+  source: registry.redhat.io/rhacm2
+EOF
+  if ! jq -e '.auths["quay.io:443"]' "${PULL_SECRET}" > /dev/null; then
+    echo "WARNING: pull secret has no quay.io:443 credentials; mirrored addon images may fail to pull"
+  fi
+  ICSP_COMMAND="--image-content-sources ${HC_ICSP_FILE}"
 fi
 
 SSH_PUB_KEY_FILE="${AGENT_POWER_CREDENTIALS}/ssh-publickey"
