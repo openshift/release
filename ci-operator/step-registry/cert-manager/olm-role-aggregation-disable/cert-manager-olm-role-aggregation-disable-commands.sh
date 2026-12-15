@@ -17,7 +17,7 @@ fi
 # Require OLMConfig roleAggregation.disable=true before cert-manager e2e.
 # Fail the job if the field cannot be set. Then verify CSV-owned admin/edit/view
 # ClusterRoles no longer carry olm.opgroup.permissions/aggregate-to-* labels,
-# and default admin/edit/view no longer grant the namespaced cert-manager CRs.
+# and default admin/edit/view no longer grant OLM-aggregated operator CRs.
 #
 # OLM role name: <crd-name>-<version>-<admin|edit|view>
 # Edit roles are required only for namespaced CRDs. Cluster-scoped edit roles
@@ -40,15 +40,12 @@ OWNED_CRDS=(
 	"certificaterequestpolicies.policy.cert-manager.io v1alpha1 cluster"
 )
 
-# group|resource pairs that must disappear from aggregated admin/edit/view.
+# group|resource pairs that OLM aggregated into default admin/edit/view.
+# Do not include Certificates, Issuers, Challenges, or Orders: those stay on
+# default roles via cert-manager-edit/view (rbac.authorization.k8s.io/aggregate-to-*).
 # operator.openshift.io is shared with the platform, so match resource names.
 AGGREGATED_RULES=(
-	"cert-manager.io|certificates"
-	"cert-manager.io|certificaterequests"
-	"cert-manager.io|issuers"
 	"cert-manager.io|clusterissuers"
-	"acme.cert-manager.io|challenges"
-	"acme.cert-manager.io|orders"
 	"operator.openshift.io|istiocsrs"
 	"operator.openshift.io|certmanagers"
 	"operator.openshift.io|approverpolicymanagers"
@@ -58,16 +55,14 @@ AGGREGATED_RULES=(
 	"policy.cert-manager.io|certificaterequestpolicies"
 )
 
-# can-i targets: role:verb:resource.group
+# can-i targets: role|verb|resource.group (pipe-delimited so resource names stay intact)
 CAN_I_CHECKS=(
-	"edit:create:certificates.cert-manager.io"
-	"edit:get:certificates.cert-manager.io"
-	"edit:create:issuers.cert-manager.io"
-	"edit:get:issuers.cert-manager.io"
-	"view:get:certificates.cert-manager.io"
-	"view:list:certificates.cert-manager.io"
-	"view:get:issuers.cert-manager.io"
-	"view:list:issuers.cert-manager.io"
+	"edit|create|istiocsrs.operator.openshift.io"
+	"edit|get|istiocsrs.operator.openshift.io"
+	"view|get|istiocsrs.operator.openshift.io"
+	"view|list|istiocsrs.operator.openshift.io"
+	"view|get|certmanagers.operator.openshift.io"
+	"view|get|clusterissuers.cert-manager.io"
 )
 
 # Returns 0 when ClusterRole $1 has no rule matching group|resource.
@@ -94,14 +89,14 @@ verify_default_roles_deny_cert_manager_access() {
 	local as_edit="system:serviceaccount:${check_ns}:${sa_edit}"
 	local as_view="system:serviceaccount:${check_ns}:${sa_view}"
 
-	echo "Verifying default admin/edit/view ClusterRoles no longer include cert-manager rules"
+	echo "Verifying default admin/edit/view ClusterRoles no longer include OLM-aggregated operator CR rules"
 	local aggregated entry group resource
 	for aggregated in admin edit view; do
 		for entry in "${AGGREGATED_RULES[@]}"; do
 			group="${entry%%|*}"
 			resource="${entry#*|}"
 			# Edit is namespace-scoped; cluster-scoped CRs are not aggregated into edit.
-			if [[ "${aggregated}" == "edit" && "${resource}" != "certificates" && "${resource}" != "certificaterequests" && "${resource}" != "issuers" && "${resource}" != "challenges" && "${resource}" != "orders" && "${resource}" != "istiocsrs" ]]; then
+			if [[ "${aggregated}" == "edit" && "${resource}" != "istiocsrs" ]]; then
 				continue
 			fi
 			if ! clusterrole_lacks_rule "${aggregated}" "${group}" "${resource}"; then
@@ -127,22 +122,25 @@ verify_default_roles_deny_cert_manager_access() {
 	oc adm policy add-role-to-user edit -z "${sa_edit}" -n "${check_ns}"
 	oc adm policy add-role-to-user view -z "${sa_view}" -n "${check_ns}"
 
-	echo "Waiting for edit/view bindings to deny Certificate and Issuer access"
+	echo "Waiting for edit/view bindings to deny OLM-aggregated operator CR access"
 	local i remaining verb result as_user role_name rest
 	for i in $(seq 1 30); do
 		remaining=0
 		echo "--- can-i attempt ${i}/30 ---"
 		for entry in "${CAN_I_CHECKS[@]}"; do
-			role_name="${entry%%:*}"
-			rest="${entry#*:}"
-			verb="${rest%%:*}"
-			resource="${rest#*:}"
+			role_name="${entry%%|*}"
+			rest="${entry#*|}"
+			verb="${rest%%|*}"
+			resource="${rest#*|}"
 			if [[ "${role_name}" == "edit" ]]; then
 				as_user="${as_edit}"
 			else
 				as_user="${as_view}"
 			fi
-			result=$(oc auth can-i "${verb}" "${resource}" --as="${as_user}" -n "${check_ns}" 2>/dev/null || echo "no")
+			# oc auth can-i prints "no" and exits 1 on deny. Do not append another
+			# "no" via || echo, or a deny becomes "no\nno" and falsely fails.
+			result=$(oc auth can-i "${verb}" "${resource}" --as="${as_user}" -n "${check_ns}" 2>/dev/null || true)
+			result=$(echo -n "${result}" | tr -d '[:space:]')
 			if [[ "${result}" != "no" ]]; then
 				echo "FAIL role=${role_name} as=${as_user} can-i ${verb} ${resource}: got '${result}', expected 'no'"
 				remaining=$((remaining + 1))
@@ -151,7 +149,7 @@ verify_default_roles_deny_cert_manager_access() {
 			fi
 		done
 		if [[ "${remaining}" -eq 0 ]]; then
-			echo "Default edit/view bindings deny Certificate and Issuer access"
+			echo "Default edit/view bindings deny OLM-aggregated operator CR access"
 			oc delete namespace "${check_ns}" --ignore-not-found=true --wait=false >/dev/null 2>&1 || true
 			return 0
 		fi
@@ -159,7 +157,7 @@ verify_default_roles_deny_cert_manager_access() {
 		sleep 2
 	done
 
-	echo "ERROR: default edit/view still allow Certificate or Issuer access after roleAggregation.disable"
+	echo "ERROR: default edit/view still allow OLM-aggregated operator CR access after roleAggregation.disable"
 	oc delete namespace "${check_ns}" --ignore-not-found=true --wait=false >/dev/null 2>&1 || true
 	return 1
 }
