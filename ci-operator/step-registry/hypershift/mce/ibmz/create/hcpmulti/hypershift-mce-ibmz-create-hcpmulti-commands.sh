@@ -134,6 +134,12 @@ hcp create nodepool kubevirt \
   --cores 4 \
   --root-volume-size 60
 
+# Persist cluster identity early so post steps (like hypershift-mce-dump)
+# and hypershift-conformance-chain can resolve HYPERSHIFT_MANAGEMENT_CLUSTER_NAMESPACE
+# and locate the HostedCluster even if creation or availability wait times out.
+echo -n "${HC_NAME}" > "${SHARED_DIR}/cluster-name"
+echo -n "${HC_NS}"   > "${SHARED_DIR}/cluster-namespace"
+
 oc wait --timeout=45m --for=condition=Available --namespace="${HC_NS}" hostedclusters.hypershift.openshift.io/"${HC_NAME}"
 echo "$(date) Kubevirt cluster is available"
 
@@ -143,14 +149,6 @@ hcp create kubeconfig kubevirt --name "${HC_NAME}" --namespace "${HC_NS}" > "${S
 
 # Persist management cluster kubeconfig separately so conformance steps can reference it
 cp "${SHARED_DIR}/kubeconfig" "${SHARED_DIR}/mgmt_kubeconfig"
-
-# Persist cluster identity so hypershift-conformance-chain can resolve
-# HYPERSHIFT_MANAGEMENT_CLUSTER_NAMESPACE correctly.
-# Our static HC_NAME does not match the PROW_JOB_ID sha256 name that the conformance
-# chain would otherwise derive. The chain uses ${SHARED_DIR}/cluster-name as CLUSTER_NAME
-# when that file is non-empty, so write the real name here.
-echo -n "${HC_NAME}" > "${SHARED_DIR}/cluster-name"
-echo -n "${HC_NS}"   > "${SHARED_DIR}/cluster-namespace"
 
 # Allow time for the KubeVirt VMs to be scheduled and begin booting before polling nodes
 echo "$(date) Sleeping 20 minutes to allow KubeVirt VMs to boot before checking node readiness..."
