@@ -52,9 +52,53 @@ assert_kv() {
 
 assert_not_contains() {
   local file="$1" unexpected="$2"
+  # `grep -Fq` on a file that is not there exits nonzero, which would make this
+  # assertion pass without reading anything. Require the file, so "the step
+  # never asked the cluster for X" cannot quietly become "there was no log".
+  assert_file_present "${file}"
   if grep -Fq -- "${unexpected}" "${file}"; then
     fail "did not expect '${unexpected}' in ${file}"
   fi
+}
+
+# Every record that describes the selected workload, or is derived from one
+# that does. An answer whose identity could not be confirmed must leave all of
+# them unobserved: reporting any one of them would put another object's facts,
+# or an inferred default, under the selected workload's name.
+assert_no_workload_facts_recorded() {
+  local file="$1" key
+  for key in \
+    service_account \
+    service_account_found \
+    workload_automount_service_account_token \
+    service_account_automount_service_account_token \
+    effective_automount_service_account_token \
+    workload_template_projected_service_account_token_sources \
+    desired_replicas \
+    status_replicas \
+    ready_replicas \
+    available_replicas \
+    unavailable_replicas \
+    pods_observed \
+    pods_truncated \
+    pods_ready \
+    pods_not_ready \
+    pods_ready_unknown \
+    pods_with_projected_service_account_token \
+    pods_without_projected_service_account_token \
+    pods_automount_service_account_token_true \
+    pods_automount_service_account_token_false \
+    pods_automount_service_account_token_unset \
+    pod_projected_service_account_token_expiration_seconds; do
+    assert_kv "${file}" "${key}" unknown
+  done
+  # And the reads those fields would have selected are never made. The
+  # ServiceAccount read is the one an unconfirmed identity used to reach, by
+  # way of the account name it carried; the pod read has always been gated on
+  # a confirmed workload, so that line is a standing guard rather than a
+  # check on the behaviour this helper was written for.
+  assert_not_contains "${MOCK_DIR}/argv.log" "get serviceaccount"
+  assert_not_contains "${MOCK_DIR}/argv.log" "get pods"
 }
 
 # The whole point of the artifact is that it is bounded: a reader, and a
@@ -431,6 +475,29 @@ done < "${MOCK_DIR}/argv.log"
 pass
 
 # ---------------------------------------------------------------------------
+# The replica counters all arrive from one "|"-separated read, so their order
+# is the only thing that puts each value under the right key. Give every one of
+# them a different value: with the healthy fixture's 1/1/1/1 any two of them
+# could be transposed and nothing would notice.
+# ---------------------------------------------------------------------------
+new_case "replica-counters-are-not-transposed"
+write_healthy_mock "${MOCK_DIR}"
+echo -n "5" > "${MOCK_DIR}/deployment_spec_replicas"
+echo -n "4" > "${MOCK_DIR}/deployment_status_replicas"
+echo -n "3" > "${MOCK_DIR}/deployment_ready_replicas"
+echo -n "2" > "${MOCK_DIR}/deployment_available_replicas"
+echo -n "1" > "${MOCK_DIR}/deployment_unavailable_replicas"
+run_collect 1 ""
+assert_kv "${ARTIFACT}" status collected
+assert_kv "${ARTIFACT}" desired_replicas 5
+assert_kv "${ARTIFACT}" status_replicas 4
+assert_kv "${ARTIFACT}" ready_replicas 3
+assert_kv "${ARTIFACT}" available_replicas 2
+assert_kv "${ARTIFACT}" unavailable_replicas 1
+assert_bounded_records "${ARTIFACT}"
+pass
+
+# ---------------------------------------------------------------------------
 # A pod that answers nothing -- no Ready condition, no automount setting, no
 # projected token -- is a real pod, and the one a stuck workload produces. It
 # must be counted, not dropped.
@@ -483,10 +550,41 @@ new_case "workload-name-rejected"
 write_healthy_mock "${MOCK_DIR}"
 SA_TOKEN_DIAGNOSTICS_DEPLOYMENT="ocm agent; rm -rf /"
 run_collect 1 ""
+SA_TOKEN_DIAGNOSTICS_DEPLOYMENT="ocm-agent"
+assert_kv "${ARTIFACT}" status unavailable
 assert_kv "${ARTIFACT}" reason workload_not_selected
 assert_kv "${ARTIFACT}" workload_name unknown
 assert_not_contains "${ARTIFACT}" "rm -rf"
+# The point of the validator is that the name never reaches the CLI at all,
+# not merely that it stays out of the artifact.
+assert_file_absent "${MOCK_DIR}/argv.log"
+assert_bounded_records "${ARTIFACT}"
+pass
+
+# ---------------------------------------------------------------------------
+# "unknown" is the word the artifact uses for a fact it did not observe, and it
+# is also a legal object name. A workload actually called that must be read and
+# reported like any other, not refused as though its name had failed
+# validation -- the sentinel belongs to the artifact's vocabulary, not to the
+# set of names a cluster may use.
+# ---------------------------------------------------------------------------
+new_case "workload-named-unknown"
+write_healthy_mock "${MOCK_DIR}"
+echo -n "unknown" > "${MOCK_DIR}/deployment_name"
+SA_TOKEN_DIAGNOSTICS_DEPLOYMENT="unknown"
+run_collect 1 ""
 SA_TOKEN_DIAGNOSTICS_DEPLOYMENT="ocm-agent"
+assert_kv "${ARTIFACT}" status collected
+assert_kv "${ARTIFACT}" reason ok
+assert_kv "${ARTIFACT}" workload_name unknown
+assert_kv "${ARTIFACT}" workload_found true
+assert_kv "${ARTIFACT}" service_account named
+assert_kv "${ARTIFACT}" ready_replicas 1
+assert_kv "${ARTIFACT}" pods_observed 1
+grep -Fq "get deployment unknown" "${MOCK_DIR}/argv.log" \
+  || fail "the workload was never read"
+assert_exact_keys "${ARTIFACT}"
+assert_bounded_records "${ARTIFACT}"
 pass
 
 # ---------------------------------------------------------------------------
@@ -682,6 +780,11 @@ pass
 # the marker does not cover: every field, including the name, reads back unset,
 # so the answer is well-formed but cannot be confirmed to describe the workload
 # that was asked for.
+#
+# An unverified identity must take its dependent facts down with it. Every
+# other field of that answer describes whatever did answer, so recording any of
+# them -- or making the reads they select -- would put another object's facts,
+# or an inferred default, under this workload's heading.
 # ---------------------------------------------------------------------------
 new_case "workload-answering-to-no-name"
 write_healthy_mock "${MOCK_DIR}"
@@ -696,8 +799,40 @@ run_collect 1 ""
 assert_kv "${ARTIFACT}" reason ok
 assert_kv "${ARTIFACT}" workload_found unknown
 assert_kv "${ARTIFACT}" status incomplete
-assert_kv "${ARTIFACT}" service_account default
-assert_kv "${ARTIFACT}" service_account_found true
+# An absent serviceAccountName is the namespace default only for a workload
+# that was confirmed to be the selected one. Here it is one more unread field,
+# as is everything else that answer carried.
+assert_no_workload_facts_recorded "${ARTIFACT}"
+assert_exact_keys "${ARTIFACT}"
+assert_bounded_records "${ARTIFACT}"
+pass
+
+# ---------------------------------------------------------------------------
+# The other half of the same guard, and the one that would be read as fact: an
+# answer that names a DIFFERENT workload. Every field beside the name is
+# populated and plausible, so recording any of it would describe the wrong
+# deployment under the selected one's name -- and would send the reader of a
+# failed job to the wrong workload with full confidence.
+# ---------------------------------------------------------------------------
+new_case "workload-answering-to-another-name"
+write_healthy_mock "${MOCK_DIR}"
+echo -n "ocm-agent-canary" > "${MOCK_DIR}/deployment_name"
+echo -n "false" > "${MOCK_DIR}/deployment_automount"
+echo -n "3" > "${MOCK_DIR}/deployment_ready_replicas"
+echo -n "3600" > "${MOCK_DIR}/deployment_token_sources"
+run_collect 1 ""
+assert_kv "${ARTIFACT}" reason ok
+assert_kv "${ARTIFACT}" status incomplete
+assert_kv "${ARTIFACT}" workload_found unknown
+# The name recorded stays the one the step was configured with, never the one
+# the cluster answered with.
+assert_kv "${ARTIFACT}" workload_name ocm-agent
+# Not one fact of the object that did answer is reported, even though every
+# one of them came back populated and plausible.
+assert_no_workload_facts_recorded "${ARTIFACT}"
+# The name the cluster answered with is a cluster read, and never written out.
+assert_not_contains "${ARTIFACT}" "ocm-agent-canary"
+assert_exact_keys "${ARTIFACT}"
 assert_bounded_records "${ARTIFACT}"
 pass
 
@@ -889,6 +1024,44 @@ OPERATOR_NAMESPACE="openshift-ocm-agent-operator"
 assert_kv "${ARTIFACT}" status unavailable
 assert_kv "${ARTIFACT}" reason namespace_unavailable
 assert_file_absent "${MOCK_DIR}/argv.log"
+pass
+
+# ---------------------------------------------------------------------------
+# A value that is not an object name is still refused after that check stopped
+# keying on the word "unknown": a trailing hyphen is neither empty nor
+# flag-like, and must not reach the cluster as a namespace.
+# ---------------------------------------------------------------------------
+new_case "namespace-name-rejected-without-sentinel"
+write_healthy_mock "${MOCK_DIR}"
+OPERATOR_NAMESPACE="openshift-"
+run_collect 1 ""
+OPERATOR_NAMESPACE="openshift-ocm-agent-operator"
+assert_kv "${ARTIFACT}" status unavailable
+assert_kv "${ARTIFACT}" reason namespace_unavailable
+assert_file_absent "${MOCK_DIR}/argv.log"
+assert_exact_keys "${ARTIFACT}"
+assert_bounded_records "${ARTIFACT}"
+pass
+
+# ---------------------------------------------------------------------------
+# The namespace half of the sentinel confusion: a namespace legitimately named
+# "unknown" is a name, not a refusal, and the diagnostics must run in it.
+# ---------------------------------------------------------------------------
+new_case "namespace-named-unknown"
+write_healthy_mock "${MOCK_DIR}"
+OPERATOR_NAMESPACE="unknown"
+run_collect 1 ""
+OPERATOR_NAMESPACE="openshift-ocm-agent-operator"
+assert_kv "${ARTIFACT}" status collected
+assert_kv "${ARTIFACT}" reason ok
+assert_kv "${ARTIFACT}" workload_found true
+assert_kv "${ARTIFACT}" service_account_found true
+grep -Fq "get namespace unknown" "${MOCK_DIR}/argv.log" \
+  || fail "the namespace was never checked"
+grep -Fq "get deployment ocm-agent -n unknown" "${MOCK_DIR}/argv.log" \
+  || fail "the workload was never read in the namespace"
+assert_exact_keys "${ARTIFACT}"
+assert_bounded_records "${ARTIFACT}"
 pass
 
 # ---------------------------------------------------------------------------

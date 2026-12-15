@@ -82,6 +82,19 @@ sa_token_name() {
     fi
 }
 
+# True when sa_token_name refused the value, so it must not be handed to `oc`.
+#
+# Ask it this way round rather than comparing the answer with "unknown": that
+# word is both how a refusal is spelled and a perfectly legal object name, so a
+# workload or namespace really called "unknown" would otherwise be turned away
+# as though its name were malformed. A refusal replaces the value; an accepted
+# name comes back exactly as it went in. Nothing is relaxed by this -- an
+# empty, flag-like or otherwise non-conforming value is still replaced, and so
+# is still refused here, the empty string included.
+sa_token_name_refused() {
+    [[ "$(sa_token_name "$1")" != "$1" ]]
+}
+
 # Map an optional boolean field to true, false or unset. An unset field is not
 # an unknown: it means the object really does leave the default in place.
 sa_token_tristate() {
@@ -222,7 +235,17 @@ collect_sa_token_diagnostics() {
     local pods_with_token="unknown" pods_without_token="unknown"
     local pods_automount_true="unknown" pods_automount_false="unknown" pods_automount_unset="unknown"
     local pod_token_expiration="unknown"
-    local found_name="" template_expirations=""
+    # Every field of the workload read lands in one of these read_* temporaries
+    # and is only copied into a record above once the answer has identified
+    # itself as the workload that was asked for. Keeping the two sets apart is
+    # what lets an unverified answer leave every record it would have filled at
+    # "unknown", and the naming is what makes that visible: nothing the read
+    # produces is a record variable, so no raw cluster value can reach the
+    # artifact without passing a validator on the way.
+    local read_name="" read_sa_name="" read_automount="" read_desired=""
+    local read_status_replicas="" read_ready_replicas=""
+    local read_available_replicas="" read_unavailable_replicas=""
+    local read_expirations=""
     local selector pods_raw pod_line ready automount expirations exp exp_first
     local exp_values="" exp_invalid=false exp_count=0 line_count=0
 
@@ -246,12 +269,12 @@ collect_sa_token_diagnostics() {
     workload_name=$(sa_token_name "${workload}")
     if [[ -z "${kube_cmd}" ]]; then
         reason="cli_unavailable"
-    elif [[ -z "${workload}" || "${workload_name}" == "unknown" ]]; then
+    elif sa_token_name_refused "${workload}"; then
         reason="workload_not_selected"
     # The namespace reaches `oc` as a bare argument here, so it is validated
-    # first: a value that is not an object name could otherwise be read as a
-    # flag and change what the command does.
-    elif [[ "$(sa_token_name "${ns}")" == "unknown" ]]; then
+    # first and the same way: a value that is not an object name could
+    # otherwise be read as a flag and change what the command does.
+    elif sa_token_name_refused "${ns}"; then
         reason="namespace_unavailable"
     elif ! ${kube_cmd} get namespace "${ns}" --request-timeout=30s &>/dev/null; then
         reason="namespace_unavailable"
@@ -291,24 +314,32 @@ collect_sa_token_diagnostics() {
     fi
 
     if [[ "${workload_found}" == "true" ]]; then
-        IFS='|' read -r found_name sa_name workload_automount desired_replicas \
-            status_replicas ready_replicas available_replicas unavailable_replicas \
-            template_expirations <<< "${out}"
+        IFS='|' read -r read_name read_sa_name read_automount read_desired \
+            read_status_replicas read_ready_replicas read_available_replicas \
+            read_unavailable_replicas read_expirations <<< "${out}"
 
-        if [[ "${found_name}" != "${workload_name}" ]]; then
-            # The object answered to a name other than the one asked for.
+        if [[ "${read_name}" != "${workload_name}" ]]; then
+            # The object answered to a name other than the one asked for, or
+            # to no name at all. Either way the fields beside it describe
+            # whatever did answer, not the selected workload, so none of them
+            # is recorded and none of the reads that follow from them is made.
             workload_found="unknown"
             SA_TOKEN_DIAGNOSTICS_INCOMPLETE=true
         fi
+    fi
 
+    # Only an answer that identified itself as the selected workload gets to
+    # describe it. Everything in here either records one of that answer's
+    # fields or is derived from one, so an unverified answer leaves the lot at
+    # "unknown" rather than contributing a plausible-looking guess -- an
+    # inferred "default" ServiceAccount, a zero ready_replicas, an "unset"
+    # automount -- that reads exactly like an observation.
+    if [[ "${workload_found}" == "true" ]]; then
         # An empty serviceAccountName is the namespace's "default" account. The
         # name itself is cluster-read, so it is used to address the account and
         # never written out; only whether it is the default is recorded.
-        # Comparing the validator's answer with the value tells a rejected name
-        # from one that happens to read like the "unknown" the validator
-        # returns, so neither is mistaken for the other.
-        sa_name="${sa_name:-default}"
-        if [[ "$(sa_token_name "${sa_name}")" != "${sa_name}" ]]; then
+        sa_name="${read_sa_name:-default}"
+        if sa_token_name_refused "${sa_name}"; then
             # Read, but not a name this step will hand to `oc`.
             SA_TOKEN_DIAGNOSTICS_INCOMPLETE=true
         elif [[ "${sa_name}" == "default" ]]; then
@@ -319,20 +350,20 @@ collect_sa_token_diagnostics() {
             sa_kind="named"
         fi
 
-        workload_automount=$(sa_token_tristate "${workload_automount}")
+        workload_automount=$(sa_token_tristate "${read_automount}")
         # Unlike the status counters, an absent spec.replicas is not a zero; it
         # defaults to one. Report it as unknown rather than guess.
-        desired_replicas=$(sa_token_int "${desired_replicas}")
-        status_replicas=$(sa_token_status_count "${status_replicas}")
-        ready_replicas=$(sa_token_status_count "${ready_replicas}")
-        available_replicas=$(sa_token_status_count "${available_replicas}")
-        unavailable_replicas=$(sa_token_status_count "${unavailable_replicas}")
+        desired_replicas=$(sa_token_int "${read_desired}")
+        status_replicas=$(sa_token_status_count "${read_status_replicas}")
+        ready_replicas=$(sa_token_status_count "${read_ready_replicas}")
+        available_replicas=$(sa_token_status_count "${read_available_replicas}")
+        unavailable_replicas=$(sa_token_status_count "${read_unavailable_replicas}")
 
         # Every projected ServiceAccount token source carries an
         # expirationSeconds, so counting the values counts the sources without
         # reading a path, an audience or any other string into the artifact.
         template_token_sources=0
-        for exp in ${template_expirations}; do
+        for exp in ${read_expirations}; do
             if [[ "$(sa_token_int "${exp}")" != "unknown" ]]; then
                 template_token_sources=$((template_token_sources + 1))
             else
@@ -493,7 +524,10 @@ collect_sa_token_diagnostics() {
         echo "# \"unknown\" means the fact was not observed -- forbidden, unavailable"
         echo "# or ambiguous -- and never that the answer is negative. A \"false\" for"
         echo "# workload_found or service_account_found is the other way round: the"
-        echo "# API server answered that the object is not there."
+        echo "# API server answered that the object is not there. workload_name is"
+        echo "# exempt from the convention: it is a name, and a workload may really"
+        echo "# be called \"unknown\", so read it together with status and reason"
+        echo "# rather than on its own."
         echo "schema=1"
         echo "status=${status}"
         echo "reason=${reason}"
