@@ -3,12 +3,12 @@ set -euo pipefail
 
 # Bootstrap for interop-opp-must-gather-acs: fetches payload out of the
 # single bash -c argument to stay below MAX_ARG_STRLEN (131072).
-# Payload lives alongside this file as interop-opp-must-gather-acs-payload.sh
+# Payload lives alongside this file as interop-opp-must-gather-acs-payload-commands.sh
 # and is fetched from raw.githubusercontent at the Prow-provided commit ref.
 
 PAYLOAD_SHA256="803f4e2321d0d44b2c9a396488ba871e89933fa28f42c2a0585e2ff217837e7e"
 STEP_SUBDIR="ci-operator/step-registry/interop/opp/must-gather-acs"
-PAYLOAD_FILE="interop-opp-must-gather-acs-payload.sh"
+PAYLOAD_FILE="interop-opp-must-gather-acs-payload-commands.sh"
 
 resolve_ref() {
   if [[ -n "${PULL_PULL_SHA:-}" ]]; then
