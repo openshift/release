@@ -1,0 +1,27 @@
+workflow:
+  as: openshift-e2e-azure-ovn-basic
+  steps:
+    allow_best_effort_post_steps: true
+    pre:
+    - chain: ipi-conf-azure
+    - ref: ipi-conf-azure-custom-region
+    - ref: ipi-conf-azure-networking-type
+    - ref: ovn-conf
+    - ref: rhcos-conf-osstream
+    - chain: ipi-install
+    - ref: ipi-azure-rbac
+    test:
+    - ref: openshift-e2e-test
+    post:
+    - chain: gather-network
+    - chain: gather-core-dump
+    - chain: ipi-deprovision
+    env:
+      AZURE_COMPUTE_NETWORKING_TYPE: Basic
+      CUSTOM_AZURE_REGION: westus
+      FAIL_ON_CORE_DUMP: "false"
+  documentation: |-
+    The Openshift E2E OVN workflow executes the common end-to-end test suite with the
+    OVNKubernetes network plugin on Azure using the Basic VM networking type. The cluster
+    is provisioned in the westus region by default. The region and networking type can be
+    overridden via CUSTOM_AZURE_REGION and AZURE_COMPUTE_NETWORKING_TYPE.
