@@ -202,7 +202,9 @@ function decodeXml(value: string): string {
 // Playwright project is one <testsuite>. A spec run by several projects is merged.
 export function parseJunit(xml: string): JunitResults {
   const results: JunitResults = new Map();
-  for (const match of xml.matchAll(/<testsuite\s([^>]*)>/g)) {
+  // Test output is kept in CDATA sections, which could contain text looking like a <testsuite>.
+  const markup = xml.replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, "");
+  for (const match of markup.matchAll(/<testsuite\s([^>]*)>/g)) {
     const attributes: Record<string, string> = {};
     for (const attribute of match[1].matchAll(/([\w:-]+)="([^"]*)"/g)) {
       attributes[attribute[1]] = decodeXml(attribute[2]);
@@ -334,14 +336,19 @@ export function buildMessage(input: AlertInput): { text: string; fineGrained: bo
 
 // --- GCS ---
 
-// Fetch with a timeout, retrying transport errors and transient HTTP errors. Returns null when every
-// attempt failed without a response.
-async function fetchWithRetry(url: string, retries = 2, timeoutMs = 20_000): Promise<Response | null> {
+// Fetch the body with a timeout, retrying transport errors, including a body cut off in transit,
+// and transient HTTP errors. Returns null when every attempt failed without a complete response.
+async function fetchWithRetry(
+  url: string,
+  retries = 2,
+  timeoutMs = 20_000,
+): Promise<{ status: number; body: string } | null> {
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
       const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+      const body = await response.text();
       if (![429, 500, 502, 503, 504].includes(response.status) || attempt === retries) {
-        return response;
+        return { status: response.status, body };
       }
     } catch (error) {
       if (attempt === retries) {
@@ -364,10 +371,10 @@ async function fetchObject(bucket: string, path: string): Promise<string | null>
   if (response.status === 404) {
     return null;
   }
-  if (!response.ok) {
+  if (response.status !== 200) {
     throw new Error(`HTTP ${response.status} from ${url}`);
   }
-  return response.text();
+  return response.body;
 }
 
 async function listObjects(
@@ -377,10 +384,10 @@ async function listObjects(
   const query = new URLSearchParams({ ...params, fields: "prefixes,nextPageToken" });
   const url = `${GCS_API_URL}/${bucket}/o?${query}`;
   const response = await fetchWithRetry(url);
-  if (response === null || !response.ok) {
+  if (response === null || response.status !== 200) {
     throw new Error(`listing ${url} failed: ${response ? `HTTP ${response.status}` : "no response"}`);
   }
-  const body = (await response.json()) as { prefixes?: string[]; nextPageToken?: string };
+  const body = JSON.parse(response.body) as { prefixes?: string[]; nextPageToken?: string };
   return { prefixes: body.prefixes ?? [], nextPageToken: body.nextPageToken ?? "" };
 }
 
@@ -622,11 +629,14 @@ export async function buildHistory(options: {
   buildId: string;
   jobNameSafe: string;
   current: RunStatus;
-  currentStepPath: string;
+  // Test step directory of the current run per deployment label, and for a run without deployments.
+  currentStepPaths: Map<string, string>;
+  defaultStepPath: string;
   runs: number;
 }): Promise<History> {
-  const { bucket, periodicJob, buildId, jobNameSafe, current, currentStepPath, runs } = options;
-  const stepRef = currentStepPath.split("/").pop() ?? "";
+  const { bucket, periodicJob, buildId, jobNameSafe, current, currentStepPaths, defaultStepPath, runs } = options;
+  const stepPathOf = (label: string): string => currentStepPaths.get(label) ?? defaultStepPath;
+  const stepRef = (currentStepPaths.values().next().value ?? defaultStepPath).split("/").pop() ?? "";
 
   // Earlier runs, newest first. Prow build IDs grow over time across all jobs, so rehearsals and
   // local dry runs of an older build also see only the runs before them.
@@ -678,7 +688,7 @@ export async function buildHistory(options: {
     ...new Set(current.deployments.filter((d) => d.testFailed && !d.failedToDeploy).map((d) => d.label)),
   ];
   for (const label of failingLabels) {
-    const currentJunit = await readCurrentJunit(bucket, currentStepPath, label);
+    const currentJunit = await readCurrentJunit(bucket, stepPathOf(label), label);
     if (currentJunit === null) {
       warn(`no JUnit results of ${label} in the current run, the failing specs are not listed.`);
       continue;
@@ -819,7 +829,8 @@ export async function main(): Promise<number> {
           buildId: env("BUILD_ID"),
           jobNameSafe: env("JOB_NAME_SAFE"),
           current: status,
-          currentStepPath: stepPaths[0] ?? topStepPath,
+          currentStepPaths: new Map(status.deployments.map((d, i) => [d.label, stepPaths[i]])),
+          defaultStepPath: topStepPath,
           runs,
         }),
         HISTORY_TIMEOUT_MS,
@@ -880,14 +891,16 @@ if (import.meta.main === undefined) {
   console.error("Node.js 24.3 or later is required to send the alert.");
   process.exit(1);
 }
+// Exit once the output is written; requests still pending after the history timeout get 5 seconds.
+const exit = (code: number): void => {
+  process.exitCode = code;
+  setTimeout(() => process.exit(code), 5000).unref();
+};
 if (import.meta.main) {
-  main().then(
-    (code) => process.exit(code),
-    (error) => {
-      console.error(error);
-      process.exit(1);
-    },
-  );
+  main().then(exit, (error) => {
+    console.error(error);
+    exit(1);
+  });
 }
 TYPESCRIPT
 
