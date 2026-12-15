@@ -119,7 +119,7 @@ _on_exit() {
   fi
   exit "${_rc}"
 }
-trap '_on_exit $?' EXIT
+trap '_exit_rc=$?; _on_exit "${_exit_rc}"' EXIT
 trap '_on_exit 143 TERM' TERM
 trap '_on_exit 130 INT' INT
 
@@ -144,9 +144,9 @@ fi
 
 _tmp_clone=$(mktemp -d /tmp/policy-collection-acs-assert-XXXXXX)
 cleanup_clone() { rm -rf "${_tmp_clone}" 2>/dev/null || true; }
-trap 'cleanup_clone; _on_exit $?' EXIT
-trap 'cleanup_clone; _on_exit 143 TERM' TERM
-trap 'cleanup_clone; _on_exit 130 INT' INT
+trap '_exit_rc=$?; cleanup_clone; _on_exit "${_exit_rc}"' EXIT
+trap '_exit_rc=$?; cleanup_clone; _on_exit 143 TERM' TERM
+trap '_exit_rc=$?; cleanup_clone; _on_exit 130 INT' INT
 
 echo ">>> cloning policy-collection at ${POLICY_COLLECTION_REF}"
 if ! git clone --depth 1 --filter=blob:none https://github.com/stolostron/policy-collection.git "${_tmp_clone}/policy-collection" 2>&1; then
@@ -172,7 +172,8 @@ if [[ ! -f "${_src_file}" ]]; then
 fi
 
 # Count channel keys in source file (raw grep, not yaml parse, to catch duplicates)
-_src_channel_count=$(grep -c "^[[:space:]]*channel:" "${_src_file}" 2>/dev/null || echo "0")
+_src_channel_count=$(grep -c "^[[:space:]]*channel:" "${_src_file}" 2>/dev/null || true)
+if [[ -z "${_src_channel_count}" ]]; then echo "WARNING: could not read ${_src_file}, treating as 0" >&2; _src_channel_count=0; fi
 _src_channel_value=$(grep "^[[:space:]]*channel:" "${_src_file}" 2>/dev/null | head -n 1 | sed -E 's/^[[:space:]]*channel:[[:space:]]*//;s/[[:space:]]*$//' || echo "")
 
 echo ">>> source check: count=${_src_channel_count} value='${_src_channel_value}' file=${_src_file}"
@@ -231,15 +232,17 @@ PY
   if echo "${_live_result}" | grep -q "^error"; then
     echo "WARNING: OperatorPolicy parse error, falling back to Policy" >&2
   else
-    _live_count=$(echo "${_live_result}" | grep "^count:" | cut -d: -f2 | tr -d ' ')
-    _live_value=$(echo "${_live_result}" | grep "^value:" | head -n 1 | cut -d: -f2- | sed 's/^ *//')
-    _live_extra=$(echo "${_live_result}" | grep "^value:" | wc -l | tr -d ' ')
+    _live_count=$(echo "${_live_result}" | grep "^count:" | cut -d: -f2 | tr -d ' ' || true)
     if [[ -n "${_live_count}" ]]; then
       if [[ "${_live_count}" -eq 0 ]]; then
         echo "ERROR: zero channel keys in live OperatorPolicy" >&2
         _classify "acs-channel-not-found" "zero channel keys in live OperatorPolicy (name rhacs-operator)"
         exit 1
       fi
+      _live_value=$(echo "${_live_result}" | grep "^value:" 2>/dev/null | head -n 1 | cut -d: -f2- | sed 's/^ *//' || true)
+      _live_extra=$(echo "${_live_result}" | grep "^value:" 2>/dev/null | wc -l | tr -d ' ' || true)
+      if [[ -z "${_live_value}" ]]; then _live_value=""; fi
+      if [[ -z "${_live_extra}" ]]; then _live_extra=0; fi
       if [[ "${_live_count}" -gt 1 ]]; then
         echo "ERROR: multiple channel keys (${_live_count}) in live OperatorPolicy" >&2
         _classify "acs-channel-duplicate" "multiple channel keys (${_live_count}) in live OperatorPolicy"
@@ -253,7 +256,7 @@ PY
       echo ">>> live OperatorPolicy check passed: exactly one channel=stable"
       cleanup_clone
       # restore traps without cleanup
-      trap '_on_exit $?' EXIT
+      trap '_exit_rc=$?; _on_exit "${_exit_rc}"' EXIT
       trap '_on_exit 143 TERM' TERM
       trap '_on_exit 130 INT' INT
       exit 0
@@ -301,8 +304,7 @@ if echo "${_live_policy_result}" | grep -q "^error"; then
   _classify "acs-channel-query-failed" "Policy json parse failed"
   exit 1
 fi
-_live_count=$(echo "${_live_policy_result}" | grep "^count:" | cut -d: -f2 | tr -d ' ')
-_live_value=$(echo "${_live_policy_result}" | grep "^value:" | head -n 1 | cut -d: -f2- | sed 's/^ *//')
+_live_count=$(echo "${_live_policy_result}" | grep "^count:" | cut -d: -f2 | tr -d ' ' || true)
 
 if [[ -z "${_live_count}" ]]; then
   echo "ERROR: could not determine live channel count" >&2
@@ -314,6 +316,8 @@ if [[ "${_live_count}" -eq 0 ]]; then
   _classify "acs-channel-not-found" "zero channel keys in live Policy templates"
   exit 1
 fi
+_live_value=$(echo "${_live_policy_result}" | grep "^value:" 2>/dev/null | head -n 1 | cut -d: -f2- | sed 's/^ *//' || true)
+if [[ -z "${_live_value}" ]]; then _live_value=""; fi
 if [[ "${_live_count}" -gt 1 ]]; then
   echo "ERROR: multiple channel keys (${_live_count}) in live Policy" >&2
   _classify "acs-channel-duplicate" "multiple channel keys (${_live_count}) in live Policy"
@@ -328,7 +332,7 @@ fi
 echo ">>> live Policy check passed: exactly one channel=stable"
 
 cleanup_clone
-trap '_on_exit $?' EXIT
+trap '_exit_rc=$?; _on_exit "${_exit_rc}"' EXIT
 trap '_on_exit 143 TERM' TERM
 trap '_on_exit 130 INT' INT
 exit 0
