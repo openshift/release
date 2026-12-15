@@ -24,7 +24,464 @@ collect_operator_logs() {
     fi
 }
 
-trap 'collect_operator_logs; CHILDREN=$(jobs -p); if test -n "${CHILDREN}"; then kill ${CHILDREN} && wait; fi' TERM EXIT
+# The helpers between the markers below are extracted and sourced by
+# hack/tests/rosa-operator-e2e-commands_test.sh, which exercises them against a
+# mocked cluster CLI. Keep them self-contained and free of side effects at
+# definition time.
+# BEGIN: sa-token-diagnostics helpers
+
+# Name of the artifact written by collect_sa_token_diagnostics.
+SA_TOKEN_DIAGNOSTICS_FILE="sa-token-diagnostics.txt"
+# Written once per step, even though both the TERM and the EXIT trap fire on a
+# timed-out job.
+SA_TOKEN_DIAGNOSTICS_DONE=false
+# Set when any read did not return an answer, so the artifact says so instead of
+# letting a reader mistake an unknown for an observation.
+SA_TOKEN_DIAGNOSTICS_INCOMPLETE=false
+# A workload with more pods than this is reported as truncated rather than
+# walked, so the artifact stays bounded whatever the cluster holds.
+SA_TOKEN_DIAGNOSTICS_POD_LIMIT=20
+
+# Echo the value when it is one of the allowed literals, otherwise "unknown".
+# Every value in the artifact passes through this, sa_token_int or
+# sa_token_name, so nothing read from the cluster is written out verbatim.
+sa_token_enum() {
+    local value="$1"
+    shift
+    local allowed
+    for allowed in "$@"; do
+        if [[ "${value}" == "${allowed}" ]]; then
+            echo "${value}"
+            return 0
+        fi
+    done
+    echo "unknown"
+}
+
+# Echo a bounded non-negative integer, otherwise "unknown". Ten digits covers
+# every field read here -- a replica count, and an expirationSeconds the API
+# bounds at 1<<32 -- while still refusing anything unbounded.
+sa_token_int() {
+    local value="$1"
+    if [[ "${value}" =~ ^[0-9]{1,10}$ ]]; then
+        echo "${value}"
+    else
+        echo "unknown"
+    fi
+}
+
+# Echo a Kubernetes object name (an RFC 1123 subdomain), otherwise "unknown".
+# Names reach `oc` as arguments, so a value that is not a name -- one that
+# could be read as a flag, for instance -- is refused rather than passed on.
+sa_token_name() {
+    local value="$1"
+    if [[ ${#value} -le 253 && "${value}" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$ ]]; then
+        echo "${value}"
+    else
+        echo "unknown"
+    fi
+}
+
+# Map an optional boolean field to true, false or unset. An unset field is not
+# an unknown: it means the object really does leave the default in place.
+sa_token_tristate() {
+    local value="$1"
+    if [[ -z "${value}" ]]; then
+        echo "unset"
+    else
+        sa_token_enum "${value}" "true" "false"
+    fi
+}
+
+# Map an omitempty integer status field, where an absent value is a real zero.
+sa_token_status_count() {
+    local value="$1"
+    if [[ -z "${value}" ]]; then
+        echo "0"
+    else
+        sa_token_int "${value}"
+    fi
+}
+
+# Read one jsonpath expression from one object. Echoes the value and returns 0
+# when the object was read, and returns 1 when it was not -- not found,
+# forbidden, timed out. An empty echo therefore means an unset field on an
+# object that was read, which the callers keep distinct from a failed read.
+sa_token_read() {
+    local kube_cmd="$1" kind="$2" name="$3" ns="$4" jsonpath="$5" out
+    if out=$(${kube_cmd} get "${kind}" "${name}" -n "${ns}" --request-timeout=30s -o jsonpath="${jsonpath}" 2>/dev/null); then
+        printf '%s' "${out}"
+        return 0
+    fi
+    return 1
+}
+
+# Echo the workload's equality label selector, or return 1 when it cannot be
+# turned into one safely. The selector is the only cluster-read value that is
+# sent back to the API server, so it is length-bounded and must match the
+# characters of a plain `key=value,key=value` selector; anything else is
+# refused and the pod records become unknown. It is never written to the
+# artifact.
+#
+# A selector that also has matchExpressions is refused rather than narrowed to
+# its matchLabels: the matchLabels alone select a superset, which would count
+# pods of another workload as if they were this one's. An unknown is the right
+# answer there, not a plausible wrong one. The marker the template emits for
+# that case cannot be mistaken for a selector, because the pattern below
+# requires the value to start with an alphanumeric.
+sa_token_selector() {
+    local kube_cmd="$1" name="$2" ns="$3" selector
+    selector=$(${kube_cmd} get deployment "${name}" -n "${ns}" --request-timeout=30s \
+        -o go-template='{{if .spec.selector.matchExpressions}}!{{end}}{{range $k, $v := .spec.selector.matchLabels}}{{$k}}={{$v}},{{end}}' 2>/dev/null) || return 1
+    selector="${selector%,}"
+    if [[ -z "${selector}" || ${#selector} -gt 253 ]]; then
+        return 1
+    fi
+    if [[ ! "${selector}" =~ ^[A-Za-z0-9][-A-Za-z0-9_./=,]*$ ]]; then
+        return 1
+    fi
+    printf '%s' "${selector}"
+}
+
+# Record how the selected workload is wired for ServiceAccount token
+# authentication, and how many of its pods are ready.
+#
+# When an operator's e2e suite fails while the operator cannot authenticate to
+# the API server, the artifacts say which assertion failed but nothing about
+# whether the workload was even given a token to authenticate with. The three
+# facts that separate "the token was never projected" from "the token was
+# projected and rejected" -- the pod template's and the ServiceAccount's
+# automountServiceAccountToken, the projected ServiceAccount token volumes, and
+# how many pods are ready -- are all namespace-local metadata, and none of them
+# reaches the artifacts today.
+#
+# This is a metadata snapshot, not an authentication test. It records how the
+# workload is configured; it does not attempt a request as the ServiceAccount,
+# and it cannot say whether a token that was projected is accepted. Finding out
+# why the API server rejected a request means reading audit events, which is an
+# authorized operator follow-up and deliberately not collected here.
+#
+# Scope, deliberately narrow:
+#   - opt-in: nothing is read or written unless COLLECT_SA_TOKEN_DIAGNOSTICS is
+#     "true" and SA_TOKEN_DIAGNOSTICS_DEPLOYMENT names the workload;
+#   - failure-only: nothing is written when the step is on its way to success;
+#   - read-only: `get` on the Deployment, its ServiceAccount and its pods in the
+#     operator namespace, with the step's existing access. No impersonation, no
+#     exec, no Secret or token-file read, no write of any kind;
+#   - bounded: a fixed set of keys whose values are a closed vocabulary or a
+#     bounded integer. Nothing read from the cluster is written out verbatim:
+#     no object dumps, no names, no identifiers, no message or reason strings.
+#     The one name in the artifact is the workload this step was configured to
+#     describe, which the public ci-operator config already carries;
+#   - every record that was not observed is written as "unknown", so a forbidden,
+#     unavailable or ambiguous read is never mistaken for a negative result.
+#
+# It cannot change the outcome of the step: it runs from the exit trap, after
+# the test result is decided, and every failure inside it is swallowed.
+collect_sa_token_diagnostics() {
+    local rc="$1"
+    local signal="${2:-}"
+    local ns="${OPERATOR_NAMESPACE:-openshift-${OPERATOR_NAME:-}}"
+    local workload="${SA_TOKEN_DIAGNOSTICS_DEPLOYMENT:-}"
+    local kube_cmd out status reason
+    local workload_name="unknown" workload_found="unknown"
+    local sa_name="" sa_usable=false sa_kind="unknown" sa_found="unknown"
+    local workload_automount="unknown" sa_automount="unknown" effective_automount="unknown"
+    local template_token_sources="unknown"
+    local desired_replicas="unknown" status_replicas="unknown" ready_replicas="unknown"
+    local available_replicas="unknown" unavailable_replicas="unknown"
+    local pods_observed="unknown" pods_truncated="unknown"
+    local pods_ready="unknown" pods_not_ready="unknown" pods_ready_unknown="unknown"
+    local pods_with_token="unknown" pods_without_token="unknown"
+    local pods_automount_true="unknown" pods_automount_false="unknown" pods_automount_unset="unknown"
+    local pod_token_expiration="unknown"
+    local found_name="" template_expirations=""
+    local selector pods_raw pod_line ready automount expirations exp exp_first
+    local exp_values="" exp_invalid=false exp_count=0 line_count=0
+
+    [[ "${COLLECT_SA_TOKEN_DIAGNOSTICS:-}" == "true" ]] || return 0
+    [[ "${SA_TOKEN_DIAGNOSTICS_DONE}" == "false" ]] || return 0
+    # Failure-only. A step on its way to success produces no artifact at all; a
+    # termination counts as a failure because the outcome is already lost.
+    [[ "${rc}" != "0" || "${signal}" == "terminated" ]] || return 0
+    [[ -n "${ARTIFACT_DIR:-}" ]] || return 0
+    SA_TOKEN_DIAGNOSTICS_DONE=true
+    SA_TOKEN_DIAGNOSTICS_INCOMPLETE=false
+
+    if command -v oc &>/dev/null; then
+        kube_cmd="oc"
+    elif command -v kubectl &>/dev/null; then
+        kube_cmd="kubectl"
+    else
+        kube_cmd=""
+    fi
+
+    workload_name=$(sa_token_name "${workload}")
+    if [[ -z "${kube_cmd}" ]]; then
+        reason="cli_unavailable"
+    elif [[ -z "${workload}" || "${workload_name}" == "unknown" ]]; then
+        reason="workload_not_selected"
+    # The namespace reaches `oc` as a bare argument here, so it is validated
+    # first: a value that is not an object name could otherwise be read as a
+    # flag and change what the command does.
+    elif [[ "$(sa_token_name "${ns}")" == "unknown" ]]; then
+        reason="namespace_unavailable"
+    elif ! ${kube_cmd} get namespace "${ns}" --request-timeout=30s &>/dev/null; then
+        reason="namespace_unavailable"
+    else
+        reason="ok"
+    fi
+
+    if [[ "${reason}" == "ok" ]]; then
+        # One read for the whole workload. Nine reads of the same object would
+        # each carry their own 30s timeout, and this runs on the way out of a
+        # step that may already be out of time.
+        if out=$(sa_token_read "${kube_cmd}" deployment "${workload}" "${ns}" \
+            '{.metadata.name}|{.spec.template.spec.serviceAccountName}|{.spec.template.spec.automountServiceAccountToken}|{.spec.replicas}|{.status.replicas}|{.status.readyReplicas}|{.status.availableReplicas}|{.status.unavailableReplicas}|{.spec.template.spec.volumes[*].projected.sources[*].serviceAccountToken.expirationSeconds}'); then
+            workload_found="true"
+        else
+            workload_found="false"
+            reason="workload_not_found"
+        fi
+    fi
+
+    if [[ "${workload_found}" == "true" ]]; then
+        IFS='|' read -r found_name sa_name workload_automount desired_replicas \
+            status_replicas ready_replicas available_replicas unavailable_replicas \
+            template_expirations <<< "${out}"
+
+        if [[ "${found_name}" != "${workload_name}" ]]; then
+            # The object answered to a name other than the one asked for.
+            workload_found="unknown"
+            SA_TOKEN_DIAGNOSTICS_INCOMPLETE=true
+        fi
+
+        # An empty serviceAccountName is the namespace's "default" account. The
+        # name itself is cluster-read, so it is used to address the account and
+        # never written out; only whether it is the default is recorded.
+        # Comparing the validator's answer with the value tells a rejected name
+        # from one that happens to read like the "unknown" the validator
+        # returns, so neither is mistaken for the other.
+        sa_name="${sa_name:-default}"
+        if [[ "$(sa_token_name "${sa_name}")" != "${sa_name}" ]]; then
+            # Read, but not a name this step will hand to `oc`.
+            SA_TOKEN_DIAGNOSTICS_INCOMPLETE=true
+        elif [[ "${sa_name}" == "default" ]]; then
+            sa_usable=true
+            sa_kind="default"
+        else
+            sa_usable=true
+            sa_kind="named"
+        fi
+
+        workload_automount=$(sa_token_tristate "${workload_automount}")
+        # Unlike the status counters, an absent spec.replicas is not a zero; it
+        # defaults to one. Report it as unknown rather than guess.
+        desired_replicas=$(sa_token_int "${desired_replicas}")
+        status_replicas=$(sa_token_status_count "${status_replicas}")
+        ready_replicas=$(sa_token_status_count "${ready_replicas}")
+        available_replicas=$(sa_token_status_count "${available_replicas}")
+        unavailable_replicas=$(sa_token_status_count "${unavailable_replicas}")
+
+        # Every projected ServiceAccount token source carries an
+        # expirationSeconds, so counting the values counts the sources without
+        # reading a path, an audience or any other string into the artifact.
+        template_token_sources=0
+        for exp in ${template_expirations}; do
+            if [[ "$(sa_token_int "${exp}")" != "unknown" ]]; then
+                template_token_sources=$((template_token_sources + 1))
+            else
+                template_token_sources="unknown"
+                SA_TOKEN_DIAGNOSTICS_INCOMPLETE=true
+                break
+            fi
+        done
+    fi
+
+    if [[ "${sa_usable}" == "true" ]]; then
+        if out=$(sa_token_read "${kube_cmd}" serviceaccount "${sa_name}" "${ns}" '{.automountServiceAccountToken}'); then
+            sa_found="true"
+            sa_automount=$(sa_token_tristate "${out}")
+        else
+            # A ServiceAccount the step may not read is not a missing one, so
+            # this stays unknown rather than claiming the account is absent.
+            sa_found="unknown"
+            SA_TOKEN_DIAGNOSTICS_INCOMPLETE=true
+        fi
+    fi
+
+    # The pod template's setting wins over the ServiceAccount's, and both unset
+    # leaves the Kubernetes default of true.
+    case "${workload_automount}:${sa_automount}" in
+        true:*)      effective_automount="true" ;;
+        false:*)     effective_automount="false" ;;
+        unset:true)  effective_automount="true" ;;
+        unset:false) effective_automount="false" ;;
+        unset:unset) effective_automount="true" ;;
+        *)           effective_automount="unknown" ;;
+    esac
+
+    # Pods, not the template: on OpenShift the API token volume is injected at
+    # admission, so a workload whose template declares no projected token can
+    # still run pods that have one. Reading the pods is what tells them apart.
+    if [[ "${workload_found}" == "true" ]]; then
+        if selector=$(sa_token_selector "${kube_cmd}" "${workload}" "${ns}"); then
+            if pods_raw=$(${kube_cmd} get pods -n "${ns}" --selector "${selector}" --request-timeout=30s \
+                -o jsonpath='{range .items[*]}{range .status.conditions[?(@.type=="Ready")]}{.status}{end}{"|"}{.spec.automountServiceAccountToken}{"|"}{.spec.volumes[*].projected.sources[*].serviceAccountToken.expirationSeconds}{"\n"}{end}' 2>/dev/null); then
+                pods_observed=0
+                pods_truncated="false"
+                pods_ready=0
+                pods_not_ready=0
+                pods_ready_unknown=0
+                pods_with_token=0
+                pods_without_token=0
+                pods_automount_true=0
+                pods_automount_false=0
+                pods_automount_unset=0
+                # Filter on the raw line, not on the parsed fields: a pod with
+                # no Ready condition, no automount setting and no projected
+                # token is all-empty fields but a real pod, and dropping it
+                # would undercount exactly the pods this artifact exists for.
+                # Only the trailing newline of the response is skipped.
+                while IFS= read -r pod_line; do
+                    [[ -n "${pod_line}" ]] || continue
+                    IFS='|' read -r ready automount expirations <<< "${pod_line}"
+                    line_count=$((line_count + 1))
+                    if [[ ${line_count} -gt ${SA_TOKEN_DIAGNOSTICS_POD_LIMIT} ]]; then
+                        pods_truncated="true"
+                        break
+                    fi
+                    pods_observed=$((pods_observed + 1))
+                    case "${ready}" in
+                        True)  pods_ready=$((pods_ready + 1)) ;;
+                        False) pods_not_ready=$((pods_not_ready + 1)) ;;
+                        *)     pods_ready_unknown=$((pods_ready_unknown + 1)) ;;
+                    esac
+                    case "${automount}" in
+                        true)  pods_automount_true=$((pods_automount_true + 1)) ;;
+                        false) pods_automount_false=$((pods_automount_false + 1)) ;;
+                        "")    pods_automount_unset=$((pods_automount_unset + 1)) ;;
+                        # Counted nowhere rather than guessed at, so the three
+                        # counters never add up to more than they observed.
+                        *)     SA_TOKEN_DIAGNOSTICS_INCOMPLETE=true ;;
+                    esac
+                    if [[ -z "${expirations}" ]]; then
+                        pods_without_token=$((pods_without_token + 1))
+                    else
+                        pods_with_token=$((pods_with_token + 1))
+                    fi
+                    for exp in ${expirations}; do
+                        if [[ "$(sa_token_int "${exp}")" != "unknown" ]]; then
+                            case " ${exp_values} " in
+                                *" ${exp} "*) ;;
+                                *) exp_values="${exp_values}${exp} " ;;
+                            esac
+                        else
+                            exp_invalid=true
+                        fi
+                    done
+                done <<< "${pods_raw}"
+                if [[ "${exp_invalid}" == "true" ]]; then
+                    pod_token_expiration="unknown"
+                    SA_TOKEN_DIAGNOSTICS_INCOMPLETE=true
+                else
+                    exp_count=0
+                    exp_first=""
+                    for exp in ${exp_values}; do
+                        exp_count=$((exp_count + 1))
+                        [[ -n "${exp_first}" ]] || exp_first="${exp}"
+                    done
+                    case "${exp_count}" in
+                        0) pod_token_expiration="none" ;;
+                        1) pod_token_expiration=$(sa_token_int "${exp_first}") ;;
+                        *) pod_token_expiration="mixed" ;;
+                    esac
+                fi
+                if [[ "${pods_truncated}" == "true" ]]; then
+                    SA_TOKEN_DIAGNOSTICS_INCOMPLETE=true
+                fi
+            else
+                SA_TOKEN_DIAGNOSTICS_INCOMPLETE=true
+            fi
+        else
+            SA_TOKEN_DIAGNOSTICS_INCOMPLETE=true
+        fi
+    fi
+
+    if [[ "${reason}" != "ok" ]]; then
+        status="unavailable"
+    elif [[ "${SA_TOKEN_DIAGNOSTICS_INCOMPLETE}" == "true" ]]; then
+        status="incomplete"
+    else
+        status="collected"
+    fi
+
+    {
+        echo "# rosa-operator-e2e ServiceAccount token diagnostics"
+        echo "#"
+        echo "# A metadata snapshot of how the selected workload is wired for"
+        echo "# ServiceAccount token authentication, taken from the exit trap of a"
+        echo "# failed step, before the cleanup steps run. It is NOT an"
+        echo "# authentication test: no request was made as the ServiceAccount, and"
+        echo "# a projected token recorded here may still be rejected. Why the API"
+        echo "# server rejected a request is an authorized operator follow-up in the"
+        echo "# cluster's audit log, not something this step collects."
+        echo "#"
+        echo "# Every value below is a closed vocabulary term or a bounded"
+        echo "# integer. Nothing read from the cluster is reproduced verbatim;"
+        echo "# workload_name is the name this step was configured with."
+        echo "# \"unknown\" means the fact was not observed -- forbidden, unavailable"
+        echo "# or ambiguous -- and never that the answer is negative."
+        echo "schema=1"
+        echo "status=${status}"
+        echo "reason=${reason}"
+        echo "workload_kind=deployment"
+        echo "workload_name=${workload_name}"
+        echo "workload_found=${workload_found}"
+        echo "service_account=${sa_kind}"
+        echo "service_account_found=${sa_found}"
+        echo "workload_automount_service_account_token=${workload_automount}"
+        echo "service_account_automount_service_account_token=${sa_automount}"
+        echo "effective_automount_service_account_token=${effective_automount}"
+        echo "workload_template_projected_service_account_token_sources=${template_token_sources}"
+        echo "desired_replicas=${desired_replicas}"
+        echo "status_replicas=${status_replicas}"
+        echo "ready_replicas=${ready_replicas}"
+        echo "available_replicas=${available_replicas}"
+        echo "unavailable_replicas=${unavailable_replicas}"
+        echo "pods_observed=${pods_observed}"
+        echo "pods_truncated=${pods_truncated}"
+        echo "pods_ready=${pods_ready}"
+        echo "pods_not_ready=${pods_not_ready}"
+        echo "pods_ready_unknown=${pods_ready_unknown}"
+        echo "pods_with_projected_service_account_token=${pods_with_token}"
+        echo "pods_without_projected_service_account_token=${pods_without_token}"
+        echo "pods_automount_service_account_token_true=${pods_automount_true}"
+        echo "pods_automount_service_account_token_false=${pods_automount_false}"
+        echo "pods_automount_service_account_token_unset=${pods_automount_unset}"
+        echo "pod_projected_service_account_token_expiration_seconds=${pod_token_expiration}"
+    } > "${ARTIFACT_DIR}/${SA_TOKEN_DIAGNOSTICS_FILE}" 2>/dev/null || true
+}
+
+# END: sa-token-diagnostics helpers
+
+handle_exit() {
+    local rc="$1"
+    local signal="${2:-}"
+    collect_operator_logs
+    CHILDREN=$(jobs -p)
+    # The `|| true` keeps a child that has already exited -- which makes `kill`
+    # fail -- from ending the trap early under errexit, which would both skip
+    # the collection below and overwrite the step's exit status.
+    if test -n "${CHILDREN}"; then kill ${CHILDREN} && wait || true; fi
+    # Last: the port-forward child is reaped before this runs, so a cluster
+    # that has stopped answering cannot leave it running while these reads
+    # wait out their timeouts on an already terminated step.
+    collect_sa_token_diagnostics "${rc}" "${signal}" || true
+}
+
+trap 'handle_exit "$?"' EXIT
+trap 'handle_exit "$?" terminated' TERM
 
 log(){
     echo -e "\033[1m$(date "+%d-%m-%YT%H:%M:%S") " "${*}\033[0m" >&2

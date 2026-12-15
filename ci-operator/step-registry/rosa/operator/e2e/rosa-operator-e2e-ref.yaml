@@ -55,9 +55,62 @@ ref:
   - name: PORT_FORWARD_SVC
     default: ""
     documentation: Optional service to port-forward before running e2e tests. Format is namespace/svc-name:port. When set, kubectl port-forward is started in the background before the test binary runs. The existing trap cleans up the port-forward process on exit.
+  - name: COLLECT_SA_TOKEN_DIAGNOSTICS
+    default: ""
+    documentation: |-
+      Set to "true", together with SA_TOKEN_DIAGNOSTICS_DEPLOYMENT, for
+      operators whose e2e suite fails in a way that cannot be told apart
+      from the workload never having been given an API token. A step that
+      is on its way to failing then also writes
+      sa-token-diagnostics.txt, from its exit trap and so before the
+      cleanup steps run.
+
+      Default off. Nothing is read or written on a run that is on its way
+      to success, and nothing is read or written for any operator that
+      does not opt in.
+  - name: SA_TOKEN_DIAGNOSTICS_DEPLOYMENT
+    default: ""
+    documentation: |-
+      Name of the one deployment in OPERATOR_NAMESPACE that
+      COLLECT_SA_TOKEN_DIAGNOSTICS describes. This is often not
+      OPERATOR_DEPLOYMENT_NAME: the workload whose API access is in
+      question may be the one the operator deploys rather than the
+      operator itself. When it is unset, or names no deployment the step
+      can read, the artifact records that and nothing else is read.
   documentation: |-
     Runs an operator e2e test binary against an existing ROSA cluster.
     Uses OCM credentials from the cluster profile to get cluster access
     via backplane. For MC/SC-resident operators (AVO, RMO, etc.), target
     the MC or SC directly. The e2e binary must be baked into the
     operator-e2e image at /usr/local/bin/e2e.test.
+
+    Artifacts (under rosa-operator-e2e/artifacts/ in Prow):
+      - junit-<OPERATOR_NAME>-e2e.xml for the Ginkgo results
+      - <deployment>-logs.txt for each deployment in the operator namespace
+      - operator-namespace-events.txt for namespace events
+      - sa-token-diagnostics.txt only on a failed run that set
+        COLLECT_SA_TOKEN_DIAGNOSTICS and SA_TOKEN_DIAGNOSTICS_DEPLOYMENT
+
+    sa-token-diagnostics.txt is a metadata snapshot, not an
+    authentication test. It records, for the selected deployment, the pod
+    template's and the ServiceAccount's
+    automountServiceAccountToken, the projected ServiceAccount token
+    volumes of the template and of the running pods, and how many of
+    those pods are ready. That separates "no token was ever projected"
+    from "a token was projected", which the junit and the operator log
+    alone do not. It does not make a request as the ServiceAccount, so it
+    cannot say whether a token that was projected is accepted; why the
+    API server rejected a request is an authorized operator follow-up in
+    the cluster's audit log and is deliberately not collected here.
+
+    The snapshot is read-only -- `get` on the deployment, its
+    ServiceAccount and its pods, with the access the step already has. It
+    writes a fixed set of key=value records whose values are a closed
+    vocabulary or a bounded integer. Nothing read from the cluster is
+    reproduced verbatim: no object dumps, no pod or ServiceAccount names,
+    no identifiers, no message or reason strings. The only name recorded
+    is SA_TOKEN_DIAGNOSTICS_DEPLOYMENT, which this configuration already
+    states in the open. Any fact that was not observed, because the read
+    was forbidden, unavailable or ambiguous, is recorded as "unknown"
+    rather than as a negative result. It runs after the test outcome is
+    decided and cannot change it.
