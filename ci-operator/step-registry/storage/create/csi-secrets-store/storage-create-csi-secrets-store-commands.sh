@@ -21,6 +21,89 @@ export E2E_PROVIDER_SERVICE_ACCOUNT=csi-secrets-store-e2e-provider-sa
 export E2E_PROVIDER_APP_LABEL=csi-secrets-store-e2e-provider
 export E2E_PROVIDER_SELECTOR="app=${E2E_PROVIDER_APP_LABEL}"
 
+# Require OLMConfig roleAggregation.disable=true for provider e2es
+# (azure/aws/gcp/vault/coverage), and verify owned-CRD admin/edit/view
+# ClusterRoles no longer carry aggregation labels.
+#
+# Checked roles (CSV owned CRDs):
+#   SecretProviderClass / SecretProviderClassPodStatus × admin|edit|view
+# crdview roles are intentionally excluded (CRD get into view, not CR verbs).
+disable_olm_role_aggregation() {
+	echo "=== OLM role aggregation disable (required) ==="
+	echo "Requiring OLMConfig.spec.features.roleAggregation.disable=true"
+	oc get olmconfig cluster
+	oc explain olmconfig.spec.features.roleAggregation.disable >/dev/null
+	oc patch olmconfig cluster --type=merge -p '{"spec":{"features":{"roleAggregation":{"disable":true}}}}'
+
+	local disabled
+	disabled=$(oc get olmconfig cluster -o jsonpath='{.spec.features.roleAggregation.disable}')
+	echo "OLMConfig.spec.features.roleAggregation=$(oc get olmconfig cluster -o jsonpath='{.spec.features.roleAggregation}')"
+	if [[ "${disabled}" != "true" ]]; then
+		echo "ERROR: OLMConfig.spec.features.roleAggregation.disable is '${disabled}', expected 'true'"
+		return 1
+	fi
+	echo "OLMConfig roleAggregation.disable verified=true"
+
+	# role:aggregation-label pairs for owned CRDs that previously aggregated into
+	# the default admin/edit/view ClusterRoles.
+	local -a roles=(
+		"secretproviderclasses.secrets-store.csi.x-k8s.io-v1-admin:aggregate-to-admin"
+		"secretproviderclasses.secrets-store.csi.x-k8s.io-v1-edit:aggregate-to-edit"
+		"secretproviderclasses.secrets-store.csi.x-k8s.io-v1-view:aggregate-to-view"
+		"secretproviderclasspodstatuses.secrets-store.csi.x-k8s.io-v1-admin:aggregate-to-admin"
+		"secretproviderclasspodstatuses.secrets-store.csi.x-k8s.io-v1-edit:aggregate-to-edit"
+		"secretproviderclasspodstatuses.secrets-store.csi.x-k8s.io-v1-view:aggregate-to-view"
+	)
+
+	echo "Checking that OLM owned-CRD admin/edit/view ClusterRoles exist and have no aggregation labels"
+	local entry role label_key
+	for entry in "${roles[@]}"; do
+		role="${entry%%:*}"
+		if ! oc get clusterrole "${role}" >/dev/null 2>&1; then
+			echo "ERROR: expected ClusterRole ${role} not found (operator CSV owned-CRD roles should exist after subscribe)"
+			return 1
+		fi
+		echo "  found ClusterRole/${role}"
+	done
+
+	# OLM strips aggregation labels asynchronously after disable flips.
+	echo "Waiting for olm.opgroup.permissions/aggregate-to-* labels to be removed"
+	local i remaining label labels
+	for i in $(seq 1 30); do
+		remaining=0
+		echo "--- attempt ${i}/30 ---"
+		for entry in "${roles[@]}"; do
+			role="${entry%%:*}"
+			label_key="${entry##*:}"
+			label=$(oc get clusterrole "${role}" -o jsonpath="{.metadata.labels.olm\.opgroup\.permissions/${label_key}}" 2>/dev/null || true)
+			labels=$(oc get clusterrole "${role}" -o jsonpath='{.metadata.labels}' 2>/dev/null || true)
+			if [[ -n "${label}" ]]; then
+				echo "  FAIL ClusterRole/${role}: still has olm.opgroup.permissions/${label_key}=${label} labels=${labels}"
+				remaining=$((remaining + 1))
+			else
+				echo "  OK   ClusterRole/${role}: olm.opgroup.permissions/${label_key} absent labels=${labels}"
+			fi
+		done
+		if [[ "${remaining}" -eq 0 ]]; then
+			echo "All owned-CRD admin/edit/view aggregation labels cleared"
+			echo "=== OLM role aggregation disable PASSED ==="
+			return 0
+		fi
+		echo "${remaining} ClusterRole(s) still carry aggregation labels; retrying in 2s"
+		sleep 2
+	done
+
+	echo "ERROR: aggregation labels still present on one or more owned-CRD ClusterRoles after disable"
+	for entry in "${roles[@]}"; do
+		role="${entry%%:*}"
+		echo "--- ClusterRole/${role} ---"
+		oc get clusterrole "${role}" -o yaml
+	done
+	return 1
+}
+
+disable_olm_role_aggregation
+
 echo "Creating ClusterCSIDriver ${CLUSTER_CSI_DRIVER_NAME}"
 oc apply -f - <<EOF
 apiVersion: operator.openshift.io/v1
