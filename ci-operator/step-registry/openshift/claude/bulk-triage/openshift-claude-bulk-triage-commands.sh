@@ -141,9 +141,10 @@ utc_now() {
 # development roles on the same UTC day it joins the GA list.
 # A GA value counts only as a real Gregorian date: YYYY-MM-DD (what Sippy sends), optionally followed by an
 # RFC 3339 time such as T00:00:00Z. Its GA day is the YYYY-MM-DD part, compared with today's UTC date. No value
-# (absent, null or empty) means no GA date yet: valid, not GA. Any other value (an impossible day such as 02-31 or
-# 12-00, another shape or type) is malformed: valid_ga is false and ga_on_or_before never counts it as released, so
-# neither selector treats it as GA.
+# (absent, null or "") means no GA date yet: valid, not GA. Any other value (an impossible day such as 02-31 or
+# 12-00, another shape or type, including false) is malformed: valid_ga is false and ga_on_or_before never counts it
+# as released, so neither selector treats it as GA. no_ga_date tests null and "" explicitly: jq's // would treat
+# false as missing too.
 SIPPY_JQ_DEFS='
 def ocp_with_component_readiness: .product == "OCP" and .capabilities.componentReadiness == true;
 def leap_year: (. % 4 == 0 and . % 100 != 0) or . % 400 == 0;
@@ -160,7 +161,8 @@ def calendar_day:
                  and ($c.oh | number_or_zero) <= 23 and ($c.om | number_or_zero) <= 59
           then .[0:10] else null end
     end;
-def valid_ga: (.ga // "") == "" or (.ga | calendar_day) != null;
+def no_ga_date: .ga == null or .ga == "";
+def valid_ga: no_ga_date or (.ga | calendar_day) != null;
 def ga_on_or_before($today): (.ga | calendar_day) as $day | $day != null and $day <= $today;
 def tracked_main_views: [.[] | select((.name // "") | test("^[0-9]+\\.[0-9]+-main$"))
                               | select(.regression_tracking.enabled == true) | .name];
@@ -295,7 +297,7 @@ select_role_release() {
         def outcome($status; $reason; $release; $detail):
             {status: $status, reason: $reason, release: $release, detail: $detail};
         def valid_minor: type == "string" and test("^[0-9]+\\.[0-9]+$");
-        def ga_or_null: if (.ga // "") == "" then null else .ga end;
+        def ga_or_null: if no_ga_date then null else .ga end;
         def check_release($name; $what; $described_as):
             # null when $name is a usable Sippy release, otherwise the error outcome.
             if $rel[0].release_attrs[$name] == null then

@@ -103,6 +103,12 @@ make_scenario day-zero-ga '.release_attrs["5.1"].ga = "2026-12-00"'
 make_scenario leap-day-ga '.release_attrs["5.1"].ga = "2096-02-29"'
 make_scenario non-leap-ga '.release_attrs["5.1"].ga = "2100-02-29"'
 make_scenario numeric-ga '.release_attrs["4.21"].ga = 20260203'
+# Boolean false is malformed (jq's // would read it as missing); null and "" mean no GA date, like a missing key.
+make_scenario false-ga-current '.release_attrs["5.2"].ga = false'
+make_scenario false-ga-previous '.release_attrs["5.1"].ga = false'
+make_scenario false-ga-chain '.release_attrs["5.0"].ga = false'
+make_scenario null-ga '.release_attrs["5.1"].ga = null'
+make_scenario empty-ga '.release_attrs["5.1"].ga = ""'
 make_scenario no-attrs 'del(.release_attrs)'
 make_scenario views-not-list '.' '{}'
 make_scenario chain-cycle '.release_attrs["5.0"].ga = "" | .release_attrs["5.0"].previous_release = "5.1"'
@@ -225,13 +231,14 @@ done
 
 echo "=== GA dates: calendar validation shared by the release roles and the GA list ==="
 ga_predicates() {
-    # ga_predicates <GA value as JSON> <today>: "<valid_ga>|<ga_on_or_before today>" from the shared definitions
-    jq -nr --argjson ga "$1" --arg today "$2" "${SIPPY_JQ_DEFS}"'{ga: $ga} | "\(valid_ga)|\(ga_on_or_before($today))"'
+    # ga_predicates <release attributes as JSON> <today>: "<valid_ga>|<ga_on_or_before today>" from the shared definitions
+    jq -nr --argjson attrs "$1" --arg today "$2" "${SIPPY_JQ_DEFS}"'$attrs | "\(valid_ga)|\(ga_on_or_before($today))"'
 }
 expect_ga() {
     # expect_ga <description> <GA value as JSON> <today> <expected "valid|ga">
-    expect_eq "GA date: $1" "$4" "$(ga_predicates "$2" "$3")"
+    expect_eq "GA date: $1" "$4" "$(ga_predicates "{\"ga\": $2}" "$3")"
 }
+expect_eq "GA date: no ga key" "true|false" "$(ga_predicates '{"name": "5.1"}' 2026-12-16)"
 expect_ga "plain date, the format Sippy sends" '"2026-11-03"' 2026-12-16 "true|true"
 expect_ga "RFC 3339 UTC time" '"2026-11-03T00:00:00Z"' 2026-12-16 "true|true"
 expect_ga "RFC 3339 time with fraction, leap second and offset" '"2026-11-03T23:59:60.5+05:30"' 2026-12-16 "true|true"
@@ -262,6 +269,26 @@ expect_ga "offset hour 24" '"2026-11-03T00:00:00+24:00"' 2026-12-16 "false|false
 expect_ga "time without an offset" '"2026-11-03T00:00:00"' 2026-12-16 "false|false"
 expect_ga "a number" '20261103' 2026-12-16 "false|false"
 expect_ga "an object" '{"date": "2026-11-03"}' 2026-12-16 "false|false"
+expect_ga "boolean false" 'false' 2026-12-16 "false|false"
+expect_ga "boolean true" 'true' 2026-12-16 "false|false"
+expect_role "GA false on the current release is an input error for dev" dev 5.2 false-ga-current 2026-12-16 "error|current_release_invalid_ga_date||"
+expect_role "GA false on the current release is an input error for stabilization" stabilization 5.2 false-ga-current 2026-12-16 "error|current_release_invalid_ga_date||"
+expect_eq "... and the active chain stops at the current release" "active chain stops at 5.2: invalid_ga_date" "$(role_warnings dev 5.2 false-ga-current 2026-12-16)"
+expect_role "GA false on the previous release is an input error for stabilization" stabilization 5.2 false-ga-previous 2026-12-16 "error|previous_release_invalid_ga_date||"
+expect_role "dev still triages its release above a GA false" dev 5.2 false-ga-previous 2026-12-16 "selected|current_release|5.2-main|"
+expect_eq "... and warns where the active chain stops" "active chain stops at 5.1: invalid_ga_date" "$(role_warnings dev 5.2 false-ga-previous 2026-12-16)"
+expect_role "GA false further down the chain does not make it an excess pre-GA release (dev)" dev 5.2 false-ga-chain 2026-12-16 "selected|current_release|5.2-main|"
+expect_role "GA false further down the chain does not make it an excess pre-GA release (stabilization)" stabilization 5.2 false-ga-chain 2026-12-16 "selected|previous_release_pre_ga|5.1-main|"
+expect_eq "... and both roles warn where the active chain stops" "active chain stops at 5.0: invalid_ga_date|active chain stops at 5.0: invalid_ga_date" \
+    "$(role_warnings dev 5.2 false-ga-chain 2026-12-16)|$(role_warnings stabilization 5.2 false-ga-chain 2026-12-16)"
+expect_eq "GA views leave out a release whose GA value is false" "4.21-main 4.22-main" "$(ga_list false-ga-chain 2026-12-16)"
+for scenario in null-ga empty-ga; do
+    # null and "" stay "no GA date yet", exactly like the missing key in the base fixture.
+    expect_role "GA ${scenario%-ga} on the previous release is still pre-GA" stabilization 5.2 "${scenario}" 2026-12-16 "selected|previous_release_pre_ga|5.1-main|"
+    expect_role "GA ${scenario%-ga} on the previous release: dev unchanged" dev 5.2 "${scenario}" 2026-12-16 "selected|current_release|5.2-main|"
+    expect_eq "GA ${scenario%-ga} on the previous release: no warnings" "" "$(role_warnings stabilization 5.2 "${scenario}" 2026-12-16)"
+    expect_eq "GA ${scenario%-ga} on the previous release: GA views unchanged" "4.21-main 4.22-main 5.0-main" "$(ga_list "${scenario}" 2026-12-16)"
+done
 expect_role "an impossible GA date (31 February) is an input error, not an already_ga skip" stabilization 5.2 impossible-ga 2026-12-16 "error|previous_release_invalid_ga_date||"
 expect_role "GA day 00 is an input error, not an already_ga skip" stabilization 5.2 day-zero-ga 2026-12-16 "error|previous_release_invalid_ga_date||"
 expect_role "29 February 2100 is an input error" stabilization 5.2 non-leap-ga 2100-03-01 "error|previous_release_invalid_ga_date||"
@@ -611,6 +638,13 @@ CASE="GA auto views with an impossible GA date for 5.1"
 run_step ga-auto-impossible impossible-ga 2026-12-16T05:00:00Z "${BRANCHER_52}" TRIAGE_POLICY=ga TRIAGE_VIEWS=auto TRIAGE_ANALYSIS=quick
 expect_in_log log "Resolved TRIAGE_VIEWS=auto from Sippy: 4.21-main 4.22-main 5.0-main"
 expect_not_in_log log "5.1-main"
+
+CASE="stabilization with GA false for 5.1"
+run_step stabilization-false-ga false-ga-previous 2026-12-16T09:00:00Z "${BRANCHER_52}" TRIAGE_RELEASE_ROLE=stabilization
+expect_eq "${CASE}: exits 1 instead of triaging" "1" "${RUN_STATUS}"
+expect_eq "${CASE}: views.json" "error|previous_release_invalid_ga_date|5.1|" \
+    "$(views_field '[.status, .reason, .release, (.views | join(" "))] | join("|")')"
+expect_no_writes
 
 CASE="stabilization with an impossible GA date for 5.1"
 run_step stabilization-impossible-ga impossible-ga 2026-12-16T09:00:00Z "${BRANCHER_52}" TRIAGE_RELEASE_ROLE=stabilization
