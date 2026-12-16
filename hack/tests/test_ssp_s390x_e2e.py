@@ -25,8 +25,36 @@ if name=='oc':
         image={'config':{'architecture':arch,'os':'linux'},'digest':'sha256:'+'a'*64,'listDigest':'sha256:'+'b'*64}
         print(json.dumps([image,image] if scenario=='multiple-members' else [image] if scenario=='array-member' else image))
     elif 'storageclasses' in a:
-        items=[] if scenario=='no-storage' else [{'metadata':{'annotations':{'storageclass.kubernetes.io/is-default-class':'true'}},'provisioner':'fixture.dynamic'}]
+        if scenario=='storage-read-error': sys.exit(6)
+        default={'metadata':{'annotations':{'storageclass.kubernetes.io/is-default-class':'true'}},'provisioner':'fixture.dynamic'}
+        items=[default]
+        if scenario in ('no-storage','hpp-failure','late-default','missing-default'):
+            items=[]
+            if scenario=='late-default' and (p/'csi-ready').exists(): items=[default]
+            if (p/'storageclass').exists() and scenario!='missing-default': items=[default]
+        if scenario=='two-defaults': items=[default, default]
+        if scenario=='static-default': default['provisioner']='kubernetes.io/no-provisioner'
         print(json.dumps({'items':items}))
+    elif a[:2]==['patch','--local']:
+        source=a[a.index('-f')+1]
+        if source.endswith('/webhook.yaml'):
+            for kind in ('Issuer','Certificate','Service','ValidatingWebhookConfiguration'):
+                print(json.dumps({'kind':kind,'metadata':{'name':'webhook'}}))
+        else:
+            assert source.endswith('/hostpathprovisioner_cr.yaml')
+            selector=json.loads(a[a.index('-p')+1])['spec']['workload']['nodeSelector']
+            assert selector=={'node-role.kubernetes.io/worker':''}
+            print('kind: HostPathProvisioner')
+    elif a[:2]==['annotate','--local']:
+        assert a[a.index('-f')+1].endswith('/storageclass-wffc-csi.yaml')
+        assert 'storageclass.kubernetes.io/is-default-class=true' in a
+        print('kind: StorageClass')
+    elif a==['create','-f','-']:
+        assert (p/'csi-ready').exists() and sys.stdin.read().strip()=='kind: StorageClass'
+        (p/'storageclass').touch()
+    elif 'rollout' in a and 'daemonset/hostpath-provisioner-csi' in a:
+        if scenario=='hpp-failure': sys.exit(5)
+        (p/'csi-ready').touch()
     elif 'wait' in a and 'kv/kubevirt' in a:
         if scenario=='kubevirt-unavailable': sys.exit(8)
     elif 'get' in a and 'crd' in a:
@@ -45,7 +73,14 @@ if name=='oc':
     elif 'apply' in a:
         assert '--server-side' in a
         if a[-1]=='-':
-            assert sys.stdin.read().strip()=='namespace: cdi'
+            manifest=sys.stdin.read().strip()
+            if manifest.startswith('{'):
+                assert 'serving-cert-secret-name' in manifest and 'inject-cabundle' in manifest
+                assert 'Issuer' not in manifest and 'Certificate' not in manifest
+            else:
+                assert manifest in ('namespace: cdi','kind: HostPathProvisioner')
+        elif a[-1].endswith(('/namespace.yaml','/operator.yaml')):
+            assert 'hostpath-provisioner-operator/releases/download/v0.27.1/' in a[-1]
         elif a[-1].endswith('/cdi-operator.yaml'):
             (p/'operator').touch()
         elif a[-1].endswith('/cdi-cr.yaml'):
@@ -110,6 +145,7 @@ class Tests(unittest.TestCase):
     def test_successful_setup_before_tests(self):
         result=self.e2e();self.assertEqual(result.returncode,0,result.stderr)
         calls=self.calls()
+        self.assertFalse(any('apply' in c or 'create' in c or 'patch' in c for c in calls))
         dep=next(i for i,c in enumerate(calls) if c[0]=='deploy-kubevirt-and-cdi.sh')
         self.assertLess(dep,calls.index(['make','deploy']))
         self.assertLess(calls.index(['make','deploy']),calls.index(['make','functest']))
@@ -156,9 +192,36 @@ class Tests(unittest.TestCase):
                 self.assertEqual(json.loads((self.root/'artifacts/ssp-result.json').read_text()),
                                  {'phase':'dependencies','exit_code':8})
 
-    def test_missing_storage_stops_before_dependency_install(self):
-        self.assertNotEqual(self.e2e('no-storage').returncode,0)
-        self.assertFalse(any(c[0]=='deploy-kubevirt-and-cdi.sh' for c in self.calls()))
+    def test_rebuild_installs_hpp_before_dependencies(self):
+        result = self.e2e('no-storage')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.calls()
+        self.assertIn(['oc', 'create', '-f', '-'], calls)
+        self.assertLess(calls.index(['oc', 'create', '-f', '-']), calls.index(['deploy-kubevirt-and-cdi.sh']))
+        self.assertIn(['make', 'functest'], calls)
+
+    def test_default_supplied_during_hpp_rollout_is_preserved(self):
+        result = self.e2e('late-default')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.root/'csi-ready').exists())
+        self.assertFalse((self.root/'storageclass').exists())
+
+    def test_bad_storage_or_reuse_does_not_install_hpp(self):
+        for scenario in ('storage-read-error', 'static-default', 'two-defaults', 'no-storage'):
+            with self.subTest(scenario=scenario):
+                self.env['CLUSTER_API_ACTION'] = 'reuse' if scenario=='no-storage' else 'rebuild'
+                self.assertNotEqual(self.e2e(scenario).returncode, 0)
+                self.assertFalse(any('apply' in c or 'create' in c or 'patch' in c for c in self.calls()))
+                self.assertFalse(any(c[0]=='deploy-kubevirt-and-cdi.sh' for c in self.calls()))
+
+    def test_hpp_must_be_ready_and_default(self):
+        for scenario in ('hpp-failure', 'missing-default'):
+            with self.subTest(scenario=scenario):
+                result = self.e2e(scenario)
+                self.assertEqual(result.returncode, 5 if scenario=='hpp-failure' else 1, result.stderr)
+                self.assertFalse(any(c[0]=='deploy-kubevirt-and-cdi.sh' for c in self.calls()))
+                self.assertEqual(json.loads((self.root/'artifacts/ssp-result.json').read_text())['phase'], 'storage')
+
     def test_dependency_failure_stops_deploy(self):
         self.assertEqual(self.e2e('dependency-failure').returncode,9)
         self.assertNotIn(['make','deploy'],self.calls())

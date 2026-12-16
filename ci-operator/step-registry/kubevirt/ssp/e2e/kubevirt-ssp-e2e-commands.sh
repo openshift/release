@@ -31,14 +31,64 @@ finish() {
 trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-# 2. Check the storage prerequisite before installing dependencies.
-# Infra supplies a working default provisioner (HPP is supported on s390x).
-# Its existence is only a prerequisite; PVC functionality is exercised by tests.
-# First select the defaults, then validate their count and provisioning mode.
-default_storage=$(oc --request-timeout=30s get storageclasses -o json | jq '
-  [.items[] | select(.metadata.annotations["storageclass.kubernetes.io/is-default-class"] == "true" or
-    .metadata.annotations["storageclass.beta.kubernetes.io/is-default-class"] == "true")]
-')
+# 2. Use the cluster's default storage when provided. Only a fresh installation
+# without a default needs the standalone HostPath Provisioner (HPP).
+get_default_storage() {
+  oc --request-timeout=30s get storageclasses -o json | jq -e '
+    [.items[] | select(.metadata.annotations["storageclass.kubernetes.io/is-default-class"] == "true" or
+      .metadata.annotations["storageclass.beta.kubernetes.io/is-default-class"] == "true")]
+  '
+}
+
+install_hpp() {
+  local release=https://github.com/kubevirt/hostpath-provisioner-operator/releases/download/v0.27.1
+  local namespace=hostpath-provisioner
+  echo 'No default StorageClass on the rebuilt cluster. Installing HPP v0.27.1.'
+  oc apply --server-side -f "$release/namespace.yaml"
+
+  # OpenShift's service CA supplies the webhook certificate and trust bundle.
+  # Convert the upstream YAML documents to JSON locally, keeping just the Service
+  # and validating webhook. The Issuer and Certificate require cert-manager.
+  oc patch --local --type=merge -p '{}' -f "$release/webhook.yaml" -o json | jq '
+    if .kind == "Service" then
+      .metadata.annotations["service.beta.openshift.io/serving-cert-secret-name"] = (.metadata.name + "-cert")
+    elif .kind == "ValidatingWebhookConfiguration" then
+      del(.metadata.annotations["cert-manager.io/inject-ca-from"]) |
+      .metadata.annotations["service.beta.openshift.io/inject-cabundle"] = "true" |
+      .webhooks[0].admissionReviewVersions = ["v1", "v1beta1"]
+    else empty end
+  ' | oc apply --server-side -f -
+  oc apply --server-side -n "$namespace" -f "$release/operator.yaml"
+  oc wait --for=condition=Established --timeout=2m crd/hostpathprovisioners.hostpathprovisioner.kubevirt.io
+  oc rollout status -n "$namespace" deployment/hostpath-provisioner-operator --timeout=5m
+  oc wait --for='jsonpath={.webhooks[0].clientConfig.caBundle}' --timeout=2m \
+    validatingwebhookconfiguration/hostpathprovisioner.kubevirt.io
+
+  # Keep local volumes on workers. Wait for the CSI driver before selecting it.
+  oc patch --local --type=merge -f "$release/hostpathprovisioner_cr.yaml" -o yaml -p '{
+    "spec": {
+      "imagePullPolicy": "IfNotPresent",
+      "workload": {"nodeSelector": {"node-role.kubernetes.io/worker": ""}}
+    }
+  }' | oc apply --server-side -f -
+  oc wait --for=condition=Available --timeout=10m hostpathprovisioner/hostpath-provisioner
+  oc rollout status -n "$namespace" daemonset/hostpath-provisioner-csi --timeout=5m
+
+  # Infrastructure may have supplied a default while the operator started.
+  # Create the annotated class in one request, without overwriting an existing one.
+  local defaults
+  defaults=$(get_default_storage)
+  if jq -e 'length == 0' <<< "$defaults" >/dev/null; then
+    oc annotate --local -f "$release/storageclass-wffc-csi.yaml" \
+      storageclass.kubernetes.io/is-default-class=true -o yaml | oc create -f -
+  fi
+}
+
+default_storage=$(get_default_storage)
+if [[ ${CLUSTER_API_ACTION:-} == rebuild ]] && jq -e 'length == 0' <<< "$default_storage" >/dev/null; then
+  install_hpp
+  default_storage=$(get_default_storage)
+fi
 if ! jq -e 'length == 1' <<< "$default_storage" >/dev/null; then
   echo 'Require exactly one default StorageClass' >&2
   exit 1
