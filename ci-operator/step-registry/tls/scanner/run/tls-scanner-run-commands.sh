@@ -266,7 +266,6 @@ run_tls_scan() {
   _CLEANUP_OWNS_NAMESPACE="${OWNS_NAMESPACE}"
   cleanup() {
       echo "Cleaning up..."
-      # Remove CI-owned NetworkPolicy if created (preserve scan result, ignore delete errors)
       if [[ "${_CLEANUP_OWNS_NAMESPACE}" == "true" ]]; then
           oc delete namespace "${_CLEANUP_NAMESPACE}" --ignore-not-found --wait=false || true
       else
