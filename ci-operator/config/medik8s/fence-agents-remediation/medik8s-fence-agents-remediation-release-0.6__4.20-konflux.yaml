@@ -1,0 +1,63 @@
+base_images:
+  claude-ai-helpers:
+    name: claude-ai-helpers
+    namespace: ci
+    tag: latest
+  os:
+    name: centos
+    namespace: openshift
+    tag: stream9
+  upi-installer:
+    name: "4.20"
+    namespace: ocp
+    tag: upi-installer
+build_root:
+  from_repository: true
+prowgen:
+  enable_secrets_store_csi_driver: true
+releases:
+  latest:
+    candidate:
+      product: ocp
+      stream: ci
+      version: "4.20"
+resources:
+  '*':
+    requests:
+      cpu: 500m
+      memory: 1000Mi
+tests:
+- as: e2e-far-daily-aws
+  cron: 0 14 * * *
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
+      OCP_VERSION: "420"
+      OO_CHANNEL: stable
+      OPERATORS: fence-agents-remediation
+      OPERATOR_NAMESPACE: openshift-workload-availability
+      TEST_NAME: e2e-far-daily-aws
+      TEST_STEPS: test-command
+    test:
+    - chain: medik8s-setup
+    - as: test-command
+      cli: latest
+      commands: export OPERATOR_NS="$OPERATOR_NAMESPACE" && make ocp-aws-credentials
+        test-e2e
+      env:
+      - name: OPERATOR_NAMESPACE
+      from: src
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
+    post:
+    - ref: medik8s-analyze-e2e-failure
+    - chain: ipi-aws-post
+    workflow: ipi-aws
+zz_generated_metadata:
+  branch: release-0.6
+  org: medik8s
+  repo: fence-agents-remediation
+  variant: 4.20-konflux
