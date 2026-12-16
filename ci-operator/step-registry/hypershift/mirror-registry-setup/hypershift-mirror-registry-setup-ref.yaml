@@ -1,0 +1,31 @@
+ref:
+  as: hypershift-mirror-registry-setup
+  from: hypershift-tests
+  commands: hypershift-mirror-registry-setup-commands.sh
+  timeout: 2h0m0s
+  grace_period: 5m0s
+  dependencies:
+  - name: "release:latest"
+    env: RELEASE_IMAGE_LATEST
+  env:
+  - name: HYPERSHIFT_MIRROR_REGISTRY_STORAGE_SIZE
+    default: "40Gi"
+    documentation: "Size of the mirror registry volume (a payload takes about 22Gi)."
+  credentials:
+  - mount_path: /etc/ci-pull-credentials
+    bundle: ci-pull-credentials
+    namespace: test-credentials
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  documentation: |-
+    Deploys the HyperShift e2e v2 mirror registry on the management cluster (namespace test-mirror-registry-ho) with a
+    serving certificate signed by the CA from hypershift-mirror-registry-ca-generate, mirrors RELEASE_IMAGE_LATEST into
+    it, and writes the resulting --registry-overrides mapping:
+    - SHARED_DIR/hypershift_operator_registry_overrides: one source=mirror pair per line, read by hypershift-install;
+    - SHARED_DIR/registry-overrides.env: exports E2E_REGISTRY_OVERRIDES, sourced by hypershift-aws-create-guests (the
+      registry-overrides variant requires it) and by the tests step.
+    It runs `test-setup mirror-registry` from the hypershift-tests image, which reuses the fixture
+    (test/e2e/v2/util/mirrorregistry in openshift/hypershift). Must run after the management cluster exists and before
+    hypershift-install.
