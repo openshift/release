@@ -1,0 +1,51 @@
+ref:
+  as: telcov10n-functional-cnf-ran-arm-process-junit-reports
+  from_image:
+    namespace: telcov10n-ci
+    name: eco-ci-cd
+    tag: eco-ci-cd
+  commands: telcov10n-functional-cnf-ran-arm-process-junit-reports-commands.sh
+  documentation: |-
+    Merge the NTO and PTP go tests JUnit reports on the bastion into the
+    single upload set recorded in SHARED_DIR/bastion_junit_report_dir for
+    telcov10n-functional-report (Report Portal upload) and
+    telcov10n-verify-junit-reports-bastion (gating). The reports stay on
+    the bastion: they exceed the SHARED_DIR Kubernetes secret size limit.
+    The PTP report must exist — the step fails when the primary suite
+    produced no JUnit, so the lane goes red instead of silently green —
+    and its testsuite is relabelled to PTP_SUITE_LABEL so Report Portal
+    shows a readable name. The NTO reports are copied only after the NTO
+    step marked a complete publish (.published marker); a failed copy of
+    existing reports fails the step.
+  grace_period: 10s
+  timeout: 10m0s
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  env:
+  - name: CLUSTER_NAME
+    default: "kni-qe-130"
+    documentation: Hub cluster name used to locate the mounted bastion host variables
+  - name: PTP_JUNIT_DIR
+    default: "/tmp/eco_gotests_junit_ptp"
+    documentation: Bastion dir where the PTP step's collector publishes the renamed ptp_0 suite JUnit
+  - name: NTO_JUNIT_DIR
+    default: "/tmp/eco_gotests_junit_nto"
+    documentation: Bastion dir where the NTO tests step publishes its raw ginkgo JUnit reports; copied only when its .published marker exists
+  - name: UPLOAD_JUNIT_DIR
+    default: "/tmp/eco_gotests_junit_all"
+    documentation: Bastion dir holding the merged upload set; recorded in SHARED_DIR/bastion_junit_report_dir
+  - name: PTP_SUITE_LABEL
+    default: "PTP"
+    documentation: Readable testsuite label applied to the PTP report for Report Portal
+  - name: PTP_SUITE_REPORT
+    default: "ptp_0_suite_test.xml"
+    documentation: Suite-keyed filename for the relabelled PTP report in the upload set
+  credentials:
+  - namespace: test-credentials
+    name: telcov10n-ansible-group-all
+    mount_path: /var/group_variables/common/all
+  - namespace: test-credentials
+    name: telcov10n-ansible-kni-qe-130-bastion
+    mount_path: /var/host_variables/kni-qe-130/bastion
