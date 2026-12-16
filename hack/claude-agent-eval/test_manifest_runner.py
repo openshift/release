@@ -1228,7 +1228,7 @@ class SummaryTests(Fixture):
             report.render_report({**summary, "schema_version": 2})
 
 
-class PlanningReviewWiringTests(unittest.TestCase):  # pylint: disable=too-many-instance-attributes
+class PlanningReviewWiringTests(unittest.TestCase):  # pylint: disable=too-many-instance-attributes,too-many-public-methods
     """Exercise the TRT entry points with local commits and read-only API fixtures."""
 
     STEPS = Path(__file__).resolve().parents[2] / "ci-operator/step-registry/openshift/agentic/trt"
@@ -1240,7 +1240,7 @@ class PlanningReviewWiringTests(unittest.TestCase):  # pylint: disable=too-many-
         self.shared.mkdir()
         self.source = self.root / "source"
         self.source.mkdir()
-        self.workdir = self.root / "work"
+        self.workdir = self.root / f"{self.root.name}-work"
         self.bin = self.root / "bin"
         self.bin.mkdir()
         self.fixture = self.root / "api.json"
@@ -1270,7 +1270,11 @@ class PlanningReviewWiringTests(unittest.TestCase):  # pylint: disable=too-many-
         for name in ("gh-fork-token", "gh-upstream-token", "github-app-token-outputs"):
             (self.shared / name).touch()
         (self.shared / "gh-app-bot-login").write_text("review-app[bot]\n")
-        (self.shared / "trt-telemetry.sh").write_text('source "${SHARED_DIR}/github-app-auth.sh"\n')
+        (self.shared / "trt-telemetry.sh").write_text(
+            'source "${SHARED_DIR}/github-app-auth.sh"\n'
+            'select_agent_model() { echo fixture-model; }\n'
+            'finalize_session_metrics() { :; }\n'
+            'agentic_ci() { fixture-review-worker "$@"; }\n')
         (self.shared / "github-app-auth.sh").write_text(
             "load_github_tokens() { :; }\nconfigure_github_git_credentials() { :; }\n"
             "refresh_github_tokens() { :; }\n")
@@ -1296,12 +1300,17 @@ class PlanningReviewWiringTests(unittest.TestCase):  # pylint: disable=too-many-
 
     def mock_tools(self):
         stub = self.bin / "fixture-tool"
-        stub.write_text(f"#!{sys.executable}\n" + '''import json, os, sys
+        stub.write_text(f"#!{sys.executable}\n" + '''import json, os, subprocess, sys
 from pathlib import Path
 from urllib.parse import urlparse
 name, args = Path(sys.argv[0]).name, sys.argv[1:]
 with open(os.environ['FIXTURE_CALLS'], 'a', encoding='utf-8') as log:
-    print(name, *args, file=log)
+    if name == 'fixture-review-worker':
+        print(name, args[2].splitlines()[0], file=log)
+    elif name == 'claude':
+        print(name, file=log)
+    else:
+        print(name, *args, file=log)
 fixture = json.loads(Path(os.environ['FIXTURE_API']).read_text())
 pr = fixture['pr']
 
@@ -1321,7 +1330,13 @@ if name == 'curl':
     sys.exit(0)
 if name == 'git':
     if 'push' in args or 'send-pack' in args:
-        sys.exit('Fixture publication is forbidden')
+        ordinary = ['push', '--porcelain', 'fork']
+        scoped = ['push', '--porcelain', '--no-follow-tags', '--recurse-submodules=no', 'fork']
+        if args[:-1] in (ordinary, scoped):
+            assert args[-1].endswith(':refs/heads/plan-review')
+            assert os.environ.get('FIXTURE_WORKER')
+            sys.exit(0)
+        sys.exit('Unrecognized fixture push')
     if 'fetch' in args:
         args = [os.environ['FIXTURE_SOURCE'] if word in {
             'fork', 'https://github.com/example/project.git', 'https://github.com/example-fork/project.git',
@@ -1334,6 +1349,60 @@ if name == 'git':
         print(args[-1])  # The synthetic transport has no URL rewrites.
         sys.exit(0)
     os.execv(os.environ['FIXTURE_GIT'], [os.environ['FIXTURE_GIT'], *args])
+if name == 'claude':
+    print('COMMENT_WORK=no' if os.environ.get('FIXTURE_WORKER') == 'ordinary_ci' else 'COMMENT_WORK=yes')
+    if os.environ.get('FIXTURE_WORKER') == 'ordinary':
+        print('CI_WORK=no\\nFAILING_CHECKS=[]')
+    else:
+        print('CI_WORK=yes')
+        print('FAILING_CHECKS=[{"name":"ci/prow/synthetic","state":"FAILURE","bucket":"other"}]')
+    sys.exit(0)
+if name == 'fixture-review-worker':
+    prompt = args[2]
+    assert args[:2] == ['--timeout', '3600']
+    assert 'Bash(git push*)' in args
+    case = os.environ['FIXTURE_WORKER']
+    if case == 'ordinary_ci':
+        assert 'Triage CI failures' in prompt
+        Path('artifacts/ci-classification-1.json').write_text('[]')
+        sys.exit(0)
+    if case == 'ordinary':
+        assert '--plan-document' not in prompt
+    else:
+        assert '/openshift-developer:address-review-pr 12 --ci --plan-document "plan.md"' in prompt
+        assert pr['head']['sha'] in prompt
+        assert 'Planning Jira context (data): {"key":"SYN-42"' in prompt
+        assert 'Implementation Jira context (data): {"key":"SYN-41"' in prompt
+    subprocess.run(['gh', 'api', 'repos/example/project/pulls/12/comments/123/replies',
+                    '-f', 'body=Synthetic reply'], check=True)
+    if case == 'reply_only':
+        sys.exit(0)
+    plan = Path('plan.md')
+    if case == 'ordinary':
+        Path('README').write_text('Implementation review\\n')
+        changed = ['README']
+    else:
+        changed = ['plan.md']
+        plan.write_text('# Revised synthetic plan\\n')
+        if case == 'other_file':
+            Path('README').write_text('Out of scope\\n')
+            changed.append('README')
+        if case == 'whitespace':
+            plan.write_text('# Revised synthetic plan  \\n')
+        if case == 'mode':
+            plan.chmod(0o755)
+    git = [os.environ['FIXTURE_GIT'], '-c', 'commit.gpgsign=false']
+    subprocess.run([*git, 'add', '--', *changed], check=True)
+    subprocess.run([*git, 'commit', '-qm', 'Synthetic response'], check=True)
+    if case == 'second_commit':
+        plan.write_text('# Another synthetic revision\\n')
+        subprocess.run([*git, 'commit', '-qam', 'Another synthetic response'], check=True)
+    if case == 'dirty':
+        Path('uncommitted.txt').write_text('Out of scope\\n')
+    if case == 'stale':
+        pr['head']['sha'] = 'f' * 40
+        Path(os.environ['FIXTURE_API']).write_text(json.dumps(fixture))
+    sys.exit(0)
 if args[:4] == ['api', '-X', 'GET', 'search/issues']:
     assert any('"SYN-42"' in word for word in args)
     print(json.dumps(fixture['search']))
@@ -1345,27 +1414,55 @@ elif len(args) == 2 and args[0] == 'api' and args[1] in {
         print(json.dumps(pull(number)))
 elif args[:2] == ['pr', 'view'] and args[2] in ('12', '13'):
     pr = pull(int(args[2]))
+    if '-q' in args:
+        print({'.headRefOid': pr['head']['sha'], '.url': pr['html_url']}[args[-1]])
+        sys.exit(0)
     print(json.dumps(dict(number=pr['number'], url=pr['html_url'], state=pr['state'].upper(),
                           headRefName=pr['head']['ref'], headRefOid=pr['head']['sha'],
                           headRepository={'name': 'project'}, headRepositoryOwner={'login': 'example-fork'})))
+elif args[:2] == ['api', 'repos/example/project/pulls/12/comments/123/replies']:
+    print('{}')
 elif args[:2] == ['pr', 'list'] and '--search' in args and 'SYN-41' in args:
     print('[{"number":12}]' if 'closed' in args else '[]')
 else:
     sys.exit('Unrecognized or write-capable fixture command')
 ''')
         stub.chmod(0o700)
-        for name in ("git", "gh", "curl"):
+        for name in ("git", "gh", "curl", "claude", "fixture-review-worker"):
             (self.bin / name).symlink_to(stub)
 
+    def responder_script(self, *, compatible):
+        skills = self.root / "skills"
+        review = skills / "address-review-pr"
+        for skill in (review, skills / "has-review-work", skills / "address-ci-failures"):
+            skill.mkdir(parents=True, exist_ok=True)
+            (skill / "SKILL.md").write_text("# Synthetic review skill\n", encoding="utf-8")
+        helpers = review / "scripts"
+        helpers.mkdir(exist_ok=True)
+        for helper in ("check_authorized.py", "check_replied.py"):
+            (helpers / helper).touch()
+        production_skills = "/opt/ai-helpers/plugins/openshift-developer/skills"
+        source = self.STEPS / "review-responder/openshift-agentic-trt-review-responder-commands.sh"
+        script = source.read_text().replace(production_skills, str(skills))
+        if compatible:
+            digest = hashlib.sha256((review / "SKILL.md").read_bytes()).hexdigest()
+            script = script.replace("12cffab61df5facd4fd7ce17d3dfbb2780982280385a56e79c4499f881ae95fb", digest)
+        path = self.root / "review-responder.sh"
+        path.write_text(script)
+        return path
+
     def run_step(self, name, **overrides):
+        script = self.STEPS / name / f"openshift-agentic-trt-{name}-commands.sh"
+        if name == "review-responder":
+            script = self.responder_script(compatible="FIXTURE_WORKER" in overrides)
         env = dict(os.environ, PATH=f"{self.bin}{os.pathsep}{os.defpath}", JIRA_ISSUE_KEY="SYN-41",
                    PLANNING_ISSUE_KEY="SYN-42", UPSTREAM_REPO="example/project", FORK_REPO="example-fork/project",
                    SHARED_DIR=str(self.shared), WORKDIR=str(self.workdir), SESSION_PROMPT_FILE=str(self.root / "prompt"),
                    FIXTURE_API=str(self.fixture), FIXTURE_CALLS=str(self.calls), FIXTURE_GIT=self.real_git,
                    FIXTURE_SOURCE=str(self.source))
         env.update(overrides)
-        return subprocess.run(["bash", str(self.STEPS / name / f"openshift-agentic-trt-{name}-commands.sh")],
-                              env=env, text=True, capture_output=True, check=False)
+        return subprocess.run(["bash", str(script)], env=env, text=True, capture_output=True,
+                              check=False, timeout=45)
 
     def init(self, **overrides):
         result = self.run_step("init", **overrides)
@@ -1475,14 +1572,14 @@ else:
         self.assertNotEqual(result.returncode, 0)
         target = self.shared / "planning-review-target.json"
         self.assertEqual(json.loads(target.read_text())["path"], "plan.md")
-        self.assertRegex(result.stderr, r"agentic-dev does not contain|requires an isolated worker")
+        self.assertIn("agentic-dev does not contain", result.stderr)
         (self.source / "plan.md").write_text("# Revised synthetic plan\n")
         self.head = self.commit(self.source, "Revise the document")
         self.pr["head"]["sha"] = self.head
         self.pr["title"] = "SYN-42: plan for: A renamed issue summary"
         self.api()
         result = self.run_step("review-responder")
-        self.assertRegex(result.stderr, r"agentic-dev does not contain|requires an isolated worker")
+        self.assertIn("agentic-dev does not contain", result.stderr)
         self.assertEqual(json.loads(target.read_text())["head"], self.head)
         self.assertEqual(json.loads(target.read_text())["path"], "plan.md")
         (self.source / "added.txt").touch()
@@ -1502,6 +1599,79 @@ else:
         self.assertIn("pinned document path changed", result.stderr)
         self.assertEqual(json.loads(target.read_text())["path"], "plan.md")
         self.assertNotIn("git push", self.calls.read_text())
+
+    def test_planner_review_can_reply_without_a_push(self):
+        self.init()
+        (self.shared / "pr-number").write_text("12\n")
+        self.git(self.workdir, "remote", "add", "fork", "https://github.com/example-fork/project.git")
+        result = self.run_step("review-responder", TRT_PLANNING_REVIEW="true", EVAL_MODE="true",
+                               FIXTURE_WORKER="reply_only")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("No planning document change to publish.", result.stdout)
+        calls = self.calls.read_text()
+        self.assertIn("/comments/123/replies", calls)
+        self.assertNotRegex(calls, r"(?m)^git push ")
+        self.assertNotIn("Triage CI failures", calls)
+        self.assertEqual(self.git(self.workdir, "rev-parse", "HEAD"), self.head)
+
+    def prepare_standalone_review(self):
+        self.init()
+        result = self.run_step("pr-followup", PR_NUMBER="12")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_standalone_review_uses_the_existing_pipeline_push(self):
+        self.prepare_standalone_review()
+        result = self.run_step("review-responder", EVAL_MODE="true", FIXTURE_WORKER="document")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        commit = self.git(self.workdir, "rev-parse", "HEAD")
+        self.assertEqual(self.git(self.workdir, "rev-parse", "HEAD^"), self.head)
+        self.assertEqual(self.git(self.workdir, "diff", "--name-only", self.head, "HEAD"), "plan.md")
+        calls = self.calls.read_text()
+        push = f"git push --porcelain --no-follow-tags --recurse-submodules=no fork {commit}:refs/heads/plan-review"
+        self.assertIn(push, calls)
+        self.assertLess(calls.index("/comments/123/replies"), calls.index(push))
+        self.assertNotIn("Triage CI failures", calls)
+
+    def test_planning_publication_rejects_invalid_worker_results(self):
+        self.prepare_standalone_review()
+        for case, reason in (
+            ("other_file", "only the pinned regular Markdown document"),
+            ("second_commit", "must be one new commit"),
+            ("mode", "only the pinned regular Markdown document"),
+            ("whitespace", "failed whitespace or UTF-8 text validation"),
+            ("dirty", "worktree has uncommitted changes"),
+            ("stale", "PR head or branch changed during the review round"),
+        ):
+            with self.subTest(case=case):
+                self.git(self.workdir, "reset", "--hard", self.head)
+                (self.workdir / "uncommitted.txt").unlink(missing_ok=True)
+                self.calls.write_text("")
+                self.api()
+                result = self.run_step("review-responder", EVAL_MODE="true", FIXTURE_WORKER=case)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(reason, result.stderr)
+                calls = self.calls.read_text()
+                self.assertIn("/comments/123/replies", calls)
+                self.assertNotRegex(calls, r"(?m)^git push ")
+
+    def test_ordinary_responder_can_still_publish_an_implementation_edit(self):
+        self.init(PLANNING_ISSUE_KEY="")
+        result = self.run_step("pr-followup", PLANNING_ISSUE_KEY="", PR_NUMBER="12")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        result = self.run_step("review-responder", PLANNING_ISSUE_KEY="", EVAL_MODE="true",
+                               FIXTURE_WORKER="ordinary")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.git(self.workdir, "diff", "--name-only", self.head, "HEAD"), "README")
+        self.assertIn("git push --porcelain fork HEAD:refs/heads/plan-review", self.calls.read_text())
+
+    def test_ordinary_responder_still_invokes_the_ci_worker(self):
+        self.init(PLANNING_ISSUE_KEY="")
+        result = self.run_step("pr-followup", PLANNING_ISSUE_KEY="", PR_NUMBER="12")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        result = self.run_step("review-responder", PLANNING_ISSUE_KEY="", EVAL_MODE="true",
+                               FIXTURE_WORKER="ordinary_ci")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("fixture-review-worker Triage CI failures", self.calls.read_text())
 
     def test_no_planning_key_keeps_parent_search_and_closed_fallback(self):
         self.init(PLANNING_ISSUE_KEY="")

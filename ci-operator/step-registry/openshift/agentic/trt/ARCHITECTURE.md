@@ -181,21 +181,24 @@ from the full Git diff against the PR merge base, using the verified upstream
 and fork refs. The responder records the path in `SHARED_DIR` and checks that
 later preflights in the same job preserve it even if the summary changes.
 
-Planning review stops after this preparation. `review-responder` mounts the
-GitHub App credential. `github-app-auth` exports both installation tokens and
-configures Git's credential helper, and `init-model` refreshes those credentials
-before launching `agentic-ci run --backend local`. That backend inherits the
-step environment. The harness tool denials restrict common commands but do
-not isolate credentials or the worker's Git state. Nested Podman is available
-to the step, but the responder has no isolated worker launch or reply handoff.
+The shared responder runs the normal review gate and calls
+`address-review-pr --ci --plan-document <path>` with the verified repository,
+PR number and round head, plus the two labeled Jira contexts. The general
+CI-remediation worker is skipped for planning rounds. The review worker runs
+applicable repository documentation checks and keeps the ordinary authorized
+reply behavior, including replies without a commit. It leaves any change as a
+local commit. The existing CI push override and runtime controls still apply.
+
+Before pushing, the job requires a clean worktree and one new commit that only
+modifies the pinned Markdown document and preserves its file mode. It checks
+the changed text and whitespace and rechecks the open PR head. A reply-only
+round needs no push. A planning edit uses the existing pipeline fast-forward
+push to the verified fork.
 
 `agentic-dev` must contain the reviewed `address-review-pr --plan-document`
-skill. Its Step 4 sends fixed replies before pushing. Enabling the planning
-responder requires an isolated launch with read-only review access and no
-write credentials, plus a handoff for a document change and exact reply
-targets. The job must validate the change and applicable documentation checks
-against the pinned head in a trusted checkout, publish to the verified fork,
-and confirm the new head before delivering fixed replies.
+skill and its review helpers. The responder checks the skill checksum before
+launching the planning worker. An incompatible image stops review with an
+error. A planner may already have created its initial PR when this happens.
 
 ## Execution and authentication boundaries
 
