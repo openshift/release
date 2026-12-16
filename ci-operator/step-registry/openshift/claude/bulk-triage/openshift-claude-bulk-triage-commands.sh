@@ -139,9 +139,29 @@ utc_now() {
 
 # Predicates shared by the GA view list (TRIAGE_VIEWS=auto) and the release roles, so a release leaves the
 # development roles on the same UTC day it joins the GA list.
+# A GA value counts only as a real Gregorian date: YYYY-MM-DD (what Sippy sends), optionally followed by an
+# RFC 3339 time such as T00:00:00Z. Its GA day is the YYYY-MM-DD part, compared with today's UTC date. No value
+# (absent, null or empty) means no GA date yet: valid, not GA. Any other value (an impossible day such as 02-31 or
+# 12-00, another shape or type) is malformed: valid_ga is false and ga_on_or_before never counts it as released, so
+# neither selector treats it as GA.
 SIPPY_JQ_DEFS='
 def ocp_with_component_readiness: .product == "OCP" and .capabilities.componentReadiness == true;
-def ga_on_or_before($today): (.ga // "") != "" and .ga[0:10] <= $today;
+def leap_year: (. % 4 == 0 and . % 100 != 0) or . % 400 == 0;
+def days_in_month($year): if . == 2 then (if ($year | leap_year) then 29 else 28 end)
+                          elif . == 4 or . == 6 or . == 9 or . == 11 then 30 else 31 end;
+def number_or_zero: if . == null then 0 else tonumber end;
+def calendar_day:
+    if type != "string" then null else
+        (capture("\\A(?<y>[0-9]{4})-(?<m>[0-9]{2})-(?<d>[0-9]{2})(?:[Tt](?<h>[0-9]{2}):(?<mi>[0-9]{2}):(?<s>[0-9]{2})(?:\\.[0-9]+)?(?:[Zz]|[+-](?<oh>[0-9]{2}):(?<om>[0-9]{2})))?\\z") // null) as $c
+        | if $c == null then null
+          elif ($c.y | tonumber) as $y | ($c.m | tonumber) as $m | ($c.d | tonumber) as $d
+               | $y >= 1 and $m >= 1 and $m <= 12 and $d >= 1 and $d <= ($m | days_in_month($y))
+                 and ($c.h | number_or_zero) <= 23 and ($c.mi | number_or_zero) <= 59 and ($c.s | number_or_zero) <= 60
+                 and ($c.oh | number_or_zero) <= 23 and ($c.om | number_or_zero) <= 59
+          then .[0:10] else null end
+    end;
+def valid_ga: (.ga // "") == "" or (.ga | calendar_day) != null;
+def ga_on_or_before($today): (.ga | calendar_day) as $day | $day != null and $day <= $today;
 def tracked_main_views: [.[] | select((.name // "") | test("^[0-9]+\\.[0-9]+-main$"))
                               | select(.regression_tracking.enabled == true) | .name];
 '
@@ -169,7 +189,8 @@ sippy_metadata() {
 select_ga_views() {
     # select_ga_views <releases.json> <views.json> <YYYY-MM-DD>: the space-separated GA view list, oldest
     # first: every OCP release with Component Readiness and a GA date on or before the given day whose
-    # <version>-main view has regression tracking enabled. Each response must be exactly one JSON document.
+    # <version>-main view has regression tracking enabled. A malformed GA date (see calendar_day) does not count as
+    # GA, so its release is left out. Each response must be exactly one JSON document.
     jq -nr --slurpfile rel "$1" --slurpfile views "$2" --arg today "$3" "${SIPPY_JQ_DEFS}"'
         if ($rel | length) != 1 or ($views | length) != 1 then
             error("each Sippy response must be exactly one JSON document") else . end
@@ -274,7 +295,6 @@ select_role_release() {
         def outcome($status; $reason; $release; $detail):
             {status: $status, reason: $reason, release: $release, detail: $detail};
         def valid_minor: type == "string" and test("^[0-9]+\\.[0-9]+$");
-        def valid_ga: (.ga // "") == "" or ((.ga | type) == "string" and (.ga | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}")));
         def ga_or_null: if (.ga // "") == "" then null else .ga end;
         def check_release($name; $what; $described_as):
             # null when $name is a usable Sippy release, otherwise the error outcome.
@@ -285,7 +305,7 @@ select_role_release() {
             elif ($rel[0].release_attrs[$name] | ocp_with_component_readiness | not) then
                 outcome("error"; "\($what)_not_ocp_component_readiness"; $name; "Sippy does not list \($described_as) \($name) as an OCP release with Component Readiness")
             elif ($rel[0].release_attrs[$name] | valid_ga | not) then
-                outcome("error"; "\($what)_invalid_ga_date"; $name; "Sippy GA date \($rel[0].release_attrs[$name].ga | tojson) of \($name) is not YYYY-MM-DD")
+                outcome("error"; "\($what)_invalid_ga_date"; $name; "Sippy GA date \($rel[0].release_attrs[$name].ga | tojson) of \($name) is not a calendar date (YYYY-MM-DD, optionally with an RFC 3339 time)")
             else null end;
         def check_view($release):
             ($release + "-main") as $name
@@ -606,11 +626,17 @@ fi
 # /api/releases gives it a GA date on or before today and Component Readiness, and its <version>-main view
 # exists with regression tracking enabled. TRT maintains both lists, so new GA versions join and retired views
 # leave without a config change. A failed lookup fails the run (see VIEWS_RESOLVE_ERROR) rather than
-# monitoring less than intended. The predicates are shared with the release roles (see select_ga_views).
+# monitoring less than intended. The predicates are shared with the release roles (see select_ga_views): a release
+# whose GA value is not a calendar date is not GA and is left out of the list (views.json lists it under removed if
+# the previous run had it); the release roles report it as invalid_ga_date.
 VIEWS_SOURCE="explicit"
 VIEWS_RESOLVE_ERROR=""
 VIEWS_RESOLVED_AT=""
 SIPPY_INPUT_DIR=""
+ga_views_releases_json() {
+    # The Sippy releases document read by TRIAGE_VIEWS=auto, if any (for Sippy's last_updated in views.json).
+    if [[ -n "${SIPPY_INPUT_DIR}" ]]; then printf '%s' "${SIPPY_INPUT_DIR}/releases.json"; fi
+}
 if [[ "${TRIAGE_VIEWS}" == "auto" ]]; then
     VIEWS_SOURCE="sippy"
     VIEWS_RESOLVED_AT="$(utc_now)"
@@ -622,6 +648,11 @@ if [[ "${TRIAGE_VIEWS}" == "auto" ]]; then
         VIEWS_RESOLVE_ERROR="could not resolve TRIAGE_VIEWS=auto from Sippy: ${RESOLVED_VIEWS:-empty result}"
         echo "ERROR: ${VIEWS_RESOLVE_ERROR}"
         TRIAGE_VIEWS="unresolved-main"
+        # Record the failure now. The gcloud bootstrap below runs before the EXIT trap is set, so if it failed it
+        # would end the run without views.json. The run still fails after the bootstrap (see VIEWS_RESOLVE_ERROR).
+        write_views_json "$(ga_views_base "${VIEWS_SOURCE}" "" none "")" \
+            "$(ga_views_decision "${TRIAGE_POLICY}" "${TRIAGE_ANALYSIS}" "${VIEWS_SOURCE}" "${VIEWS_RESOLVED_AT}" \
+                "$(ga_views_releases_json)" "${VIEWS_RESOLVE_ERROR}")" || true
     fi
 fi
 if [[ -n "${TRIAGE_VIEWS}" ]]; then
@@ -867,15 +898,8 @@ ga_finalize_on_exit() {
     fi
 }
 
-ga_views_releases_json() {
-    # The Sippy releases document read by TRIAGE_VIEWS=auto, if any (for Sippy's last_updated in views.json).
-    if [[ -n "${SIPPY_INPUT_DIR}" ]]; then printf '%s' "${SIPPY_INPUT_DIR}/releases.json"; fi
-}
-
 if [[ -n "${VIEWS_RESOLVE_ERROR}" ]]; then
-    write_views_json "$(ga_views_base "${VIEWS_SOURCE}" "" none "")" \
-        "$(ga_views_decision "${TRIAGE_POLICY}" "${TRIAGE_ANALYSIS}" "${VIEWS_SOURCE}" "${VIEWS_RESOLVED_AT}" \
-            "$(ga_views_releases_json)" "${VIEWS_RESOLVE_ERROR}")" || true
+    # views.json already records the failure: it was written when the lookup failed, before the gcloud bootstrap.
     junit_case "GA: views resolved from Sippy" false "${VIEWS_RESOLVE_ERROR}"
     exit 1   # the EXIT trap writes the junit (and, for a full run, the failure receipt)
 fi

@@ -95,6 +95,14 @@ make_scenario current-not-cr '.release_attrs["5.2"].capabilities.componentReadin
 make_scenario previous-not-ocp '.release_attrs["5.1"].product = "OKD"'
 make_scenario name-mismatch '.release_attrs["5.2"].name = "5.1"'
 make_scenario bad-ga '.release_attrs["5.1"].ga = "soon"'
+# Calendar validation: GA values that are not real dates must never count as GA. 2026-02-31 and 2026-12-00 are
+# impossible days before the fixture date; 2096-02-29 (a leap day) and 2100-02-29 (not one: 2100 is not a leap year)
+# are fictional future values.
+make_scenario impossible-ga '.release_attrs["5.1"].ga = "2026-02-31"'
+make_scenario day-zero-ga '.release_attrs["5.1"].ga = "2026-12-00"'
+make_scenario leap-day-ga '.release_attrs["5.1"].ga = "2096-02-29"'
+make_scenario non-leap-ga '.release_attrs["5.1"].ga = "2100-02-29"'
+make_scenario numeric-ga '.release_attrs["4.21"].ga = 20260203'
 make_scenario no-attrs 'del(.release_attrs)'
 make_scenario views-not-list '.' '{}'
 make_scenario chain-cycle '.release_attrs["5.0"].ga = "" | .release_attrs["5.0"].previous_release = "5.1"'
@@ -214,6 +222,64 @@ for day in 2099-01-18 2099-01-19 2099-01-20 2099-01-21; do
         *) fail "handover on ${day}: stabilization ${stabilization}, GA list has 5.1-main: ${in_ga}" ;;
     esac
 done
+
+echo "=== GA dates: calendar validation shared by the release roles and the GA list ==="
+ga_predicates() {
+    # ga_predicates <GA value as JSON> <today>: "<valid_ga>|<ga_on_or_before today>" from the shared definitions
+    jq -nr --argjson ga "$1" --arg today "$2" "${SIPPY_JQ_DEFS}"'{ga: $ga} | "\(valid_ga)|\(ga_on_or_before($today))"'
+}
+expect_ga() {
+    # expect_ga <description> <GA value as JSON> <today> <expected "valid|ga">
+    expect_eq "GA date: $1" "$4" "$(ga_predicates "$2" "$3")"
+}
+expect_ga "plain date, the format Sippy sends" '"2026-11-03"' 2026-12-16 "true|true"
+expect_ga "RFC 3339 UTC time" '"2026-11-03T00:00:00Z"' 2026-12-16 "true|true"
+expect_ga "RFC 3339 time with fraction, leap second and offset" '"2026-11-03T23:59:60.5+05:30"' 2026-12-16 "true|true"
+expect_ga "RFC 3339 lower-case t and z" '"2026-11-03t00:00:00z"' 2026-12-16 "true|true"
+expect_ga "no GA date (null)" 'null' 2026-12-16 "true|false"
+expect_ga "no GA date (empty)" '""' 2026-12-16 "true|false"
+expect_ga "31 February" '"2026-02-31"' 2026-12-16 "false|false"
+expect_ga "31 April" '"2026-04-31"' 2026-12-16 "false|false"
+expect_ga "day 00" '"2026-12-00"' 2026-12-16 "false|false"
+expect_ga "month 00" '"2026-00-10"' 2026-12-16 "false|false"
+expect_ga "month 13" '"2026-13-01"' 2026-12-16 "false|false"
+expect_ga "year 0000" '"0000-01-01"' 2026-12-16 "false|false"
+expect_ga "29 February of a year divisible by 400" '"2000-02-29"' 2026-12-16 "true|true"
+expect_ga "29 February of a century year not divisible by 400" '"1900-02-29"' 2026-12-16 "false|false"
+expect_ga "29 February of a leap year, the day before" '"2096-02-29"' 2096-02-28 "true|false"
+expect_ga "29 February of a leap year, on the day" '"2096-02-29"' 2096-02-29 "true|true"
+expect_ga "28 February of a common year" '"2097-02-28"' 2097-03-01 "true|true"
+expect_ga "29 February of a common year" '"2097-02-29"' 2097-03-01 "false|false"
+expect_ga "29 February 2100 (not a leap year)" '"2100-02-29"' 2100-03-01 "false|false"
+expect_ga "unpadded month and day" '"2026-1-5"' 2026-12-16 "false|false"
+expect_ga "trailing text after the date" '"2026-11-03junk"' 2026-12-16 "false|false"
+expect_ga "trailing newline after the date" '"2026-11-03\n"' 2026-12-16 "false|false"
+expect_ga "trailing newline after the time" '"2026-11-03T00:00:00Z\n"' 2026-12-16 "false|false"
+expect_ga "leading space" '" 2026-11-03"' 2026-12-16 "false|false"
+expect_ga "hour 24" '"2026-11-03T24:00:00Z"' 2026-12-16 "false|false"
+expect_ga "minute 60" '"2026-11-03T00:60:00Z"' 2026-12-16 "false|false"
+expect_ga "offset hour 24" '"2026-11-03T00:00:00+24:00"' 2026-12-16 "false|false"
+expect_ga "time without an offset" '"2026-11-03T00:00:00"' 2026-12-16 "false|false"
+expect_ga "a number" '20261103' 2026-12-16 "false|false"
+expect_ga "an object" '{"date": "2026-11-03"}' 2026-12-16 "false|false"
+expect_role "an impossible GA date (31 February) is an input error, not an already_ga skip" stabilization 5.2 impossible-ga 2026-12-16 "error|previous_release_invalid_ga_date||"
+expect_role "GA day 00 is an input error, not an already_ga skip" stabilization 5.2 day-zero-ga 2026-12-16 "error|previous_release_invalid_ga_date||"
+expect_role "29 February 2100 is an input error" stabilization 5.2 non-leap-ga 2100-03-01 "error|previous_release_invalid_ga_date||"
+expect_role "dev still triages its release above a malformed GA date" dev 5.2 impossible-ga 2026-12-16 "selected|current_release|5.2-main|"
+expect_eq "... and warns where the active chain stops" "active chain stops at 5.1: invalid_ga_date" "$(role_warnings dev 5.2 impossible-ga 2026-12-16)"
+expect_eq "GA views leave out a release whose GA date is 31 February" "4.21-main 4.22-main 5.0-main" "$(ga_list impossible-ga 2026-12-16)"
+expect_eq "GA views leave out a release whose GA date is day 00" "4.21-main 4.22-main 5.0-main" "$(ga_list day-zero-ga 2026-12-16)"
+expect_eq "GA views leave out 29 February 2100" "4.21-main 4.22-main 5.0-main" "$(ga_list non-leap-ga 2100-03-01)"
+expect_eq "GA views leave out a non-string GA date instead of failing" "4.22-main 5.0-main" "$(ga_list numeric-ga 2026-12-16)"
+expect_handover() {
+    # expect_handover <scenario> <day> <expected "<stabilization status>/<GA list has 5.1-main>">
+    local in_ga=false
+    if [[ " $(ga_list "$1" "$2") " == *" 5.1-main "* ]]; then in_ga=true; fi
+    expect_eq "handover on $2 ($1)" "$3" "$(role_summary stabilization 5.2 "$1" "$2" | cut -d'|' -f1)/${in_ga}"
+}
+expect_handover leap-day-ga 2096-02-28 "selected/false"
+expect_handover leap-day-ga 2096-02-29 "skipped/true"
+expect_handover leap-day-ga 2096-03-01 "skipped/true"
 
 echo "=== views.json writer, GA decision and release-role junit ==="
 UNIT_ARTIFACTS="${TEST_ROOT}/unit-artifacts"
@@ -380,7 +446,8 @@ case "${url}" in
     "${MOCK_SIPPY_API}/releases") src="${MOCK_FIXTURE}/releases.json" ;;
     "${MOCK_SIPPY_API}/component_readiness/views") src="${MOCK_FIXTURE}/views.json" ;;
     "${MOCK_RELEASE_RAW}/${MOCK_SHA}/${MOCK_BRANCHER_PATH}") src="${MOCK_BRANCHER}" ;;
-    *) exit 22 ;;  # anything else, including the gcloud download where selected runs stop
+    https://dl.google.com/*) exit 22 ;;  # the gcloud download: a simulated bootstrap failure, where selected runs stop
+    *) exit 22 ;;
 esac
 [[ "${MOCK_SIPPY:-ok}" == "fail" && "${url}" == "${MOCK_SIPPY_API}"/* ]] && exit 22
 if [[ -n "${out}" ]]; then cp "${src}" "${out}"; else cat "${src}"; fi
@@ -521,13 +588,37 @@ CASE="GA auto views through the commands script"
 run_step ga-auto base 2026-12-16T05:00:00Z "${BRANCHER_52}" TRIAGE_POLICY=ga TRIAGE_VIEWS=auto TRIAGE_ANALYSIS=quick
 expect_in_log log "Resolved TRIAGE_VIEWS=auto from Sippy: 4.21-main 4.22-main 5.0-main"
 expect_not_in_log mock.log "git ls-remote"
-CASE="GA auto views with a releases response of two JSON documents"
-run_step ga-auto-two-docs two-releases-docs 2026-12-16T05:00:00Z "${BRANCHER_52}" TRIAGE_POLICY=ga TRIAGE_VIEWS=auto TRIAGE_ANALYSIS=quick
-expect_in_log log "ERROR: could not resolve TRIAGE_VIEWS=auto from Sippy"
-expect_not_in_log log "Resolved TRIAGE_VIEWS=auto"
+for analysis in quick full; do
+    # The lookup fails, then the (mocked) gcloud download fails before the EXIT trap exists: views.json must
+    # already hold the original failure.
+    CASE="GA auto views (${analysis}) with a releases response of two JSON documents and a failing gcloud bootstrap"
+    run_step "ga-auto-two-docs-${analysis}" two-releases-docs 2026-12-16T05:00:00Z "${BRANCHER_52}" \
+        TRIAGE_POLICY=ga TRIAGE_VIEWS=auto TRIAGE_ANALYSIS="${analysis}"
+    expect_in_log log "ERROR: could not resolve TRIAGE_VIEWS=auto from Sippy"
+    expect_not_in_log log "Resolved TRIAGE_VIEWS=auto"
+    expect_in_log mock.log "curl https://dl.google.com/"
+    expect_not_in_log log "gcloud CLI installed."
+    expect_eq "${CASE}: the run fails" "true" "$( [[ ${RUN_STATUS} -ne 0 ]] && echo true || echo false)"
+    expect_eq "${CASE}: views.json records the resolution failure" \
+        "sippy||$( [[ "${analysis}" == "quick" ]] && echo tripwire || echo ga)|${analysis}|error|sippy_resolution_failed|could not resolve TRIAGE_VIEWS=auto from Sippy" \
+        "$(views_field '[.source, (.views | join(" ")), .role, .analysis, .status, .reason, (.detail | split(":")[0])] | join("|")')"
+    expect_not_in_log mock.log "agentic-ci"
+done
 CASE="GA auto views with a views document above 128 KiB"
 run_step ga-auto-large large-views 2026-12-16T05:00:00Z "${BRANCHER_52}" TRIAGE_POLICY=ga TRIAGE_VIEWS=auto TRIAGE_ANALYSIS=quick
 expect_in_log log "Resolved TRIAGE_VIEWS=auto from Sippy: 4.21-main 4.22-main 5.0-main"
+CASE="GA auto views with an impossible GA date for 5.1"
+run_step ga-auto-impossible impossible-ga 2026-12-16T05:00:00Z "${BRANCHER_52}" TRIAGE_POLICY=ga TRIAGE_VIEWS=auto TRIAGE_ANALYSIS=quick
+expect_in_log log "Resolved TRIAGE_VIEWS=auto from Sippy: 4.21-main 4.22-main 5.0-main"
+expect_not_in_log log "5.1-main"
+
+CASE="stabilization with an impossible GA date for 5.1"
+run_step stabilization-impossible-ga impossible-ga 2026-12-16T09:00:00Z "${BRANCHER_52}" TRIAGE_RELEASE_ROLE=stabilization
+expect_eq "${CASE}: exits 1 instead of skipping" "1" "${RUN_STATUS}"
+expect_eq "${CASE}: views.json" "error|previous_release_invalid_ga_date|5.1|" \
+    "$(views_field '[.status, .reason, .release, (.views | join(" "))] | join("|")')"
+expect_eq "${CASE}: junit (tests failures)" "1 1" "$(junit_counts)"
+expect_no_writes
 
 echo
 echo "${PASSES} passed, ${FAILURES} failed"
