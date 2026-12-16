@@ -23,7 +23,7 @@ Installs the agent-sandbox operator via OLM on an existing OCP cluster.
 | `AGENT_SANDBOX_INSTALL` | `"true"` | Set to `"false"` to skip installation |
 | `AGENT_SANDBOX_CATALOG_IMAGE` | *(required)* | Konflux FBC catalog image reference |
 | `AGENT_SANDBOX_PACKAGE` | `"agent-sandbox-operator"` | OLM package name |
-| `AGENT_SANDBOX_CHANNEL` | `"alpha"` | Subscription channel |
+| `AGENT_SANDBOX_CHANNEL` | `"stable"` | Subscription channel |
 | `AGENT_SANDBOX_NAMESPACE` | `"agent-sandbox-operator-system"` | Target namespace |
 
 ### `agent-sandbox-e2e-test`
