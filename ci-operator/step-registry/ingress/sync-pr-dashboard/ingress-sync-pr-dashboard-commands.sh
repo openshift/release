@@ -65,10 +65,33 @@ mint_github_app_token() {
         return 1
     }
 
+    # Project updates use organization permissions. Reviewer sync comments on PRs in the NI&D repositories.
     token_resp="$(curl -fsS --connect-timeout 10 --max-time 30 --retry 3 --retry-delay 5 \
         -X POST \
         -H "Authorization: Bearer ${jwt}" \
         -H "Accept: application/vnd.github+json" \
+        -H "Content-Type: application/json" \
+        --data-binary '{
+            "permissions": {
+                "metadata": "read",
+                "organization_projects": "write",
+                "pull_requests": "write"
+            },
+            "repositories": [
+                "aws-load-balancer-controller",
+                "aws-load-balancer-operator",
+                "bgp-cloud-connector",
+                "cluster-dns-operator",
+                "cluster-ingress-operator",
+                "coredns",
+                "coredns-ocp-dnsnameresolver",
+                "external-dns",
+                "external-dns-operator",
+                "network-edge-tools",
+                "route-controller-manager",
+                "router"
+            ]
+        }' \
         "https://api.github.com/app/installations/${install_id}/access_tokens")" || {
         echo "ERROR: Failed to mint GitHub App installation access token." >&2
         return 1
