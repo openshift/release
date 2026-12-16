@@ -87,6 +87,8 @@ chmod 600 "${overrides}"
   echo "DPF_VERSION=v26.8.0"
   # The TLS certificate's DNS SAN survives registry leader moves; its IP SAN does not.
   echo "DPF_SIM_BFB_STABLE_DNS=true"
+  # Stock host-trusted 26.8 agents submit CSRs using DPF bootstrap tokens.
+  echo "DPF_SIM_DPU_AGENT_BOOTSTRAP_AUTH=true"
   # Keep the configured starting CSV for this test instead of upgrading mid-install.
   echo "GITOPS_OPERATOR_APPROVAL=Manual"
   echo "SIMULATED_DPUS_ONLY=true"
