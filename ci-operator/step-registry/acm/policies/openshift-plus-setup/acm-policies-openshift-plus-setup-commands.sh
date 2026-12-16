@@ -141,6 +141,15 @@ echo "POLICY_COLLECTION_CHECKOUT_SHA=$(git rev-parse HEAD)"
 echo "POLICY_COLLECTION_ORIGIN=$(git config --get remote.origin.url)"
 cd ..
 
+# Workaround for ACM-38256 / INTEROP-9486: fix OCP 5.0 semver handling in machine-sets.yaml
+# The check gt $ocpversion.Minor 15 fails on 5.0 (Minor 0). Add Major check so 5.0
+# lanes get correct security group and subnet names (-node, -lb, subnet-private).
+# Idempotent: only patches if old pattern exists.
+if grep -qF 'gt $ocpversion.Minor 15' policy-collection/policygenerator/policy-sets/community/openshift-plus-setup/machine-sets.yaml; then
+  sed -i 's/{{- if gt $ocpversion.Minor 15 }}/{{- if or (gt $ocpversion.Major 4) (gt $ocpversion.Minor 15) }}/g' policy-collection/policygenerator/policy-sets/community/openshift-plus-setup/machine-sets.yaml
+  echo "Patched machine-sets.yaml for OCP 5.0 semver handling"
+fi
+
 cd policy-collection/deploy/
 echo 'y' | ./deploy.sh -p policygenerator/policy-sets/community/openshift-plus-setup -n policies -u https://github.com/stolostron/policy-collection.git -a openshift-plus-setup
 
