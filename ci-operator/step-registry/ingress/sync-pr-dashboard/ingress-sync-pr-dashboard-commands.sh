@@ -167,7 +167,7 @@ copy_reports() {
         cp "${WORKDIR}/${REPORT_MD}" "${ARTIFACT_DIR}/${REPORT_MD}" || true
         if [[ -f "${MARKDOWN_TO_HTML}" ]]; then
             timeout 60 python3 "${MARKDOWN_TO_HTML}" \
-                --title "NI&D PR Dashboard Sync Summary" \
+                --title "NID PR Dashboard Sync Summary" \
                 "${WORKDIR}/${REPORT_MD}" \
                 "${ARTIFACT_DIR}/${SUMMARY_HTML}" \
                 || echo "Warning: could not render ${SUMMARY_HTML}."
