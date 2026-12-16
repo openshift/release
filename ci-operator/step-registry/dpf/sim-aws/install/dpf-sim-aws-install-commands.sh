@@ -90,7 +90,7 @@ chmod 600 "${overrides}"
   # Stock host-trusted 26.8 agents submit CSRs using DPF bootstrap tokens.
   echo "DPF_SIM_DPU_AGENT_BOOTSTRAP_AUTH=true"
   # Stock 26.8 installs OVS CNI via the unified installer on the DPU.
-  echo "SIMULATED_DPU_CNI_INSTALLER_IMAGE=quay.io/otuchfel/dpf-cni-installer-sim@sha256:e9009dfec9c9f1046c2b2289c13a3b2e2ff814a817cce2840f74482a2b12a6d9"
+  echo "SIMULATED_DPU_CNI_INSTALLER_IMAGE=quay.io/otuchfel/sim-dpu@sha256:e9009dfec9c9f1046c2b2289c13a3b2e2ff814a817cce2840f74482a2b12a6d9"
   # Keep the configured starting CSV for this test instead of upgrading mid-install.
   echo "GITOPS_OPERATOR_APPROVAL=Manual"
   echo "SIMULATED_DPUS_ONLY=true"
