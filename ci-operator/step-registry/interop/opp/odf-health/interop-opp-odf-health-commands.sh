@@ -615,6 +615,35 @@ print(d['items'][0].get('status',{}).get('ceph',{}).get('health','unknown') if d
 # Wait for ODF subsystems to reach Ready (handles vSphere slow convergence)
 # ---------------------------------------------------------------------------
 
+# INTEROP-9833: DiskPressure gate for undersized OCS root volumes (policy-collection#565)
+# The stolostron 4.22 lane provisioned workerocs nodes with ~15 GiB root volumes,
+# triggering DiskPressure and eviction cascades that broke StorageCluster Ready
+# and NooBaa S3 checks at ~42% pass rate. When DiskPressure is present, gate
+# the health checks as skipped so the lane signal is not polluted before the
+# upstream fix is verified.
+function CheckDiskPressure () {
+    typeset nodesJson=""
+    if ! nodesJson="$(oc get nodes -o json 2>>"${_OC_ERR_LOG}")"; then
+        return 1
+    fi
+    typeset pressured=""
+    pressured="$(printf '%s' "${nodesJson}" | python3 -c "
+import sys,json
+nodes=json.load(sys.stdin).get('items',[])
+hits=[]
+for n in nodes:
+ for c in n.get('status',{}).get('conditions',[]):
+  if c.get('type')=='DiskPressure' and c.get('status')=='True':
+   hits.append(n['metadata']['name']); break
+print(','.join(hits))
+" 2>/dev/null)" || pressured=""
+    if [[ -n "${pressured}" ]]; then
+        echo ">>> DiskPressure detected on nodes: ${pressured} — gating ODF health checks (INTEROP-9474)"
+        return 0
+    fi
+    return 1
+}
+
 function WaitForOdfReady () {
     typeset -i timeout="${ODF_READY_TIMEOUT}"
     typeset -i deadline=$(( SECONDS + timeout ))
@@ -754,6 +783,12 @@ print(len(items))
     fi
 
     _in_product_test=1
+
+    if CheckDiskPressure; then
+        SkipAllChecks "DiskPressure on nodes - ODF health gated (infra sizing, see INTEROP-9474, policy-collection#565)"
+        : "ODF Health Check: SKIPPED (DiskPressure gating)"
+        exit 0
+    fi
 
     if ! WaitForOdfReady; then
         : "ODF subsystems did not converge within ${ODF_READY_TIMEOUT}s; running checks to capture current state"
