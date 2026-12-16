@@ -138,8 +138,12 @@ if [ $_apiReady -eq 0 ]; then
 fi
 echo "nvidia-gpu-operator installed successfully"
 
+dcgm_image=nvcr.io/nvidia/cloud-native/dcgm:3.3.3-1-ubi9
+dcgm_tester=dcgmproftester12
 oc get csv -n nvidia-gpu-operator $CSVName -o jsonpath='{.metadata.annotations.alm-examples}' | jq '.[0]'  > /tmp/clusterpolicy.json
 if (( major >= 5 )); then
+  dcgm_image=nvcr.io/nvidia/cloud-native/dcgm:4.7.0-ubi10
+  dcgm_tester=dcgmproftester13
   # Select the RHEL 10 driver for OpenShift 5 and later (NVIDIA-1652).
   driver_patch='[
     {"op": "add", "path": "/spec/driver/version", "value": "615.71.10"},
@@ -175,6 +179,7 @@ metadata:
   namespace: cuda-test
 spec:
   replicas: 5
+  progressDeadlineSeconds: 900
   selector:
     matchLabels:
       app: cuda-test-workload
@@ -188,13 +193,21 @@ spec:
           operator: Exists
           effect: NoSchedule
       containers:
-        - name: dcgmproftester12
-          image: nvcr.io/nvidia/cloud-native/dcgm:3.3.3-1-ubi9
-          command: ["/bin/sh", "-c"]
+        - name: ${dcgm_tester}
+          image: ${dcgm_image}
+          command: ["/bin/sh", "-ec"]
           args:
-           - while true; do /usr/bin/dcgmproftester12 --no-dcgm-validation -t 1004 -d 300; sleep 30; done
+            - |
+              while true; do
+                /usr/bin/${dcgm_tester} --no-dcgm-validation -t 1004 -d 300
+                touch /tmp/dcgm-ready
+                sleep 30
+              done
+          readinessProbe:
+            exec:
+              command: ["/bin/sh", "-c", "test -f /tmp/dcgm-ready"]
           resources:
            limits:
               nvidia.com/gpu: 1
 EOF
-oc wait deployment cuda-test-workload -n cuda-test --for condition=Available=True --timeout=15m
+oc rollout status deployment/cuda-test-workload -n cuda-test --timeout=15m
