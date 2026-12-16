@@ -17,7 +17,11 @@ tests:
     test:
     - as: rebasebot
       commands: |
-        export MOST_RECENT_UPSTREAM_RELEASE=$(git ls-remote https://github.com/aws/karpenter-provider-aws release-v* | cut -f 2  | grep -v '\.x' | sort | tail -n 1 | sed 's#refs/heads/##')
+        # Rebase onto the newest released tag, not a branch tip. Upstream's release-vX.Y.Z
+        # branches are leftover heads from its own release PRs (tag + a "Stable Release
+        # updates" commit), and a release-vX.Y.x tip can run ahead of its newest tag.
+        export MOST_RECENT_UPSTREAM_RELEASE=$(git ls-remote --refs --tags https://github.com/aws/karpenter-provider-aws 'refs/tags/v*' | sed 's#.*refs/tags/##' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+        [ -n "$MOST_RECENT_UPSTREAM_RELEASE" ] || { echo "ERROR: could not resolve latest upstream tag" >&2; exit 1; }
         rebasebot --source https://github.com/aws/karpenter-provider-aws:$MOST_RECENT_UPSTREAM_RELEASE \
                           --dest openshift/aws-karpenter-provider-aws:main \
                           --rebase openshift/aws-karpenter-provider-aws:rebase-bot-main \
