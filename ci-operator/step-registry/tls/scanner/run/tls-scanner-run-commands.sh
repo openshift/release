@@ -267,10 +267,6 @@ run_tls_scan() {
   cleanup() {
       echo "Cleaning up..."
       # Remove CI-owned NetworkPolicy if created (preserve scan result, ignore delete errors)
-      if [[ "${_CI_NETPOL_CREATED:-false}" == "true" ]]; then
-          echo "Removing CI metrics allowance NetworkPolicy ${_CI_NETPOL_NAME}..."
-          oc delete networkpolicy "${_CI_NETPOL_NAME}" -n "${_CI_NETPOL_NAMESPACE}" --ignore-not-found --wait=false || true
-      fi
       if [[ "${_CLEANUP_OWNS_NAMESPACE}" == "true" ]]; then
           oc delete namespace "${_CLEANUP_NAMESPACE}" --ignore-not-found --wait=false || true
       else
