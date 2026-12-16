@@ -247,7 +247,7 @@ the binaries. For example, the `ci-tools` presubmit stages
 with local fixtures. It runs as a non-blocking presubmit. No payload image,
 kubeconfig, broker, or provisioning credentials enter the tools sandbox.
 
-The release repository's manual `tools` rehearsal uses the published prowgen
+The release repository's manual `cli-smoke` rehearsal uses the published prowgen
 binary and demonstrates the two WAVE phases with a small configuration fixture.
 The `ci-tools` job instead runs the binary built from the PR under test.
 
