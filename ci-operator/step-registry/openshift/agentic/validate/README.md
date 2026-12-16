@@ -239,13 +239,16 @@ must both be present. Certificate verification remains enabled.
 
 ## Tools workflow
 
-Use `openshift-agentic-validate-tools` and define a pre step that copies the
-CI-built executables into `SHARED_DIR/wave-tools`. List the same basenames in
-`VALIDATION_TOOLS`. Use a build step or named CI image from the same PR job for
-the binaries. For example, the `ci-tools` presubmit stages
-`ci-operator-prowgen` from ci-operator's `bin` image and exercises generation
-with local fixtures. It runs as a non-blocking presubmit. No payload image,
-kubeconfig, broker, or provisioning credentials enter the tools sandbox.
+Use `openshift-agentic-validate-tools` with the CI-built image as the
+`VALIDATION_TOOLS_IMAGE` dependency. Set `VALIDATION_TOOLS` to the executable
+basenames and `VALIDATION_TOOLS_DIR` to their directory in the image. The
+supervisor copies the executables from a stopped container without running it.
+For example, the non-blocking `ci-tools` job takes `ci-operator-prowgen` from
+`pipeline:bin` and tests it with local fixtures. The tools sandbox receives no
+payload image, kubeconfig, API broker, or provisioning credentials.
+
+The tools workflow uses Granite for structured planning and Qwen at low
+reasoning effort for execution. Job authors can override the model settings.
 
 The release repository's manual `cli-smoke` rehearsal uses the published prowgen
 binary and demonstrates the two WAVE phases with a small configuration fixture.

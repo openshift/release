@@ -16,7 +16,6 @@ import os
 from pathlib import Path
 import re
 import select
-import shutil
 import signal
 import socket
 import socketserver
@@ -336,6 +335,16 @@ def podman(args, timeout=120):
     return result.stdout.decode("utf-8", errors="replace")
 
 
+def local_image(image, registry_auth):
+    """Pull with supervisor credentials and resolve an immutable local image ID."""
+    exists = subprocess.run(["podman", "image", "exists", image], capture_output=True, check=False, timeout=30)
+    if exists.returncode:
+        if registry_auth is None:
+            raise SandboxError("sandbox image pull requires supervisor registry authentication")
+        podman(["pull", "--quiet", "--authfile", str(registry_auth), image], timeout=300)
+    return json.loads(podman(["image", "inspect", image]))[0]["Id"]
+
+
 class Sandbox:
     def __init__(self, directory, target=None, registry_auth=None):
         self.directory = Path(directory)
@@ -351,12 +360,10 @@ class Sandbox:
         image = os.environ.get("VALIDATION_SANDBOX_IMAGE", "")
         if not image or any(character.isspace() for character in image) or image.startswith("-"):
             raise SandboxError("VALIDATION_SANDBOX_IMAGE must identify the runner image")
-        exists = subprocess.run(["podman", "image", "exists", image], capture_output=True, check=False, timeout=30)
-        if exists.returncode:
-            if self.registry_auth is None:
-                raise SandboxError("sandbox image pull requires supervisor registry authentication")
-            podman(["pull", "--quiet", "--authfile", str(self.registry_auth), image], timeout=300)
-        return json.loads(podman(["image", "inspect", image]))[0]["Id"]
+        auth = self.registry_auth
+        if auth is not None:
+            auth = pipeline_image_auth(image, self.directory, auth)
+        return local_image(image, auth)
 
     def start_broker(self):
         """Expose only the assigned API through a socket mounted in the sandbox."""
@@ -1471,31 +1478,59 @@ def tool_names():
     return names
 
 
-def prepare_tools(shared, directory, artifacts, sources):
-    """Stage regular files only and record the exact bytes used by the sandbox."""
+def pipeline_image_auth(image, directory, registry_auth):
+    """Add job service account auth only for the current job's pipeline image."""
+    registry, _, repository = image.partition("/")
+    ns = os.environ.get("NAMESPACE", "")
+    if not ns or not repository.startswith(f"{ns}/pipeline@"):
+        return registry_auth
+    if not re.fullmatch(r"registry\.build[0-9]+\.ci\.openshift\.org", registry):
+        raise ValidationError("unexpected CI pipeline registry hostname")
+    token = Path("/var/run/secrets/kubernetes.io/serviceaccount/token")
+    if not token.is_file():
+        raise ValidationError("CI pipeline registry requires the job service account token")
+    config = json.loads(registry_auth.read_text(encoding="utf-8"))
+    authorization = base64.b64encode(f"serviceaccount:{token.read_text(encoding='utf-8').strip()}".encode())
+    config.setdefault("auths", {})[registry] = {"auth": authorization.decode("ascii")}
+    auth = directory / "pipeline-image-auth.json"
+    write_json(auth, config)
+    return auth
+
+
+def prepare_tools(directory, artifacts, sources, registry_auth):
+    """Copy named executables out of a stopped CI image and record their digests."""
     names = tool_names()
     if sources.get("tools") != names:
         raise ValidationError("the plan's tools do not match the job")
-    staging = shared / "wave-tools"
-    if staging.is_symlink() or not staging.is_dir():
-        raise ValidationError("the job did not stage its CI-built tools")
+    image = required("VALIDATION_TOOLS_IMAGE")
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9./:_-]+@sha256:[a-f0-9]{64}", image):
+        raise ValidationError("VALIDATION_TOOLS_IMAGE must be a digest-qualified CI image")
+    source = Path(required("VALIDATION_TOOLS_DIR"))
+    if not source.is_absolute() or ".." in source.parts:
+        raise ValidationError("VALIDATION_TOOLS_DIR must be an absolute directory in the tools image")
+
+    auth = pipeline_image_auth(image, directory, registry_auth)
+    image_id = local_image(image, auth)
+    container = podman(["create", "--pull=never", "--network=none",
+                        "--entrypoint=/bin/false", image_id]).strip()
     destination = directory / "tools"
-    destination.mkdir()
     tools = []
-    for name in names:
-        source = staging / name
-        if source.is_symlink() or not source.is_file():
-            raise ValidationError(f"missing staged tool: {name}")
-        size = source.stat().st_size
-        if not 0 < size <= 256 * 1024 * 1024:
-            raise ValidationError(f"invalid staged tool size: {name}")
-        copied = destination / name
-        shutil.copyfile(source, copied)
-        copied.chmod(0o500)
-        with copied.open("rb") as tool_file:
-            digest = hashlib.file_digest(tool_file, "sha256").hexdigest()
-        tools.append({"path": f"/tools/{name}", "sha256": digest})
-    write_json(artifacts / "tools.json", {"revision": sources["revision"], "tools": tools})
+    try:
+        destination.mkdir()
+        for name in names:
+            copied = destination / name
+            podman(["cp", "--archive=false", f"{container}:{source / name}", str(copied)])
+            if copied.is_symlink() or not copied.is_file():
+                raise ValidationError(f"staged tool is not a regular file: {name}")
+            if not 0 < copied.stat().st_size <= 256 * 1024 * 1024:
+                raise ValidationError(f"invalid staged tool size: {name}")
+            copied.chmod(0o500)
+            with copied.open("rb") as tool_file:
+                digest = hashlib.file_digest(tool_file, "sha256").hexdigest()
+            tools.append({"path": f"/tools/{name}", "sha256": digest})
+    finally:
+        podman(["rm", container])
+    write_json(artifacts / "tools.json", {"revision": sources["revision"], "image": image, "tools": tools})
     return {"verified_tools": tools}
 
 
@@ -1523,7 +1558,7 @@ def execute(shared, artifacts):
                 runtime = {"verified_deployment": json.loads(
                     (artifacts / "deployment.json").read_text(encoding="utf-8"))}
             else:
-                runtime = prepare_tools(shared, directory, artifacts, plan["sources"])
+                runtime = prepare_tools(directory, artifacts, plan["sources"], registry_auth)
             with Sandbox(directory, server, registry_auth=registry_auth) as sandbox:
                 execution = Execution(plan, artifacts, sandbox, secrets)
                 results = execution.results

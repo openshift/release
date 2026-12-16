@@ -12,6 +12,8 @@ ref:
   dependencies:
   - name: agentic-validation
     env: VALIDATION_SANDBOX_IMAGE
+  - name: ci-operator-prowgen
+    env: VALIDATION_TOOLS_IMAGE
   env:
   - name: VALIDATION_MODEL_URL
     default: https://models.corp.redhat.com/oai/v1/chat/completions
@@ -35,7 +37,9 @@ ref:
     default: /var/run/validation-model/ca-bundle
     documentation: Additional trusted CA bundle for the model endpoint. Extends system trust; set empty for system trust alone. Never mounted in the command container.
   - name: VALIDATION_TOOLS
-    documentation: Space-separated names of the CI-built executables staged in SHARED_DIR/wave-tools.
+    documentation: Space-separated names of CI-built executables to copy from the tools image.
+  - name: VALIDATION_TOOLS_DIR
+    documentation: Absolute directory containing the executables in the tools image.
   - name: REGISTRY_AUTH_FILE
     default: /var/run/registry-pull-credentials/.dockerconfigjson
     documentation: Supervisor-only credentials for nested image pulls; never mounted in the command container.
@@ -53,6 +57,6 @@ ref:
   timeout: 50m0s
   grace_period: 2m0s
   documentation: |-
-    Runs the captured plan against staged CI-built executables in a networkless
+    Runs the captured plan against executables copied from a CI image in a networkless
     sandbox, using local fixtures. Verifies plan and job revision, records the
     executables' digests and publishes the per-check evidence and JUnit result.

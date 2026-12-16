@@ -790,21 +790,13 @@ tests:
   cluster: build03
   optional: true
   steps:
+    dependencies:
+      VALIDATION_TOOLS_IMAGE: pipeline:bin
     env:
       VALIDATION_SCOPE: Behavior this PR intends to change that can be observed by
         running ci-operator-prowgen against local CI configuration fixtures.
       VALIDATION_TOOLS: ci-operator-prowgen
-    pre:
-    - as: stage-wave-tools
-      commands: |
-        #!/bin/bash
-        set -euo pipefail
-        install -D -m 0755 /go/bin/ci-operator-prowgen "${SHARED_DIR}/wave-tools/ci-operator-prowgen"
-      from: bin
-      resources:
-        requests:
-          cpu: 100m
-          memory: 200Mi
+      VALIDATION_TOOLS_DIR: /go/bin
     workflow: openshift-agentic-validate-tools
 - as: unit
   commands: make test TESTFLAGS='-count=25 -coverprofile=cover.out'
