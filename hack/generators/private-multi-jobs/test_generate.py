@@ -43,6 +43,9 @@ class PrivateMultiJobsTest(unittest.TestCase):
         for job in output:
             self.assertEqual(job['labels']['job-release'], '4.22')
             self.assertTrue(job['hidden'])
+            self.assertEqual(
+                job['prowjob_defaults'], {'tenant_id': 'deck-internal'}
+            )
             decoration = job['decoration_config']
             self.assertEqual(
                 decoration['gcs_configuration']['bucket'], 'origin-ci-private'
