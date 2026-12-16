@@ -141,13 +141,6 @@ function generate_compute_swap_manifests() {
     done <<< "${spec}"
 }
 
-# Part of the shared ipi-conf-azure chain: exit early unless one of the disk variables is set.
-if [[ -z "${AZURE_MULTIDISK_CONTROL_PLANE_DISKS}" ]] && [[ -z "${AZURE_MULTIDISK_COMPUTE_DISKS}" ]] &&
-   [[ -z "${AZURE_CONTROL_PLANE_MULTIDISK_TYPE}" ]] && [[ -z "${AZURE_COMPUTE_MULTIDISK_TYPE}" ]]; then
-    echo "No data disks requested, leaving the install-config unchanged."
-    exit 0
-fi
-
 # When the structured spec is used, it fully describes the disk layout for both pools and
 # the single-disk-per-role variables below are ignored. This keeps the older interface
 # working for the jobs and chains that still rely on it.
