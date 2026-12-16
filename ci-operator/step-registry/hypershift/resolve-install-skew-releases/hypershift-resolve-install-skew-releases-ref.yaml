@@ -1,0 +1,35 @@
+ref:
+  as: hypershift-resolve-install-skew-releases
+  from_image:
+    namespace: ci
+    name: hypershift-python
+    tag: latest
+  cli: latest
+  commands: hypershift-resolve-install-skew-releases-commands.py
+  run_as_script: true
+  credentials:
+  - bundle: ci-pull-credentials
+    mount_path: /etc/ci-pull-credentials
+    namespace: test-credentials
+  dependencies:
+  - name: release:latest
+    env: CONTROL_PLANE_RELEASE_IMAGE
+  env:
+  - name: REGISTRY_AUTH_FILE
+    default: /etc/ci-pull-credentials/.dockerconfigjson
+    documentation: Pull secret used by oc to inspect the control-plane payload.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 100Mi
+  documentation: |-
+    Pins the job's CONTROL_PLANE_RELEASE_IMAGE (release:latest by default) and the
+    earliest public multi-arch GA in that payload's major.minor for the data plane
+    and workers. The minor's stable multi-arch update graph must contain a GA.
+    When the graph starts after patch zero, the resolver checks the public mirror
+    for earlier patches.
+    Downstream steps can source ${SHARED_DIR}/hosted-cluster-install-releases.env
+    to read HOSTED_CLUSTER_CONTROL_PLANE_RELEASE_IMAGE, HOSTED_CLUSTER_CONTROL_PLANE_RELEASE_VERSION,
+    HOSTED_CLUSTER_DATA_PLANE_RELEASE_IMAGE, and HOSTED_CLUSTER_DATA_PLANE_RELEASE_VERSION.
+    Locally, run the Python script with a control-plane pullspec and -o releases.env,
+    then source releases.env. Run it with --help for credential and output options.

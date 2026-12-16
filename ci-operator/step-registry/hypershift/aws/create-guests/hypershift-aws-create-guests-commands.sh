@@ -15,6 +15,13 @@ if [[ -f "${SHARED_DIR}/nodepool_release_images" ]]; then
     source "${SHARED_DIR}/nodepool_release_images"
 fi
 
+if [[ -f "${SHARED_DIR}/hosted-cluster-install-releases.env" ]]; then
+    source "${SHARED_DIR}/hosted-cluster-install-releases.env"
+    # The existing upgrade variant uses OCP_IMAGE_N1 for --release-image.
+    export OCP_IMAGE_N1="${HOSTED_CLUSTER_DATA_PLANE_RELEASE_IMAGE:?}"
+    export EXTRA_ARGS="${EXTRA_ARGS:+${EXTRA_ARGS} }--control-plane-release-image=${HOSTED_CLUSTER_CONTROL_PLANE_RELEASE_IMAGE:?}"
+fi
+
 if [[ -f "${SHARED_DIR}/test-plan.yaml" ]]; then
     export TEST_PLAN="${SHARED_DIR}/test-plan.yaml"
 fi

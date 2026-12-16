@@ -24,6 +24,12 @@ base_images:
     namespace: ocp
     tag: upi-installer
 releases:
+  amd64-nightly:
+    candidate:
+      architecture: amd64
+      product: ocp
+      stream: nightly
+      version: "5.0"
   initial:
     candidate:
       product: ocp
@@ -165,6 +171,26 @@ tests:
       RELEASE_IMAGE_LATEST: release:multi-latest
     env:
       AWS_MULTI_ARCH: "true"
+    workflow: hypershift-aws-e2e-v2
+- as: e2e-v2-aws-install-skew
+  cron: 37 4 * * *
+  steps:
+    cluster_profile: hypershift-aws
+    dependencies:
+      CONTROL_PLANE_RELEASE_IMAGE: release:amd64-nightly
+    env:
+      TECH_PREVIEW_NO_UPGRADE: "true"
+      TEST_PLAN: |
+        name: install-skew
+        platform: aws
+        testMatrix:
+          parallel:
+          - name: install-skew
+            variant: upgrade
+            labelFilter: hosted-cluster-install-skew
+    pre:
+    - ref: hypershift-resolve-install-skew-releases
+    - chain: hypershift-aws-e2e-v2-setup
     workflow: hypershift-aws-e2e-v2
 - as: e2e-aws-ovn-conformance-serial
   cron: 0 1 * * *
