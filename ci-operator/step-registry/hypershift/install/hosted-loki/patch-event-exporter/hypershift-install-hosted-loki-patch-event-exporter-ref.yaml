@@ -1,0 +1,28 @@
+ref:
+  as: hypershift-install-hosted-loki-patch-event-exporter
+  from_image:
+    namespace: ocp
+    name: cli-jq
+    tag: latest
+  commands: hypershift-install-hosted-loki-patch-event-exporter-commands.sh
+  resources:
+    requests:
+      cpu: 100m
+      memory: 100Mi
+  env:
+  - name: LOKI_INSTALL_MODE
+    default: guest-cluster
+    documentation: |-
+      Patch the Loki event-exporter Deployment on a HyperShift guest cluster.
+      The guest-cluster mode uses ${SHARED_DIR}/nested_kubeconfig. The
+      guest-cluster-multi mode uses the per-cluster kubeconfigs exported as
+      ${SHARED_DIR}/<cluster-name>_kubeconfig.
+  - name: LOKI_ENABLED
+    default: 'true'
+    documentation: |-
+      Whether Loki is enabled for the guest cluster.
+  documentation: |-
+    Patches openshift-e2e-loki/event-exporter tolerations on HyperShift guest
+    clusters after hypershift-install-hosted-loki so the Deployment does not
+    tolerate NoExecute/unschedulable taints (e.g., karpenter.sh/disrupted)
+    and block worker node drains or consolidation.
