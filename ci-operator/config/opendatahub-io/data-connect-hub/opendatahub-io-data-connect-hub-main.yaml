@@ -124,24 +124,8 @@ tests:
           -o jsonpath='{.metadata.annotations.ingress\.operator\.openshift\.io/default-enable-http2}')" = "true"
 
         oc apply -f dc-controller/config/samples/dataconnecthub.opendatahub.io_v1alpha1_dataconnectservice.yaml
-        if ! oc -n opendatahub wait --for=condition=Ready \
-          dataconnectservice/default-dataconnectservice --timeout=15m; then
-          echo "DataConnectService did not become Ready; collecting diagnostics"
-          oc -n opendatahub get \
-            dataconnectservice/default-dataconnectservice -o yaml || true
-          oc -n opendatahub get deployments,pods,services,events -o wide || true
-          oc -n opendatahub describe deployment/dch-rest-service || true
-          oc -n opendatahub describe \
-            deployment/dch-default-dataconnectservice-flight || true
-          oc -n opendatahub logs deployment/dch-rest-service \
-            --all-containers --tail=-1 || true
-          oc -n opendatahub logs \
-            deployment/dch-default-dataconnectservice-flight \
-            --all-containers --tail=-1 || true
-          oc -n dc-controller-system logs deployment/dc-controller-manager \
-            --all-containers --tail=-1 || true
-          exit 1
-        fi
+        oc -n opendatahub wait --for=condition=Ready \
+          dataconnectservice/default-dataconnectservice --timeout=15m
         oc -n opendatahub wait --for=condition=Available \
           deployment/dch-rest-service --timeout=5m
         oc -n opendatahub wait --for=condition=Available \
