@@ -151,10 +151,9 @@ copy_reports() {
         fi
     fi
 
-    local claude_home="/home/claude/.claude"
-    if [[ -d "${claude_home}/projects" ]]; then
+    if [[ -d "${CLAUDE_CONFIG_DIR}/projects" ]]; then
         tar -czf "${ARTIFACT_DIR}/claude-sessions-$(date +%Y%m%d-%H%M%S).tar.gz" \
-            -C "${claude_home}" projects/ 2>/dev/null || true
+            -C "${CLAUDE_CONFIG_DIR}" projects/ 2>/dev/null || true
     fi
 }
 trap copy_reports EXIT TERM INT
