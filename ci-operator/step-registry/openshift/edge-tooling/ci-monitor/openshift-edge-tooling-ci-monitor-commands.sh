@@ -40,6 +40,24 @@ cd "${WORK_DIR}"
 MONITOR_EXIT=0
 START_SECONDS=${SECONDS}
 MONITOR_LOG="${ARTIFACT_DIR}/edge-ci-monitor.log"
+# Temporary unauthenticated probe for the monitor rehearsal.
+(
+    set +x
+    probe_url="${CHAI_MCP_TEMPORARY_URL:-}"
+    if [[ "$probe_url" != https://* ]]; then
+        printf 'mcp_probe skipped=url_missing_or_not_https\n'
+    elif ! command -v curl >/dev/null 2>&1; then
+        printf 'mcp_probe skipped=curl_not_installed\n'
+    else
+        rc=0
+        metrics=$(curl -q --silent --globoff --proto '=https' \
+            --connect-timeout 5 --max-time 15 --output /dev/null \
+            --write-out 'http=%{http_code} dns=%{time_namelookup}s tcp=%{time_connect}s tls=%{time_appconnect}s' \
+            --url "$probe_url" 2>/dev/null) || rc=$?
+        printf 'mcp_probe %s curl_exit=%s\n' "$metrics" "$rc"
+    fi
+)
+
 # Keep machine-readable stdout and forward only the bare HTTPS origin to the live log.
 {
     printf 'Chai MCP endpoint: %s\n' "${CHAI_MCP_TEMPORARY_URL}"
