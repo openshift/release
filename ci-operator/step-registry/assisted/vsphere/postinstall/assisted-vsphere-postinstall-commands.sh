@@ -41,10 +41,8 @@ echo "vCenter=${VSPHERE_VCENTER} datacenter=${bn_vsphere_datacenter} cluster=${V
 
 # 1. Credentials: the CCO copies this root secret into downstream secrets
 #    (vmware-vsphere-cloud-credentials in openshift-cluster-csi-drivers, ...).
-#    The key name is derived from the vCenter server listed in the Infrastructure
-#    resource, which the assisted installer seeds with the placeholder value, so
-#    both key styles are published: the real vCenter and the placeholder alias
-#    that Infrastructure still refers to.
+#    Both key styles are published while Infrastructure transitions from
+#    vcenterplaceholder to the real leased vCenter.
 echo "Replacing vsphere-creds with real credentials"
 cat <<EOF | oc replace -f -
 apiVersion: v1
@@ -62,28 +60,23 @@ stringData:
   "vcenterplaceholder.password": "${VSPHERE_PASSWORD}"
 EOF
 
+# 2. Cloud provider config: replace all placeholders with the leased vSphere values.
+CLOUD_CONFIG="cloud-provider-config.yaml"
+oc get cm cloud-provider-config -o yaml -n openshift-config > "${CLOUD_CONFIG}"
+sed -i -e "s/vcenterplaceholder/${VSPHERE_VCENTER}/g" \
+       -e "s/datacenterplaceholder/${bn_vsphere_datacenter}/g" \
+       -e "s/clusterplaceholder\/\/Resources/${bn_vsphere_cluster}\/Resources/g" \
+       -e "s/clusterplaceholder/${bn_vsphere_cluster}/g" \
+       -e "s/defaultdatastoreplaceholder/${bn_vsphere_datastore}/g" \
+       -e "s/networkplaceholder/${bn_vsphere_network}/g" \
+       -e "s/folderplaceholder/${bn_vsphere_folder}/g" "${CLOUD_CONFIG}"
+echo "Applying changes on cloud-provider-config"
+oc apply -f "${CLOUD_CONFIG}"
+
 if [[ "${ocp_major}" -lt 5 ]]; then
   # Legacy path: OCP 4.x accepts a vCenter name change in a single update and
   # needs the kube-controller-manager bumped to re-read the cloud config.
   oc patch kubecontrollermanager cluster -p='{"spec": {"forceRedeploymentReason": "recovery-'"$( date --rfc-3339=ns )"'"}}' --type=merge
-
-  CLOUD_CONFIG="cloud-provider-config.yaml"
-
-  oc get cm cloud-provider-config -o yaml -n openshift-config > ${CLOUD_CONFIG}
-
-  cat ${CLOUD_CONFIG}
-
-  sed -i -e "s/vcenterplaceholder/${VSPHERE_VCENTER}/g" \
-         -e "s/datacenterplaceholder/${bn_vsphere_datacenter}/g" \
-         -e "s/clusterplaceholder\/\/Resources/${bn_vsphere_cluster}\/Resources/g" \
-         -e "s/clusterplaceholder/${bn_vsphere_cluster}/g" \
-         -e "s/defaultdatastoreplaceholder/${bn_vsphere_datastore}/g" \
-         -e "s/networkplaceholder/${bn_vsphere_network}/g" \
-         -e "s/folderplaceholder/${bn_vsphere_folder}/g" ${CLOUD_CONFIG}
-
-  cat ${CLOUD_CONFIG}
-  echo "Applying changes on cloud-provider-config"
-  oc apply -f ${CLOUD_CONFIG}
 
   oc get infrastructures.config.openshift.io cluster -o yaml > infrastructures.config.openshift.io.yaml
   sed -i -e "s/vcenterplaceholder/${VSPHERE_VCENTER}/g" \
@@ -95,43 +88,58 @@ if [[ "${ocp_major}" -lt 5 ]]; then
          -e "s/folderplaceholder/${bn_vsphere_folder}/g" infrastructures.config.openshift.io.yaml
   oc apply -f infrastructures.config.openshift.io.yaml --overwrite=true
 else
-  # OCP 5.x: leave the Infrastructure resource alone.
-  #
-  # Renaming a vCenter there is not expressible as a supported update: replacing
-  # the entry is rejected as an add+remove ("Cannot add and remove vCenters at
-  # the same time"), an empty list is rejected by MinItems, add-only/remove-only
-  # phases leave two vCenters behind if the second phase fails, and every one of
-  # those updates is additionally gated by the
-  # vsphere-failure-domain-in-use-by-{cpms,machine,machineset} admission policies,
-  # which fail closed when their paramKind (ControlPlaneMachineSet) is not yet
-  # served by the cluster - which is the case minutes after an assisted install.
-  #
-  # The vSphere CSI driver operator only needs the placeholder entry to resolve to
-  # the real vCenter. It derives the credential key from the Infrastructure server
-  # name (unchanged: vcenterplaceholder) and looks the host name up in
-  # openshift-config/cloud-provider-config, so publishing the real host name under
-  # that key is enough for storage to come up without touching Infrastructure.
-  echo "OCP ${version}: keeping Infrastructure as installed; aligning cloud-provider-config"
-  echo "Infrastructure vCenter (unchanged): $(oc get infrastructure cluster -o jsonpath='{.spec.platformSpec.vsphere.vcenters[0].server}')"
+  # OCP 5.x: CRD CEL rules on Infrastructure forbid adding and removing a vCenter
+  # in the same update ("Cannot add and remove vCenters at the same time") and
+  # require every failureDomain.server to exist in vcenters. Update in two phases:
+  #   Phase 1: append the real vCenter (keeping vcenterplaceholder) and update
+  #            failureDomains to reference the real vCenter and topology.
+  #   Phase 2: remove vcenterplaceholder from vcenters.
+  # Retry each patch in case the vsphere-failure-domain-in-use-by-cpms VAP is
+  # transiently syncing its ControlPlaneMachineSet paramKind informer.
+  echo "OCP ${version}: updating Infrastructure in two phases"
+  patch_infra_with_retry() {
+    local label="$1"
+    local payload="$2"
+    local attempt
+    for attempt in $(seq 1 12); do
+      if oc patch infrastructure cluster --type=merge -p "${payload}" 2>/tmp/infra-patch.err; then
+        return 0
+      fi
+      echo "  ${label} attempt ${attempt}/12 failed: $(cat /tmp/infra-patch.err)"
+      sleep 10s
+    done
+    echo "ERROR: ${label} failed after 12 attempts"
+    return 1
+  }
 
-  # The vSphere CSI driver operator reads openshift-config/cloud-provider-config
-  # directly and resolves the vCenter host name from it. CCCMO only derives its
-  # own copy (openshift-cloud-controller-manager/cloud-conf) from Infrastructure
-  # and never rewrites this ConfigMap, so it has to be corrected here as well.
-  # Only the values change - the vcenter key keeps the name Infrastructure uses.
-  echo "Remediating cloud-provider-config from the leased vSphere values"
-  CLOUD_CONFIG="cloud-provider-config.yaml"
-  oc get cm cloud-provider-config -o yaml -n openshift-config > ${CLOUD_CONFIG}
-  if grep -q "vcenterplaceholder" ${CLOUD_CONFIG}; then
-    sed -i -e "s/server: vcenterplaceholder/server: ${VSPHERE_VCENTER}/g" \
-           -e "s/- datacenterplaceholder/- ${bn_vsphere_datacenter}/g" ${CLOUD_CONFIG}
-    echo "Applying remediated cloud-provider-config"
-    oc apply -f ${CLOUD_CONFIG}
-  else
-    echo "cloud-provider-config already carries real vCenter values, leaving it alone"
-  fi
-  echo "cloud-provider-config vCenter map:"
-  oc get cm cloud-provider-config -o jsonpath='{.data.config}' -n openshift-config | sed -n '/vcenter:/,$p'
+  infra_json=$(oc get infrastructure cluster -o json)
+  updated_fds=$(printf '%s' "${infra_json}" | jq -c '.spec.platformSpec.vsphere.failureDomains' \
+    | sed -e "s/vcenterplaceholder/${VSPHERE_VCENTER}/g" \
+          -e "s/datacenterplaceholder/${bn_vsphere_datacenter}/g" \
+          -e "s/clusterplaceholder\/\/Resources/${bn_vsphere_cluster}\/Resources/g" \
+          -e "s/clusterplaceholder/${bn_vsphere_cluster}/g" \
+          -e "s/defaultdatastoreplaceholder/${bn_vsphere_datastore}/g" \
+          -e "s/networkplaceholder/${bn_vsphere_network}/g" \
+          -e "s/folderplaceholder/${bn_vsphere_folder}/g")
+
+  phase1_vcenters=$(printf '%s' "${infra_json}" | jq -c \
+    --arg vc "${VSPHERE_VCENTER}" \
+    --arg dc "${bn_vsphere_datacenter}" \
+    '.spec.platformSpec.vsphere.vcenters | if any(.[]; .server == $vc) then . else . + [{server: $vc, datacenters: [$dc]}] end')
+
+  phase1_payload=$(jq -nc \
+    --argjson vcenters "${phase1_vcenters}" \
+    --argjson fds "${updated_fds}" \
+    '{spec: {platformSpec: {vsphere: {vcenters: $vcenters, failureDomains: $fds}}}}')
+  patch_infra_with_retry "Infrastructure phase 1 (add vCenter + update failureDomains)" "${phase1_payload}"
+
+  phase2_payload=$(jq -nc \
+    --arg vc "${VSPHERE_VCENTER}" \
+    --arg dc "${bn_vsphere_datacenter}" \
+    '{spec: {platformSpec: {vsphere: {vcenters: [{server: $vc, datacenters: [$dc]}]}}}}')
+  patch_infra_with_retry "Infrastructure phase 2 (remove vcenterplaceholder)" "${phase2_payload}"
+
+  echo "Infrastructure vCenters after update: $(oc get infrastructure cluster -o jsonpath='{.spec.platformSpec.vsphere.vcenters}')"
 fi
 
 # Taint the nodes with the uninitialized taint so the cloud provider re-initialises
@@ -175,28 +183,31 @@ report_vsphere_operator_state() {
 
 if [[ "${ocp_major}" -ge 5 ]]; then
   # storage is the operator that has to come back for this workflow to proceed:
-  # the registry PVC cannot bind until the vSphere CSI driver is enabled, and the
-  # driver stays disabled while it cannot resolve the vCenter from the values
-  # corrected above. Wait for it explicitly and bounded, so a persistent problem
-  # fails here with the reason instead of surfacing as an unrelated timeout later.
-  echo "Waiting up to 15m for the storage operator to clear Degraded"
+  # the registry PVC cannot bind until the vSphere CSI driver is enabled and
+  # creates a StorageClass. Require both storage CO health and a StorageClass so
+  # a transient Degraded=False before CSI reconciles does not pass the gate.
+  echo "Waiting up to 15m for the storage operator and a StorageClass"
   converged=false
-  for i in $(seq 1 90); do
+  deadline=$(( $(date +%s) + 900 ))
+  while (( $(date +%s) < deadline )); do
+    # Two waits: oc wait only honours the last --for flag, and Available=False
+    # with Degraded=False must not pass this gate.
     if oc wait clusteroperator storage \
-        --for='condition=Available=True' --for='condition=Degraded=False' \
-        --timeout=20s >/dev/null 2>&1; then
+         --for='condition=Available=True' --timeout=10s >/dev/null 2>&1 \
+       && oc wait clusteroperator storage \
+         --for='condition=Degraded=False' --timeout=10s >/dev/null 2>&1 \
+       && [[ -n "$(oc get storageclass -o name 2>/dev/null)" ]]; then
       converged=true
       break
     fi
-    if (( i % 6 == 0 )); then
-      echo "  storage not converged (${i}/90):"
-      oc get clusteroperators.config.openshift.io storage cloud-controller-manager \
-        -o custom-columns='NAME:.metadata.name,AVAILABLE:.status.conditions[?(@.type=="Available")].status,DEGRADED:.status.conditions[?(@.type=="Degraded")].status' || true
-    fi
+    echo "  storage not converged: $(date --rfc-3339=seconds)"
+    oc get clusteroperators.config.openshift.io storage cloud-controller-manager \
+      -o custom-columns='NAME:.metadata.name,AVAILABLE:.status.conditions[?(@.type=="Available")].status,DEGRADED:.status.conditions[?(@.type=="Degraded")].status' || true
+    oc get storageclass || true
     sleep 10s
   done
   if [ "${converged}" != true ]; then
-    echo "ERROR: storage did not converge after 15m"
+    echo "ERROR: storage did not converge within 15m"
     report_vsphere_operator_state
     exit 1
   fi
