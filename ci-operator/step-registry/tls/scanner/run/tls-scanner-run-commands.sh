@@ -41,9 +41,7 @@ run_tls_scan() {
   if [[ -n "${SCANNER_NAMESPACE:-}" ]]; then
       OWNS_NAMESPACE=false
   fi
-  # TLS_SCANNER_IMAGE overrides the CI dependency pullspec when set (e.g. a
-  # temporary public multi-arch image while CI registry promotion catches up).
-  local SCANNER_IMAGE="${TLS_SCANNER_IMAGE:-${PULL_SPEC_TLS_SCANNER_TOOL}}"
+  local SCANNER_IMAGE="${PULL_SPEC_TLS_SCANNER_TOOL}"
   local ARTIFACT_DIR="${ARTIFACT_DIR:-/tmp/artifacts}"
 
   if [[ -n "${TLS_SCANNER_CLUSTER_LABEL:-}" ]]; then
