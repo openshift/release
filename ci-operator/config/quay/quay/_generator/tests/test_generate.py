@@ -546,7 +546,7 @@ def test_ocp_channel_only_valid_for_upgrade() -> None:
             "ocp_channel": "candidate",
         }
     )
-    with pytest.raises(ValueError, match="ocp_channel is only valid for test: upgrade"):
+    with pytest.raises(ValueError, match="ocp_channel is only valid for tests: upgrade, standalone-ha"):
         expand_cells(matrix)
 
 

@@ -59,8 +59,8 @@ JOBS_DIR = GENERATOR_DIR.parents[3] / "jobs" / "quay" / "quay"
 README = "ci-operator/config/quay/quay/_generator/README.md"
 SOURCES = ("nightly", "stable")
 OCP_CHANNELS = ("stable", "candidate")
-# The one kind each scenario test runs as.
-SCENARIO_KIND_BY_TEST = {"standalone-ha": "periodic"}
+# The kinds each scenario test may run as.
+SCENARIO_KIND_BY_TEST = {"standalone-ha": ("periodic", "presubmit")}
 # Job keys a scenario test ignores, so the matrix must not set them.
 SCENARIO_REJECTED_KEYS = ("storage", "fips", "dualstack", "database", "sts", "arches")
 VARIANT_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -383,9 +383,10 @@ def expand_cells(matrix: YamlMap) -> list[Cell]:
             if not test or not ocps or not clouds:
                 raise ValueError(f"{where} is missing test, ocp, or clouds")
             if test in SCENARIO_AS_BY_TEST:
-                if kind != SCENARIO_KIND_BY_TEST[test]:
+                if kind not in SCENARIO_KIND_BY_TEST[test]:
+                    kinds = ", ".join(SCENARIO_KIND_BY_TEST[test])
                     raise ValueError(
-                        f"{where} test {test} is only valid for kind: {SCENARIO_KIND_BY_TEST[test]}"
+                        f"{where} test {test} is only valid for kinds: {kinds}"
                     )
                 if clouds != ["aws"]:
                     raise ValueError(f"{where} test {test} supports only clouds: [aws]")
@@ -503,9 +504,9 @@ def expand_cells(matrix: YamlMap) -> list[Cell]:
             merged_env = {**branch_env, **job_env}
             upgrade_from = _job_str_field(job, "upgrade_from", where)
             ocp_channel = _job_str_field(job, "ocp_channel", where)
+            if ocp_channel is not None and ocp_channel not in OCP_CHANNELS:
+                raise ValueError(f"{where} ocp_channel must be one of {OCP_CHANNELS}, got {ocp_channel!r}")
             if test == "upgrade":
-                if ocp_channel is not None and ocp_channel not in OCP_CHANNELS:
-                    raise ValueError(f"{where} ocp_channel must be one of {OCP_CHANNELS}, got {ocp_channel!r}")
                 if not upgrade_from:
                     raise ValueError(f"{where} test 'upgrade' requires upgrade_from (the n-1 version)")
                 if not re.match(r"^\d+\.\d+$", upgrade_from):
@@ -528,8 +529,11 @@ def expand_cells(matrix: YamlMap) -> list[Cell]:
                     )
             elif upgrade_from is not None:
                 raise ValueError(f"{where} upgrade_from is only valid for test: upgrade")
-            elif ocp_channel is not None:
-                raise ValueError(f"{where} ocp_channel is only valid for test: upgrade")
+            elif ocp_channel is not None and test != "standalone-ha":
+                # standalone-ha installs no cluster, but its scenario template
+                # still resolves a released OCP for step tooling; a Quay version
+                # whose OCP minor has no stable channel yet needs candidate.
+                raise ValueError(f"{where} ocp_channel is only valid for tests: upgrade, standalone-ha")
             as_name = _job_as_name(job, where)
             for ocp, cloud, job_arch in itertools.product(ocps, clouds, arches):
                 if database and cloud not in DATABASE_BY_CLOUD:
