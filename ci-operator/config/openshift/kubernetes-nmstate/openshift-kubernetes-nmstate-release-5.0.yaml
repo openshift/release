@@ -127,16 +127,21 @@ tests:
     env:
       FEATURE_GATES: '["TLSAdherence=true"]'
       FEATURE_SET: CustomNoUpgrade
+      SCAN_NAMESPACE: openshift-nmstate
       SCANNER_CPU_LIMIT: "2"
       SCANNER_CPU_REQUEST: "1"
       SCANNER_MEM_LIMIT: 2Gi
       SCANNER_MEM_REQUEST: 1Gi
+      SCANNER_POD_MODE: "true"
+      TARGETS: nmstate-webhook.openshift-nmstate.svc:443,nmstate-monitor.openshift-nmstate.svc:8443,nmstate-console-plugin.openshift-nmstate.svc:9443
       TLS_13_ENABLE_TLS_ADHERENCE: "true"
       TLS_13_TLS_ADHERENCE_POLICY: StrictAllComponents
+      TLS_PROFILE_TYPE: Modern
     test:
     - ref: kubernetes-nmstate-e2e-azure
     - ref: tls-13
-    - ref: kubernetes-nmstate-tls-nmstate-tls-scan
+    - ref: kubernetes-nmstate-tls-nmstate-policy
+    - ref: tls-scanner-run
     workflow: kubernetes-nmstate-e2e-azure
 - as: verify-deps
   steps:
