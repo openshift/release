@@ -23,6 +23,7 @@ tests:
   steps:
     cluster_profile: openshift-org-aws
     dependency_overrides:
+      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: quay.io/openshift-release-dev/ocp-release@sha256:253759753452443017f2f4510959ff1125d4ff58db485d71d949b7e58402e9d4
       OPENSHIFT_UPGRADE_RELEASE_IMAGE_OVERRIDE: registry.build05.ci.openshift.org/ci-op-xt44dc2v/release@sha256:c31066d33b66ef960a12f0535adf9446e52a5348c4c56986fc4b8f016dbea7e1
     env:
       ADDITIONAL_ENABLED_CAPABILITIES: MachineAPI CloudCredential CloudControllerManager
@@ -38,7 +39,8 @@ tests:
         # This rehearsal verifies upgrade, not fresh install. The nightly
         # supplies CLI and test images only; the declared upgrade dependency
         # must be the #332 payload verified in Prow build 2133166513820012544.
-        # Check access before the AWS install and IAM steps run.
+        # Use the public 5.0.3 pull spec so the AWS pull secret does not
+        # need access to the build farm mirror. Check both before install.
         : "${IPAM_UPGRADE_TARGET_DIGEST:?Supply the verified #332 payload digest}"
         [[ "${IPAM_UPGRADE_TARGET_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]
         source_digest=sha256:253759753452443017f2f4510959ff1125d4ff58db485d71d949b7e58402e9d4
