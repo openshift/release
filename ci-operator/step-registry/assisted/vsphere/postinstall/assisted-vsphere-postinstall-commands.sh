@@ -133,6 +133,27 @@ else
     '{spec: {platformSpec: {vsphere: {vcenters: $vcenters, failureDomains: $fds}}}}')
   patch_infra_with_retry "Infrastructure phase 1 (add vCenter + update failureDomains)" "${phase1_payload}"
 
+  # Wait for MCO to mirror Phase 1 into ControllerConfig/machine-config-controller
+  # before removing vcenterplaceholder; ControllerConfig embeds Infrastructure and
+  # enforces the same "Cannot add and remove vCenters at the same time" CEL rule.
+  echo "Waiting up to 5m for ControllerConfig/machine-config-controller to sync ${VSPHERE_VCENTER}"
+  cc_synced=false
+  cc_deadline=$(( $(date +%s) + 300 ))
+  while (( $(date +%s) < cc_deadline )); do
+    cc_servers=$(oc get controllerconfig machine-config-controller \
+      -o jsonpath='{.spec.infra.spec.platformSpec.vsphere.vcenters[*].server}' 2>/dev/null || true)
+    if [[ " ${cc_servers} " == *" ${VSPHERE_VCENTER} "* ]]; then
+      cc_synced=true
+      echo "ControllerConfig synced vCenters: ${cc_servers}"
+      break
+    fi
+    sleep 5s
+  done
+  if [ "${cc_synced}" != true ]; then
+    echo "ERROR: ControllerConfig/machine-config-controller did not sync ${VSPHERE_VCENTER} within 5m (saw: ${cc_servers:-<empty>})"
+    exit 1
+  fi
+
   phase2_payload=$(jq -nc \
     --arg vc "${VSPHERE_VCENTER}" \
     --arg dc "${bn_vsphere_datacenter}" \
