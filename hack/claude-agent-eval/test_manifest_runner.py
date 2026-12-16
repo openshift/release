@@ -1286,12 +1286,12 @@ class PlanningReviewWiringTests(unittest.TestCase):  # pylint: disable=too-many-
         self.git(directory, "commit", "-qm", message)
         return self.git(directory, "rev-parse", "HEAD")
 
-    def api(self, *, count=1, incomplete=False, other_fork=None):
+    def api(self, *, order=(12,), incomplete=False, pr_13=None):
         entry = {key: self.pr[key] for key in ("number", "title", "state", "user")}
-        items = [dict(entry, number=12 + index, pull_request={}) for index in range(count)]
-        payload = {"pr": self.pr, "issues": self.issues, "other_fork": other_fork, "search": [{
-            "total_count": count, "incomplete_results": incomplete, "items": items,
-        }]}
+        items = [dict(entry, number=number, pull_request={}) for number in order]
+        pages = [{"total_count": len(order), "incomplete_results": incomplete, "items": [item]} for item in items]
+        empty_page = {"total_count": 0, "incomplete_results": incomplete, "items": []}
+        payload = {"pr": self.pr, "issues": self.issues, "pr_13": pr_13, "search": pages or [empty_page]}
         self.fixture.write_text(json.dumps(payload))
 
     def mock_tools(self):
@@ -1304,6 +1304,18 @@ with open(os.environ['FIXTURE_CALLS'], 'a', encoding='utf-8') as log:
     print(name, *args, file=log)
 fixture = json.loads(Path(os.environ['FIXTURE_API']).read_text())
 pr = fixture['pr']
+
+def pull(number):
+    pr.update(number=number, html_url=f'https://github.com/example/project/pull/{number}')
+    if number == 13:
+        if fixture['pr_13'] == 'read_error':
+            sys.exit('Synthetic PR lookup failed')
+        if fixture['pr_13'] == 'other_fork':
+            pr['head']['repo']['full_name'] = 'another-fork/project'
+        if fixture['pr_13'] == 'incomplete':
+            del pr['head']['repo']['private']
+    return pr
+
 if name == 'curl':
     print(json.dumps(fixture['issues'][urlparse(args[-1]).path.rsplit('/', 1)[-1]]))
     sys.exit(0)
@@ -1325,15 +1337,15 @@ if name == 'git':
 if args[:4] == ['api', '-X', 'GET', 'search/issues']:
     assert any('"SYN-42"' in word for word in args)
     print(json.dumps(fixture['search']))
-elif args == ['api', 'repos/example/project/pulls/12']:
-    print(json.dumps(pr))
-elif args == ['api', 'repos/example/project/pulls/13'] and len(fixture['search'][0]['items']) == 2:
-    pr.update(number=13, html_url='https://github.com/example/project/pull/13')
-    if fixture['other_fork']:
-        pr['head']['repo']['full_name'] = fixture['other_fork']
-    print(json.dumps(pr))
-elif args[:3] == ['pr', 'view', '12']:
-    print(json.dumps(dict(number=12, url=pr['html_url'], state=pr['state'].upper(),
+elif len(args) == 2 and args[0] == 'api' and args[1] in {
+    'repos/example/project/pulls/12', 'repos/example/project/pulls/13',
+}:
+    number = int(args[1].rsplit('/', 1)[1])
+    if number != 13 or fixture['pr_13'] != 'empty':
+        print(json.dumps(pull(number)))
+elif args[:2] == ['pr', 'view'] and args[2] in ('12', '13'):
+    pr = pull(int(args[2]))
+    print(json.dumps(dict(number=pr['number'], url=pr['html_url'], state=pr['state'].upper(),
                           headRefName=pr['head']['ref'], headRefOid=pr['head']['sha'],
                           headRepository={'name': 'project'}, headRepositoryOwner={'login': 'example-fork'})))
 elif args[:2] == ['pr', 'list'] and '--search' in args and 'SYN-41' in args:
@@ -1380,31 +1392,54 @@ else:
         result = self.run_step("pr-followup", PR_NUMBER="12")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("does not match the open planning PR", result.stderr)
-        self.assertNotIn("search/issues", self.calls.read_text())
+        calls = self.calls.read_text()
+        self.assertNotIn("search/issues", calls)
+        self.assertNotIn("gh pr list", calls)
 
     def test_explicit_match_ignores_discovery(self):
         self.init()
-        self.api(count=2, incomplete=True)
+        self.api(order=(13, 12), incomplete=True)
         result = self.run_step("pr-followup", PR_NUMBER="12")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("search/issues", self.calls.read_text())
 
-    def test_discovery_selects_the_only_pr_in_the_configured_fork(self):
+    def test_discovery_skips_an_earlier_pr_in_another_fork(self):
         self.init()
-        self.api(count=2, other_fork="another-fork/project")
+        self.api(order=(13, 12), pr_13="other_fork")
         result = self.run_step("pr-followup")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual((self.shared / "pr-number").read_text().strip(), "12")
+        calls = self.calls.read_text()
+        self.assertLess(calls.index("pulls/13"), calls.index("pulls/12"))
 
-    def test_search_waits_for_explicit_number_on_ambiguity(self):
+    def test_discovery_uses_the_first_verified_pr_in_search_order(self):
         self.init()
-        for count, incomplete, reason in ((0, False, "No planning-key PR"), (2, False, "Multiple planning PR"),
-                                          (1, True, "incomplete results")):
-            with self.subTest(count=count, incomplete=incomplete):
-                self.api(count=count, incomplete=incomplete)
+        self.api(order=(13, 12))
+        result = self.run_step("pr-followup")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.shared / "pr-number").read_text().strip(), "13")
+        self.assertNotIn("pulls/12", self.calls.read_text())
+
+    def test_discovery_stops_when_earlier_eligibility_is_unknown(self):
+        self.init()
+        for failure in ("read_error", "incomplete", "empty"):
+            with self.subTest(failure=failure):
+                self.api(order=(13, 12), pr_13=failure)
+                result = self.run_step("pr-followup")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("pulls/12", self.calls.read_text())
+                self.assertFalse((self.shared / "pr-number").exists())
+
+    def test_discovery_stops_without_a_verified_search_result(self):
+        self.init()
+        for order, incomplete, reason in (((), False, "No planning-key PR"), ((13,), False, "No planning-key PR"),
+                                           ((12,), True, "incomplete results")):
+            with self.subTest(order=order, incomplete=incomplete):
+                self.api(order=order, incomplete=incomplete, pr_13="other_fork")
                 result = self.run_step("pr-followup")
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(reason, result.stderr)
+                self.assertNotIn("gh pr list", self.calls.read_text())
                 self.assertFalse((self.shared / "pr-number").exists())
 
     def test_init_rejects_unrelated_or_restricted_subtask(self):

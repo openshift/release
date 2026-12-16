@@ -112,23 +112,29 @@ planning_read_pr() {
         planning_error 'Could not read the selected planning PR.'
         return 1
     fi
-    if ! metadata=$(jq -c --arg number "${number}" --arg repo "${UPSTREAM_REPO,,}" --arg bot "${PLANNING_BOT,,}" \
+    if ! metadata=$(jq -sc --arg number "${number}" --arg repo "${UPSTREAM_REPO,,}" --arg bot "${PLANNING_BOT,,}" \
         --arg prefix "${PLANNING_KEY}: plan for: " --arg fork "${FORK_REPO,,}" '
-        if (.number | tostring) != $number
-            or (.html_url | ascii_downcase) != ("https://github.com/" + $repo + "/pull/" + $number)
-            or (.base.repo.full_name | ascii_downcase) != $repo
-            or (.state | type) != "string" or (.title | type) != "string" then
-            error("Planning PR metadata is invalid")
-        else
-            select(.state == "open" and (.title | startswith($prefix)) and (.user.login | ascii_downcase) == $bot
-                and .base.repo.private == false and .head.repo != null
-                and (.head.repo.full_name | ascii_downcase) == $fork and .head.repo.private == false
-                and .head.repo.fork == true and (.head.ref != .head.repo.default_branch))
-            | if (.head.sha | test("^[a-f0-9]{40}$")) and (.base.sha | test("^[a-f0-9]{40}$"))
-                and (.head.ref | type) == "string" and (.base.ref | type) == "string" then
-                {number, ref: .head.ref, head: .head.sha, base_ref: .base.ref, base: .base.sha}
-              else error("Planning PR ref metadata is invalid") end
-        end' <<< "${pr}"); then
+        def require(test): if test then . else error("Planning PR metadata is invalid") end;
+        require(length == 1) | .[0]
+        | require((.number | tostring) == $number
+            and (.html_url | ascii_downcase) == ("https://github.com/" + $repo + "/pull/" + $number)
+            and (.base.repo.full_name | ascii_downcase) == $repo
+            and (.state == "open" or .state == "closed") and (.title | type) == "string")
+        | select(.state == "open" and (.title | startswith($prefix)))
+        | require((.user.login | type) == "string")
+        | select((.user.login | ascii_downcase) == $bot)
+        | require((.base.repo.private | type) == "boolean")
+        | select(.base.repo.private == false)
+        | require(.head | type == "object" and has("repo"))
+        | select(.head.repo != null)
+        | require((.head.repo.full_name | type) == "string")
+        | select((.head.repo.full_name | ascii_downcase) == $fork)
+        | require((.head.repo.private | type) == "boolean" and (.head.repo.fork | type) == "boolean"
+            and (.head.ref | type) == "string" and (.head.repo.default_branch | type) == "string")
+        | select(.head.repo.private == false and .head.repo.fork == true and .head.ref != .head.repo.default_branch)
+        | require((.head.sha | test("^[a-f0-9]{40}$")) and (.base.sha | test("^[a-f0-9]{40}$"))
+            and (.base.ref | type) == "string")
+        | {number, ref: .head.ref, head: .head.sha, base_ref: .base.ref, base: .base.sha}' <<< "${pr}"); then
         planning_error 'Planning PR metadata could not be verified.'
     elif [[ -z "${metadata}" && "${allow_unmatched}" != true ]]; then
         planning_error 'PR does not match the open planning PR identity and configured fork.'
@@ -138,36 +144,31 @@ planning_read_pr() {
 }
 
 planning_select_pr() {
-    local number="$1" pages candidates candidate match selected=""
+    local number="$1" pages candidates candidate match
     if [[ -z "${number}" ]]; then
         # Search exclusively by the planning key. Do not select from a partial search.
         if ! pages=$(gh api -X GET search/issues --paginate --slurp \
             -f "q=repo:${UPSTREAM_REPO} is:pr is:open in:title \"${PLANNING_KEY}\"" -F per_page=100 2>/dev/null) ||
-            ! candidates=$(jq -ce --arg bot "${PLANNING_BOT,,}" --arg prefix "${PLANNING_KEY}: plan for: " '
-                select(length > 0 and all(.[]; .incomplete_results == false and (.items | type == "array")))
-                | ([.[].items[]] | unique_by(.number)) as $items
-                | select(all(.[]; .total_count == ($items | length)))
-                | [$items[] | select(.state == "open" and (.title | startswith($prefix))
-                    and (.user.login | ascii_downcase) == $bot and .pull_request != null) | .number]' <<< "${pages}"); then
+            ! candidates=$(jq -ser '
+                select(length == 1) | .[0]
+                | select(type == "array" and length > 0
+                    and all(.[]; .incomplete_results == false and (.items | type == "array")))
+                | [.[].items[].number] as $numbers
+                | select(all($numbers[]; type == "number" and . > 0 and . == floor))
+                | select(all(.[]; .total_count == ($numbers | length)))
+                | select(($numbers | unique | length) == ($numbers | length))
+                | $numbers | join("\n")' <<< "${pages}"); then
             planning_error 'Planning PR search failed or returned incomplete results.'
             return 1
         fi
-        candidates=$(jq -r '.[]' <<< "${candidates}") || return 1
         while IFS= read -r candidate; do
             [[ -n "${candidate}" ]] || continue
             match=$(planning_read_pr "${candidate}" true) || return 1
             [[ -n "${match}" ]] || continue
-            if [[ -n "${selected}" ]]; then
-                planning_error 'Multiple planning PR candidates. Supply PR_NUMBER until selection policy is decided.'
-                return 1
-            fi
-            selected="${match}"
+            printf '%s\n' "${match}"
+            return 0
         done <<< "${candidates}"
-        if [[ -z "${selected}" ]]; then
-            planning_error 'No planning-key PR matched the planner identity and configured fork.'
-            return 1
-        fi
-        printf '%s\n' "${selected}"
+        planning_error 'No planning-key PR matched the planner identity and configured fork.'
     else
         planning_read_pr "${number}"
     fi

@@ -168,9 +168,12 @@ For a standalone planning follow-up, supply the implementation issue as
 `PR_NUMBER`. Gangway accepts the corresponding `MULTISTAGE_PARAM_OVERRIDE_`
 variables. A supplied PR number is authoritative and must match the open plan
 PR, the planner's GitHub App identity, and the configured fork. Without a
-number, discovery searches for the planning key in open PR titles and accepts
-a single verified candidate. Multiple candidates currently require an explicit
-number while selection policy is pending.
+number, discovery searches open PR titles for the planning key and verifies
+candidates in the order GitHub returns them. It skips definitively ineligible
+candidates and selects the first verified match. If an earlier lookup or its
+metadata leaves eligibility unknown, the selection stops. A search without a
+verified match stops without searching the implementation key. The selected
+PR still has to pass the document preflight before checkout.
 
 Init verifies the Jira relationship using anonymous reads and prepares separate
 planning and implementation contexts. Both entry points derive the document
@@ -178,12 +181,21 @@ from the full Git diff against the PR merge base, using the verified upstream
 and fork refs. The responder records the path in `SHARED_DIR` and checks that
 later preflights in the same job preserve it even if the summary changes.
 
-Planning review currently stops after this preparation. `agentic-dev` must
-contain the reviewed `address-review-pr --plan-document` instructions. That
-skill posts fixed replies before pushing, while TRT workers run with GitHub
-write access and the job owns the push. An isolated worker and a trusted
-handoff must be available before the responder can run planning review, check
-the document-only update, publish it, and send fixed replies after readback.
+Planning review stops after this preparation. `review-responder` mounts the
+GitHub App credential. `github-app-auth` exports both installation tokens and
+configures Git's credential helper, and `init-model` refreshes those credentials
+before launching `agentic-ci run --backend local`. That backend inherits the
+step environment. The harness tool denials restrict common commands but do
+not isolate credentials or the worker's Git state. Nested Podman is available
+to the step, but the responder has no isolated worker launch or reply handoff.
+
+`agentic-dev` must contain the reviewed `address-review-pr --plan-document`
+skill. Its Step 4 sends fixed replies before pushing. Enabling the planning
+responder requires an isolated launch with read-only review access and no
+write credentials, plus a handoff for a document change and exact reply
+targets. The job must validate the change and applicable documentation checks
+against the pinned head in a trusted checkout, publish to the verified fork,
+and confirm the new head before delivering fixed replies.
 
 ## Execution and authentication boundaries
 
