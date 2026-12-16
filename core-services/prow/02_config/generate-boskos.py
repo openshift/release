@@ -5,9 +5,12 @@ import json
 import yaml
 
 CONFIG = {
-    # MGMT-25680: activate only after Jenkins relinquishes this host.
+    # MGMT-25680: stable lease IDs map to hosts through the Prow secret.
     'assisted-qe-host': {
-        'sealusa53.kni.eng.rdu2.dc.redhat.com': 1,
+        'assisted-qe-host-0': 1,
+        'assisted-qe-host-1': 1,
+        'assisted-qe-host-2': 1,
+        'assisted-qe-host-3': 1,
     },
     'ibmcloud-perfscale-jp-quota-slice': {
         'jp-osa': 10,
