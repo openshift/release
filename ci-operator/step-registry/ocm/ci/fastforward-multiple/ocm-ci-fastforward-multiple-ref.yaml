@@ -52,10 +52,24 @@ ref:
         Optional. Path to a YAML file defining per-repo version exclusions.
         Format:
           skip_versions:
-          - repo: <repo-name>
+          - repo: <owner>/<repo>
             versions:
             - "X.Y"
-        If empty or file not found, no per-repo version skipping is applied.
+        A bare repository name excludes the repository in the stolostron
+        organization only; external repositories must use the qualified
+        owner/repo form. If empty or file not found, no per-repo version
+        skipping is applied.
+    - name: EXTERNAL_REPO_ALLOWLIST
+      default: ""
+      documentation: |-
+        Optional. Exact lowercase owner/repo identifiers of external repos
+        approved for this workflow, separated by spaces, tabs or newlines (a
+        YAML block scalar works). Empty (default) means stolostron-only.
+        Identifiers are literal, not patterns: URLs, wildcards and extra path
+        segments never match. A repo is eligible only when registry-selected
+        (REPO_MAP_PATH) and allowlisted. The opt-in covers the whole workflow
+        (fast-forward, Tekton, stale ff-* cleanup) and never overrides
+        exclusions, access or branch protection.
   documentation: |-
     This step fast forwards a source branch to a destination branch in a GitHub
     repo.
