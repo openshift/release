@@ -779,12 +779,11 @@ print(len(items))
     done
 
     if (( hasAnyFail )); then
-        : "ODF Health Check: SOME CHECKS FAILED (advisory — failures recorded in JUnit XML)"
+        : "ODF Health Check: SOME CHECKS FAILED"
+        exit 1
     else
         : "ODF Health Check: ALL PASSED"
     fi
-    # Advisory step: always exit 0 so downstream steps are not blocked.
-    # Failures are recorded in junit_odf_health.xml for Sippy / TestGrid.
     exit 0
 }
 
