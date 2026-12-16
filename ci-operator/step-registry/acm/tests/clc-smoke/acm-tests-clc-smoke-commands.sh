@@ -76,7 +76,7 @@ _count_cases() {
     if [[ -d "${_dir}" ]]; then
         typeset _tmpFind=""
         _tmpFind="$(mktemp)"
-        if ! find "${_dir}" -type f -iname '*.xml' -print0 | LC_ALL=C sort -z > "${_tmpFind}"; then
+        if ! find "${_dir}" -type f -print0 | LC_ALL=C sort -z > "${_tmpFind}"; then
             echo "WARNING: failed to list reports in ${_dir}" >&2
             rm -f "${_tmpFind}"
         else
@@ -255,6 +255,8 @@ _publish_junit_carrier() {
     set +ex
     _carrier_evaluate
     # Failing testcase inside a spec carrier also marks the summary carrier failed.
+    # The trap runs after publication, so the published junit/ and reports/ trees
+    # are available here; check them and set a descriptive condition.
     if [[ -z "${_carrierCondition}" ]] && _published_has_failures; then
         if (( _publishedScanFailed )); then
             _carrierCondition="the published JUnit scan failed"
@@ -438,10 +440,15 @@ if [[ -d "${_reportsDir}" ]]; then
             case "${_root}" in
                 (testsuite|testsuites)
                     _base="$(_relname "$_f")"
-                    # Normalize extensionless JUnit destinations to end in .xml so every
-                    # downstream *.xml filter (pinned helper, prow lens, _count_cases, _published_has_failures) coheres
+                    # Normalize JUnit destinations so every downstream *.xml filter
+                    # (pinned helper, prow lens, _count_cases, _published_has_failures)
+                    # coheres: extensionless names gain .junit.xml, and uppercase
+                    # extensions are lowercased because the prow junit lens pattern
+                    # .*junit.*\.xml is case-sensitive; dotfile names are untouched.
                     if [[ "${_base,,}" != *.xml ]]; then
                         _base="${_base}.junit.xml"
+                    elif [[ "${_base}" != *.xml ]]; then
+                        _base="${_base%.*}.xml"
                     fi
                     _out="${_junitDir}/${_base}"
                     if [[ -n "${_seenDest[${_out}]:-}" ]]; then

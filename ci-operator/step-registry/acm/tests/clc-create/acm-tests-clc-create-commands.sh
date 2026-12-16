@@ -324,12 +324,13 @@ except Exception:
 ' "$1" 2>/dev/null || true
 }
 
-# _junit_visible_cases FILE: cases the ACTIVE pipeline can show. When
-# MAP_TESTS remaps through the pinned helper, only unqualified elements are
-# discoverable by its prefix grep, so namespaced-only reports count zero
-# and the assertive floor fires instead of silently passing unmapped.
-# Coherent split: namespaced JUnit docs publish as-is to junit/ (classified,
-# counted via _junit_cases) but are invisible to the MAP_TESTS floor.
+# MAP_TESTS remaps through the pinned helper, whose literal grep gate is
+# text-level: prefix-qualified reports are skipped, while default-namespace
+# reports pass the gate, merge into the CR document, and are remapped. The
+# floor below stays deliberately narrower than the helper: it counts only
+# fully-unqualified documents, so any namespaced report (prefix-qualified or
+# default-ns) counts zero and the assertive floor fires instead of silently
+# passing unmapped.
 _junit_visible_cases() {
     python3 -c '
 import sys, xml.etree.ElementTree as ET
@@ -413,10 +414,15 @@ if [[ -d "${_reportsDir}" ]]; then
             case "${_root}" in
                 (testsuite|testsuites)
                     _base="$(_relname "$_f")"
-                    # Normalize extensionless JUnit destinations to end in .xml so every
-                    # downstream *.xml filter (pinned helper, prow lens, _count_cases, _published_has_failures) coheres
+                    # Normalize JUnit destinations so every downstream *.xml filter
+                    # (pinned helper, prow lens, _count_cases, _published_has_failures)
+                    # coheres: extensionless names gain .junit.xml, and uppercase
+                    # extensions are lowercased because the prow junit lens pattern
+                    # .*junit.*\.xml is case-sensitive; dotfile names are untouched.
                     if [[ "${_base,,}" != *.xml ]]; then
                         _base="${_base}.junit.xml"
+                    elif [[ "${_base}" != *.xml ]]; then
+                        _base="${_base%.*}.xml"
                     fi
                     _out="${_junitDir}/${_base}"
                     if [[ -n "${_seenDest[${_out}]:-}" ]]; then
@@ -542,8 +548,11 @@ for jf in candidates:
             return t.rsplit("}", 1)[-1] if "}" in t else t
         if _local(root.tag) not in ("testsuite", "testsuites"):
             continue
-        # Coherent split: namespaced JUnit docs publish as-is (classified,
-        # counted, never renamed, never remapped); see _junit_visible_cases.
+        # Coherent split: prefix-qualified JUnit docs publish as-is and are
+        # skipped by both this rewrite and the pinned helper's grep gate;
+        # default-namespace docs are skipped by this rewrite but the pinned
+        # helper merges them into the CR document (original archived to
+        # jUnit-original.tgz and removed); see _junit_visible_cases.
         if any("}" in elem.tag or any("}" in k and not k.startswith("{http://www.w3.org/XML/1998/namespace}") for k in elem.attrib) for elem in root.iter()):
             continue
         # Rewrite unqualified testcase elements only, leaving namespaced

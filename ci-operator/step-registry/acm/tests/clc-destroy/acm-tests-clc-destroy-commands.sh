@@ -339,10 +339,15 @@ if [[ -d "${_reportsDir}" ]]; then
             case "${_root}" in
                 (testsuite|testsuites)
                     _base="$(_relname "$_f")"
-                    # Normalize extensionless JUnit destinations to end in .xml so every
-                    # downstream *.xml filter (pinned helper, prow lens, _count_cases, _published_has_failures) coheres
+                    # Normalize JUnit destinations so every downstream *.xml filter
+                    # (pinned helper, prow lens, _count_cases, _published_has_failures)
+                    # coheres: extensionless names gain .junit.xml, and uppercase
+                    # extensions are lowercased because the prow junit lens pattern
+                    # .*junit.*\.xml is case-sensitive; dotfile names are untouched.
                     if [[ "${_base,,}" != *.xml ]]; then
                         _base="${_base}.junit.xml"
+                    elif [[ "${_base}" != *.xml ]]; then
+                        _base="${_base%.*}.xml"
                     fi
                     _out="${_junitDir}/${_base}"
                     if [[ -n "${_seenDest[${_out}]:-}" ]]; then
