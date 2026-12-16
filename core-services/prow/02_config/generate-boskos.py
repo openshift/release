@@ -5,6 +5,13 @@ import json
 import yaml
 
 CONFIG = {
+    # MGMT-25680: stable lease IDs map to hosts through the Prow secret.
+    'assisted-qe-host': {
+        'seal50': 1,
+        'seal51': 1,
+        'seal52': 1,
+        'seal53': 1,
+    },
     'ibmcloud-perfscale-jp-quota-slice': {
         'jp-osa': 10,
     },
