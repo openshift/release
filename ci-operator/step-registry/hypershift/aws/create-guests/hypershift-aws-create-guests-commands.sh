@@ -11,6 +11,12 @@ if [[ -f "${SHARED_DIR}/eip.env" ]]; then
     source "${SHARED_DIR}/eip.env"
 fi
 
+# The registry overrides mirror step exports E2E_REGISTRY_OVERRIDES here; the
+# registry-overrides variant requires it.
+if [[ -f "${SHARED_DIR}/registry-overrides.env" ]]; then
+    source "${SHARED_DIR}/registry-overrides.env"
+fi
+
 if [[ -f "${SHARED_DIR}/nodepool_release_images" ]]; then
     source "${SHARED_DIR}/nodepool_release_images"
 fi

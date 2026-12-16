@@ -1,0 +1,36 @@
+ref:
+  as: hypershift-aws-e2e-v2-registry-overrides-tests
+  from: hypershift-tests
+  cli: latest
+  commands: hypershift-aws-e2e-v2-registry-overrides-tests-commands.sh
+  timeout: 150m0s
+  grace_period: 5m0s
+  dependencies:
+  - name: "release:latest"
+    env: RELEASE_IMAGE_LATEST
+  - name: "release:initial"
+    env: E2E_PREVIOUS_RELEASE_IMAGE
+  env:
+  - name: HYPERSHIFT_PLATFORM
+    default: ""
+    documentation: "The cloud platform for the clusters (e.g. aws). Set in the workflow env block."
+  - name: REGISTRY_OVERRIDES_REQUIRED_GROUPS
+    default: "registry-overrides"
+    documentation: "Space-separated test plan step or group names whose JUnit (junit_<name>.xml) must contain at least one test case that wasn't skipped."
+  credentials:
+  - mount_path: /etc/hypershift-ci-jobs-awscreds
+    group: ops/hypershift-ci-jobs-awscreds
+    collection: hypershift-team
+  - mount_path: /etc/ci-pull-credentials
+    bundle: ci-pull-credentials
+    namespace: test-credentials
+  resources:
+    requests:
+      cpu: "1"
+      memory: 200Mi
+  documentation: |-
+    The tests step of hypershift-aws-e2e-v2-registry-overrides: the same as the hypershift-aws-run-e2e-v2 chain step,
+    plus (1) it sources SHARED_DIR/registry-overrides.env (written by hypershift-mirror-registry-setup) so the specs get
+    E2E_REGISTRY_OVERRIDES, and (2) after run-tests it checks the JUnit of REGISTRY_OVERRIDES_REQUIRED_GROUPS: a group
+    whose test cases were all skipped (for example because the input didn't reach the tests) fails the step. run-tests
+    already fails on an empty selection, but skipped specs and Informing failures don't fail it.
