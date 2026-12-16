@@ -32,8 +32,6 @@ run_tls_scan() {
       exit 1
   fi
 
-  fi
-
   # TLS Scanner - scans TLS configurations of all pods in the cluster
   local NAMESPACE="${SCANNER_NAMESPACE:-tls-scanner}"
   local OWNS_NAMESPACE=true
