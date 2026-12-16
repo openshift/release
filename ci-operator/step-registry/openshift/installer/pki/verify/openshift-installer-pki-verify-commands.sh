@@ -133,23 +133,35 @@ else
   echo "${pki_cr}" >> "${ARTIFACT_LOG}"
   pki_status="PASS"
 
-  # Check mode
-  mode=$(echo "${pki_cr}" | grep "mode:" | head -1 | awk '{print $2}' || true)
-  if [[ "${mode}" == "${EXPECTED_PKI_MODE}" ]]; then
-    echo "  Mode: ${EXPECTED_PKI_MODE} - OK"
+  cert_mgmt=$(oc get pki cluster -o jsonpath='{.spec.certificateManagement}' 2>/dev/null || true)
+  if [[ -n "${cert_mgmt}" ]]; then
+    # Deprecated certificateManagement shape: check mode
+    mode=$(echo "${pki_cr}" | grep "mode:" | head -1 | awk '{print $2}' || true)
+    if [[ "${mode}" == "${EXPECTED_PKI_MODE}" ]]; then
+      echo "  Mode: ${EXPECTED_PKI_MODE} - OK"
+      pki_detail="mode=${mode}"
+    else
+      echo "  FAIL: Expected mode '${EXPECTED_PKI_MODE}', got '${mode:-not set}'" | tee -a "${ARTIFACT_LOG}"
+      pki_status="FAIL"
+      pki_detail="expected mode ${EXPECTED_PKI_MODE}, got ${mode:-not set}"
+    fi
   else
-    echo "  FAIL: Expected mode '${EXPECTED_PKI_MODE}', got '${mode:-not set}'" | tee -a "${ARTIFACT_LOG}"
-    pki_status="FAIL"
+    # Newer installers emit spec.certificates, which has no mode
+    certs=$(oc get pki cluster -o jsonpath='{.spec.certificates}' 2>/dev/null || true)
+    if [[ -n "${certs}" ]]; then
+      echo "  spec.certificates: present - OK"
+      pki_detail="spec.certificates present"
+    else
+      echo "  FAIL: Neither spec.certificateManagement nor spec.certificates is set" | tee -a "${ARTIFACT_LOG}"
+      pki_status="FAIL"
+      pki_detail="neither certificateManagement nor certificates set"
+    fi
   fi
 
   if [[ "${pki_status}" == "FAIL" ]]; then
     failures=$((failures + 1))
   fi
-  if [[ "${pki_status}" == "PASS" ]]; then
-    results+=("${pki_status}|PKI CR|mode=${mode}")
-  else
-    results+=("${pki_status}|PKI CR|expected mode ${EXPECTED_PKI_MODE}, got ${mode:-not set}")
-  fi
+  results+=("${pki_status}|PKI CR|${pki_detail}")
 fi
 
 # Print summary table

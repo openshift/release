@@ -742,6 +742,24 @@ EOF
   echo "Dual-stack networking configuration added to install-config.yaml"
 fi
 
+if [[ -n "${PKI_PROFILE:-}" && -n "${PKI_ALGORITHM:-}" ]]; then
+  echo "ERROR: PKI_PROFILE and PKI_ALGORITHM are mutually exclusive."
+  exit 1
+fi
+
+# Configure PKI profile if PKI_PROFILE is set
+if [[ -n "${PKI_PROFILE:-}" ]]; then
+  echo "Configuring PKI with profile: ${PKI_PROFILE}"
+  patch_pki="${SHARED_DIR}/install-config-pki.yaml.patch"
+  cat > "${patch_pki}" << EOF
+pki:
+  profile: ${PKI_PROFILE}
+EOF
+  yq-go m -x -i "${CONFIG}" "${patch_pki}"
+  cp "${patch_pki}" "${ARTIFACT_DIR}/"
+  echo "PKI configuration added to install-config.yaml"
+fi
+
 # Configure PKI signer certificates if PKI_ALGORITHM is set
 if [[ -n "${PKI_ALGORITHM:-}" ]]; then
   echo "Configuring PKI with algorithm: ${PKI_ALGORITHM}"
