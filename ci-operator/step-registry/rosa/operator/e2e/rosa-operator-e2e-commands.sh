@@ -566,10 +566,24 @@ handle_exit() {
     local signal="${2:-}"
     collect_operator_logs
     CHILDREN=$(jobs -p)
-    # The `|| true` keeps a child that has already exited -- which makes `kill`
-    # fail -- from ending the trap early under errexit, which would both skip
-    # the collection below and overwrite the step's exit status.
-    if test -n "${CHILDREN}"; then kill ${CHILDREN} && wait || true; fi
+    # Each `|| true` keeps a child that has already exited -- which `jobs -p`
+    # still lists, and which makes `kill` fail -- from ending the trap early
+    # under errexit, which would both skip the collection below and overwrite
+    # the step's exit status.
+    # `kill` and `wait` are guarded independently rather than chained with
+    # `&&`, so the signal's status never decides whether the wait runs. Under
+    # this script's bash the chained form was already safe: the builtin
+    # reports success whenever at least one signal was sent, so a mix of an
+    # already-exited child and a live one still reached the wait. That is a
+    # property of the builtin rather than of the ordering -- util-linux
+    # `kill(1)` returns 64 for the same mix while still signalling the live
+    # child, and chained under that one the wait would be skipped and these
+    # reads would start while the child was shutting down. Guarding separately
+    # keeps the ordering from resting on which `kill` is in play.
+    if test -n "${CHILDREN}"; then
+        kill ${CHILDREN} || true
+        wait || true
+    fi
     # Last: the port-forward child is reaped before this runs, so a cluster
     # that has stopped answering cannot leave it running while these reads
     # wait out their timeouts on an already terminated step.

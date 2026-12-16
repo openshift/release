@@ -1185,6 +1185,188 @@ for want_rc in 0 1 7; do
 done
 
 # ---------------------------------------------------------------------------
+# Partially successful signalling: `jobs -p` names a child that has already
+# exited alongside one that is still running, so the signal reaches the live
+# child but the command still reports failure. The trap must wait regardless,
+# or the diagnostic reads start while that child is shutting down, which is the
+# ordering the trap exists to guarantee.
+#
+# What this pins down is that the wait does not depend on the signal's exit
+# status, rather than how any one `kill` reports that status. Bash's builtin
+# reports success whenever any signal was sent, so a chained `kill ... && wait`
+# survives under it; util-linux `kill(1)` returns 64 for the same partial
+# failure, and under that one the chained form would skip the wait. Holding the
+# handler to the ordering keeps the test from depending on which it gets.
+#
+# The scenario is deterministic rather than raced. The harness shadows `jobs`
+# so the captured set is exactly one already-reaped PID and one live child, and
+# shadows `kill` so it really signals each live PID and then reports the
+# failure of the reaped one. The live child takes a bounded, observable moment
+# to shut down, and the diagnostics stub records whether that had already
+# finished when it ran.
+# ---------------------------------------------------------------------------
+PARTIAL_KILL_CHILD="${TEST_ROOT}/partial-kill-child.sh"
+cat > "${PARTIAL_KILL_CHILD}" <<'EOF'
+#!/bin/bash
+# Stands in for the port-forward child: it does not die the instant it is
+# signalled. The sleep it waits on runs in the background so the TERM trap is
+# handled when the signal arrives, rather than after a foreground sleep returns.
+set -o nounset
+
+shutdown() {
+  # Recorded before any shutdown work, so that "was signalled" and "has
+  # finished shutting down" stay separately observable. Only the case loop
+  # reads this, to tell a real regression from a case that never got set up.
+  printf 'shutting-down\n' > "${CHILD_SIGNALLED_FILE}"
+  kill "${INNER_PID}" 2>/dev/null || true
+  sleep 1
+  printf 'exited\n' > "${CHILD_EXITED_FILE}"
+  exit 0
+}
+
+# Bounded well above what the case needs, but short enough that the inner sleep
+# cannot outlive the suite by much if the child dies before trapping TERM.
+sleep 30 &
+INNER_PID=$!
+trap shutdown TERM
+# A TERM can only be handled now, so let the parent proceed solely from here.
+printf 'ready\n' > "${CHILD_READY_FILE}"
+wait "${INNER_PID}" || true
+EOF
+chmod 0755 "${PARTIAL_KILL_CHILD}"
+
+PARTIAL_KILL_HARNESS="${TEST_ROOT}/partial-kill-harness.sh"
+{
+  cat <<'EOF'
+set -o nounset
+set -o errexit
+set -o pipefail
+
+DEAD_PID=""
+LIVE_PID=""
+
+collect_operator_logs() { :; }
+
+# Record the ordering under test: had the signalled child already finished
+# shutting down by the time the diagnostics ran? "after" is causal rather than
+# timed -- the child writes its marker before exiting, and `wait` returns only
+# once it has. Whether the child was signalled at all is deliberately not
+# decided here, because signal delivery is asynchronous and this runs promptly
+# after the signal; the case loop settles that afterwards, where it cannot race.
+collect_sa_token_diagnostics() {
+  if [[ -e "${CHILD_EXITED_FILE}" ]]; then
+    printf 'after\n' > "${ORDER_FILE}"
+  else
+    printf 'before\n' > "${ORDER_FILE}"
+  fi
+}
+
+# Shadow the builtin so the captured set is the scenario under test: a PID
+# whose process is already gone, followed by the live child.
+jobs() {
+  local pid
+  for pid in "${DEAD_PID}" "${LIVE_PID}"; do
+    [[ -n "${pid}" ]] && printf '%s\n' "${pid}"
+  done
+  return 0
+}
+
+# Partial signal success: every live PID is really signalled, and the command
+# then reports the reaped PID's failure. `builtin kill` is what does the work,
+# so the live child is terminated exactly as the unshadowed trap would.
+kill() {
+  local arg rc=0
+  local -a opts=() pids=()
+  # Leading options are kept as options and applied to each PID, so a later
+  # `kill -0 "${pid}"` here reports rather than signals for real.
+  for arg in "$@"; do
+    if [[ ${#pids[@]} -eq 0 && "${arg}" == -* ]]; then
+      opts+=("${arg}")
+    else
+      pids+=("${arg}")
+    fi
+  done
+  for arg in "${pids[@]}"; do
+    builtin kill "${opts[@]}" "${arg}" 2>/dev/null || rc=1
+  done
+  return "${rc}"
+}
+EOF
+  awk '/^handle_exit\(\) \{/, /^\}/' "${COMMAND_SCRIPT}"
+  grep -E "^trap '" "${COMMAND_SCRIPT}"
+  cat <<'EOF'
+# A child that is already gone by the time the trap runs: started, waited for
+# and therefore reaped, the way a port-forward that exited on its own is.
+true &
+DEAD_PID=$!
+wait "${DEAD_PID}"
+# `builtin`, because the shadow above would read -0 as a PID and signal for real.
+builtin kill -0 "${DEAD_PID}" 2>/dev/null && exit 98
+
+bash "${CHILD_SCRIPT}" &
+LIVE_PID=$!
+printf '%s\n' "${LIVE_PID}" > "${CHILD_PID_FILE}"
+for ((i = 0; i < 100; i++)); do
+  [[ -e "${CHILD_READY_FILE}" ]] && break
+  sleep 0.1
+done
+[[ -e "${CHILD_READY_FILE}" ]] || exit 97
+exit "${WANT_RC}"
+EOF
+} > "${PARTIAL_KILL_HARNESS}"
+CASE_NAME="partial-kill-setup"
+grep -q "handle_exit" "${PARTIAL_KILL_HARNESS}" \
+  || fail "could not extract handle_exit from ${COMMAND_SCRIPT}"
+# Without the traps the harness would install no handler at all, and every
+# assertion below would be diagnosing that one step away from its cause.
+[[ $(grep -c "^trap '" "${PARTIAL_KILL_HARNESS}") -eq 2 ]] \
+  || fail "expected the EXIT and TERM traps"
+
+for want_rc in 0 7; do
+  CASE_NAME="partial-kill-waits-before-diagnostics-${want_rc}"
+  CHILD_PID_FILE="${TEST_ROOT}/partial-child-${want_rc}.pid"
+  CHILD_READY_FILE="${TEST_ROOT}/partial-ready-${want_rc}"
+  CHILD_SIGNALLED_FILE="${TEST_ROOT}/partial-signalled-${want_rc}"
+  CHILD_EXITED_FILE="${TEST_ROOT}/partial-exited-${want_rc}"
+  ORDER_FILE="${TEST_ROOT}/partial-order-${want_rc}"
+  HARNESS_LOG="${TEST_ROOT}/partial-harness-${want_rc}.log"
+  STEP_RC=0
+  CHILD_SCRIPT="${PARTIAL_KILL_CHILD}" \
+    CHILD_PID_FILE="${CHILD_PID_FILE}" \
+    CHILD_READY_FILE="${CHILD_READY_FILE}" \
+    CHILD_SIGNALLED_FILE="${CHILD_SIGNALLED_FILE}" \
+    CHILD_EXITED_FILE="${CHILD_EXITED_FILE}" \
+    ORDER_FILE="${ORDER_FILE}" \
+    WANT_RC="${want_rc}" \
+    bash "${PARTIAL_KILL_HARNESS}" > "${HARNESS_LOG}" 2>&1 || STEP_RC=$?
+  [[ "${STEP_RC}" != "98" ]] || fail "the reaped PID was still live, so the case was not set up"
+  [[ "${STEP_RC}" != "97" ]] || fail "the child never became ready, so the case was not set up"
+  # The partially failed kill must not reach the step's status.
+  [[ "${STEP_RC}" == "${want_rc}" ]] || fail "the exit trap changed the status to ${STEP_RC}"
+  [[ -f "${ORDER_FILE}" ]] || fail "the diagnostics never ran: $(cat "${HARNESS_LOG}")"
+  ORDER=$(cat "${ORDER_FILE}")
+  if [[ "${ORDER}" != "after" ]]; then
+    # Separate the regression from a case that never got off the ground. The
+    # child records the signal before it starts shutting down, so once it has
+    # had a bounded moment to run, an absent marker means the signal never
+    # reached it and the ordering was never exercised at all.
+    for ((i = 0; i < 100; i++)); do
+      [[ -e "${CHILD_SIGNALLED_FILE}" ]] && break
+      sleep 0.1
+    done
+    [[ -e "${CHILD_SIGNALLED_FILE}" ]] \
+      || fail "the child was never signalled, so the case did not exercise the wait"
+    fail "diagnostics ran ${ORDER} the signalled child finished shutting down"
+  fi
+  CHILD_PID=$(cat "${CHILD_PID_FILE}")
+  if kill -0 "${CHILD_PID}" 2>/dev/null; then
+    kill "${CHILD_PID}" 2>/dev/null || true
+    fail "the signalled child was left running"
+  fi
+  pass
+done
+
+# ---------------------------------------------------------------------------
 # The two environment variables the consumer sets must be declared by the ref,
 # or ci-operator rejects the config that sets them.
 # ---------------------------------------------------------------------------
