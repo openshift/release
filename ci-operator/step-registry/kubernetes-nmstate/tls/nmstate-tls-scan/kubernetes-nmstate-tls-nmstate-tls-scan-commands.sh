@@ -30,30 +30,18 @@ echo "Scanner pod resources: cpu=${scanner_cpu_request}/${scanner_cpu_limit} mem
 # Namespace for the pod: openshift-monitoring (existing, not created/deleted by this step)
 NAMESPACE="openshift-monitoring"
 
-# Unique pod name per run (avoid collisions, allow parallel runs)
-# Use BUILD_ID if available, else timestamp+random
-pod_suffix="$(date +%s)-$(head -c 4 /dev/urandom | od -An -tx1 | tr -d ' \n' 2>/dev/null || printf '%04x' $RANDOM)"
-if [[ -n "${BUILD_ID:-}" ]]; then
-  pod_suffix="${BUILD_ID}-${pod_suffix}"
-fi
-POD_NAME="nmstate-tls-scanner-${pod_suffix}"
-# Ensure DNS-1123, lowercase, max 63 for pod name (253 for other, but pod name max 63)
-POD_NAME="${POD_NAME,,}"
-POD_NAME="${POD_NAME//_/-}"
-POD_NAME="${POD_NAME:0:63}"
-if ! [[ "${POD_NAME}" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]]; then
-  echo "Invalid generated pod name ${POD_NAME}" >&2; exit 1
-fi
-
-# Snapshot for cleanup trap (must not mask scan result)
-_CLEANUP_POD_NAME="${POD_NAME}"
+# Pod name will be determined from API generateName result; cleanup only after ownership
+POD_NAME=""
+_CLEANUP_POD_NAME=""
 _CLEANUP_NAMESPACE="${NAMESPACE}"
 cleanup() {
-  echo "Cleaning up pod ${_CLEANUP_POD_NAME} in ${_CLEANUP_NAMESPACE}..."
-  # Remove only the pod this step created (per-run unique name, ignore errors, don't mask exit code)
-  oc delete pod "${_CLEANUP_POD_NAME}" -n "${_CLEANUP_NAMESPACE}" --ignore-not-found --wait=false || true
+  if [[ -n "${_CLEANUP_POD_NAME:-}" ]]; then
+    echo "Cleaning up pod ${_CLEANUP_POD_NAME} in ${_CLEANUP_NAMESPACE}..."
+    # Remove only the pod this invocation created (per-run name from API, ignore errors, don't mask exit code)
+    oc delete pod "${_CLEANUP_POD_NAME}" -n "${_CLEANUP_NAMESPACE}" --ignore-not-found --wait=false || true
+  fi
 }
-trap cleanup EXIT
+# Trap not armed yet — will be armed only after successful create with returned name
 
 # Verify image is set (step dependency ensures it is)
 if [[ -z "${SCANNER_IMAGE:-}" ]]; then
@@ -68,11 +56,13 @@ echo "Pod: ${POD_NAME} in ${NAMESPACE} (restricted, non-host, automountServiceAc
 echo "Artifact dir: ${SCANNER_ARTIFACT_DIR}"
 
 # Create the scanner pod: restricted SCC, arbitrary UID, no hostNetwork/hostPID, no RBAC
-cat <<EOF | oc create -f - 2>&1
+# Use generateName so API allocates a unique per-run name; capture returned name for ownership
+echo "Creating scanner pod in ${NAMESPACE} with generateName..."
+create_output=$(cat <<EOF | oc create -f - -o name 2>&1
 apiVersion: v1
 kind: Pod
 metadata:
-  name: ${POD_NAME}
+  generateName: nmstate-tls-scanner-
   namespace: ${NAMESPACE}
   labels:
     app: nmstate-tls-scanner
@@ -129,12 +119,27 @@ spec:
   - name: results
     emptyDir: {}
 EOF
-
-# Check pod creation succeeded and record name
-if ! oc get pod "${POD_NAME}" -n "${NAMESPACE}" >/dev/null 2>&1; then
-  echo "Failed to create pod ${POD_NAME}" >&2; exit 1
+)
+create_exit=$?
+echo "${create_output}"
+if [[ ${create_exit} -ne 0 ]]; then
+  echo "Failed to create pod (create exit ${create_exit}): ${create_output}" >&2
+  exit 1
 fi
-echo "Pod ${POD_NAME} created"
+# Capture pod name from API output (e.g. "pod/nmstate-tls-scanner-abc12 created")
+POD_NAME=$(echo "${create_output}" | sed -n 's|pod/\(.*\) created|\1|p' | tr -d ' \n')
+if [[ -z "${POD_NAME}" ]]; then
+  # Fallback: try to extract from -o name output if different format
+  POD_NAME=$(echo "${create_output}" | awk -F'/' '{print $2}' | awk '{print $1}')
+fi
+if [[ -z "${POD_NAME}" ]]; then
+  echo "Failed to parse pod name from create output: ${create_output}" >&2
+  exit 1
+fi
+# Arm deletion only after ownership established (using returned name)
+_CLEANUP_POD_NAME="${POD_NAME}"
+trap cleanup EXIT
+echo "Pod ${POD_NAME} created (per-run, owned)"
 
 echo "Waiting for scanner pod to start..."
 oc wait --for=condition=Ready pod/${POD_NAME} -n "${NAMESPACE}" --timeout=5m || {
@@ -284,10 +289,7 @@ echo "=== NMState TLS Scanner Complete ==="
 echo "Artifacts saved to: ${SCANNER_ARTIFACT_DIR}"
 ls -la "${SCANNER_ARTIFACT_DIR}" || true
 
-# Cleanup will remove the pod via trap (only this pod, per-run name)
-# Unregister trap after successful completion to avoid double-delete on EXIT
-trap - EXIT
-# Explicit cleanup of this pod (preserve scan result)
-echo "Cleaning up pod ${POD_NAME}..."
-oc delete pod "${POD_NAME}" -n "${NAMESPACE}" --ignore-not-found --wait=false || true
+# Cleanup handled by trap (only the returned per-run pod); explicit delete here would double-delete
+# Keep trap armed until exit; it will run on both success and failure without masking exit code
+# No explicit delete needed — trap will handle it
 
