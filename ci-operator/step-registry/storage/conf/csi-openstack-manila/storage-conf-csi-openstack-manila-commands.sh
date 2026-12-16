@@ -18,6 +18,11 @@ else
     cp test/e2e/manifest.yaml ${SHARED_DIR}/${TEST_CSI_DRIVER_MANIFEST}
 fi
 
+# Explicit job configuration takes precedence over the provider default.
+if [[ -z "${MANILA_SHARE_NETWORK_ID:-}" && -f "${SHARED_DIR}/MANILA_SHARE_NETWORK_ID" ]]; then
+    MANILA_SHARE_NETWORK_ID="$(<"${SHARED_DIR}/MANILA_SHARE_NETWORK_ID")"
+fi
+
 # For DHSS=true environments (driver_handles_share_servers=true), we need to create
 # a new StorageClass with the shareNetworkID parameter. StorageClass parameters are
 # immutable, so we can't patch the existing csi-manila-default StorageClass.

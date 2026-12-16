@@ -10,6 +10,8 @@ CLUSTER_NAME="$(<"${SHARED_DIR}/CLUSTER_NAME")"
 OPENSTACK_EXTERNAL_NETWORK="${OPENSTACK_EXTERNAL_NETWORK:-$(<"${SHARED_DIR}/OPENSTACK_EXTERNAL_NETWORK")}"
 OPENSTACK_CONTROLPLANE_FLAVOR="${OPENSTACK_CONTROLPLANE_FLAVOR:-$(<"${SHARED_DIR}/OPENSTACK_CONTROLPLANE_FLAVOR")}"
 OPENSTACK_COMPUTE_FLAVOR="${OPENSTACK_COMPUTE_FLAVOR:-$(<"${SHARED_DIR}/OPENSTACK_COMPUTE_FLAVOR")}"
+OPENSTACK_CONTROLPLANE_VOLUME_TYPE="${OPENSTACK_CONTROLPLANE_VOLUME_TYPE:-$(<"${SHARED_DIR}/OPENSTACK_CONTROLPLANE_VOLUME_TYPE")}"
+OPENSTACK_COMPUTE_VOLUME_TYPE="${OPENSTACK_COMPUTE_VOLUME_TYPE:-$(<"${SHARED_DIR}/OPENSTACK_COMPUTE_VOLUME_TYPE")}"
 ZONES="${ZONES:-$(<"${SHARED_DIR}/ZONES")}"
 WORKER_REPLICAS="${WORKER_REPLICAS:-3}"
 
@@ -144,16 +146,33 @@ case "$CONFIG_TYPE" in
 esac
 
 if [[ "${ZONES_COUNT}" -gt '0' ]]; then
+	# Preserve the existing root-volume type for AZ-based jobs unless overridden.
+	OPENSTACK_CONTROLPLANE_VOLUME_TYPE="${OPENSTACK_CONTROLPLANE_VOLUME_TYPE:-tripleo}"
+	OPENSTACK_COMPUTE_VOLUME_TYPE="${OPENSTACK_COMPUTE_VOLUME_TYPE:-tripleo}"
 	yq --yaml-output --in-place ".
 		| .controlPlane.platform.openstack.zones = ${ZONES_JSON}
-		| .controlPlane.platform.openstack.rootVolume.type = \"tripleo\"
-		| .controlPlane.platform.openstack.rootVolume.size = 30
 		| .controlPlane.platform.openstack.rootVolume.zones = ${ZONES_JSON}
 		| .compute[0].platform.openstack.zones = ${ZONES_JSON}
-		| .compute[0].platform.openstack.rootVolume.type = \"tripleo\"
-		| .compute[0].platform.openstack.rootVolume.size = 30
 		| .compute[0].platform.openstack.rootVolume.zones = ${ZONES_JSON}
 	" "$INSTALL_CONFIG"
+fi
+
+# Root-volume types can be selected independently of availability zones.
+# Use jq arguments so volume-type names are treated as strings, not expressions.
+if [[ -n "${OPENSTACK_CONTROLPLANE_VOLUME_TYPE}" ]]; then
+	# shellcheck disable=SC2016 # $type is a jq variable.
+	yq --yaml-output --in-place --arg type "${OPENSTACK_CONTROLPLANE_VOLUME_TYPE}" '
+		.controlPlane.platform.openstack.rootVolume.type = $type
+		| .controlPlane.platform.openstack.rootVolume.size = 30
+	' "$INSTALL_CONFIG"
+fi
+
+if [[ -n "${OPENSTACK_COMPUTE_VOLUME_TYPE}" ]]; then
+	# shellcheck disable=SC2016 # $type is a jq variable.
+	yq --yaml-output --in-place --arg type "${OPENSTACK_COMPUTE_VOLUME_TYPE}" '
+		.compute[0].platform.openstack.rootVolume.type = $type
+		| .compute[0].platform.openstack.rootVolume.size = 30
+	' "$INSTALL_CONFIG"
 fi
 
 if [[ ${ADDITIONAL_WORKERS_NETWORKS:-} != "" ]]; then
