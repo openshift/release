@@ -98,6 +98,12 @@ make_scenario bad-ga '.release_attrs["5.1"].ga = "soon"'
 make_scenario no-attrs 'del(.release_attrs)'
 make_scenario views-not-list '.' '{}'
 make_scenario chain-cycle '.release_attrs["5.0"].ga = "" | .release_attrs["5.0"].previous_release = "5.1"'
+# Responses with a second JSON document appended: invalid, as the original --argjson-based GA resolver treated them.
+mkdir -p "${FIXTURES}/two-releases-docs" "${FIXTURES}/two-views-docs"
+cat "${FIXTURES}/base-releases.json" <(echo '{"release_attrs": {}}') > "${FIXTURES}/two-releases-docs/releases.json"
+cp "${FIXTURES}/base-views.json" "${FIXTURES}/two-releases-docs/views.json"
+cp "${FIXTURES}/base-releases.json" "${FIXTURES}/two-views-docs/releases.json"
+cat "${FIXTURES}/base-views.json" <(echo '[]') > "${FIXTURES}/two-views-docs/views.json"
 make_scenario large-views '.' '. + [range(0; 1500) | {name: "padding-view-\(.)", regression_tracking: {enabled: false},
     sample_release: {release: "0.0"}, description: "pads the document past the 128 KiB single-argument limit"}]'
 
@@ -153,6 +159,8 @@ expect_role "release_attrs entry with another name" dev 5.2 name-mismatch 2026-1
 expect_role "malformed GA date" stabilization 5.2 bad-ga 2026-12-16 "error|previous_release_invalid_ga_date||"
 expect_role "releases response without release_attrs" dev 5.2 no-attrs 2026-12-16 "error|sippy_releases_invalid||"
 expect_role "views response that is not a list" dev 5.2 views-not-list 2026-12-16 "error|sippy_views_invalid||"
+expect_role "releases response with two JSON documents" dev 5.2 two-releases-docs 2026-12-16 "error|sippy_releases_invalid||"
+expect_role "views response with two JSON documents" stabilization 5.2 two-views-docs 2026-12-16 "error|sippy_views_invalid||"
 expect_role "malformed brancher value" dev 5.x base 2026-12-16 "error|current_release_invalid||"
 expect_role "a previous_release cycle stops the chain walk" dev 5.2 chain-cycle 2026-12-16 "selected|current_release|5.2-main|5.0"
 
@@ -186,6 +194,15 @@ expect_eq "GA views read a GA timestamp by its UTC day" "4.21-main 4.22-main 5.0
 expect_eq "GA views after the 5.3 cut" "4.21-main 4.22-main 5.0-main 5.1-main" "$(ga_list subsequent-cut 2099-03-03)"
 expect_eq "the large views fixture is above the 128 KiB single-argument limit" "true" \
     "$( [[ "$(wc -c < "${FIXTURES}/large-views/views.json")" -gt 131072 ]] && echo true || echo false )"
+for scenario in two-releases-docs two-views-docs; do
+    if ga_list "${scenario}" 2026-12-16 > /dev/null 2> "${TEST_ROOT}/ga-${scenario}.err"; then
+        fail "GA views reject a response with two JSON documents (${scenario}): accepted"
+    elif grep -qF "exactly one JSON document" "${TEST_ROOT}/ga-${scenario}.err"; then
+        pass "GA views reject a response with two JSON documents (${scenario})"
+    else
+        fail "GA views reject a response with two JSON documents (${scenario}) for another reason: $(head -c 200 "${TEST_ROOT}/ga-${scenario}.err")"
+    fi
+done
 expect_eq "GA views from a views document above 128 KiB" "4.21-main 4.22-main 5.0-main" "$(ga_list large-views 2026-12-16)"
 for day in 2099-01-18 2099-01-19 2099-01-20 2099-01-21; do
     # Handover: on every day exactly one of stabilization and the GA job covers 5.1.
@@ -234,8 +251,8 @@ printf '%s\n' '{"last_updated": "2026-12-16T09:00:00Z"} trailing junk' > "${UNIT
 expect_eq "Sippy metadata from a body with trailing junk is one object" '1|null' \
     "$(sippy_metadata "${UNIT_ARTIFACTS}/releases-junk.json" | wc -l | tr -d ' ')|$(sippy_metadata "${UNIT_ARTIFACTS}/releases-junk.json" | jq -r '.releases_last_updated | tojson')"
 printf '%s\n' '{"last_updated": "a"}' '{"last_updated": "b"}' > "${UNIT_ARTIFACTS}/releases-two.json"
-expect_eq "Sippy metadata from a body with two documents is one object" '1|a' \
-    "$(sippy_metadata "${UNIT_ARTIFACTS}/releases-two.json" | wc -l | tr -d ' ')|$(sippy_metadata "${UNIT_ARTIFACTS}/releases-two.json" | jq -r '.releases_last_updated')"
+expect_eq "Sippy metadata from a body with two documents is one object without a stamp" '1|null' \
+    "$(sippy_metadata "${UNIT_ARTIFACTS}/releases-two.json" | wc -l | tr -d ' ')|$(sippy_metadata "${UNIT_ARTIFACTS}/releases-two.json" | jq -r '.releases_last_updated | tojson')"
 role_junit() {
     # role_junit <status> <reason> <detail> <excess>: "<tests> <failures>|<junit xml on one line>"
     (
@@ -465,6 +482,12 @@ expect_eq "${CASE}: exits 1" "1" "${RUN_STATUS}"
 expect_eq "${CASE}: views.json" "error|sippy_unavailable|${MOCK_SHA}" "$(views_field '[.status, .reason, .source_revision.commit] | join("|")')"
 expect_no_writes
 
+CASE="Sippy releases response with two JSON documents"
+run_step sippy-two-docs two-releases-docs 2026-12-16T07:00:00Z "${BRANCHER_52}" TRIAGE_RELEASE_ROLE=dev
+expect_eq "${CASE}: exits 1" "1" "${RUN_STATUS}"
+expect_eq "${CASE}: views.json" "error|sippy_releases_invalid|" "$(views_field '[.status, .reason, (.views | join(" "))] | join("|")')"
+expect_no_writes
+
 CASE="openshift/release unreachable"
 run_step git-down base 2026-12-16T07:00:00Z "${BRANCHER_52}" TRIAGE_RELEASE_ROLE=dev MOCK_GIT=fail
 expect_eq "${CASE}: exits 1" "1" "${RUN_STATUS}"
@@ -498,6 +521,10 @@ CASE="GA auto views through the commands script"
 run_step ga-auto base 2026-12-16T05:00:00Z "${BRANCHER_52}" TRIAGE_POLICY=ga TRIAGE_VIEWS=auto TRIAGE_ANALYSIS=quick
 expect_in_log log "Resolved TRIAGE_VIEWS=auto from Sippy: 4.21-main 4.22-main 5.0-main"
 expect_not_in_log mock.log "git ls-remote"
+CASE="GA auto views with a releases response of two JSON documents"
+run_step ga-auto-two-docs two-releases-docs 2026-12-16T05:00:00Z "${BRANCHER_52}" TRIAGE_POLICY=ga TRIAGE_VIEWS=auto TRIAGE_ANALYSIS=quick
+expect_in_log log "ERROR: could not resolve TRIAGE_VIEWS=auto from Sippy"
+expect_not_in_log log "Resolved TRIAGE_VIEWS=auto"
 CASE="GA auto views with a views document above 128 KiB"
 run_step ga-auto-large large-views 2026-12-16T05:00:00Z "${BRANCHER_52}" TRIAGE_POLICY=ga TRIAGE_VIEWS=auto TRIAGE_ANALYSIS=quick
 expect_in_log log "Resolved TRIAGE_VIEWS=auto from Sippy: 4.21-main 4.22-main 5.0-main"

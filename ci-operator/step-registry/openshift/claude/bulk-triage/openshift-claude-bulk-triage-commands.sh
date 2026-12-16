@@ -159,19 +159,21 @@ fetch_sippy_inputs() {
 
 sippy_metadata() {
     # sippy_metadata <releases.json>: one JSON object with the Sippy API and its own last_updated stamp, for
-    # views.json. Slurped like the resolvers read it, so a body with several documents or trailing junk still yields
-    # exactly one object (null stamp when unreadable).
+    # views.json. Always prints exactly one object; the stamp is null unless the body is the single JSON object the
+    # resolvers accept.
     jq -cn --arg api "${SIPPY_API}" --slurpfile r "$1" \
-        '{api: $api, releases_last_updated: ($r[0] | if type == "object" then (.last_updated // null) else null end)}' \
+        '{api: $api, releases_last_updated: (if ($r | length) == 1 and ($r[0] | type) == "object" then ($r[0].last_updated // null) else null end)}' \
         2>/dev/null || jq -cn --arg api "${SIPPY_API}" '{api: $api, releases_last_updated: null}'
 }
 
 select_ga_views() {
     # select_ga_views <releases.json> <views.json> <YYYY-MM-DD>: the space-separated GA view list, oldest
     # first: every OCP release with Component Readiness and a GA date on or before the given day whose
-    # <version>-main view has regression tracking enabled.
+    # <version>-main view has regression tracking enabled. Each response must be exactly one JSON document.
     jq -nr --slurpfile rel "$1" --slurpfile views "$2" --arg today "$3" "${SIPPY_JQ_DEFS}"'
-        ($views[0] | tracked_main_views) as $tracked
+        if ($rel | length) != 1 or ($views | length) != 1 then
+            error("each Sippy response must be exactly one JSON document") else . end
+        | ($views[0] | tracked_main_views) as $tracked
         | [($rel[0].release_attrs // {}) | to_entries[] | .value
            | select(ocp_with_component_readiness)
            | select(ga_on_or_before($today))
@@ -298,10 +300,10 @@ select_role_release() {
                 outcome("error"; "view_sample_mismatch"; $release; "\($name) samples release \($found[0].sample_release.release | tojson), not \($release)")
               else outcome("selected"; null; $release; null) + {views: [$name]} end;
 
-        if ($rel[0] | type) != "object" or ($rel[0].release_attrs | type) != "object" then
-            outcome("error"; "sippy_releases_invalid"; null; "the Sippy /api/releases response has no release_attrs object")
-        elif ($views[0] | type) != "array" then
-            outcome("error"; "sippy_views_invalid"; null; "the Sippy /api/component_readiness/views response is not a list")
+        if ($rel | length) != 1 or ($rel[0] | type) != "object" or ($rel[0].release_attrs | type) != "object" then
+            outcome("error"; "sippy_releases_invalid"; null; "the Sippy /api/releases response is not one JSON object with release_attrs")
+        elif ($views | length) != 1 or ($views[0] | type) != "array" then
+            outcome("error"; "sippy_views_invalid"; null; "the Sippy /api/component_readiness/views response is not one JSON list")
         elif ($current | valid_minor | not) then
             outcome("error"; "current_release_invalid"; null; "config brancher --current-release \($current | tojson) is not <major>.<minor>")
         else
