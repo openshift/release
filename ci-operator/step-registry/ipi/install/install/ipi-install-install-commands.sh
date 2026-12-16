@@ -239,7 +239,18 @@ Exceeded limit .* for zone|\
 ZONE_RESOURCE_POOL_EXHAUSTED_WITH_DETAILS|\
 Operation could not be completed as it results in exceeding approved .* quota|\
 A quota has been reached for project|\
-LimitExceeded.*exceed quota" ${ARTIFACT_DIR} > "${SHARED_DIR}/install_infrastructure_failure.log" || true
+LimitExceeded.*exceed quota|\
+VpcEndpointLimitExceeded|\
+RequestLimitExceeded|\
+The maximum number of VPC endpoints has been reached|\
+VpcEndpointsReconciliationFailed|\
+exceeded maximum number of attempts" ${ARTIFACT_DIR} > "${SHARED_DIR}/install_infrastructure_failure.log" || true
+    if grep -q "VpcEndpointLimitExceeded" "${SHARED_DIR}/install_infrastructure_failure.log" 2>/dev/null; then
+      echo "VPC endpoint quota exceeded (VpcEndpointLimitExceeded): AWS account has reached the maximum number of VPC endpoints in this region. This is an account quota issue, not a product defect. Check for orphaned endpoints in aws-cspi-qe." >&2
+    fi
+    if grep -q "RequestLimitExceeded" "${SHARED_DIR}/install_infrastructure_failure.log" 2>/dev/null; then
+      echo "EC2 API throttling detected (RequestLimitExceeded): will retry with backoff on next attempt." >&2
+    fi
   fi
 }
 
@@ -1565,6 +1576,13 @@ export TF_LOG_PATH="${dir}/terraform.txt"
 # forcing a retest of the entire job, try the installation again if
 # the installer exits with 4, indicating an infra problem.
 case $CLUSTER_TYPE in
+  aws|aws-arm64|aws-usgov|aws-eusc)
+    # INTEROP-9791: EC2 CreateVpcEndpoint throttling (RequestLimitExceeded) is
+    # transient and benefits from retry with backoff; quota exhaustion
+    # (VpcEndpointLimitExceeded) is reported with a clear message and not retried
+    # beyond the normal infra retry budget. Non-AWS platforms remain at 1.
+    max=3
+    ;;
   *)
   # Installs are stable enough to not benefit from retries; and not all platforms support retries.
   # If a platform could benefit from retries (e.g. flaking due to resource contention), add a case for the platform above.
@@ -1582,6 +1600,13 @@ do
   if [ $tries -gt 1 ]; then
     write_install_status
     populate_artifact_dir
+    if grep -q "VpcEndpointLimitExceeded" "${SHARED_DIR}/install_infrastructure_failure.log" 2>/dev/null; then
+      echo "VPC endpoint quota exceeded (VpcEndpointLimitExceeded): quota failures are not retryable, destroy will proceed but retry is unlikely to succeed." >&2
+    elif grep -q "RequestLimitExceeded" "${SHARED_DIR}/install_infrastructure_failure.log" 2>/dev/null; then
+      delay=$(( 2 ** tries * 5 ))
+      echo "EC2 throttling detected (RequestLimitExceeded): backing off ${delay}s before next attempt (attempt $tries of $max)." >&2
+      sleep "${delay}"
+    fi
     refresh_destroy_cluster_install_lease || true
     ${INSTALLER_BINARY} --dir="${dir}" destroy cluster 2>&1 | grep --line-buffered -v 'password\|X-Auth-Token\|UserData:' &
     lease__release --handle="$destroy_cluster_install_lease_handle" || true
