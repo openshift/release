@@ -276,7 +276,7 @@ _publish_junit_carrier() {
     _escapedName="$(_xml_escape "${_name}")"
 
     typeset -i _failed=0
-    typeset _message='' _escapedMessage='' _out="${ARTIFACT_DIR}/${_carrierFile}"
+    typeset _message='' _escapedMessage='' _outA="${ARTIFACT_DIR}/${_carrierFile}" _outS="${SHARED_DIR}/junit/${_carrierFile}"
     if [[ -n "${_carrierCondition}" ]]; then
         _failed=1
         _message="${_name}: ${_carrierCondition}"
@@ -543,8 +543,10 @@ for jf in candidates:
         # are left untouched so re-serialization cannot emit ns0: prefixes
         # the pinned downstream remapper rejects.
         changed = 0
-        for tc in root.iter("testcase"):
-            tc.set("classname", "acm-tests-clc-smoke")
+        for e in root.iter():
+            if e.tag.rsplit("}",1)[-1] != "testcase":
+                continue
+            e.set("classname", "acm-tests-clc-smoke")
             changed += 1
         if changed:
             _tmp = jf.with_name(f".rt-{os.urandom(4).hex()}.tmp")

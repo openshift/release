@@ -30,9 +30,11 @@ if [[ "${MAP_TESTS:-false}" == "true" ]]; then
         trap '
             set +e
             LP_IO__ET_PPP__NEW_TS_NAME="${LP_QE__CR__TS_NAME__PFX__ACM:+${LP_QE__CR__TS_NAME__PFX__ACM}--}%s" \
-                ExitTrap--PostProcessPrep junit--acm__tests__clc-create.xml || {
-                echo "WARNING: ExitTrap--PostProcessPrep failed (preserving published carriers)" >&2
-            }
+                ExitTrap--PostProcessPrep junit--acm__tests__clc-create.xml
+            _ppp_rc=$?
+            if (( _ppp_rc != 0 )); then
+                echo "WARNING: ExitTrap--PostProcessPrep failed with exit ${_ppp_rc} (preserving published carriers)" >&2
+            fi
             if [[ -f "${ARTIFACT_DIR}/junit--acm__tests__clc-create.xml" && ! -s "${ARTIFACT_DIR}/junit--acm__tests__clc-create.xml" ]]; then
                 rm -f "${ARTIFACT_DIR}/junit--acm__tests__clc-create.xml"
             fi
@@ -516,7 +518,7 @@ fi
 
 # Rewrite JUnit classname to step name (INTEROP-9729): preserve name and suite
 python3 <<'PYEOF' 2>/dev/null || true
-import os, pathlib, xml.etree.ElementTree as ET
+import os, pathlib, tempfile, xml.etree.ElementTree as ET
 artifact_dir = os.environ.get("ARTIFACT_DIR", "/tmp/artifacts")
 candidates = []
 for base in ["reports", f"{artifact_dir}/reports", f"{artifact_dir}/junit"]:
@@ -544,8 +546,10 @@ for jf in candidates:
         # documents byte-untouched (re-serialization would emit ns0:
         # prefixes the downstream remapper rejects).
         changed = 0
-        for tc in root.iter("testcase"):
-            tc.set("classname", "acm-tests-clc-create")
+        for e in root.iter():
+            if e.tag.rsplit("}",1)[-1] != "testcase":
+                continue
+            e.set("classname", "acm-tests-clc-create")
             changed += 1
         if changed:
             _tmp = jf.with_name(f".rt-{os.urandom(4).hex()}.tmp")
@@ -585,7 +589,9 @@ try:
                 sys.exit(0)
         except ValueError:
             pass
-        for tc in s.iter("testcase"):
+        for tc in s.iter():
+            if tc.tag.rsplit("}",1)[-1] != "testcase":
+                continue
             for child in tc:
                 tag = child.tag.rsplit("}", 1)[-1] if "}" in child.tag else child.tag
                 if tag in ("failure", "error"):
@@ -599,19 +605,29 @@ except Exception:
 }
 
 _published_has_failures() {
-    typeset _base="" _f="" _root=""
+    typeset _base="" _f="" _root="" _scanList="" _scanRc=0
     for _base in "${ARTIFACT_DIR:-/tmp/artifacts}/junit" "${ARTIFACT_DIR:-/tmp/artifacts}/reports" "reports"; do
         if [[ -d "${_base}" ]]; then
+            _scanList="$(mktemp)"
+            _scanRc=0
+            find "${_base}" -type f -print0 2>/dev/null | LC_ALL=C sort -z > "${_scanList}" || _scanRc=$?
+            if (( _scanRc != 0 )); then
+                echo "WARNING: failure scan could not read all of ${_base} (find exit ${_scanRc}); treating the incomplete scan as a failure" >&2
+                rm -f "${_scanList}"
+                return 0
+            fi
             while IFS= read -r -d '' _f; do
                 _root="$(_xml_root "${_f}")"
                 case "${_root}" in
                     (testsuite|testsuites)
                         if _junit_has_failures "${_f}"; then
+                            rm -f "${_scanList}"
                             return 0
                         fi
                         ;;
                 esac
-            done < <(find "${_base}" -type f -name '*.xml' -print0 2>/dev/null | LC_ALL=C sort -z)
+            done < "${_scanList}"
+            rm -f "${_scanList}"
         fi
     done
     return 1
