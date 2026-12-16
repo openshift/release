@@ -1228,6 +1228,257 @@ class SummaryTests(Fixture):
             report.render_report({**summary, "schema_version": 2})
 
 
+class PlanningReviewWiringTests(unittest.TestCase):  # pylint: disable=too-many-instance-attributes
+    """Exercise the TRT entry points with local commits and read-only API fixtures."""
+
+    STEPS = Path(__file__).resolve().parents[2] / "ci-operator/step-registry/openshift/agentic/trt"
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        self.shared = self.root / "shared"
+        self.shared.mkdir()
+        self.source = self.root / "source"
+        self.source.mkdir()
+        self.workdir = self.root / "work"
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.fixture = self.root / "api.json"
+        self.calls = self.root / "calls.log"
+        self.real_git = shutil.which("git")
+        self.git(self.source, "init", "-q", "-b", "main")
+        (self.source / "README").write_text("Synthetic repository\n")
+        self.base = self.commit(self.source, "Base")
+        self.git(self.source, "switch", "-qc", "plan-review")
+        (self.source / "plan.md").write_text("# Synthetic plan\n")
+        self.head = self.commit(self.source, "Plan")
+        self.git(self.source, "clone", "-q", "-b", "main", str(self.source), str(self.workdir))
+        self.pr = {
+            "number": 12, "state": "open", "title": "SYN-42: plan for: Synthetic plan",
+            "html_url": "https://github.com/example/project/pull/12", "user": {"login": "review-app[bot]"},
+            "base": {"ref": "main", "sha": self.base, "repo": {"full_name": "example/project", "private": False}},
+            "head": {"ref": "plan-review", "sha": self.head, "repo": {
+                "full_name": "example-fork/project", "private": False, "fork": True, "default_branch": "main",
+            }},
+        }
+        self.issues = {
+            "SYN-41": {"key": "SYN-41", "fields": {"summary": "Implementation", "description": "Scope"}},
+            "SYN-42": {"key": "SYN-42", "fields": {"summary": "Planning", "description": "Deliverable",
+                       "issuetype": {"subtask": True}, "parent": {"key": "SYN-41"}}},
+        }
+        self.api()
+        for name in ("gh-fork-token", "gh-upstream-token", "github-app-token-outputs"):
+            (self.shared / name).touch()
+        (self.shared / "gh-app-bot-login").write_text("review-app[bot]\n")
+        (self.shared / "trt-telemetry.sh").write_text('source "${SHARED_DIR}/github-app-auth.sh"\n')
+        (self.shared / "github-app-auth.sh").write_text(
+            "load_github_tokens() { :; }\nconfigure_github_git_credentials() { :; }\n"
+            "refresh_github_tokens() { :; }\n")
+        self.mock_tools()
+
+    def git(self, directory, *args):
+        return subprocess.check_output([self.real_git, "-C", str(directory), "-c", "user.name=Fixture", "-c",
+                                        "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", *args],
+                                       text=True).strip()
+
+    def commit(self, directory, message):
+        self.git(directory, "add", "-A")
+        self.git(directory, "commit", "-qm", message)
+        return self.git(directory, "rev-parse", "HEAD")
+
+    def api(self, *, count=1, incomplete=False, other_fork=None):
+        entry = {key: self.pr[key] for key in ("number", "title", "state", "user")}
+        items = [dict(entry, number=12 + index, pull_request={}) for index in range(count)]
+        payload = {"pr": self.pr, "issues": self.issues, "other_fork": other_fork, "search": [{
+            "total_count": count, "incomplete_results": incomplete, "items": items,
+        }]}
+        self.fixture.write_text(json.dumps(payload))
+
+    def mock_tools(self):
+        stub = self.bin / "fixture-tool"
+        stub.write_text(f"#!{sys.executable}\n" + '''import json, os, sys
+from pathlib import Path
+from urllib.parse import urlparse
+name, args = Path(sys.argv[0]).name, sys.argv[1:]
+with open(os.environ['FIXTURE_CALLS'], 'a', encoding='utf-8') as log:
+    print(name, *args, file=log)
+fixture = json.loads(Path(os.environ['FIXTURE_API']).read_text())
+pr = fixture['pr']
+if name == 'curl':
+    print(json.dumps(fixture['issues'][urlparse(args[-1]).path.rsplit('/', 1)[-1]]))
+    sys.exit(0)
+if name == 'git':
+    if 'push' in args or 'send-pack' in args:
+        sys.exit('Fixture publication is forbidden')
+    if 'fetch' in args:
+        args = [os.environ['FIXTURE_SOURCE'] if word in {
+            'fork', 'https://github.com/example/project.git', 'https://github.com/example-fork/project.git',
+        } else word for word in args]
+    if args[:2] == ['remote', 'get-url'] and args[-1] == 'fork':
+        # Production has no workspace Git proxy rewrite. Read the fixture's
+        # configured URL directly, while keeping real Git for local operations.
+        args = ['config', '--get', 'remote.fork.url']
+    if 'ls-remote' in args and '--get-url' in args:
+        print(args[-1])  # The synthetic transport has no URL rewrites.
+        sys.exit(0)
+    os.execv(os.environ['FIXTURE_GIT'], [os.environ['FIXTURE_GIT'], *args])
+if args[:4] == ['api', '-X', 'GET', 'search/issues']:
+    assert any('"SYN-42"' in word for word in args)
+    print(json.dumps(fixture['search']))
+elif args == ['api', 'repos/example/project/pulls/12']:
+    print(json.dumps(pr))
+elif args == ['api', 'repos/example/project/pulls/13'] and len(fixture['search'][0]['items']) == 2:
+    pr.update(number=13, html_url='https://github.com/example/project/pull/13')
+    if fixture['other_fork']:
+        pr['head']['repo']['full_name'] = fixture['other_fork']
+    print(json.dumps(pr))
+elif args[:3] == ['pr', 'view', '12']:
+    print(json.dumps(dict(number=12, url=pr['html_url'], state=pr['state'].upper(),
+                          headRefName=pr['head']['ref'], headRefOid=pr['head']['sha'],
+                          headRepository={'name': 'project'}, headRepositoryOwner={'login': 'example-fork'})))
+elif args[:2] == ['pr', 'list'] and '--search' in args and 'SYN-41' in args:
+    print('[{"number":12}]' if 'closed' in args else '[]')
+else:
+    sys.exit('Unrecognized or write-capable fixture command')
+''')
+        stub.chmod(0o700)
+        for name in ("git", "gh", "curl"):
+            (self.bin / name).symlink_to(stub)
+
+    def run_step(self, name, **overrides):
+        env = dict(os.environ, PATH=f"{self.bin}{os.pathsep}{os.defpath}", JIRA_ISSUE_KEY="SYN-41",
+                   PLANNING_ISSUE_KEY="SYN-42", UPSTREAM_REPO="example/project", FORK_REPO="example-fork/project",
+                   SHARED_DIR=str(self.shared), WORKDIR=str(self.workdir), SESSION_PROMPT_FILE=str(self.root / "prompt"),
+                   FIXTURE_API=str(self.fixture), FIXTURE_CALLS=str(self.calls), FIXTURE_GIT=self.real_git,
+                   FIXTURE_SOURCE=str(self.source))
+        env.update(overrides)
+        return subprocess.run(["bash", str(self.STEPS / name / f"openshift-agentic-trt-{name}-commands.sh")],
+                              env=env, text=True, capture_output=True, check=False)
+
+    def init(self, **overrides):
+        result = self.run_step("init", **overrides)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result
+
+    def test_standalone_valid_selection_pins_document_and_two_contexts(self):
+        initialized = self.init()
+        self.assertNotIn("Summary:", initialized.stdout)
+        result = self.run_step("pr-followup")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.shared / "pr-number").read_text().strip(), "12")
+        context = json.loads((self.shared / "planning-review-context.json").read_text())
+        self.assertEqual(context["implementation"], {"key": "SYN-41", "summary": "Implementation", "description": "Scope"})
+        self.assertEqual(context["planning"]["key"], "SYN-42")
+        target = json.loads((self.shared / "planning-review-target.json").read_text())
+        self.assertEqual((target["path"], target["head"]), ("plan.md", self.head))
+        self.assertEqual(self.git(self.workdir, "rev-parse", "HEAD"), self.head)
+
+    def test_explicit_mismatch_never_searches(self):
+        self.init()
+        self.pr["title"] = "SYN-41: plan for: Another issue"
+        self.api()
+        result = self.run_step("pr-followup", PR_NUMBER="12")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("does not match the open planning PR", result.stderr)
+        self.assertNotIn("search/issues", self.calls.read_text())
+
+    def test_explicit_match_ignores_discovery(self):
+        self.init()
+        self.api(count=2, incomplete=True)
+        result = self.run_step("pr-followup", PR_NUMBER="12")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("search/issues", self.calls.read_text())
+
+    def test_discovery_selects_the_only_pr_in_the_configured_fork(self):
+        self.init()
+        self.api(count=2, other_fork="another-fork/project")
+        result = self.run_step("pr-followup")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.shared / "pr-number").read_text().strip(), "12")
+
+    def test_search_waits_for_explicit_number_on_ambiguity(self):
+        self.init()
+        for count, incomplete, reason in ((0, False, "No planning-key PR"), (2, False, "Multiple planning PR"),
+                                          (1, True, "incomplete results")):
+            with self.subTest(count=count, incomplete=incomplete):
+                self.api(count=count, incomplete=incomplete)
+                result = self.run_step("pr-followup")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(reason, result.stderr)
+                self.assertFalse((self.shared / "pr-number").exists())
+
+    def test_init_rejects_unrelated_or_restricted_subtask(self):
+        fields = self.issues["SYN-42"]["fields"]
+        for parent, security in (("SYN-99", None), ("SYN-41", {"id": "restricted"})):
+            with self.subTest(parent=parent, security=security):
+                fields.update(parent={"key": parent}, security=security)
+                self.api()
+                result = self.run_step("init")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Could not verify both public Jira issues", result.stderr)
+                self.assertFalse((self.shared / "planning-issue-key").exists())
+
+    def test_planner_workflow_cannot_fall_back_without_shared_handoff(self):
+        self.init(PLANNING_ISSUE_KEY="")
+        result = self.run_step("review-responder", TRT_PLANNING_REVIEW="true", PLANNING_ISSUE_KEY="")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Missing planning review handoff", result.stderr)
+        self.assertNotIn("gh ", self.calls.read_text())
+
+    def test_shared_helper_must_match_init(self):
+        self.init()
+        (self.shared / "planning-review.sh").write_text("exit 0\n")
+        result = self.run_step("pr-followup", PR_NUMBER="12")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Missing or changed planning review helper", result.stderr)
+        self.assertFalse((self.shared / "pr-number").exists())
+
+    def test_planner_handoff_revalidates_exact_head_and_pins_path(self):
+        self.init()
+        (self.shared / "pr-number").write_text("12\n")
+        result = self.run_step("review-responder")
+        self.assertNotEqual(result.returncode, 0)
+        target = self.shared / "planning-review-target.json"
+        self.assertEqual(json.loads(target.read_text())["path"], "plan.md")
+        self.assertRegex(result.stderr, r"agentic-dev does not contain|requires an isolated worker")
+        (self.source / "plan.md").write_text("# Revised synthetic plan\n")
+        self.head = self.commit(self.source, "Revise the document")
+        self.pr["head"]["sha"] = self.head
+        self.pr["title"] = "SYN-42: plan for: A renamed issue summary"
+        self.api()
+        result = self.run_step("review-responder")
+        self.assertRegex(result.stderr, r"agentic-dev does not contain|requires an isolated worker")
+        self.assertEqual(json.loads(target.read_text())["head"], self.head)
+        self.assertEqual(json.loads(target.read_text())["path"], "plan.md")
+        (self.source / "added.txt").touch()
+        new_head = self.commit(self.source, "Extra file")
+        result = self.run_step("review-responder")
+        self.assertIn("does not match GitHub", result.stderr)
+        self.pr["head"]["sha"] = new_head
+        self.api()
+        result = self.run_step("review-responder")
+        self.assertIn("exactly one regular Markdown document", result.stderr)
+        self.git(self.source, "reset", "--hard", self.head)
+        renamed = self.source / "renamed.md"
+        (self.source / "plan.md").rename(renamed)
+        self.pr["head"]["sha"] = self.commit(self.source, "Rename document")
+        self.api()
+        result = self.run_step("review-responder")
+        self.assertIn("pinned document path changed", result.stderr)
+        self.assertEqual(json.loads(target.read_text())["path"], "plan.md")
+        self.assertNotIn("git push", self.calls.read_text())
+
+    def test_no_planning_key_keeps_parent_search_and_closed_fallback(self):
+        self.init(PLANNING_ISSUE_KEY="")
+        self.pr["state"] = "closed"
+        self.api()
+        result = self.run_step("pr-followup", PLANNING_ISSUE_KEY="")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Searching closed PRs", result.stdout)
+        self.assertFalse((self.shared / "planning-review-target.json").exists())
+        self.assertEqual((self.shared / "pr-number").read_text().strip(), "12")
+
+
 class PackagingTests(unittest.TestCase):
     def test_bundled_source_is_current(self):
         self.assertEqual(sync_commands.COMMANDS.read_text(), sync_commands.generated_script())

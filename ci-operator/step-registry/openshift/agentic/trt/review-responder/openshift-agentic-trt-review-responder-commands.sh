@@ -36,6 +36,44 @@ configure_github_git_credentials
 
 JIRA_ISSUE_KEY=$(cat "${SHARED_DIR}/jira-issue-key")
 
+if [[ "${TRT_PLANNING_REVIEW:-false}" == true || -f "${SHARED_DIR}/planning-issue-key" ||
+      -n "${MULTISTAGE_PARAM_OVERRIDE_PLANNING_ISSUE_KEY:-${PLANNING_ISSUE_KEY:-}}" ]]; then
+    # Both the planner and standalone selector hand off an exact PR number.
+    # Never route a planning round through the implementation or CI workers.
+    if [[ ! -s "${SHARED_DIR}/planning-issue-key" ]]; then
+        echo "ERROR: Missing planning review handoff." >&2
+        exit 1
+    fi
+    # Match the helper emitted by trt-init before sourcing shared shell code.
+    printf '%s  %s\n' 91d8430d4ac9bf71d005f1d485bb60d09e069a2b1347ab46c15f212a90227c78 \
+        "${SHARED_DIR}/planning-review.sh" | sha256sum --check --status || {
+        echo "ERROR: Missing or changed planning review helper." >&2
+        exit 1
+    }
+    # shellcheck source=/dev/null
+    source "${SHARED_DIR}/planning-review.sh"
+    planning_review_init
+    if [[ ! -s "${SHARED_DIR}/pr-number" ]]; then
+        echo "ERROR: Planning review requires a selected PR number." >&2
+        exit 1
+    fi
+    PR_NUM=$(cat "${SHARED_DIR}/pr-number")
+    planning_pin_document "${PR_NUM}" >/dev/null
+
+    REVIEW_SKILL=/opt/ai-helpers/plugins/openshift-developer/skills/address-review-pr/SKILL.md
+    # Exact public contract at ai-helpers 724d5db1ac3dd076dc9dbd70289d256b3343c8d3.
+    if ! printf '%s  %s\n' 12cffab61df5facd4fd7ce17d3dfbb2780982280385a56e79c4499f881ae95fb "${REVIEW_SKILL}" | \
+        sha256sum --check --status; then
+        echo "ERROR: agentic-dev does not contain the reviewed --plan-document skill." >&2
+        exit 1
+    fi
+    # The installed skill posts fixed replies before the job publishes. The
+    # current worker inherits write credentials, so a prompt cannot enforce
+    # that boundary. Keep planning review disabled until the caller can.
+    echo "ERROR: Planning review requires an isolated worker and a reply handoff that waits for verified publication." >&2
+    exit 1
+fi
+
 # --- Find PR number ---
 if [[ -f "${SHARED_DIR}/pr-number" ]]; then
     PR_NUM=$(cat "${SHARED_DIR}/pr-number")

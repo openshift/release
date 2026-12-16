@@ -128,8 +128,9 @@ accept Gangway environment overrides.
 2. In Prow, `github-app-auth`, `init-model`, and `init` prepare authentication,
    select the agent harness, and fetch issue context.
 3. `jira-solver` runs the target repository's setup, combines the common solve
-   process with repository guidance, and invokes the agent. No separate
-   planning workflow is defined in this registry.
+   process with repository guidance, and invokes the agent. `jira-planner`
+   uses the separate planning subtask to create a plan PR and writes its PR
+   number for the same responder.
 4. The agent leaves a local commit. Pipeline code validates the branch and
    worktree, pushes the configured fork branch, and creates the upstream PR.
 5. While that CI job is still running, Chai can discover the PR, notify the
@@ -159,6 +160,30 @@ revalidates those boundaries before updating the configured fork ref. A
 history-rewriting rebase is published only with a force-with-lease tied to the
 previously observed head. When the bounded job ends, Chai resumes PR tracking;
 once a PR exists, Chai completes tracking when that PR is merged or closed.
+
+### Planning review preparation
+
+For a standalone planning follow-up, supply the implementation issue as
+`JIRA_ISSUE_KEY`, its subtask as `PLANNING_ISSUE_KEY`, and preferably the exact
+`PR_NUMBER`. Gangway accepts the corresponding `MULTISTAGE_PARAM_OVERRIDE_`
+variables. A supplied PR number is authoritative and must match the open plan
+PR, the planner's GitHub App identity, and the configured fork. Without a
+number, discovery searches for the planning key in open PR titles and accepts
+a single verified candidate. Multiple candidates currently require an explicit
+number while selection policy is pending.
+
+Init verifies the Jira relationship using anonymous reads and prepares separate
+planning and implementation contexts. Both entry points derive the document
+from the full Git diff against the PR merge base, using the verified upstream
+and fork refs. The responder records the path in `SHARED_DIR` and checks that
+later preflights in the same job preserve it even if the summary changes.
+
+Planning review currently stops after this preparation. `agentic-dev` must
+contain the reviewed `address-review-pr --plan-document` instructions. That
+skill posts fixed replies before pushing, while TRT workers run with GitHub
+write access and the job owns the push. An isolated worker and a trusted
+handoff must be available before the responder can run planning review, check
+the document-only update, publish it, and send fixed replies after readback.
 
 ## Execution and authentication boundaries
 
