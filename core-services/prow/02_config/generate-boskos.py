@@ -5,6 +5,10 @@ import json
 import yaml
 
 CONFIG = {
+    # MGMT-25680: activate only after Jenkins relinquishes this host.
+    'assisted-qe-host': {
+        'sealusa53.kni.eng.rdu2.dc.redhat.com': 1,
+    },
     'ibmcloud-perfscale-jp-quota-slice': {
         'jp-osa': 10,
     },
