@@ -22,14 +22,15 @@ wait_for_gpu_package() {
   return 1
 }
 
+cluster_version=$(oc get clusterversion version -o jsonpath='{.status.desired.version}')
+if [[ ! "${cluster_version}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\. ]]; then
+  printf 'Cannot determine the OpenShift major and minor version from %s\n' "${cluster_version}" >&2
+  exit 1
+fi
+major=${BASH_REMATCH[1]}
+minor=${BASH_REMATCH[2]}
+
 if ! wait_for_gpu_package; then
-  cluster_version=$(oc get clusterversion version -o jsonpath='{.status.desired.version}')
-  if [[ ! "${cluster_version}" =~ ^([0-9]+)\.(0|[1-9][0-9]*)\. ]]; then
-    printf 'Cannot determine a fallback catalog from OpenShift version %s\n' "${cluster_version}" >&2
-    exit 1
-  fi
-  major=${BASH_REMATCH[1]}
-  minor=${BASH_REMATCH[2]}
   # Follow the same rule as ci-tools. Its GetPreviousVersionSimple helper in pkg/api/version.go
   # uses an explicit override for 5.0 → 4.22
   case "${major}.${minor}" in
@@ -138,7 +139,18 @@ fi
 echo "nvidia-gpu-operator installed successfully"
 
 oc get csv -n nvidia-gpu-operator $CSVName -o jsonpath='{.metadata.annotations.alm-examples}' | jq '.[0]'  > /tmp/clusterpolicy.json
-oc apply -f /tmp/clusterpolicy.json
+if (( major >= 5 )); then
+  # Select the RHEL 10 driver for OpenShift 5 and later (NVIDIA-1652).
+  driver_patch='[
+    {"op": "add", "path": "/spec/driver/version", "value": "615.71.10"},
+    {"op": "add", "path": "/spec/driver/image", "value": "driver"},
+    {"op": "add", "path": "/spec/driver/repository", "value": "nvcr.io/nvidia"}
+  ]'
+  oc patch --local -f /tmp/clusterpolicy.json --type=json \
+    --patch "${driver_patch}" -o json | oc apply -f -
+else
+  oc apply -f /tmp/clusterpolicy.json
+fi
 
 #https://docs.nvidia.com/datacenter/cloud-native/openshift/23.9.2/troubleshooting-gpu-ocp.html#verify-the-nvidia-driver-deployment
 oc wait ClusterPolicy --for=condition=Ready --timeout=15m --all
