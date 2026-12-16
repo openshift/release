@@ -167,6 +167,13 @@ test=sys.argv[3]
 expectation=sys.argv[4]
 # Fallback parser scoped to generated declaration shape: version/source/lanes top-level keys; lanes -> <lane-key> -> <test-key> -> {expectation, claim, gate_steps, carriers}; two-space indentation, no anchors, no multiline scalars. yaml remains preferred path.
 def _fallback_parse(path):
+    def _scalar(value):
+        # Match PyYAML plain-scalar handling for the declaration vocabulary:
+        # a value wrapped in matching quotes means the unquoted text, so both
+        # parsers read expectation and claim identically.
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            return value[1:-1]
+        return value
     lanes = {}
     current_top = None
     current_lane = None
@@ -190,8 +197,8 @@ def _fallback_parse(path):
         if ":" not in content:
             raise ValueError(f"expected \":\" at line {idx}: {raw.rstrip()}")
         key, _, val = content.partition(":")
-        key = key.strip()
-        val = val.strip()
+        key = _scalar(key.strip())
+        val = _scalar(val.strip())
         if indent == 0:
             if key == "lanes":
                 if val != "":
@@ -327,6 +334,13 @@ import sys
 decl_path=sys.argv[1]
 # Fallback parser scoped to generated declaration shape: version/source/lanes top-level keys; lanes -> <lane-key> -> <test-key> -> {expectation, claim, gate_steps, carriers}; two-space indentation, no anchors, no multiline scalars. yaml remains preferred path.
 def _fallback_parse(path):
+    def _scalar(value):
+        # Match PyYAML plain-scalar handling for the declaration vocabulary:
+        # a value wrapped in matching quotes means the unquoted text, so both
+        # parsers read expectation and claim identically.
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            return value[1:-1]
+        return value
     lanes = {}
     current_top = None
     current_lane = None
@@ -350,8 +364,8 @@ def _fallback_parse(path):
         if ":" not in content:
             raise ValueError(f"expected \":\" at line {idx}: {raw.rstrip()}")
         key, _, val = content.partition(":")
-        key = key.strip()
-        val = val.strip()
+        key = _scalar(key.strip())
+        val = _scalar(val.strip())
         if indent == 0:
             if key == "lanes":
                 if val != "":
