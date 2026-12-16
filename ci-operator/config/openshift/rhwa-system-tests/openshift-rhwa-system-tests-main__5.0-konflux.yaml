@@ -107,6 +107,48 @@ tests:
           memory: 1Gi
     workflow: ipi-aws
 - always_run: false
+  as: e2e-interop-candidate-aws
+  capabilities:
+  - intranet
+  optional: true
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
+      ECO_TEST_FEATURES: far-operator nmo-operator
+      ECO_TEST_LABELS: tier:interop && stability:candidate && !tier:preview
+      ECO_TEST_VERBOSE: "true"
+      OCP_VERSION: "500"
+      OO_CHANNEL: stable
+      OPERATORS: fence-agents-remediation,node-healthcheck-operator,node-maintenance-operator
+      TEST_NAME: e2e-interop-candidate-aws
+      TEST_STEPS: e2e-test
+    post:
+    - ref: medik8s-analyze-e2e-failure
+    - chain: ipi-aws-post
+    pre:
+    - ref: medik8s-label-filter-preflight
+    - chain: ipi-aws-pre
+    test:
+    - chain: medik8s-setup
+    - ref: medik8s-aws-credentials
+    - ref: ssh-bastion
+    - as: e2e-test
+      cli: latest
+      commands: |
+        [[ -f "${SHARED_DIR}/workload_image" ]] && export WORKLOAD_IMAGE=$(cat "${SHARED_DIR}/workload_image")
+        make run-tests
+      env:
+      - name: ECO_TEST_FEATURES
+      - name: ECO_TEST_LABELS
+      - name: ECO_TEST_VERBOSE
+      from: src
+      resources:
+        requests:
+          cpu: 100m
+          memory: 1Gi
+    workflow: ipi-aws
+- always_run: false
   as: e2e-mdr-aws
   capabilities:
   - intranet
@@ -739,6 +781,47 @@ tests:
         requests:
           cpu: 100m
           memory: 200Mi
+    workflow: ipi-aws
+- as: e2e-interop-candidate-daily-aws
+  capabilities:
+  - intranet
+  cron: 0 2 * * *
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
+      ECO_TEST_FEATURES: far-operator nmo-operator
+      ECO_TEST_LABELS: tier:interop && stability:candidate && !tier:preview
+      ECO_TEST_VERBOSE: "true"
+      OCP_VERSION: "500"
+      OO_CHANNEL: stable
+      OPERATORS: fence-agents-remediation,node-healthcheck-operator,node-maintenance-operator
+      TEST_NAME: e2e-interop-candidate-daily-aws
+      TEST_STEPS: e2e-test
+    post:
+    - ref: medik8s-analyze-e2e-failure
+    - chain: ipi-aws-post
+    pre:
+    - ref: medik8s-label-filter-preflight
+    - chain: ipi-aws-pre
+    test:
+    - chain: medik8s-setup
+    - ref: medik8s-aws-credentials
+    - ref: ssh-bastion
+    - as: e2e-test
+      cli: latest
+      commands: |
+        [[ -f "${SHARED_DIR}/workload_image" ]] && export WORKLOAD_IMAGE=$(cat "${SHARED_DIR}/workload_image")
+        make run-tests
+      env:
+      - name: ECO_TEST_FEATURES
+      - name: ECO_TEST_LABELS
+      - name: ECO_TEST_VERBOSE
+      from: src
+      resources:
+        requests:
+          cpu: 100m
+          memory: 1Gi
     workflow: ipi-aws
 - as: e2e-interop-weekly-aws
   capabilities:
