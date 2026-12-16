@@ -86,10 +86,11 @@ fi
 ssh "${SSHOPTS[@]}" "root@${IP}" "mkdir -p /opt"
 scp "${SSHOPTS[@]}" "${CLUSTER_PROFILE_DIR}/pull-secret" "root@${IP}:${PULL_SECRET}"
 
-# TBD: The below git clone is only temporary - the correct solution will have something like this:
-# echo "### Copying OpenPERouter E2E source to remote host"
-# tar -czf - . | ssh "${SSHOPTS[@]}" "root@${IP}" \
-# "mkdir -p /root/openperouter && tar -C /root/openperouter -xzf -"
+echo "### Copying OpenPERouter E2E source to remote host, directory ${REPO_DIR}"
+ls -al .
+tar -czf - . | ssh "${SSHOPTS[@]}" "root@${IP}" \
+"mkdir -p ${REPO_DIR} && tar -C ${REPO_DIR} -xzf -"
+ssh "${SSHOPTS[@]}" "root@${IP}" ls -al "${REPO_DIR}"
 
 echo "### Generating remote setup script with substituted variables"
 remote_setup_script="$(mktemp /tmp/openperouter-caas-setup.XXXXXX.sh)"
@@ -129,8 +130,9 @@ rm -Rf "\${tmp_dir}"
 echo "  ===> Starting libvirtd"
 systemctl enable --now libvirtd
 
-echo "  ===> Cloning ${OPENPEROUTER_DAY0_REPO} (branch: ${OPENPEROUTER_DAY0_BRANCH}) to ${REPO_DIR}"
-git clone --depth 1 --branch "${OPENPEROUTER_DAY0_BRANCH}" "${OPENPEROUTER_DAY0_REPO}" "${REPO_DIR}"
+# Not needed any more:
+# echo "  ===> Cloning ${OPENPEROUTER_DAY0_REPO} (branch: ${OPENPEROUTER_DAY0_BRANCH}) to ${REPO_DIR}"
+# git clone --depth 1 --branch "${OPENPEROUTER_DAY0_BRANCH}" "${OPENPEROUTER_DAY0_REPO}" "${REPO_DIR}"
 
 echo "  ===> Ensuring an SSH keypair exists for appliance generation"
 if [[ ! -f /root/.ssh/id_rsa ]]; then
