@@ -6,7 +6,7 @@ set -o errexit -o nounset -o pipefail
 #   ARTIFACT_DIR               Required: writable directory for logs/reports.
 #   BUILD_ID                   Required: Prow run ID used to isolate ttl.sh tags.
 #   KUBECONFIG                 Required: cluster credentials for oc / operator-sdk.
-#   PEER_BUNDLES               Optional: __default__ | "" | pkg[=image],...
+#   PEER_BUNDLES               Optional: __default__ | "" | image | pkg[=image],...
 #   OO_INSTALL_NAMESPACE       Optional: default openshift-workload-availability.
 #   OO_INSTALL_TIMEOUT_MINUTES Optional: default 10.
 #
@@ -24,27 +24,21 @@ PEER_BUNDLES="${PEER_BUNDLES-__default__}"
 case "$SOURCE_OPERATOR" in
   nhc)
     GA_BUNDLE_NAME=node-healthcheck-operator-bundle
-    OLM_PACKAGE=node-healthcheck-operator
     ;;
   sbr)
     GA_BUNDLE_NAME=storage-based-remediation-operator-bundle
-    OLM_PACKAGE=storage-based-remediation
     ;;
   snr)
     GA_BUNDLE_NAME=self-node-remediation-operator-bundle
-    OLM_PACKAGE=self-node-remediation
     ;;
   far)
     GA_BUNDLE_NAME=fence-agents-remediation-operator-bundle
-    OLM_PACKAGE=fence-agents-remediation
     ;;
   mdr)
     GA_BUNDLE_NAME=machine-deletion-remediation-operator-bundle
-    OLM_PACKAGE=machine-deletion-remediation
     ;;
   nmo)
     GA_BUNDLE_NAME=node-maintenance-operator-bundle
-    OLM_PACKAGE=node-maintenance-operator
     ;;
   *)
     echo "Unsupported SOURCE_OPERATOR: $SOURCE_OPERATOR" >&2
@@ -59,10 +53,10 @@ resolve_peer_bundles() {
   if [[ "$resolved" == "__default__" ]]; then
     case "$SOURCE_OPERATOR" in
       nhc)
-        resolved="self-node-remediation=quay.io/medik8s/self-node-remediation-operator-bundle:latest"
+        resolved="quay.io/medik8s/self-node-remediation-operator-bundle:latest"
         ;;
       snr|mdr|far)
-        resolved="node-healthcheck-operator=quay.io/medik8s/node-healthcheck-operator-bundle:latest"
+        resolved="quay.io/medik8s/node-healthcheck-operator-bundle:latest"
         ;;
       *)
         resolved=""
@@ -295,8 +289,16 @@ wait_for_package_csv() {
 }
 
 install_bundle() {
-  local package="$1"
-  local bundle_image="$2"
+  local bundle_image="$1"
+  # Derive the OLM package name from the bundle itself, so candidate and peers alike
+  # track upstream package renames with no hardcoded or assumed names.
+  local metadata_dir package
+  metadata_dir="$(mktemp -d)"
+  oc image extract "$bundle_image" --path="/metadata/:$metadata_dir" --confirm
+  package="$(sed -n 's/.*operators.operatorframework.io.bundle.package.v1: *//p' \
+    "$metadata_dir/annotations.yaml" | tr -d '"' | head -1)"
+  : "${package:?unable to determine OLM package from $bundle_image}"
+
   echo "==> Install $package from $bundle_image via operator-sdk run bundle"
   operator-sdk run bundle "$bundle_image" \
     -n "${OO_INSTALL_NAMESPACE}" \
@@ -307,7 +309,7 @@ install_bundle() {
 
 install_candidate() {
   ensure_install_namespace
-  install_bundle "$OLM_PACKAGE" "$CANDIDATE_BUNDLE"
+  install_bundle "$CANDIDATE_BUNDLE"
 }
 
 default_peer_bundle_image() {
@@ -327,20 +329,19 @@ install_peers() {
     return 0
   fi
 
-  local entry pkg image
+  local entry image
   IFS=',' read -r -a peer_entries <<< "$peer_list"
   for entry in "${peer_entries[@]}"; do
     [[ -z "$entry" ]] && continue
     if [[ "$entry" == *"="* ]]; then
-      pkg="${entry%%=*}"
       image="${entry#*=}"
+    elif [[ "$entry" == */* ]]; then
+      image="$entry"
     else
-      pkg="$entry"
-      image="$(default_peer_bundle_image "$pkg")"
+      image="$(default_peer_bundle_image "$entry")"
     fi
-    : "${pkg:?peer entry must include a package name}"
     : "${image:?peer entry must resolve to a bundle image}"
-    install_bundle "$pkg" "$image"
+    install_bundle "$image"
   done
 }
 
