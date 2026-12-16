@@ -572,39 +572,75 @@ can_push_to_repo() {
   fi
 }
 
-# Check if branch exists.
-# Returns: 0 = exists, 1 = confirmed missing (404), 2 = lookup error (5xx,
-# network failure, etc.). Callers that need to distinguish "missing" from
-# "unknown" should check for exit code 2 explicitly.
-branch_exists() {
+# Atomically create a destination branch from a source branch without ever
+# updating an existing destination. GitHub's create-reference endpoint rejects
+# an existing ref, including one created after the source SHA was fetched.
+# Returns: 0 = created, 1 = destination already exists, 2 = API/config error.
+create_branch_if_missing() {
   local owner=$1
   local repo=$2
-  local branch=$3
+  local source_branch=$3
+  local dest_branch=$4
   local token
 
   if [[ ! -f "${GITHUB_TOKEN_FILE}" ]]; then
+    echo "ERROR: GITHUB_TOKEN_FILE not found; cannot create ${owner}/${repo}/${dest_branch}" >&2
     return 2
   fi
 
   token=$(cat "${GITHUB_TOKEN_FILE}")
   if [[ -z "${token}" ]]; then
+    echo "ERROR: GITHUB_TOKEN_FILE is empty; cannot create ${owner}/${repo}/${dest_branch}" >&2
     return 2
   fi
 
-  # Check branch via GitHub API
-  local http_code
-  http_code=$(curl -s -o /dev/null -w "%{http_code}" \
+  local source_response source_http_code source_sha
+  if ! source_response=$(curl -sS -w '\n%{http_code}' \
     -H "Authorization: token ${token}" \
-    "https://api.github.com/repos/${owner}/${repo}/branches/${branch}")
-
-  if [[ "$http_code" == "200" ]]; then
-    return 0  # Exists
-  elif [[ "$http_code" == "404" ]]; then
-    return 1  # Confirmed missing
-  else
-    echo "WARNING: branch_exists got HTTP ${http_code} for ${owner}/${repo}/${branch}" >&2
-    return 2  # Lookup error — caller must not assume missing
+    "https://api.github.com/repos/${owner}/${repo}/git/ref/heads/${source_branch}"); then
+    echo "ERROR: Could not read source ref ${source_branch} for ${owner}/${repo}" >&2
+    return 2
   fi
+  source_http_code="${source_response##*$'\n'}"
+  source_response="${source_response%$'\n'*}"
+
+  if [[ "${source_http_code}" != "200" ]]; then
+    echo "ERROR: GitHub API returned HTTP ${source_http_code} reading ${owner}/${repo}/${source_branch}" >&2
+    return 2
+  fi
+
+  source_sha=$(jq -r '.object.sha // empty' <<<"${source_response}")
+  if [[ -z "${source_sha}" ]]; then
+    echo "ERROR: Could not read commit SHA for ${owner}/${repo}/${source_branch}" >&2
+    return 2
+  fi
+
+  local request_body create_response create_http_code create_message
+  request_body=$(jq -cn --arg ref "refs/heads/${dest_branch}" --arg sha "${source_sha}" '{ref: $ref, sha: $sha}')
+  if ! create_response=$(curl -sS -w '\n%{http_code}' \
+    -X POST \
+    -H "Authorization: token ${token}" \
+    -H "Accept: application/vnd.github+json" \
+    -H "X-GitHub-Api-Version: 2022-11-28" \
+    -d "${request_body}" \
+    "https://api.github.com/repos/${owner}/${repo}/git/refs"); then
+    echo "ERROR: Could not create ${owner}/${repo}/${dest_branch}" >&2
+    return 2
+  fi
+  create_http_code="${create_response##*$'\n'}"
+  create_response="${create_response%$'\n'*}"
+
+  if [[ "${create_http_code}" == "201" ]]; then
+    return 0  # Created atomically
+  elif [[ "${create_http_code}" == "422" ]]; then
+    create_message=$(jq -r '.message // empty' <<<"${create_response}")
+    if [[ "${create_message}" == *"Reference already exists"* ]]; then
+      return 1  # Another actor already created it; never update it
+    fi
+  fi
+
+  echo "ERROR: GitHub API returned HTTP ${create_http_code} creating ${owner}/${repo}/${dest_branch}: ${create_response}" >&2
+  return 2
 }
 
 # Check if branch is protected
@@ -1806,39 +1842,25 @@ for product in mce acm globalhub; do
         fi
 
         if [[ "${SKIP_TEKTON:-false}" == "true" ]]; then
-          # ART mode: only create the branch if it doesn't exist; never
-          # fast-forward an existing branch (non-main repos diverge once
-          # teams start working on them directly).
-          branch_exists "${owner}" "${repo}" "${dest_branch}"
-          branch_status=$?
+          # ART mode: atomically create a missing destination branch from the
+          # current default branch. Existing branches are never fast-forwarded,
+          # even if another actor creates one concurrently.
+          echo "INFO: Creating branch ${dest_branch} for ${owner_repo} from ${default_branch} if missing"
+          TOTAL_FASTFORWARDS=$((TOTAL_FASTFORWARDS + 1))
 
-          if [[ ${branch_status} -eq 0 ]]; then
+          create_branch_if_missing "${owner}" "${repo}" "${default_branch}" "${dest_branch}"
+          status=$?
+
+          if [[ ${status} -eq 0 ]]; then
+            SUCCESSFUL_FASTFORWARDS=$((SUCCESSFUL_FASTFORWARDS + 1))
+            echo "SUCCESS: Created branch ${dest_branch} for ${owner_repo}"
+          elif [[ ${status} -eq 1 ]]; then
+            SUCCESSFUL_FASTFORWARDS=$((SUCCESSFUL_FASTFORWARDS + 1))
             echo "INFO: Branch ${dest_branch} already exists for ${owner_repo}, skipping (SKIP_TEKTON=true, no fast-forward for non-main repos)"
-          elif [[ ${branch_status} -eq 2 ]]; then
-            echo "WARNING: Could not verify branch ${dest_branch} for ${owner_repo} (API error), skipping to avoid advancing an existing branch"
           else
-            echo "INFO: Creating branch ${dest_branch} for ${owner_repo} from ${default_branch}"
-            branch_log="${ARTIFACT_DIR}/fastforward-${owner_repo//\//-}-${dest_branch}.log"
-
-            TOTAL_FASTFORWARDS=$((TOTAL_FASTFORWARDS + 1))
-
-            if fastforward_repo "${owner}" "${repo}" "${default_branch}" "${dest_branch}" "${branch_log}"; then
-              status=0
-            else
-              status=$?
-            fi
-
-            if [[ $status -ne 0 ]]; then
-              FAILED_FASTFORWARDS+=("${owner_repo} ${default_branch} → ${dest_branch} (branch creation)")
-              echo "ERROR: Failed to create branch ${dest_branch} for ${owner_repo}"
-              if [[ -f "${branch_log}" ]]; then
-                echo "  Last 10 lines of log:"
-                tail -10 "${branch_log}" | sed 's/^/    /'
-              fi
-            else
-              SUCCESSFUL_FASTFORWARDS=$((SUCCESSFUL_FASTFORWARDS + 1))
-              echo "SUCCESS: Created branch ${dest_branch} for ${owner_repo}"
-            fi
+            FAILED_FASTFORWARDS+=("${owner_repo} ${default_branch} → ${dest_branch} (branch creation)")
+            echo "ERROR: Failed to create branch ${dest_branch} for ${owner_repo}"
+            exit_code=$((exit_code | 1))
           fi
           continue
         fi
