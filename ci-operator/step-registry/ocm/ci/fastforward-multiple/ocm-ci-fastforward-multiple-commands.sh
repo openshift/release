@@ -1848,8 +1848,11 @@ for product in mce acm globalhub; do
           echo "INFO: Creating branch ${dest_branch} for ${owner_repo} from ${default_branch} if missing"
           TOTAL_FASTFORWARDS=$((TOTAL_FASTFORWARDS + 1))
 
-          create_branch_if_missing "${owner}" "${repo}" "${default_branch}" "${dest_branch}"
-          status=$?
+          if create_branch_if_missing "${owner}" "${repo}" "${default_branch}" "${dest_branch}"; then
+            status=0
+          else
+            status=$?
+          fi
 
           if [[ ${status} -eq 0 ]]; then
             SUCCESSFUL_FASTFORWARDS=$((SUCCESSFUL_FASTFORWARDS + 1))
