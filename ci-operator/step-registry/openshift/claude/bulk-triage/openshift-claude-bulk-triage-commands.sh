@@ -77,6 +77,491 @@ TRIAGE_INVENTORY_FILE="${TRIAGE_INVENTORY_FILE:-}"
 GCS_BUCKET="${GCS_BUCKET:-test-platform-results}"
 RUN_START="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
+# >>> release-resolution helpers
+# Function definitions, constants and the junit state only: hack/tests/openshift-claude-bulk-triage-commands_test.sh
+# loads this block on its own to run the resolvers and writers against fixtures.
+
+# --- JUnit helpers (release-role checks, GA checks and the duty junit) ---
+# Test-name prefix: failures of this job are routed to the Test Framework component.
+PHASE_PREFIX='[Jira:"Test Framework"]'
+JUNIT_EXTRA_CASES=""
+JUNIT_EXTRA_COUNT=0
+JUNIT_EXTRA_FAILURES=0
+JUNIT_WRITTEN=false
+xml_escape() {
+    # bash >= 5.2 would expand '&' in the replacement to the match; keep it literal on every version.
+    shopt -u patsub_replacement 2>/dev/null || true
+    local v="$1"
+    v="${v//&/&amp;}"; v="${v//</&lt;}"; v="${v//>/&gt;}"; v="${v//\"/&quot;}"
+    printf '%s' "${v}"
+}
+junit_case() {
+    # junit_case <name> <ok:true|false> <message>
+    local name msg
+    name="$(xml_escape "${PHASE_PREFIX} $1")"
+    msg="$(xml_escape "${3:-}")"
+    JUNIT_EXTRA_COUNT=$(( JUNIT_EXTRA_COUNT + 1 ))
+    if [[ "$2" == "true" ]]; then
+        JUNIT_EXTRA_CASES+="  <testcase name=\"${name}\" time=\"0\"/>
+"
+    else
+        JUNIT_EXTRA_FAILURES=$(( JUNIT_EXTRA_FAILURES + 1 ))
+        JUNIT_EXTRA_CASES+="  <testcase name=\"${name}\" time=\"0\">
+    <failure message=\"${msg}\">${msg}</failure>
+  </testcase>
+"
+    fi
+}
+
+write_extra_junit() {
+    # Standalone junit for paths that never reach the duty junit section (tripwire, release-role exits, early failures).
+    cat > "${ARTIFACT_DIR}/junit_claude-ci.xml" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="claude-ci" tests="${JUNIT_EXTRA_COUNT}" failures="${JUNIT_EXTRA_FAILURES}" time="0">
+${JUNIT_EXTRA_CASES}</testsuite>
+EOF
+    JUNIT_WRITTEN=true
+    echo "JUnit XML written to ${ARTIFACT_DIR}/junit_claude-ci.xml"
+}
+
+# --- Release resolution ---
+SIPPY_API="https://sippy.dptools.openshift.org/api"
+RELEASE_REPO_URL="https://github.com/openshift/release"
+RELEASE_REPO_RAW="https://raw.githubusercontent.com/openshift/release"
+BRANCHER_SOURCE_PATH="ci-operator/jobs/infra-periodics.yaml"
+BRANCHER_JOB="periodic-prow-auto-config-brancher"
+# Every input download: fail on HTTP errors, retry transient failures, never hang.
+CURL_FETCH_OPTS=(-sSf --retry 3 --retry-delay 5 --max-time 60)
+
+utc_now() {
+    date -u +%Y-%m-%dT%H:%M:%SZ
+}
+
+# Predicates shared by the GA view list (TRIAGE_VIEWS=auto) and the release roles, so a release leaves the
+# development roles on the same UTC day it joins the GA list.
+# A GA value counts only as a real Gregorian date: YYYY-MM-DD (what Sippy sends), optionally followed by an
+# RFC 3339 time such as T00:00:00Z. Its GA day is the YYYY-MM-DD part, compared with today's UTC date. No value
+# (absent, null or "") means no GA date yet: valid, not GA. Any other value (an impossible day such as 02-31 or
+# 12-00, another shape or type, including false) is malformed: valid_ga is false and ga_on_or_before never counts it
+# as released, so neither selector treats it as GA. no_ga_date tests null and "" explicitly: jq's // would treat
+# false as missing too.
+SIPPY_JQ_DEFS='
+def ocp_with_component_readiness: .product == "OCP" and .capabilities.componentReadiness == true;
+def leap_year: (. % 4 == 0 and . % 100 != 0) or . % 400 == 0;
+def days_in_month($year): if . == 2 then (if ($year | leap_year) then 29 else 28 end)
+                          elif . == 4 or . == 6 or . == 9 or . == 11 then 30 else 31 end;
+def number_or_zero: if . == null then 0 else tonumber end;
+def calendar_day:
+    if type != "string" then null else
+        (capture("\\A(?<y>[0-9]{4})-(?<m>[0-9]{2})-(?<d>[0-9]{2})(?:[Tt](?<h>[0-9]{2}):(?<mi>[0-9]{2}):(?<s>[0-9]{2})(?:\\.[0-9]+)?(?:[Zz]|[+-](?<oh>[0-9]{2}):(?<om>[0-9]{2})))?\\z") // null) as $c
+        | if $c == null then null
+          elif ($c.y | tonumber) as $y | ($c.m | tonumber) as $m | ($c.d | tonumber) as $d
+               | $y >= 1 and $m >= 1 and $m <= 12 and $d >= 1 and $d <= ($m | days_in_month($y))
+                 and ($c.h | number_or_zero) <= 23 and ($c.mi | number_or_zero) <= 59 and ($c.s | number_or_zero) <= 60
+                 and ($c.oh | number_or_zero) <= 23 and ($c.om | number_or_zero) <= 59
+          then .[0:10] else null end
+    end;
+def no_ga_date: .ga == null or .ga == "";
+def valid_ga: no_ga_date or (.ga | calendar_day) != null;
+def ga_on_or_before($today): (.ga | calendar_day) as $day | $day != null and $day <= $today;
+def tracked_main_views: [.[] | select((.name // "") | test("^[0-9]+\\.[0-9]+-main$"))
+                              | select(.regression_tracking.enabled == true) | .name];
+'
+
+fetch_sippy_inputs() {
+    # fetch_sippy_inputs <dir>: saves /api/releases and /api/component_readiness/views as <dir>/releases.json
+    # and <dir>/views.json. jq reads them as files: the views document alone is close to the 128 KiB limit
+    # on a single command-line argument.
+    local dir="$1"
+    curl "${CURL_FETCH_OPTS[@]}" -o "${dir}/releases.json" "${SIPPY_API}/releases" \
+        || { echo "GET ${SIPPY_API}/releases failed"; return 1; }
+    curl "${CURL_FETCH_OPTS[@]}" -o "${dir}/views.json" "${SIPPY_API}/component_readiness/views" \
+        || { echo "GET ${SIPPY_API}/component_readiness/views failed"; return 1; }
+}
+
+sippy_metadata() {
+    # sippy_metadata <releases.json>: one JSON object with the Sippy API and its own last_updated stamp, for
+    # views.json. Always prints exactly one object; the stamp is null unless the body is the single JSON object the
+    # resolvers accept.
+    jq -cn --arg api "${SIPPY_API}" --slurpfile r "$1" \
+        '{api: $api, releases_last_updated: (if ($r | length) == 1 and ($r[0] | type) == "object" then ($r[0].last_updated // null) else null end)}' \
+        2>/dev/null || jq -cn --arg api "${SIPPY_API}" '{api: $api, releases_last_updated: null}'
+}
+
+select_ga_views() {
+    # select_ga_views <releases.json> <views.json> <YYYY-MM-DD>: the space-separated GA view list, oldest
+    # first: every OCP release with Component Readiness and a GA date on or before the given day whose
+    # <version>-main view has regression tracking enabled. A malformed GA date (see calendar_day) does not count as
+    # GA, so its release is left out. Each response must be exactly one JSON document.
+    jq -nr --slurpfile rel "$1" --slurpfile views "$2" --arg today "$3" "${SIPPY_JQ_DEFS}"'
+        if ($rel | length) != 1 or ($views | length) != 1 then
+            error("each Sippy response must be exactly one JSON document") else . end
+        | ($views[0] | tracked_main_views) as $tracked
+        | [($rel[0].release_attrs // {}) | to_entries[] | .value
+           | select(ocp_with_component_readiness)
+           | select(ga_on_or_before($today))
+           | (.name + "-main") | select(. as $v | $tracked | index($v))]
+        | sort_by(rtrimstr("-main") | split(".") | map(tonumber)) | join(" ")'
+}
+
+resolve_ga_views() {
+    # resolve_ga_views <dir> <YYYY-MM-DD>: fetches the Sippy inputs into <dir> and prints the GA view list for
+    # that UTC day.
+    local dir="$1"
+    fetch_sippy_inputs "${dir}" || return 1
+    select_ga_views "${dir}/releases.json" "${dir}/views.json" "$2" \
+        || { echo "could not compute the GA view list from the Sippy responses"; return 1; }
+}
+
+fetch_brancher_source() {
+    # fetch_brancher_source <dir>: resolves openshift/release main to one commit, then downloads
+    # BRANCHER_SOURCE_PATH at that commit, so the run records exactly which revision it read.
+    # Writes <dir>/release-commit and <dir>/infra-periodics.yaml.
+    local dir="$1" refs sha
+    refs="$(timeout 120 git ls-remote --exit-code "${RELEASE_REPO_URL}.git" refs/heads/main 2>"${dir}/ls-remote.err")" \
+        || { echo "git ls-remote ${RELEASE_REPO_URL} refs/heads/main failed: $(head -c 300 "${dir}/ls-remote.err")"; return 1; }
+    if [[ ! "${refs}" =~ ^([0-9a-f]{40})[[:space:]]+refs/heads/main$ ]]; then
+        echo "unexpected git ls-remote output for refs/heads/main: $(head -c 300 <<< "${refs}")"
+        return 1
+    fi
+    sha="${BASH_REMATCH[1]}"
+    curl "${CURL_FETCH_OPTS[@]}" -o "${dir}/infra-periodics.yaml" \
+        "${RELEASE_REPO_RAW}/${sha}/${BRANCHER_SOURCE_PATH}" \
+        || { echo "GET ${RELEASE_REPO_RAW}/${sha}/${BRANCHER_SOURCE_PATH} failed"; return 1; }
+    printf '%s\n' "${sha}" > "${dir}/release-commit"
+}
+
+parse_brancher_current_release() {
+    # parse_brancher_current_release <infra-periodics.yaml>: prints the --current-release of the single
+    # BRANCHER_JOB periodic. Other jobs' --current-release arguments and --future-release are ignored. A missing,
+    # repeated or malformed value fails with "<reason><TAB><detail>" on stdout.
+    python3 - "$1" "${BRANCHER_JOB}" <<'PYTHON'
+import re
+import sys
+
+import yaml
+
+
+def fail(reason, detail):
+    print(f"{reason}\t{detail}")
+    sys.exit(1)
+
+
+path, job = sys.argv[1], sys.argv[2]
+try:
+    with open(path, encoding="utf-8") as source:
+        document = yaml.safe_load(source)
+except (OSError, yaml.YAMLError) as error:
+    fail("brancher_source_invalid", f"cannot parse {path}: {error}".replace("\n", " "))
+periodics = document.get("periodics") if isinstance(document, dict) else None
+if not isinstance(periodics, list):
+    fail("brancher_source_invalid", f"{path} has no periodics list")
+jobs = [p for p in periodics if isinstance(p, dict) and p.get("name") == job]
+if len(jobs) != 1:
+    fail("brancher_job_missing" if not jobs else "brancher_job_ambiguous", f"{len(jobs)} periodics are named {job}")
+containers = (jobs[0].get("spec") or {}).get("containers") if isinstance(jobs[0].get("spec") or {}, dict) else None
+if not isinstance(containers, list):
+    fail("brancher_source_invalid", f"{job} has no containers list")
+values = []
+for container in containers:
+    args = container.get("args") if isinstance(container, dict) else None
+    if not isinstance(args, list):
+        continue
+    for index, arg in enumerate(args):
+        if isinstance(arg, str) and arg.startswith("--current-release="):
+            values.append(arg.split("=", 1)[1])
+        elif arg == "--current-release":
+            values.append(args[index + 1] if index + 1 < len(args) else "")
+if not values:
+    fail("brancher_current_release_missing", f"{job} has no --current-release argument")
+if len(values) > 1:
+    fail("brancher_current_release_ambiguous", f"{job} has {len(values)} --current-release arguments")
+if not isinstance(values[0], str) or not re.fullmatch(r"[0-9]+\.[0-9]+", values[0]):
+    fail("brancher_current_release_invalid", f"{job} --current-release {values[0]!r} is not <major>.<minor>")
+print(values[0])
+PYTHON
+}
+
+select_role_release() {
+    # select_role_release <dev|stabilization> <current minor> <releases.json> <views.json> <YYYY-MM-DD>
+    # Prints one JSON object: status (selected|skipped|error), reason, detail, release, views, active_chain,
+    # excess_pre_ga and warnings. Reads nothing but its arguments.
+    #   dev:           the config brancher's current release.
+    #   stabilization: Sippy's previous_release of the current release while it is pre-GA; skipped
+    #                  (already_ga) once its GA date is on or before the given day.
+    # The selected <version>-main view must exist, be regression-tracked and sample that release. The active
+    # chain follows previous_release from the current release down to the newest GA release; pre-GA releases
+    # beyond the stabilization one are reported in excess_pre_ga and do not change the selection.
+    jq -n --arg role "$1" --arg current "$2" --slurpfile rel "$3" --slurpfile views "$4" --arg today "$5" \
+        "${SIPPY_JQ_DEFS}"'
+        def outcome($status; $reason; $release; $detail):
+            {status: $status, reason: $reason, release: $release, detail: $detail};
+        def valid_minor: type == "string" and test("^[0-9]+\\.[0-9]+$");
+        def ga_or_null: if no_ga_date then null else .ga end;
+        def check_release($name; $what; $described_as):
+            # null when $name is a usable Sippy release, otherwise the error outcome.
+            if $rel[0].release_attrs[$name] == null then
+                outcome("error"; "\($what)_not_in_sippy"; $name; "Sippy /api/releases has no release_attrs entry for \($described_as) \($name)")
+            elif $rel[0].release_attrs[$name].name != $name then
+                outcome("error"; "sippy_release_name_mismatch"; $name; "Sippy release_attrs[\($name)] is named \($rel[0].release_attrs[$name].name | tojson)")
+            elif ($rel[0].release_attrs[$name] | ocp_with_component_readiness | not) then
+                outcome("error"; "\($what)_not_ocp_component_readiness"; $name; "Sippy does not list \($described_as) \($name) as an OCP release with Component Readiness")
+            elif ($rel[0].release_attrs[$name] | valid_ga | not) then
+                outcome("error"; "\($what)_invalid_ga_date"; $name; "Sippy GA date \($rel[0].release_attrs[$name].ga | tojson) of \($name) is not a calendar date (YYYY-MM-DD, optionally with an RFC 3339 time)")
+            else null end;
+        def check_view($release):
+            ($release + "-main") as $name
+            | [$views[0][] | select(.name == $name)] as $found
+            | if ($found | length) == 0 then
+                outcome("error"; "view_missing"; $release; "Sippy has no Component Readiness view \($name)")
+              elif ($found | length) > 1 then
+                outcome("error"; "view_ambiguous"; $release; "Sippy lists \($found | length) views named \($name)")
+              elif $found[0].regression_tracking.enabled != true then
+                outcome("error"; "view_not_tracked"; $release; "\($name) does not have regression tracking enabled")
+              elif $found[0].sample_release.release != $release then
+                outcome("error"; "view_sample_mismatch"; $release; "\($name) samples release \($found[0].sample_release.release | tojson), not \($release)")
+              else outcome("selected"; null; $release; null) + {views: [$name]} end;
+
+        if ($rel | length) != 1 or ($rel[0] | type) != "object" or ($rel[0].release_attrs | type) != "object" then
+            outcome("error"; "sippy_releases_invalid"; null; "the Sippy /api/releases response is not one JSON object with release_attrs")
+        elif ($views | length) != 1 or ($views[0] | type) != "array" then
+            outcome("error"; "sippy_views_invalid"; null; "the Sippy /api/component_readiness/views response is not one JSON list")
+        elif ($current | valid_minor | not) then
+            outcome("error"; "current_release_invalid"; null; "config brancher --current-release \($current | tojson) is not <major>.<minor>")
+        else
+            $rel[0].release_attrs as $attrs
+            | def chain($name; $seen):
+                if ($name | valid_minor | not) then [{release: $name, problem: "invalid_previous_release"}]
+                elif ($seen | index($name)) != null then [{release: $name, problem: "cycle"}]
+                elif $attrs[$name] == null then [{release: $name, problem: "not_in_sippy"}]
+                elif ($attrs[$name] | valid_ga | not) then [{release: $name, problem: "invalid_ga_date"}]
+                else
+                    $attrs[$name] as $a
+                    | ($a | ga_on_or_before($today)) as $is_ga
+                    | {release: $name, ga: ($a | ga_or_null), pre_ga: ($is_ga | not)} as $entry
+                    | if $is_ga then [$entry]
+                      elif ($a.previous_release // "") == "" then [$entry + {problem: "no_previous_release"}]
+                      else [$entry] + chain($a.previous_release; $seen + [$name]) end
+                end;
+            chain($current; []) as $chain
+            | (check_release($current; "current_release"; "config brancher --current-release")
+               // if ($attrs[$current] | ga_on_or_before($today)) then
+                      outcome("error"; "current_release_already_ga"; $current;
+                          "\($current) is still the config brancher --current-release but its Sippy GA date \($attrs[$current].ga[0:10]) is on or before \($today); a development role must not triage a released version")
+                  elif $role == "dev" then
+                      check_view($current)
+                      | if .status == "selected" then . + {reason: "current_release", detail: "\($current) is the config brancher --current-release and has no GA date on or before \($today)"} else . end
+                  else
+                      ($attrs[$current].previous_release // "") as $prev
+                      | if $prev == "" then
+                            outcome("error"; "previous_release_missing"; null; "Sippy release_attrs[\($current)] has no previous_release")
+                        elif ($prev | valid_minor | not) then
+                            outcome("error"; "previous_release_invalid"; null; "Sippy previous_release \($prev | tojson) of \($current) is not <major>.<minor>")
+                        elif $prev == $current then
+                            outcome("error"; "previous_release_is_current"; $prev; "Sippy lists \($current) as its own previous_release")
+                        else
+                            (check_release($prev; "previous_release"; "previous_release")
+                             // if ($attrs[$prev] | ga_on_or_before($today)) then
+                                    # Successful skip either way; say whether the GA rule (which also needs a tracked
+                                    # -main view) really takes the release over.
+                                    (($views[0] | tracked_main_views | index("\($prev)-main")) != null) as $ga_covers
+                                    | outcome("skipped"; "already_ga"; $prev; "\($prev) (previous_release of \($current)) reached GA on \($attrs[$prev].ga[0:10]); "
+                                        + if $ga_covers then "the GA job (TRIAGE_POLICY=ga, TRIAGE_VIEWS=auto) covers it"
+                                          else "\($prev)-main is not regression-tracked, so the GA job does not cover it either" end)
+                                    + {role_warnings: (if $ga_covers then [] else ["neither the stabilization role nor the GA job covers \($prev): \($prev)-main is not regression-tracked"] end)}
+                                else
+                                    check_view($prev)
+                                    | if .status == "selected" then . + {reason: "previous_release_pre_ga", detail: "\($prev) is the Sippy previous_release of \($current) and has no GA date on or before \($today)"} else . end
+                                end)
+                        end
+                  end)
+            | . + {active_chain: $chain,
+                   excess_pre_ga: [$chain[2:][] | select(.pre_ga == true) | .release],
+                   warnings: ((.role_warnings // []) + [$chain[] | select(.problem != null) | "active chain stops at \(.release): \(.problem)"])}
+        end
+        | {status, reason, detail, release, views: (.views // []), active_chain: (.active_chain // []),
+           excess_pre_ga: (.excess_pre_ga // []), warnings: (.warnings // [])}'
+}
+
+role_error_selection() {
+    # role_error_selection <reason> <detail>: an error outcome for failures before select_role_release can run.
+    jq -cn --arg reason "$1" --arg detail "$2" \
+        '{status: "error", reason: $reason, detail: $detail, release: null, views: [], active_chain: [], excess_pre_ga: [], warnings: []}'
+}
+
+write_views_json() {
+    # write_views_json <base> <decision>: writes ${ARTIFACT_DIR}/views.json with one key order for every role.
+    # <base> holds the original GA keys (source, views, previous_run, previous_views, added, removed); <decision>
+    # holds role, analysis, status, reason, detail, release, resolved_at, source_revision, sippy, active_chain,
+    # excess_pre_ga and warnings. Keys that do not apply are null (or [] for the lists).
+    jq -n --argjson base "$1" --argjson d "$2" '
+        {source: $base.source, views: ($base.views // []), previous_run: $base.previous_run,
+         previous_views: $base.previous_views, added: $base.added, removed: $base.removed,
+         role: $d.role, analysis: $d.analysis, status: $d.status, reason: $d.reason, detail: $d.detail,
+         release: $d.release, resolved_at: $d.resolved_at,
+         today_utc: (if ($d.resolved_at | type) == "string" then $d.resolved_at[0:10] else null end),
+         source_revision: $d.source_revision, sippy: $d.sippy, active_chain: ($d.active_chain // []),
+         excess_pre_ga: ($d.excess_pre_ga // []), warnings: ($d.warnings // [])}' > "${ARTIFACT_DIR}/views.json"
+}
+
+write_role_views_json() {
+    # write_role_views_json <role> <selection> <source-revision|null> <sippy|null> <resolved-at>
+    write_views_json "$(jq -c '{source: "role", views}' <<< "$2")" \
+        "$(jq -c --arg role "$1" --argjson src "$3" --argjson sippy "$4" --arg at "$5" \
+            '{role: $role, analysis: "full", status, reason, detail, release, resolved_at: $at, source_revision: $src,
+              sippy: $sippy, active_chain, excess_pre_ga, warnings}' <<< "$2")"
+}
+
+ga_views_base() {
+    # ga_views_base <source> <space-separated views> <previous-artifact|none> <previous-run|"">: the six original GA
+    # views.json keys. The previous manifest or burst status lists views as objects with .view (plain names are
+    # accepted too); added and removed are null when there is no previous list to compare with.
+    local prev_views="null"
+    if [[ "$3" != "none" && -s "$3" ]]; then
+        prev_views="$(jq -c '[.observation.views[]? | if type == "object" then .view else . end | select(type == "string")]
+            | if length == 0 then null else . end' "$3" 2>/dev/null || echo null)"
+    fi
+    jq -cn --arg source "$1" --arg views "$2" --argjson prev "${prev_views}" --arg prev_run "$4" '
+        ($views | split(" ") | map(select(. != ""))) as $now
+        | {source: $source, views: $now, previous_run: (if $prev_run == "" then null else $prev_run end),
+           previous_views: $prev,
+           added: (if $prev == null then null else ($now - $prev) end),
+           removed: (if $prev == null then null else ($prev - $now) end)}'
+}
+
+ga_views_decision() {
+    # ga_views_decision <policy> <analysis> <views-source> <resolved-at|""> <releases.json|""> [<error>]
+    # The decision fields of a GA-policy or explicit TRIAGE_VIEWS run. The read-only quick analysis (the burst
+    # tripwire) is role "tripwire", so it is never mistaken for the GA writer.
+    local sippy="null"
+    if [[ -n "$5" && -s "$5" ]]; then
+        sippy="$(sippy_metadata "$5")"
+    fi
+    jq -cn --arg policy "$1" --arg analysis "$2" --arg source "$3" --arg at "$4" --arg error "${6:-}" \
+        --argjson sippy "${sippy}" '
+        {role: (if $analysis == "quick" then "tripwire" elif $policy == "ga" then "ga" else null end),
+         analysis: $analysis, release: null, resolved_at: (if $at == "" then null else $at end),
+         source_revision: null, sippy: $sippy}
+        + if $error != "" then {status: "error", reason: "sippy_resolution_failed", detail: $error}
+          elif $source == "sippy" then {status: "selected", reason: "ga_on_or_before_today",
+              detail: "OCP releases with Component Readiness, a GA date on or before \($at[0:10]) (UTC) and a regression-tracked -main view"}
+          else {status: "selected", reason: "explicit_views", detail: "TRIAGE_VIEWS was set explicitly"} end'
+}
+
+resolve_release_role() {
+    # resolve_release_role <dev|stabilization>: reads the inputs now (the job may have waited in its queue),
+    # writes ${ARTIFACT_DIR}/views.json for every outcome and sets ROLE_STATUS, ROLE_REASON, ROLE_DETAIL,
+    # ROLE_VIEW, ROLE_EXCESS and ROLE_WARNINGS. There is no fallback: any failure is status "error".
+    local role="$1" dir resolved_at msg reason current="" sha src="null" sippy="null" sel=""
+    resolved_at="$(utc_now)"
+    dir="$(mktemp -d "${TMPDIR:-/tmp}/bulk-triage-release-XXXXXX")"
+    if msg="$(fetch_brancher_source "${dir}")"; then
+        sha="$(<"${dir}/release-commit")"
+        if msg="$(parse_brancher_current_release "${dir}/infra-periodics.yaml")"; then
+            current="${msg}"
+        else
+            reason="${msg%%$'\t'*}"
+            if [[ "${msg}" != *$'\t'* || -z "${reason}" ]]; then
+                reason="brancher_source_invalid"
+                msg=$'\t'"could not read ${BRANCHER_SOURCE_PATH} at ${sha} (see the log)"
+            fi
+            sel="$(role_error_selection "${reason}" "${msg#*$'\t'}")"
+        fi
+        src="$(jq -cn --arg repository "${RELEASE_REPO_URL}" --arg commit "${sha}" --arg path "${BRANCHER_SOURCE_PATH}" \
+            --arg job "${BRANCHER_JOB}" --arg value "${current}" \
+            '{repository: $repository, ref: "refs/heads/main", commit: $commit, path: $path, job: $job,
+              argument: "--current-release", value: (if $value == "" then null else $value end)}')"
+    else
+        sel="$(role_error_selection brancher_source_unavailable "${msg}")"
+    fi
+    if [[ -z "${sel}" ]]; then
+        if msg="$(fetch_sippy_inputs "${dir}")"; then
+            sippy="$(sippy_metadata "${dir}/releases.json")"
+            sel="$(select_role_release "${role}" "${current}" "${dir}/releases.json" "${dir}/views.json" "${resolved_at:0:10}")" \
+                || sel="$(role_error_selection sippy_response_invalid "could not evaluate the Sippy responses (see the log)")"
+        else
+            sel="$(role_error_selection sippy_unavailable "${msg}")"
+        fi
+    fi
+    # A selection must name exactly one view; anything else would leave TRIAGE_VIEW empty and reach the legacy
+    # Sippy auto-detection, which is a fallback.
+    if ! jq -e '(.status != "selected") or ((.views | length) == 1 and (.views[0] | type) == "string" and .views[0] != "")' \
+        <<< "${sel}" > /dev/null 2>&1; then
+        sel="$(role_error_selection selection_without_view "the resolver reported a selection without exactly one view: $(head -c 300 <<< "${sel}")")"
+    fi
+    write_role_views_json "${role}" "${sel}" "${src}" "${sippy}" "${resolved_at}"
+    ROLE_STATUS="$(jq -r '.status' <<< "${sel}")"
+    ROLE_REASON="$(jq -r '.reason // ""' <<< "${sel}")"
+    ROLE_DETAIL="$(jq -r '.detail // ""' <<< "${sel}")"
+    ROLE_VIEW="$(jq -r '.views[0] // ""' <<< "${sel}")"
+    ROLE_EXCESS="$(jq -r '.excess_pre_ga | join(" ")' <<< "${sel}")"
+    ROLE_WARNINGS="$(jq -r '.warnings | join("; ")' <<< "${sel}")"
+}
+
+ROLE_RESOLVED_CASE="views: release role resolved"
+ROLE_EXCESS_CASE="views: no pre-GA releases on the active previous_release chain beyond the dev and stabilization roles"
+record_role_junit() {
+    # record_role_junit <status> <reason> <detail> <excess releases>: the junit cases of a release-role resolution.
+    # The excess case only covers the active chain (current release -> previous_release links down to the
+    # newest GA release); releases outside it are not checked.
+    if [[ "$1" != "selected" && "$1" != "skipped" ]]; then
+        junit_case "${ROLE_RESOLVED_CASE}" false "$2: $3"
+        return 0
+    fi
+    junit_case "${ROLE_RESOLVED_CASE}" true ""
+    if [[ -n "$4" ]]; then
+        junit_case "${ROLE_EXCESS_CASE}" false \
+            "pre-GA releases on the active previous_release chain without a release role: $4 (see views.json)"
+    else
+        junit_case "${ROLE_EXCESS_CASE}" true ""
+    fi
+}
+# <<< release-resolution helpers
+
+# --- Release role: choose this run's view when the job actually runs (after any wait in its Prow queue) ---
+# Credentials are loaded only after this block, so a skipped or failed resolution never touches them.
+TRIAGE_RELEASE_ROLE="${TRIAGE_RELEASE_ROLE:-}"
+if [[ -n "${TRIAGE_RELEASE_ROLE}" ]]; then
+    ROLE_CONFLICT=""
+    if [[ "${TRIAGE_RELEASE_ROLE}" != "dev" && "${TRIAGE_RELEASE_ROLE}" != "stabilization" ]]; then
+        ROLE_CONFLICT="TRIAGE_RELEASE_ROLE must be dev or stabilization (got '${TRIAGE_RELEASE_ROLE}')"
+    elif [[ "${TRIAGE_POLICY}" != "devel" || "${TRIAGE_ANALYSIS}" != "full" ]]; then
+        ROLE_CONFLICT="TRIAGE_RELEASE_ROLE needs TRIAGE_POLICY=devel and TRIAGE_ANALYSIS=full (got ${TRIAGE_POLICY}/${TRIAGE_ANALYSIS})"
+    elif [[ -n "${TRIAGE_VIEW:-}" || -n "${TRIAGE_VIEWS}" ]]; then
+        ROLE_CONFLICT="TRIAGE_RELEASE_ROLE chooses the view at run time; TRIAGE_VIEW and TRIAGE_VIEWS (and their Gangway overrides) must be empty"
+    fi
+    if [[ -n "${ROLE_CONFLICT}" ]]; then
+        echo "ERROR: ${ROLE_CONFLICT}"
+        write_role_views_json "${TRIAGE_RELEASE_ROLE}" "$(role_error_selection invalid_configuration "${ROLE_CONFLICT}")" \
+            null null "$(utc_now)"
+        record_role_junit error invalid_configuration "${ROLE_CONFLICT}" ""
+        write_extra_junit
+        exit 1
+    fi
+    echo "Resolving release role ${TRIAGE_RELEASE_ROLE} from ${BRANCHER_JOB} on ${RELEASE_REPO_URL} main and Sippy..."
+    resolve_release_role "${TRIAGE_RELEASE_ROLE}"
+    echo "Release role ${TRIAGE_RELEASE_ROLE}: ${ROLE_STATUS} (${ROLE_REASON}): ${ROLE_DETAIL}"
+    record_role_junit "${ROLE_STATUS}" "${ROLE_REASON}" "${ROLE_DETAIL}" "${ROLE_EXCESS}"
+    if [[ "${ROLE_STATUS}" != "selected" && "${ROLE_STATUS}" != "skipped" ]]; then
+        echo "ERROR: no view selected for release role ${TRIAGE_RELEASE_ROLE}; nothing was written (see views.json)."
+        write_extra_junit
+        exit 1
+    fi
+    if [[ -n "${ROLE_WARNINGS}" ]]; then
+        echo "Warning: ${ROLE_WARNINGS}"
+    fi
+    # Flag, but keep triaging the selected view: stopping would only lose coverage.
+    if [[ -n "${ROLE_EXCESS}" ]]; then
+        echo "WARNING: pre-GA releases on the active previous_release chain that neither the dev nor the stabilization role covers: ${ROLE_EXCESS}"
+    fi
+    if [[ "${ROLE_STATUS}" == "skipped" ]]; then
+        echo "Nothing to triage for release role ${TRIAGE_RELEASE_ROLE}; exiting successfully without writes."
+        write_extra_junit
+        exit 0
+    fi
+    TRIAGE_VIEW="${ROLE_VIEW}"
+fi
+
 # --- Load JIRA credentials (read + write) ---
 # Mounted from the openshift-qse-jira-sa test-credentials secret: an
 # OAuth 2.0 client credential of the service account. The ai-helpers scripts
@@ -143,33 +628,33 @@ fi
 # /api/releases gives it a GA date on or before today and Component Readiness, and its <version>-main view
 # exists with regression tracking enabled. TRT maintains both lists, so new GA versions join and retired views
 # leave without a config change. A failed lookup fails the run (see VIEWS_RESOLVE_ERROR) rather than
-# monitoring less than intended.
-SIPPY_API="https://sippy.dptools.openshift.org/api"
+# monitoring less than intended. The predicates are shared with the release roles (see select_ga_views): a release
+# whose GA value is not a calendar date is not GA and is left out of the list (views.json lists it under removed if
+# the previous run had it); the release roles report it as invalid_ga_date.
 VIEWS_SOURCE="explicit"
 VIEWS_RESOLVE_ERROR=""
-resolve_ga_views() {
-    local releases views today
-    today="$(date -u +%F)"
-    releases="$(curl -sSf --retry 3 --retry-delay 5 --max-time 60 "${SIPPY_API}/releases")" || { echo "GET ${SIPPY_API}/releases failed"; return 1; }
-    views="$(curl -sSf --retry 3 --retry-delay 5 --max-time 60 "${SIPPY_API}/component_readiness/views")" || { echo "GET ${SIPPY_API}/component_readiness/views failed"; return 1; }
-    jq -nr --argjson rel "${releases}" --argjson views "${views}" --arg today "${today}" '
-        [$views[] | select((.name // "") | test("^[0-9]+\\.[0-9]+-main$"))
-                  | select(.regression_tracking.enabled == true) | .name] as $tracked
-        | [($rel.release_attrs // {}) | to_entries[] | .value
-           | select(.product == "OCP" and .capabilities.componentReadiness == true)
-           | select((.ga // "") != "" and .ga[0:10] <= $today)
-           | (.name + "-main") | select(. as $v | $tracked | index($v))]
-        | sort_by(rtrimstr("-main") | split(".") | map(tonumber)) | join(" ")'
+VIEWS_RESOLVED_AT=""
+SIPPY_INPUT_DIR=""
+ga_views_releases_json() {
+    # The Sippy releases document read by TRIAGE_VIEWS=auto, if any (for Sippy's last_updated in views.json).
+    if [[ -n "${SIPPY_INPUT_DIR}" ]]; then printf '%s' "${SIPPY_INPUT_DIR}/releases.json"; fi
 }
 if [[ "${TRIAGE_VIEWS}" == "auto" ]]; then
     VIEWS_SOURCE="sippy"
-    if RESOLVED_VIEWS="$(resolve_ga_views)" && [[ -n "${RESOLVED_VIEWS}" ]]; then
+    VIEWS_RESOLVED_AT="$(utc_now)"
+    SIPPY_INPUT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/bulk-triage-sippy-XXXXXX")"
+    if RESOLVED_VIEWS="$(resolve_ga_views "${SIPPY_INPUT_DIR}" "${VIEWS_RESOLVED_AT:0:10}")" && [[ -n "${RESOLVED_VIEWS}" ]]; then
         TRIAGE_VIEWS="${RESOLVED_VIEWS}"
         echo "Resolved TRIAGE_VIEWS=auto from Sippy: ${TRIAGE_VIEWS}"
     else
         VIEWS_RESOLVE_ERROR="could not resolve TRIAGE_VIEWS=auto from Sippy: ${RESOLVED_VIEWS:-empty result}"
         echo "ERROR: ${VIEWS_RESOLVE_ERROR}"
         TRIAGE_VIEWS="unresolved-main"
+        # Record the failure now. The gcloud bootstrap below runs before the EXIT trap is set, so if it failed it
+        # would end the run without views.json. The run still fails after the bootstrap (see VIEWS_RESOLVE_ERROR).
+        write_views_json "$(ga_views_base "${VIEWS_SOURCE}" "" none "")" \
+            "$(ga_views_decision "${TRIAGE_POLICY}" "${TRIAGE_ANALYSIS}" "${VIEWS_SOURCE}" "${VIEWS_RESOLVED_AT}" \
+                "$(ga_views_releases_json)" "${VIEWS_RESOLVE_ERROR}")" || true
     fi
 fi
 if [[ -n "${TRIAGE_VIEWS}" ]]; then
@@ -255,8 +740,6 @@ if [[ "${TRIAGE_ANALYSIS}" == "quick" ]]; then
 elif [[ "${TRIAGE_POLICY}" != "ga" ]]; then
     SUMMARY_HTML="triage-summary-${TRIAGE_VIEW}.html"
 fi
-# Test-name prefix: failures of this job are routed to the Test Framework component.
-PHASE_PREFIX='[Jira:"Test Framework"]'
 
 MARKDOWN_TO_HTML="/opt/ai-helpers/plugins/prow-agent/scripts/markdown_to_html.py"
 
@@ -316,48 +799,9 @@ copy_reports() {
 }
 trap copy_reports EXIT TERM INT
 
-# --- GA helpers: junit, job history, finalizer ---
-JUNIT_EXTRA_CASES=""
-JUNIT_EXTRA_COUNT=0
-JUNIT_EXTRA_FAILURES=0
-JUNIT_WRITTEN=false
+# --- GA helpers: job history, finalizer (the junit helpers are defined at the top) ---
 RECEIPT_WRITTEN=false
 GA_EXIT_CODE=0
-xml_escape() {
-    # bash >= 5.2 would expand '&' in the replacement to the match; keep it literal on every version.
-    shopt -u patsub_replacement 2>/dev/null || true
-    local v="$1"
-    v="${v//&/&amp;}"; v="${v//</&lt;}"; v="${v//>/&gt;}"; v="${v//\"/&quot;}"
-    printf '%s' "${v}"
-}
-junit_case() {
-    # junit_case <name> <ok:true|false> <message>
-    local name msg
-    name="$(xml_escape "${PHASE_PREFIX} $1")"
-    msg="$(xml_escape "${3:-}")"
-    JUNIT_EXTRA_COUNT=$(( JUNIT_EXTRA_COUNT + 1 ))
-    if [[ "$2" == "true" ]]; then
-        JUNIT_EXTRA_CASES+="  <testcase name=\"${name}\" time=\"0\"/>
-"
-    else
-        JUNIT_EXTRA_FAILURES=$(( JUNIT_EXTRA_FAILURES + 1 ))
-        JUNIT_EXTRA_CASES+="  <testcase name=\"${name}\" time=\"0\">
-    <failure message=\"${msg}\">${msg}</failure>
-  </testcase>
-"
-    fi
-}
-
-write_extra_junit() {
-    # Standalone junit for paths that never reach the duty junit section (tripwire, early failures).
-    cat > "${ARTIFACT_DIR}/junit_claude-ci.xml" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="claude-ci" tests="${JUNIT_EXTRA_COUNT}" failures="${JUNIT_EXTRA_FAILURES}" time="0">
-${JUNIT_EXTRA_CASES}</testsuite>
-EOF
-    JUNIT_WRITTEN=true
-    echo "JUnit XML written to ${ARTIFACT_DIR}/junit_claude-ci.xml"
-}
 
 # Job history location: a periodic's runs live under logs/<job>/ in the results bucket; a rehearsal (the
 # periodic run as a presubmit of an openshift/release PR) lives under pr-logs/pull/<org>_<repo>/<pr>/<job>/
@@ -457,6 +901,7 @@ ga_finalize_on_exit() {
 }
 
 if [[ -n "${VIEWS_RESOLVE_ERROR}" ]]; then
+    # views.json already records the failure: it was written when the lookup failed, before the gcloud bootstrap.
     junit_case "GA: views resolved from Sippy" false "${VIEWS_RESOLVE_ERROR}"
     exit 1   # the EXIT trap writes the junit (and, for a full run, the failure receipt)
 fi
@@ -464,19 +909,9 @@ fi
 record_views() {
     # record_views <previous-artifact|none>; writes views.json and
     # prints a one-line summary of views added/removed since the previous run.
-    local prev="$1" prev_views="null"
-    if [[ "${prev}" != "none" && -s "${prev}" ]]; then
-        # Manifest and burst status both list views as objects with .view; accept plain names too.
-        prev_views="$(jq -c '[.observation.views[]? | if type == "object" then .view else . end | select(type == "string")]
-            | if length == 0 then null else . end' "${prev}" 2>/dev/null || echo null)"
-    fi
-    jq -n --arg source "${VIEWS_SOURCE}" --arg views "${TRIAGE_VIEWS}" --argjson prev "${prev_views}" \
-        --arg prev_run "${PREV_RUN}" '
-        ($views | split(" ") | map(select(. != ""))) as $now
-        | {source: $source, views: $now, previous_run: (if $prev_run == "" then null else $prev_run end),
-           previous_views: $prev,
-           added: (if $prev == null then null else ($now - $prev) end),
-           removed: (if $prev == null then null else ($prev - $now) end)}' > "${ARTIFACT_DIR}/views.json"
+    write_views_json "$(ga_views_base "${VIEWS_SOURCE}" "${TRIAGE_VIEWS}" "$1" "${PREV_RUN}")" \
+        "$(ga_views_decision "${TRIAGE_POLICY}" "${TRIAGE_ANALYSIS}" "${VIEWS_SOURCE}" "${VIEWS_RESOLVED_AT}" \
+            "$(ga_views_releases_json)")"
     jq -r '"Views (\(.source)): \(.views | join(" "))"
         + (if .previous_views == null then "; no previous run to compare with"
            elif (.added | length) + (.removed | length) == 0 then "; unchanged since the previous run"
