@@ -34,6 +34,20 @@ resources:
       cpu: 100m
       memory: 200Mi
 tests:
+- as: osd-gcp-upgrade-4-22-to-5-0
+  cron: 30 4 * * 2
+  steps:
+    cluster_profile: rosa-e2e-03
+    post:
+    - ref: osd-ccs-gcp-upgrade-cleanup
+    - ref: osd-ccs-gcp-upgrade-network-delete
+    pre:
+    - ref: osd-ccs-gcp-upgrade-network-create
+    - ref: osd-ccs-gcp-upgrade-provision
+    test:
+    - ref: osd-ccs-gcp-upgrade
+    - ref: osd-ccs-gcp-upgrade-verify
+  timeout: 8h0m0s
 - as: rosa-classic-sts-upgrade-staging-y-minus-3
   cron: 0 2 * * 4
   steps:
