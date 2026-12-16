@@ -21,8 +21,9 @@ if [[ ! ${namespace} =~ ^cnv-storage-checkup-[a-z0-9-]+$ ]]; then
   echo "Refusing to hold an unexpected namespace" >&2
   exit 1
 fi
-job=$(oc --request-timeout=30s -n "${namespace}" get job storage-checkup --ignore-not-found -o name)
-if [[ -z ${job} ]]; then
+if ! job=$(oc --request-timeout=30s -n "${namespace}" get job storage-checkup --ignore-not-found -o name 2>/dev/null); then
+  echo "Could not look up the storage checkup Job in ${namespace}. Continuing the configured debug hold." >&2
+elif [[ -z ${job} ]]; then
   echo "No storage checkup Job was created in ${namespace}; skipping debug hold"
   exit 0
 fi
