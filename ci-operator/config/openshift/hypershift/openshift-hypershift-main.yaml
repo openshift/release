@@ -365,6 +365,10 @@ tests:
     dependencies:
       RELEASE_IMAGE_LATEST: release:latest
     env:
+      HYPERSHIFT_MIRROR_PREVIOUS_RELEASE: "true"
+      HYPERSHIFT_MIRROR_REGISTRY_STORAGE_SIZE: 60Gi
+      NODEPOOL_N1_VERSION: "5.1"
+      REGISTRY_OVERRIDES_REQUIRED_GROUPS: registry-overrides registry-overrides-upgrade
       TECH_PREVIEW_NO_UPGRADE: "true"
       TEST_PLAN: |
         name: registry-overrides
@@ -379,6 +383,14 @@ tests:
             - name: registry-overrides-smoke
               variant: registry-overrides
               labelFilter: hosted-cluster-health || control-plane-workloads
+          - name: registry-overrides-upgrade
+            steps:
+            - name: registry-overrides-control-plane-upgrade
+              variant: registry-overrides-upgrade
+              labelFilter: control-plane-upgrade
+            - name: registry-overrides-upgrade
+              variant: registry-overrides-upgrade
+              labelFilter: registry-overrides-upgrade
     workflow: hypershift-aws-e2e-v2-registry-overrides
 - always_run: false
   as: e2e-v2-aws-deterministic-lb
