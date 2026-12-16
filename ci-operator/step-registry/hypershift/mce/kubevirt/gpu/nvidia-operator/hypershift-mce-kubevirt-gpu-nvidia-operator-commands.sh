@@ -10,8 +10,42 @@ if [ ! -f "${SHARED_DIR}/nested_kubeconfig" ]; then
 fi
 export KUBECONFIG="${SHARED_DIR}/nested_kubeconfig"
 
-if ! oc get packagemanifest | grep -q "gpu-operator-certified"; then
-  VERSION=$(oc get clusterversion version -o jsonpath='{.status.desired.version}' | awk -F. -v OFS=. '{$2=$2-1; print $1,$2}')
+wait_for_gpu_package() {
+  local deadline=$((SECONDS + 300))
+  while (( SECONDS < deadline )); do
+    if oc get packagemanifest gpu-operator-certified -n openshift-marketplace --request-timeout=10s >/dev/null; then
+      return 0
+    fi
+    sleep 5
+  done
+  printf 'Timed out waiting for gpu-operator-certified in openshift-marketplace\n' >&2
+  return 1
+}
+
+if ! wait_for_gpu_package; then
+  cluster_version=$(oc get clusterversion version -o jsonpath='{.status.desired.version}')
+  if [[ ! "${cluster_version}" =~ ^([0-9]+)\.(0|[1-9][0-9]*)\. ]]; then
+    printf 'Cannot determine a fallback catalog from OpenShift version %s\n' "${cluster_version}" >&2
+    exit 1
+  fi
+  major=${BASH_REMATCH[1]}
+  minor=${BASH_REMATCH[2]}
+  # Follow the same rule as ci-tools. Its GetPreviousVersionSimple helper in pkg/api/version.go
+  # uses an explicit override for 5.0 → 4.22
+  case "${major}.${minor}" in
+    5.0)
+      # OpenShift 5.0 follows 4.22 in the supported upgrade path.
+      catalog_version=4.22
+      ;;
+    *.0)
+      printf 'No fallback catalog version is defined for OpenShift %s.%s\n' "${major}" "${minor}" >&2
+      exit 1
+      ;;
+    *)
+      catalog_version="${major}.$((minor - 1))"
+      ;;
+  esac
+
   oc apply -f - <<EOF
 kind: CatalogSource
 apiVersion: operators.coreos.com/v1alpha1
@@ -20,7 +54,7 @@ metadata:
   namespace: openshift-marketplace
 spec:
   displayName: Certified Operators gpu
-  image: registry.redhat.io/redhat/certified-operator-index:v${VERSION}
+  image: registry.redhat.io/redhat/certified-operator-index:v${catalog_version}
   priority: -100
   publisher: Red Hat
   sourceType: grpc
@@ -28,6 +62,9 @@ spec:
     registryPoll:
       interval: 10m0s
 EOF
+  oc wait catalogsource/certified-operators-gpu -n openshift-marketplace \
+    --for='jsonpath={.status.connectionState.lastObservedState}=READY' --timeout=3m
+  wait_for_gpu_package
 fi
 
 oc apply -f - <<EOF
@@ -48,8 +85,8 @@ spec:
   - nvidia-gpu-operator
 EOF
 
-channel=$(oc get packagemanifest gpu-operator-certified -ojsonpath='{.status.channels[0].name}')
-catalog=$(oc get packagemanifest gpu-operator-certified -ojsonpath='{.status.catalogSource}')
+channel=$(oc get packagemanifest gpu-operator-certified -n openshift-marketplace -ojsonpath='{.status.channels[0].name}')
+catalog=$(oc get packagemanifest gpu-operator-certified -n openshift-marketplace -ojsonpath='{.status.catalogSource}')
 oc apply -f - <<EOF
 apiVersion: operators.coreos.com/v1alpha1
 kind: Subscription
