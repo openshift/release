@@ -32,12 +32,28 @@ declare -A NODE_IP
 NODE_IP["${NODE_0}"]="${NODE_0_IP}"
 NODE_IP["${NODE_1}"]="${NODE_1_IP}"
 
+# SSH to a cluster node via the hypervisor, retrying on transient failures so
+# a brief sshd/network blip fails the step only when the node is genuinely
+# unreachable. All commands passed here are idempotent (pcs status/stonith
+# updates, journalctl reads, pcs resource cleanup).
 run_on_node() {
   local node="$1"
   shift
   local ip="${NODE_IP[${node}]}"
-  ssh "${SSHOPTS[@]}" "root@${IP}" \
-    "ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null core@${ip} 'sudo bash -c \"$*\"'"
+  local attempt rc
+  rc=0
+  for attempt in 1 2 3; do
+    if ssh "${SSHOPTS[@]}" "root@${IP}" \
+        "ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null core@${ip} 'sudo bash -c \"$*\"'"; then
+      return 0
+    fi
+    rc=$?
+    if [[ "${attempt}" -lt 3 ]]; then
+      echo "SSH to ${node} failed (rc=${rc}); retrying in 30s (attempt ${attempt}/3)..."
+      sleep 30
+    fi
+  done
+  return "${rc}"
 }
 
 collect_rbd_diagnostics() {
@@ -165,6 +181,31 @@ etcd_start_timeout_count() {
   fi
   { grep -i etcd || true; } | scan_etcd_start_timeouts "${node}"
 }
+
+# -------------------------------------------------------------------------
+# Wait out the MCO rollout triggered by CNV's psi-karg MachineConfigs
+#
+# HCO applies 99-openshift-machineconfig-{master,worker}-psi-karg (psi=1)
+# shortly after CNV deployment, which re-renders the machine configs and
+# forces an MCO rolling reboot of every node. Fencing a node in the middle
+# of that rollout breaks the pcs SSH access: in rehearse 90327 build
+# 2132848829815328768 the update rebooted the surviving node 75 seconds
+# into this step and every ssh to it returned "Connection refused".
+# Give the MCO a grace period to start (or skip) the update, then require
+# the master pool Updated and both nodes Ready before touching pacemaker.
+# -------------------------------------------------------------------------
+echo "--- Waiting for MachineConfigPools to settle ---"
+deadline=$((SECONDS + 300))
+while [[ ${SECONDS} -lt ${deadline} ]]; do
+  updating=$(oc get mcp master -o jsonpath='{.status.conditions[?(@.type=="Updating")].status}' 2>/dev/null || true)
+  if [[ "${updating}" == "True" ]]; then
+    echo "MCO update in progress on the master pool; waiting for the rollout to complete..."
+    break
+  fi
+  sleep 20
+done
+oc wait mcp/master --for=condition=Updated --timeout=45m
+oc wait "node/${NODE_0}" "node/${NODE_1}" --for=condition=Ready --timeout=15m
 
 # -------------------------------------------------------------------------
 # Wait for the virtualization StorageClass
