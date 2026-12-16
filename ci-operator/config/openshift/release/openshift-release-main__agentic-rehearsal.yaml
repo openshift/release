@@ -3,6 +3,10 @@ base_images:
     name: agentic-validation
     namespace: ci
     tag: latest
+  ci-operator-prowgen:
+    name: ci-operator-prowgen
+    namespace: ci
+    tag: latest
 build_root:
   image_stream_tag:
     name: "4.21"
@@ -35,10 +39,7 @@ tests:
       VALIDATION_SCOPE: 'NE-2126 / openshift/router#867: validate raw-gzip packaging
         and executable test discovery for the router extension in the installed release.
         Other deliverables of the automation epic are outside this run.'
-    test:
-    - ref: openshift-agentic-prepare-validation
-    - ref: openshift-agentic-validate
-    workflow: ipi-aws
+    workflow: openshift-agentic-validate-aws-ipi
 - always_run: false
   as: prepare
   capabilities:
@@ -53,6 +54,31 @@ tests:
         Other deliverables of the automation epic are outside this run.'
     test:
     - ref: openshift-agentic-prepare-validation
+- always_run: false
+  as: tools
+  capabilities:
+  - intranet
+  - nested-podman
+  cluster: build03
+  optional: true
+  steps:
+    env:
+      VALIDATION_INCLUDE_DIFF: "false"
+      VALIDATION_SCOPE: Generate a manual optional presubmit from a local project
+        fixture and verify the resulting job name, trigger and ci-operator target.
+      VALIDATION_TOOLS: ci-operator-prowgen
+    pre:
+    - as: stage-prowgen
+      commands: |
+        #!/bin/bash
+        set -euo pipefail
+        install -D -m 0755 /usr/bin/ci-operator-prowgen "${SHARED_DIR}/wave-tools/ci-operator-prowgen"
+      from: ci-operator-prowgen
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
+    workflow: openshift-agentic-validate-tools
 zz_generated_metadata:
   branch: main
   org: openshift

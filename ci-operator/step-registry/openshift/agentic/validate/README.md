@@ -2,7 +2,9 @@
 
 `openshift-agentic-prepare-validation` captures the intended behavior of one PR
 and writes a checked plan. `openshift-agentic-validate` runs that plan against the
-workflow's disposable cluster and publishes evidence, results, Markdown and JUnit.
+workflow's disposable cluster. `openshift-agentic-validate-tools` runs a plan against
+CI-built tools in an isolated workspace. Both publish evidence, results, Markdown
+and JUnit.
 
 The production Python runner lives beside this file. Its supervisor and relay
 entrypoints share the registry component so rehearsal discovery resolves them
@@ -87,7 +89,10 @@ kept out of the log.
 1. `load_plan` checks the hash, rendered Markdown and job revision.
 2. `prepare_cluster` flattens the target kubeconfig and verifies that a ready
    container runs the tested payload component digest. Execution receives those
-   verified namespace, Pod and container identities as discovery context.
+   verified namespace, Pod and container identities as discovery context. The
+   tools path stages the named executables in a private directory, records their
+   digests in `tools.json`, and mounts them read-only at `/tools`. Neither path
+   executes a staged tool in the supervisor. A plan is bound to its execution mode.
 3. `Execution.run_command` first checks generated shell with `bash -n` inside the
    sandbox. Syntax errors are retained in `command-rejections.json` and returned
    for repair; they are not product observations or pass/fail evidence. A check
@@ -231,6 +236,20 @@ Wait for the runner image to be promoted before starting a rehearsal that needs
 new Python code. The consumer requires `intranet` and `nested-podman`
 capabilities and runs on build03. Corporate endpoint reachability and CA trust
 must both be present. Certificate verification remains enabled.
+
+## Tools workflow
+
+Use `openshift-agentic-validate-tools` and define a pre step that copies the
+CI-built executables into `SHARED_DIR/wave-tools`. List the same basenames in
+`VALIDATION_TOOLS`. Use a build step or named CI image from the same PR job for
+the binaries. For example, the `ci-tools` presubmit stages
+`ci-operator-prowgen` from ci-operator's `bin` image and exercises generation
+with local fixtures. It runs as a non-blocking presubmit. No payload image,
+kubeconfig, broker, or provisioning credentials enter the tools sandbox.
+
+The release repository's manual `tools` rehearsal uses the published prowgen
+binary and demonstrates the two WAVE phases with a small configuration fixture.
+The `ci-tools` job instead runs the binary built from the PR under test.
 
 ## Optional component pilot
 
