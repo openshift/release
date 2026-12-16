@@ -25,9 +25,15 @@ unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_REGION
 # Install the IBM Cloud CLI and VPC plugin for this step only.
 ibm_status=0
 {
-    curl -fsSL https://clis.cloud.ibm.com/install/linux | sh &&
+    # Download the standalone IBM Cloud CLI tarball instead of the install
+    # script, which requires sudo (unavailable in this container).
+    IBM_CLI_VERSION="2.50.0" &&
+    curl -fsSL "https://download.clis.cloud.ibm.com/ibm-cloud-cli-dn/${IBM_CLI_VERSION}/IBM_Cloud_CLI_${IBM_CLI_VERSION}_amd64.tar.gz" \
+        -o /tmp/ibmcloud-cli.tar.gz &&
+    tar xzf /tmp/ibmcloud-cli.tar.gz -C /tmp &&
+    export PATH="/tmp/Bluemix_CLI/bin:${PATH}" &&
     ibmcloud config --check-version=false &&
-    ibmcloud plugin install -f vpc-infrastructure -v 17.1.0 &&
+    ibmcloud plugin install -f vpc-infrastructure &&
     IBMCLOUD_API_KEY=$(cat /usr/local/ci-secrets/konflux-devprod-ibm-credentials/ibmcloud-api-key) &&
     export IBMCLOUD_API_KEY &&
     curl -fsSL https://raw.githubusercontent.com/konflux-ci/tekton-integration-catalog/main/scripts/mapt/delete-mapt-ibmcloud-resources.sh | bash -s -- --sweep --age-hours 4
