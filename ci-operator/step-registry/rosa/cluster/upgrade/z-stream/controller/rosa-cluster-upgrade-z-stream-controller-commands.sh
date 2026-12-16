@@ -133,6 +133,11 @@ fi
 results_file="${ARTIFACT_DIR}/z-stream-upgrade-controller-results.jsonl"
 : >"${results_file}"
 
+if ! prow_context="$(oc --kubeconfig="${PROW_KUBECONFIG}" config current-context 2>/dev/null)"; then
+  prow_context=unknown
+fi
+log "Looking up controller ProwJob ${PROW_JOB_ID} in namespace ${PROW_NAMESPACE} using Prow context ${prow_context}"
+
 # The current controller ProwJob is the trusted template for worker instances.
 # Cloning it preserves the generated ci-operator arguments, cluster placement,
 # decoration, secrets and profile mounts without maintaining a second raw job spec.
