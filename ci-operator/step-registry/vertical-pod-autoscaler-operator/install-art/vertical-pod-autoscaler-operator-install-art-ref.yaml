@@ -1,0 +1,31 @@
+ref:
+  as: vertical-pod-autoscaler-operator-install-art
+  cli: latest
+  from_image:
+    namespace: ocp
+    name: cli-jq
+    tag: latest
+  commands: vertical-pod-autoscaler-operator-install-art-commands.sh
+  timeout: 1h
+  grace_period: 1m
+  resources:
+    requests:
+      cpu: 100m
+      memory: 300Mi
+  env:
+  - name: VPA_ART_STREAM
+    default: "5.0"
+    documentation: OpenShift Y-stream to test. The cluster version must match.
+  - name: VPA_ART_FBC_IMAGE
+    default: quay.io/redhat-user-workloads/ocp-art-tenant/art-fbc:ocp__5.0__ose-vertical-pod-autoscaler-rhel9-operator
+    documentation: |-
+      ART stream-tracking FBC reference, resolved once to an immutable digest.
+      Set an explicit digest to reproduce a previous run. There is no catalog or build fallback.
+  documentation: |-
+    Installs the VPA ART candidate through OLM on a disposable cluster. Run
+    merge-stage-registry-credentials first. Only the VPA bundle, operator, and
+    operand repositories are mirrored to registry.stage.redhat.io.
+    Records the FBC NVR and digest before installation, verifies the installed
+    bundle against the FBC's com.redhat.art.bundle.pullspec label, and records
+    the CSV and expected operator/operand images in tested-images.json.
+    Does not build or substitute operator images.

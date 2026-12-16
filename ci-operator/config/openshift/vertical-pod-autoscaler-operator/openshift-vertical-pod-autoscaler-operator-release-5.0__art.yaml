@@ -1,0 +1,51 @@
+build_root:
+  from_repository: true
+releases:
+  latest:
+    candidate:
+      architecture: amd64
+      product: ocp
+      stream: nightly
+      version: "5.0"
+resources:
+  '*':
+    requests:
+      cpu: 100m
+      memory: 200Mi
+tests:
+- as: full-vpa
+  cron: '@daily'
+  steps:
+    cluster_profile: openshift-org-aws
+    post:
+    - ref: vertical-pod-autoscaler-operator-gather-art
+    - chain: ipi-aws-post
+    test:
+    - ref: merge-stage-registry-credentials
+    - ref: vertical-pod-autoscaler-operator-install-art
+    - as: test
+      cli: latest
+      commands: |-
+        set -euo pipefail
+        workdir=$(mktemp -d)
+        trap 'rm -rf "$workdir"' EXIT
+        export AUTOSCALER_TMP="$workdir/autoscaler"
+        git clone --depth=1 --branch release-5.0 https://github.com/openshift/kubernetes-autoscaler.git "$AUTOSCALER_TMP"
+        printf '{"suite":"full-vpa","operator_test_commit":"%s","autoscaler_test_commit":"%s"}\n' \
+          "$(git rev-parse HEAD)" "$(git -C "$AUTOSCALER_TMP" rev-parse HEAD)" \
+          | tee "${ARTIFACT_DIR}/test-source.json" > "${SHARED_DIR}/vpa-test-source.json"
+        make e2e-olm-ci SUITE=full-vpa
+      from: src
+      grace_period: 1m0s
+      resources:
+        requests:
+          cpu: "1"
+          memory: 2Gi
+      timeout: 3h0m0s
+    workflow: ipi-aws
+  timeout: 6h0m0s
+zz_generated_metadata:
+  branch: release-5.0
+  org: openshift
+  repo: vertical-pod-autoscaler-operator
+  variant: art
