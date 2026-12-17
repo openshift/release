@@ -43,6 +43,7 @@ tests:
       Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs>
       {{end}}'
   steps:
+    allow_best_effort_post_steps: true
     cluster_profile: aws-cspi-qe
     env:
       BASE_DOMAIN: cspilp.interop.ccitredhat.com
@@ -70,12 +71,16 @@ tests:
       REPORTPORTAL_CMP: Quay-lp-interop
       USER_TAGS: |
         scenario quay
+    post:
+    - chain: cucushift-installer-rehearse-aws-ipi-deprovision
+    - ref: mpiit-data-router-reporter
+    - ref: firewatch-report-issues
+    - ref: job-re-trigger
     test:
     - ref: quay-tests-deploy-quay-aws-s3
     - ref: quay-tests-test-quay-e2e
     - ref: quay-tests-qbo-qe-test
     - ref: quay-tests-cso-qe-test
-    - ref: mpiit-data-router-reporter
     workflow: firewatch-cucushift-installer-rehearse-aws-ipi
 zz_generated_metadata:
   branch: master
