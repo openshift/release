@@ -5,11 +5,8 @@ import json
 import yaml
 
 CONFIG = {
-    # MGMT-25680: stable lease IDs map to hosts through the Prow secret.
+    # MGMT-25680: only seal53 is routed from Prow during the initial POC.
     'assisted-qe-host': {
-        'seal50': 1,
-        'seal51': 1,
-        'seal52': 1,
         'seal53': 1,
     },
     'ibmcloud-perfscale-jp-quota-slice': {
