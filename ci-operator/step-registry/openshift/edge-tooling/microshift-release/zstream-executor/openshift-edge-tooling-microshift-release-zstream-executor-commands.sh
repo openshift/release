@@ -77,44 +77,31 @@ fi
 export INTERNAL_HTTP_PROXY="${INTERNAL_HTTP_PROXY:-http://squid.corp.redhat.com:3128}"
 
 # GitHub App token for gh operations on openshift/microshift.
+# The mint logic is not duplicated here: lib/gh_app_token.sh in the
+# edge-tooling repo (installed by this image) is the single
+# implementation, also sourced by run_ci-testing.sh, which re-mints on
+# every invocation because installation tokens expire after one hour
+# while the executor polls for hours. This initial mint only validates
+# the mounted credentials fail-fast: without a GitHub token preflight's
+# gh check fails for every version and no run can proceed to testing.
 # Every step reports failure explicitly: under 'set -euo pipefail' an
 # unguarded gh-token, curl or JSON-parse failure would kill the script
 # before reaching the error handling below — and with xtrace off in
-# this section, the job would die with no explanation at all. Requests
-# are bounded so a hung connection cannot stall the job either.
-generate_gh_app_token() {
-    local app_id jwt install_id token
-    local -a gh_curl=(curl -sS --fail --connect-timeout 10 --max-time 30)
-    app_id="$(<"${GITHUB_APP_ID_PATH}")" || return 1
-    [[ -n "${app_id}" ]] || return 1
-    jwt="$(gh-token generate --app-id "${app_id}" \
-        --key "${GITHUB_KEY_PATH}" --jwt --token-only)" || return 1
-    [[ -n "${jwt}" ]] || return 1
-    install_id="$("${gh_curl[@]}" \
-        -H "Authorization: Bearer ${jwt}" \
-        -H "Accept: application/vnd.github+json" \
-        "https://api.github.com/repos/openshift/microshift/installation" \
-        | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')" \
-        || return 1
-    [[ -n "${install_id}" ]] || return 1
-    token="$("${gh_curl[@]}" -X POST \
-        -H "Authorization: Bearer ${jwt}" \
-        -H "Accept: application/vnd.github+json" \
-        "https://api.github.com/app/installations/${install_id}/access_tokens" \
-        | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')" \
-        || return 1
-    [[ -n "${token}" && "${token}" != "None" ]] || return 1
-    export GH_TOKEN="${token}"
-}
+# this section, the job would die with no explanation at all.
+GH_APP_TOKEN_LIB="/opt/app-root/src/edge-tooling/plugins/microshift-release/scripts/lib/gh_app_token.sh"
+if [[ ! -f "${GH_APP_TOKEN_LIB}" ]]; then
+    echo "ERROR: ${GH_APP_TOKEN_LIB} not found - the edge-tooling-ai-helpers image is stale (built from a main without the shared token library)."
+    exit 1
+fi
+# shellcheck source=/dev/null
+source "${GH_APP_TOKEN_LIB}"
 
 if [[ -f "${GITHUB_APP_ID_PATH}" ]] && [[ -f "${GITHUB_KEY_PATH}" ]]; then
-    if generate_gh_app_token; then
+    if refresh_gh_app_token; then
         echo "GitHub token generated."
     else
-        # Without a GitHub token, preflight's gh check fails for every
-        # version and no run can proceed to testing — the same total
-        # blockage as missing credentials. Fail fast: the periodic
-        # schedule retries on the next run.
+        # A broken credential set is as total a blockage as a missing
+        # one. Fail fast: the periodic schedule retries on the next run.
         echo "ERROR: failed to generate GitHub token - gh operations are required by release-testing preflight."
         exit 1
     fi
