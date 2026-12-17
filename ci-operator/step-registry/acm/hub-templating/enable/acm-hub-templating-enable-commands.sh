@@ -11,7 +11,11 @@ shopt -s inherit_errexit # xtrace matching sibling acm scripts
 
 export KUBECONFIG="${SHARED_DIR}/kubeconfig"
 if [[ -s "${SHARED_DIR}/proxy-conf.sh" ]]; then
+  # proxy-conf.sh may export HTTP_PROXY with embedded credentials.
+  # shellcheck disable=SC1091
+  set +x
   source "${SHARED_DIR}/proxy-conf.sh"
+  set -x
 fi
 
 echo "Enabling governance-standalone-hub-templating on managed clusters"
