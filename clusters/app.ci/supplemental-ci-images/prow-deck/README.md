@@ -8,15 +8,16 @@ public Deck deployment. The build then applies the second patch from the
 `deck-public-list-patch` ConfigMap.
 
 On [public Deck on core-ci](../../../core-ci/prow/03_deployment/deck_deployment.yaml),
-`DECK_PUBLIC_HIDDEN_REPOS` enables the second patch in tenant mode and lists
-additional hidden orgs or `org/repo` pairs separated by commas. The job list
-requires an allowed tenant and excludes jobs marked `hidden` or with primary or
-extra refs matching the public list or `deck.hidden_repos`. This applies to
-already-created ProwJobs without changing their tenants. It does not change the
+`DECK_PUBLIC_HIDDEN_REPOS` enables the same policy for the job list and direct
+`/prowjob` lookups in tenant mode. It lists additional hidden orgs or
+`org/repo` pairs separated by commas. Both paths require an allowed tenant and
+exclude jobs marked `hidden` or with primary or extra refs matching the public
+list or `deck.hidden_repos`. Direct lookups return HTTP 404 for excluded jobs.
+This applies to already-created ProwJobs without changing their tenants or the
 private Decks. Public badges and live logs also use the filtered job cache;
-history and handlers that load jobs independently are outside this policy. An
-org entry also excludes jobs intentionally exposed by the job generator, so add
-org entries only when all matching jobs should be absent from public Deck.
+artifact history is unchanged. An org entry also excludes jobs intentionally
+exposed by the job generator, so add org entries only when all matching jobs
+should be absent from public Deck.
 
 The build runs every Monday at **03:00 UTC** (04:00 in Warsaw in winter,
 05:00 in summer), and can be started manually. Each build fetches upstream
