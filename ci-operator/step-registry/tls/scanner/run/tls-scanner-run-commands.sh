@@ -41,7 +41,9 @@ run_tls_scan() {
   if [[ -n "${SCANNER_NAMESPACE:-}" ]]; then
       OWNS_NAMESPACE=false
   fi
-  local SCANNER_IMAGE="${PULL_SPEC_TLS_SCANNER_TOOL}"
+  # TLS_SCANNER_IMAGE overrides the CI dependency pullspec when set (e.g. a
+  # temporary public multi-arch image while CI registry promotion catches up).
+  local SCANNER_IMAGE="${TLS_SCANNER_IMAGE:-${PULL_SPEC_TLS_SCANNER_TOOL}}"
   local ARTIFACT_DIR="${ARTIFACT_DIR:-/tmp/artifacts}"
 
   if [[ -n "${TLS_SCANNER_CLUSTER_LABEL:-}" ]]; then
@@ -55,7 +57,14 @@ run_tls_scan() {
         export KUBECONFIG="${SHARED_DIR}/kubeconfig"
         if [[ -z "${SCAN_NAMESPACE:-}" && -f "${SHARED_DIR}/cluster-name" ]]; then
           CLUSTER_NAME="$(<"${SHARED_DIR}/cluster-name")"
-          SCAN_NAMESPACE="clusters-${CLUSTER_NAME}"
+          # AWS HyperShift uses clusters-<name>; IBM Z kubevirt HCP uses
+          # <cluster-namespace>-<name> (see SHARED_DIR/cluster-namespace).
+          if [[ -f "${SHARED_DIR}/cluster-namespace" ]]; then
+            CLUSTER_NS="$(<"${SHARED_DIR}/cluster-namespace")"
+            SCAN_NAMESPACE="${CLUSTER_NS}-${CLUSTER_NAME}"
+          else
+            SCAN_NAMESPACE="clusters-${CLUSTER_NAME}"
+          fi
         fi
         ;;
       guest)
