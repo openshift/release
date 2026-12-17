@@ -43,17 +43,18 @@ resources:
       cpu: "1"
       memory: 1Gi
 tests:
-- as: unit
+- always_run: true
+  as: unit
   commands: GOFLAGS="" make test
   container:
     from: src
-  skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|LICENSE)$
-- as: check
+- always_run: true
+  as: check
   commands: GOFLAGS="" GOLANGCI_LINT_CACHE=/tmp/.cache make check
   container:
     from: src
-  skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|LICENSE)$
-- as: e2e
+- always_run: true
+  as: e2e
   cluster_claim:
     architecture: amd64
     cloud: aws
@@ -61,7 +62,6 @@ tests:
     product: ocp
     timeout: 3h0m0s
     version: "4.22"
-  skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|LICENSE)$
   steps:
     allow_best_effort_post_steps: true
     test:
