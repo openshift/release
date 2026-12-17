@@ -30,41 +30,15 @@ fi
 # The monitor can still generate a dashboard if Chai credentials are unavailable.
 CHAI_MCP_TOKEN=$(cat /var/run/chai-bot/mcp-token 2>/dev/null || true)
 CHAI_MCP_URL=$(cat /var/run/chai-bot/mcp-url 2>/dev/null || true)
-# Temporary endpoint pin for the connection investigation.
-readonly CHAI_MCP_TEMPORARY_URL='https://ship-help-mcp-chai-bot--internal-slack.apps.prod-scale-spoke1-dc-rdu3.itup.redhat.com/personas/openshift_edge_internal/mcp'
-if [[ -n "${CHAI_MCP_URL}" && "${CHAI_MCP_URL}" != "${CHAI_MCP_TEMPORARY_URL}" ]]; then
-    echo "Mounted Chai MCP URL differs from the temporary endpoint." >&2
-fi
 
 cd "${WORK_DIR}"
 MONITOR_EXIT=0
 START_SECONDS=${SECONDS}
 MONITOR_LOG="${ARTIFACT_DIR}/edge-ci-monitor.log"
-# Temporary unauthenticated probe for the monitor rehearsal.
-(
-    set +x
-    probe_url="${CHAI_MCP_TEMPORARY_URL:-}"
-    if [[ "$probe_url" != https://* ]]; then
-        printf 'mcp_probe skipped=url_missing_or_not_https\n'
-    elif ! command -v curl >/dev/null 2>&1; then
-        printf 'mcp_probe skipped=curl_not_installed\n'
-    else
-        rc=0
-        metrics=$(curl -q --silent --globoff --proto '=https' \
-            --connect-timeout 5 --max-time 15 --output /dev/null \
-            --write-out 'http=%{http_code} dns=%{time_namelookup}s tcp=%{time_connect}s tls=%{time_appconnect}s' \
-            --url "$probe_url" 2>/dev/null) || rc=$?
-        printf 'mcp_probe %s curl_exit=%s\n' "$metrics" "$rc"
-    fi
-)
-
-# Keep machine-readable stdout and forward only the bare HTTPS origin to the live log.
-{
-    printf 'Chai MCP endpoint: %s\n' "${CHAI_MCP_TEMPORARY_URL}"
-    CHAI_MCP_TOKEN="${CHAI_MCP_TOKEN}" CHAI_MCP_URL="${CHAI_MCP_TEMPORARY_URL}" PYTHONPATH="${MONITOR_DIR}" \
-        python -u -m edge_ocp_ci_monitor "${args[@]}" \
-        2>&1 > >(tee "${WORK_DIR}/monitor.stdout" | grep --line-buffered -Ex 'https://([[:alnum:].-]+|\[[[:xdigit:]:.]+\])')
-} | tee "${MONITOR_LOG}" || MONITOR_EXIT=$?
+# Send stderr to tee for live diagnostics and keep the machine-readable stdout separate.
+CHAI_MCP_TOKEN="${CHAI_MCP_TOKEN}" CHAI_MCP_URL="${CHAI_MCP_URL}" PYTHONPATH="${MONITOR_DIR}" \
+    python -u -m edge_ocp_ci_monitor "${args[@]}" \
+    2>&1 > "${WORK_DIR}/monitor.stdout" | tee "${MONITOR_LOG}" || MONITOR_EXIT=$?
 unset CHAI_MCP_TOKEN CHAI_MCP_URL
 
 # Publish any reports generated before the process exited.
