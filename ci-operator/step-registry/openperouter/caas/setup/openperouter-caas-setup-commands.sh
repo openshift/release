@@ -149,6 +149,11 @@ export OCP_RELEASE_VERSION=\$(
 )
 "${REPO_DIR}/openshift/ci/isobuilders/${REPO_DEPLOYMENT}/generate_isos.sh" "${WORKDIR}" "${PULL_SECRET}"
 
+echo "  ===> Capturing system CPU count, memory and disk state"
+cat /sys/devices/system/cpu/online
+free -m
+df -h /var/lib/libvirt/
+
 echo "  ===> Deploying the virtual environment"
 export MASTER_MEMORY="${MASTER_MEMORY}"
 export MASTER_DISK="${MASTER_DISK}"
