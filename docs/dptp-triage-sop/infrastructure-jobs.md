@@ -378,16 +378,24 @@ It occurs rarely but when it does, the VPC network is typically the blocking res
 
 ## `periodic-trigger-mabc-images`
 
-This job runs daily to rebuild multi-architecture (amd64 + arm64) container images used in CI infrastructure via
-MultiArchBuildConfig (MABC) resources. It executes `hack/manage_mabc_builds.sh` which deletes and recreates MABC
+Two daily jobs rebuild CI images from the MultiArchBuildConfig (MABC) recipes on their respective clusters.
+`periodic-trigger-mabc-images` refreshes `cli-yq` and `ols-python-build-root` on build10.
+`periodic-trigger-mabc-ci-tools-build-root` refreshes `ci-tools-build-root` on build11 for amd64, arm64 and s390x.
+Each job executes `hack/manage_mabc_builds.sh` which deletes and recreates MABC
 resources, triggering new builds, then waits up to 1 hour for builds to complete and manifests to be pushed.
+
+Before enabling the controller on build11, verify that the output ImageStream exists with
+`oc --context build11 -n ci get imagestream ci-tools-build-root`. If it is missing, ask a cluster
+administrator to create it with `oc --context build11 -n ci create imagestream ci-tools-build-root`.
 
 #### Useful Links
 
-- [Recent executions on Deck](https://prow.ci.openshift.org/?job=periodic-trigger-mabc-images)
+- [Build10 job on Deck](https://prow.ci.openshift.org/?job=periodic-trigger-mabc-images)
+- [Build11 job on Deck](https://prow.ci.openshift.org/?job=periodic-trigger-mabc-ci-tools-build-root)
 - [infra-periodics.yaml (ProwJob configuration)](https://github.com/openshift/release/blob/master/ci-operator/jobs/infra-periodics.yaml)
 - [hack/manage_mabc_builds.sh](https://github.com/openshift/release/blob/master/hack/manage_mabc_builds.sh)
-- [MABC manifests](https://github.com/openshift/release/tree/master/clusters/build-clusters/build-shared/supplemental-ci-images)
+- [Build10 recipes](https://github.com/openshift/release/tree/main/clusters/build-clusters/build10/supplemental-ci-images)
+- [Build11 recipe](https://github.com/openshift/release/tree/main/clusters/build-clusters/build11/supplemental-ci-images)
 - [multi-arch-builder-controller source](https://github.com/openshift/ci-tools/tree/main/cmd/multi-arch-builder-controller)
 
 ### Job times out waiting for MABC to complete
@@ -428,7 +436,7 @@ oc -n ci logs build/ci-tools-build-root-amd64
 Check the multi-arch-builder-controller logs:
 
 ```bash
-oc --context build10 -n ci logs -l app=multi-arch-builder-controller --tail=200
+oc --context build11 -n ci logs -l app=multi-arch-builder-controller --tail=200
 ```
 
 Look for errors like:
