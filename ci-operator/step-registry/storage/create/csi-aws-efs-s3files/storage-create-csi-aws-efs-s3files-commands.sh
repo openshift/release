@@ -58,6 +58,7 @@ else
     echo "STS credentials detected in ${CSI_DRIVER_CONTROLLER_SECRET}, skipping wait for ${CSI_DRIVER_NODE_SECRET}"
 fi
 
+# TODO(jsafrane): don't touch IAM roles
 /usr/bin/volume-create s3 create --kubeconfig "${KUBECONFIG}" --local-aws-creds=true
 echo "Using storageclass ${STORAGECLASS_LOCATION}"
 cat "${STORAGECLASS_LOCATION}"
