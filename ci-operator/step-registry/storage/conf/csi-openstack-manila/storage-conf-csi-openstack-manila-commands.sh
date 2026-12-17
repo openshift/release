@@ -49,6 +49,15 @@ EOF
     echo "StorageClass manifest created at ${SHARED_DIR}/manila-sharenetwork-storageclass.yaml:"
     cat ${SHARED_DIR}/manila-sharenetwork-storageclass.yaml
 
+    # Workflows can explicitly select the cluster that runs the Manila tests.
+    if [[ -n "${MANILA_KUBECONFIG_FILE:-}" ]]; then
+        export KUBECONFIG="${SHARED_DIR}/${MANILA_KUBECONFIG_FILE}"
+        if [[ ! -s "${KUBECONFIG}" ]]; then
+            echo "Missing or empty kubeconfig for Manila tests: ${MANILA_KUBECONFIG_FILE}" >&2
+            exit 1
+        fi
+    fi
+
     # Apply the StorageClass to the cluster
     echo "Applying StorageClass to the cluster..."
     oc apply -f ${SHARED_DIR}/manila-sharenetwork-storageclass.yaml
