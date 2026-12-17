@@ -1602,7 +1602,8 @@ do
     populate_artifact_dir
     if grep -q "VpcEndpointLimitExceeded" "${SHARED_DIR}/install_infrastructure_failure.log" 2>/dev/null; then
       echo "VPC endpoint quota exceeded (VpcEndpointLimitExceeded): quota failures are not retryable, destroy will proceed but retry is unlikely to succeed." >&2
-    elif grep -q "RequestLimitExceeded" "${SHARED_DIR}/install_infrastructure_failure.log" 2>/dev/null; then
+    fi
+    if grep -q "RequestLimitExceeded" "${SHARED_DIR}/install_infrastructure_failure.log" 2>/dev/null; then
       delay=$(( 2 ** tries * 5 ))
       echo "EC2 throttling detected (RequestLimitExceeded): backing off ${delay}s before next attempt (attempt $tries of $max)." >&2
       sleep "${delay}"
