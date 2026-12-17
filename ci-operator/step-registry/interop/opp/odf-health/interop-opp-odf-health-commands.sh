@@ -361,17 +361,18 @@ EOF
         fi
 
         typeset -i maxWait="${RESOURCE_BIND_TIMEOUT}"
-        typeset -i elapsed=0
+        typeset -i deadline=$(( SECONDS + maxWait ))
         typeset phase=""
-        while (( elapsed < maxWait )); do
-            typeset -i remaining=$(( maxWait - elapsed ))
+        while (( SECONDS < deadline )); do
+            typeset -i remaining=$(( deadline - SECONDS ))
+            (( remaining < 1 )) && remaining=1
             phase="$(oc get pvc "${pvcName}" -n "${ODF_NAMESPACE}" -o jsonpath='{.status.phase}' --request-timeout="${remaining}s" 2>>"${_OC_ERR_LOG}" || echo "")"
             if [[ "${phase}" == "Bound" ]]; then
                 break
             fi
             sleep $(( remaining < 5 ? remaining : 5 ))
-            (( elapsed += remaining < 5 ? remaining : 5 )) || true
         done
+        typeset -i elapsed=$(( SECONDS - (deadline - maxWait) ))
 
         oc delete pvc "${pvcName}" -n "${ODF_NAMESPACE}" --wait=false 2>/dev/null || true
 
@@ -433,16 +434,16 @@ EOF
     fi
 
     typeset -i maxWait="${RESOURCE_BIND_TIMEOUT}"
-    typeset -i elapsed=0
+    typeset -i deadline=$(( SECONDS + maxWait ))
     typeset obcPhase=""
-    while (( elapsed < maxWait )); do
-        typeset -i remaining=$(( maxWait - elapsed ))
+    while (( SECONDS < deadline )); do
+        typeset -i remaining=$(( deadline - SECONDS ))
+        (( remaining < 1 )) && remaining=1
         obcPhase="$(oc get obc "${obcName}" -n "${ODF_NAMESPACE}" -o jsonpath='{.status.phase}' --request-timeout="${remaining}s" 2>>"${_OC_ERR_LOG}" || echo "")"
         if [[ "${obcPhase}" == "Bound" ]]; then
             break
         fi
         sleep $(( remaining < 5 ? remaining : 5 ))
-        (( elapsed += remaining < 5 ? remaining : 5 )) || true
     done
 
     if [[ "${obcPhase}" != "Bound" ]]; then
@@ -644,11 +645,6 @@ print(d['items'][0]['status'].get('phase','') if d.get('items') else '')
 
         if [[ "${scPhase}" == "Ready" && "${nbPhase}" == "Ready" ]]; then
             : "ODF ready after ${elapsed}s (StorageCluster=Ready, NooBaa=Ready)"
-            return 0
-        fi
-
-        if [[ "${scPhase}" == "Ready" && -z "${nbPhase}" ]]; then
-            : "StorageCluster Ready, no NooBaa deployed (acceptable)"
             return 0
         fi
 
