@@ -1,0 +1,33 @@
+base_images:
+  telco-runner:
+    name: telco-runner
+    namespace: ci
+    tag: latest
+build_root:
+  image_stream_tag:
+    name: release
+    namespace: openshift
+    tag: rhel-9-release-golang-1.23-openshift-4.19
+images:
+  items:
+  - dockerfile_literal: |-
+      FROM telco-runner
+      COPY . /telco5gci
+      RUN pip3 install --no-cache-dir -r /telco5gci/requirements.txt
+    from: telco-runner
+    to: telco5gci
+promotion:
+  to:
+  - name: telco5gci
+    namespace: ocp-kni
+resources:
+  '*':
+    limits:
+      memory: 2Gi
+    requests:
+      cpu: 100m
+      memory: 200Mi
+zz_generated_metadata:
+  branch: master
+  org: openshift-kni
+  repo: telco5gci
