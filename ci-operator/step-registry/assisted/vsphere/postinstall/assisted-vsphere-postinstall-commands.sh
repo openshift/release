@@ -88,6 +88,21 @@ fi
 
 oc patch clusterversion version --type json -p '[{"op": "remove", "path": "/spec/channel"}]}]'
 
+
+report_vsphere_operator_state() {
+  echo "----- clusteroperator state -----"
+  oc get clusteroperators.config.openshift.io storage cloud-controller-manager image-registry \
+    -o custom-columns='NAME:.metadata.name,AVAILABLE:.status.conditions[?(@.type=="Available")].status,DEGRADED:.status.conditions[?(@.type=="Degraded")].status,MESSAGE:.status.conditions[?(@.type=="Degraded")].message' || true
+  echo "----- infrastructure vcenter -----"
+  oc get infrastructure cluster -o jsonpath='{.spec.platformSpec.vsphere.vcenters}' || true
+  echo
+  echo "----- csi credential keys -----"
+  oc get secret vmware-vsphere-cloud-credentials -n openshift-cluster-csi-drivers \
+    -o go-template='{{range $k, $v := .data}}{{$k}}{{"\n"}}{{end}}' 2>/dev/null || true
+  echo "----- vsphere csi driver operand -----"
+  oc get clustercsidrivers.operator.openshift.io -o custom-columns='NAME:.metadata.name,PHASE:.status.phase' 2>/dev/null || true
+}
+
 until \
   oc wait --all=true clusteroperator --for='condition=Available=True' >/dev/null && \
   oc wait --all=true clusteroperator --for='condition=Progressing=False' >/dev/null && \
