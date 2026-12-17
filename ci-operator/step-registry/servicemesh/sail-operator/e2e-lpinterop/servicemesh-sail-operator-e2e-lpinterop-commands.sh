@@ -37,7 +37,7 @@ if [ "${MAP_TESTS}" = "true" ]; then
         "${_fURL[@]}" \
 https://raw.githubusercontent.com/RedHatQE/OpenShift-LP-QE--Tools/refs/heads/main/libs/bash/ci-operator/interop/common/ExitTrap--PostProcessPrep.sh
     )"; trap '
-        LP_IO__ET_PPP__NEW_TS_NAME="${DR__RP__CR_COMP_NAME}--%s" \
+        LP_IO__ET_PPP__NEW_TS_NAME="${LP_QE__CR__TS_NAME__PFX__SERVICEMESH}--%s" \
             ExitTrap--PostProcessPrep junit--servicemesh-operator__e2e-lpinterop.xml
     ' EXIT
 fi
@@ -272,7 +272,7 @@ while IFS= read -r -d '' result_file; do
     # Map tests if needed for related use cases
     mapTestsForComponentReadiness "$result_file"
 
-    # Send junit file to shared dir for Data Router Reporter step (use basename to avoid overwriting files with same name)
+    # Send junit file to shared dir (use basename to avoid overwriting files with same name)
     cp -- "$result_file" "${SHARED_DIR}/$(basename "$result_file")"
 done < <(find "${ARTIFACT_DIR}" -type f -iname "*.xml" -print0)
 
