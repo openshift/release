@@ -165,6 +165,7 @@ bash -x "${REPO_DIR}/openshift/ci/vmlab/lab-up.sh" \
   "${WORKDIR}/appliance/appliance.iso" \
   "${WORKDIR}/configimage/agentconfig.noarch.iso"
 
+echo "  ===> Copying kubeconfig to /root/kubeconfig"
 KUBECONFIG="${WORKDIR}/configimage/auth/kubeconfig"
 cp "\${KUBECONFIG}" /root/kubeconfig
 REMOTE_SETUP
