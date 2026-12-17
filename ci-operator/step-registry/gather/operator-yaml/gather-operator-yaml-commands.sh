@@ -12,9 +12,10 @@ else
     status=$?
 fi
 
-# Keep packager failures local to this step. Prow's best-effort setting applies to the whole workflow.
+# Best-effort workflows still record this step's failure.
 echo "Operator YAML archive could not be assembled (exit code ${status})." >&2
 if [[ -n "${ARTIFACT_DIR:-}" ]] && mkdir -p "${ARTIFACT_DIR}"; then
     printf '{"schemaVersion":1,"steps":[],"status":"failed","exitCode":%d}\n' "${status}" > "${ARTIFACT_DIR}/operator-yaml-index.json" ||
         echo "Could not write the operator YAML failure index." >&2
 fi
+exit "$status"

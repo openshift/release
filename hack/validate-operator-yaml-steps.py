@@ -11,7 +11,6 @@ import yaml
 REGISTRY = Path("ci-operator/step-registry")
 NVIDIA_CONFIG = Path("ci-operator/config/rh-ecosystem-edge/nvidia-ci")
 GATHER = "gather-operator-yaml"
-STEP_EXPORT = re.compile(r"^[ \t]*export[ \t]+OPERATOR_YAML_STEP=(\S+)", re.MULTILINE)
 
 
 def load_yaml(path):
@@ -40,27 +39,53 @@ def step_commands(steps, registry_files):
             yield step["as"], step["commands"]
 
 
+def exported_values(commands, name):
+    """Read literal exports from a step's commands."""
+    pattern = rf"^[ \t]*export[ \t]+{name}=(\S+)"
+    return [value.strip("\"'") for value in re.findall(pattern, commands, re.MULTILINE)]
+
+
+def producer_steps(steps, registry_files):
+    """Yield producers, their handoff names, and whether they publish the archive."""
+    commands_by_step = step_commands(steps.get("pre", []) + steps.get("test", []), registry_files)
+    for alias, commands in commands_by_step:
+        names = exported_values(commands, "OPERATOR_YAML_STEP")
+        if names:
+            archive_here = exported_values(commands, "OPERATOR_YAML_ARCHIVE_IN_STEP") == ["true"]
+            yield alias, names, archive_here
+
+
 def check_steps(steps, registry_files):
-    """Report differences between resolved producer aliases and their handoff names."""
+    """Validate handoff names and how the workflow publishes its archive."""
     env = steps.get("env", {})
     post = expand_chains(steps.get("post", []), registry_files)
-    if not any(step.get("ref") == GATHER for step in post):
-        if "OPERATOR_YAML_STEPS" in env and "workflow" not in steps:
-            yield f"OPERATOR_YAML_STEPS requires the {GATHER} post step"
-        return
+    gathers = any(step.get("ref") == GATHER for step in post)
+    if not gathers and "workflow" in steps:
+        return  # The referenced workflow is checked separately.
 
-    expected = env.get("OPERATOR_YAML_STEPS", "").split()
     producers = []
-    for alias, commands in step_commands(steps.get("pre", []) + steps.get("test", []), registry_files):
-        exported = [name.strip("\"'") for name in STEP_EXPORT.findall(commands)]
-        if not exported:
-            continue
+    archives_in_step = []
+    for alias, exported, archive_here in producer_steps(steps, registry_files):
         producers.append(alias)
+        if archive_here:
+            archives_in_step.append(alias)
         if exported != [alias]:
             yield f"{alias} exports OPERATOR_YAML_STEP={', '.join(exported)}, expected {alias}"
 
+    if archives_in_step:
+        if archives_in_step != producers or len(producers) != 1 or gathers or "OPERATOR_YAML_STEPS" in env:
+            yield "OPERATOR_YAML_ARCHIVE_IN_STEP requires one producer without a separate gather step"
+        return
+    if not gathers:
+        if producers or "OPERATOR_YAML_STEPS" in env:
+            yield f"operator YAML producers require the {GATHER} post step"
+        return
+
+    expected = env.get("OPERATOR_YAML_STEPS", "").split()
     if not producers or sorted(expected) != sorted(producers):
         yield f"OPERATOR_YAML_STEPS lists {expected}, resolved producers are {producers}"
+    if steps.get("allow_best_effort_post_steps") is not True:
+        yield f"{GATHER} requires allow_best_effort_post_steps"
 
 
 def configurations():
