@@ -238,14 +238,30 @@ model endpoint. The ci-tools pilot uses the repository’s usual build cluster,
 which currently provides both capabilities. The corporate endpoint requires a
 trusted CA.
 
+## Project image workflow
+
+`openshift-agentic-validate-images` is the optional ci-tools presubmit. The
+planner reads the PR and its diff and selects an image for each check from the
+repository’s ci-operator project image definitions. The execution step waits
+for the ordinary `images` job to publish those images in the shared
+ci-operator namespace. It verifies that each published image matches the
+pipeline digest and records the pull specs in `images.json`. If the image job
+is missing, failed, or does not publish a selected image within the wait limit,
+the affected check is unable to verify.
+
+Each invocation uses a fresh networkless container with text fixtures under
+`/fixtures` and a writable `/work`. The runner collects arguments, output, and
+exit status as evidence. Image execution has no cluster access or credentials.
+Changes whose behavior requires a live cluster need the cluster workflow.
+
 ## Tools workflow
 
 Use `openshift-agentic-validate-tools` with the CI-built image as the
 `VALIDATION_TOOLS_IMAGE` dependency. Set `VALIDATION_TOOLS` to the executable
 basenames and `VALIDATION_TOOLS_DIR` to their directory in the image. The
 supervisor copies the executables from a stopped container without running it.
-For example, the non-blocking `ci-tools` job takes `ci-operator-prowgen` from
-`pipeline:bin` and tests it with local fixtures. The tools sandbox receives no
+The existing CLI rehearsal uses this path to test a released `ci-operator-prowgen`
+with local fixtures. The tools sandbox receives no
 payload image, kubeconfig, API broker, or provisioning credentials.
 
 The tools workflow uses Granite for structured planning and Qwen at low

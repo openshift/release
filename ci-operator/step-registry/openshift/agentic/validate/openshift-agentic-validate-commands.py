@@ -10,6 +10,7 @@ import base64
 import copy
 import contextlib
 import email.utils
+import functools
 import hashlib
 import json
 import os
@@ -31,6 +32,7 @@ import urllib.request
 import uuid
 import xml.etree.ElementTree as ET
 
+SERVICE_ACCOUNT = Path("/var/run/secrets/kubernetes.io/serviceaccount")
 MAX_RESPONSE = 2 * 1024 * 1024
 MAX_MODEL_INPUT_BYTES = 512 * 1024
 MODEL_OUTPUT_TOKENS = 4096
@@ -43,6 +45,9 @@ MAX_COMMAND_OUTPUT_BYTES = 65536
 JIRA_URL = "https://redhat.atlassian.net"
 ISSUE_KEY = re.compile(r"\b[A-Z][A-Z0-9]+-[0-9]+\b")
 SHA = re.compile(r"[a-f0-9]{40}")
+IMAGE_TAG = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
+IMAGE_DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
+BUILD_REGISTRY = re.compile(r"registry\.build[0-9]+\.ci\.openshift\.org")
 CHECK_ID = re.compile(r"[a-z][a-z0-9-]{0,63}")
 # Permit full-page citations without consuming the JSON string's closing quote.
 SOURCE_REFERENCE = re.compile(r'^https://[^/\s"]+/[^"\s][^"\r\n]*$')
@@ -101,6 +106,12 @@ In tools mode, use the CI-built tools listed in sources.tools under /tools, with
 portable local fixtures under /work. There is no Kubernetes API or network access.
 Exercise the changed tool through its normal entry point and describe concrete
 output or filesystem assertions. Do not assume a source checkout or compiler.
+In images mode, select the project image for each check from sources.images,
+using the changed code, Dockerfile contexts, and PR intent. Each check's image
+field is the selected configured image name. The executor runs the published
+image in a networkless container with local text fixtures. Use concrete
+behavioral assertions. Report a gap if no project image can exercise the
+changed behavior or if the scenario needs external services or a cluster.
 Never invent supervisor files, resource names, container names or binaries.
 Use the linked issue key, or an empty issue string for PR-only checks. Give every
 check a descriptive issue-specific ID, never an example/schema placeholder.
@@ -169,7 +180,7 @@ files created inside /work are not report evidence. Issue one function call per
 turn. Do not call record_result before observing the command output.
 Malformed shell is rejected before execution and is not product evidence.
 Repair the reported syntax and retry run_command; do not record a result for it.
-Each command has a hard 90-second deadline. Do not follow logs, open interactive
+Each invocation has a hard 90-second deadline. Do not follow logs, open interactive
 sessions, or start indefinite commands.
 """
 
@@ -192,6 +203,21 @@ This sandbox has no cluster or network. Read the verified_tools inventory in the
 runtime context, invoke a staged CI binary by its /tools path, and use /work for
 disposable fixtures. Assert actual output or filesystem effects of the PR-built
 tool. Do not substitute a different binary, step around the tool, or build a fix.
+"""
+
+
+IMAGE_EXECUTION = """
+Use run_image. It runs the image assigned to the check
+from the verified digest inventory. Supply container arguments as an array.
+Keep the default image entrypoint by passing an empty entrypoint string. For
+an image configured with CMD but no ENTRYPOINT, supply the actual executable
+as the entrypoint when overriding arguments. If a shell is available in the
+image, you can use it to run the actual executable and print relevant generated
+files during the same invocation. Optional text fixtures are mounted read-only
+at /fixtures. Use /work for output and print the observations before exiting.
+Each invocation has a fresh /work and no network or cluster access. Evaluate
+the product behavior indicated by the output. A container setup error or a
+missing test prerequisite is unable_to_verify.
 """
 
 
@@ -345,6 +371,31 @@ def local_image(image, registry_auth):
     return json.loads(podman(["image", "inspect", image]))[0]["Id"]
 
 
+def command_output(process):
+    """Bound command time and captured output before publishing any evidence."""
+    deadline = time.monotonic() + COMMAND_TIMEOUT_SECONDS
+    output = bytearray()
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired("sandbox command", COMMAND_TIMEOUT_SECONDS, output=bytes(output))
+        readable, _, _ = select.select([process.stdout], [], [], remaining)
+        if not readable:
+            raise subprocess.TimeoutExpired("sandbox command", COMMAND_TIMEOUT_SECONDS, output=bytes(output))
+        data = os.read(process.stdout.fileno(), MAX_COMMAND_OUTPUT_BYTES)
+        if not data:
+            break
+        output.extend(data)
+        if len(output) > MAX_COMMAND_OUTPUT_BYTES:
+            raise SandboxError("sandbox output limit exceeded; observation incomplete")
+    try:
+        status = process.wait(timeout=max(0.01, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired as error:
+        error.output = bytes(output)
+        raise
+    return output.decode("utf-8", errors="replace"), status
+
+
 class Sandbox:
     def __init__(self, directory, target=None, registry_auth=None):
         self.directory = Path(directory)
@@ -438,36 +489,12 @@ class Sandbox:
             self.__exit__(None, None, None)
             raise
 
-    def command_output(self, process):
-        """Bound command time and captured output before publishing any evidence."""
-        deadline = time.monotonic() + COMMAND_TIMEOUT_SECONDS
-        output = bytearray()
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise subprocess.TimeoutExpired("sandbox command", COMMAND_TIMEOUT_SECONDS, output=bytes(output))
-            readable, _, _ = select.select([process.stdout], [], [], remaining)
-            if not readable:
-                raise subprocess.TimeoutExpired("sandbox command", COMMAND_TIMEOUT_SECONDS, output=bytes(output))
-            data = os.read(process.stdout.fileno(), MAX_COMMAND_OUTPUT_BYTES)
-            if not data:
-                break
-            output.extend(data)
-            if len(output) > MAX_COMMAND_OUTPUT_BYTES:
-                raise SandboxError("sandbox output limit exceeded; observation incomplete")
-        try:
-            status = process.wait(timeout=max(0.01, deadline - time.monotonic()))
-        except subprocess.TimeoutExpired as error:
-            error.output = bytes(output)
-            raise
-        return output.decode("utf-8", errors="replace"), status
-
     def run(self, text):
         """Run one command; stop the entire container on timeout or cancellation."""
         args = ["podman", "exec", self.name, "bash", "-c", text]
         with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
             try:
-                return self.command_output(process)
+                return command_output(process)
             except BaseException:
                 # Killing only the client leaves the command alive in-container.
                 self.stop()
@@ -550,7 +577,7 @@ def retry_after_seconds(value):
     return None
 
 
-def request_json(url, headers=None, payload=None, ca_file=None, timeout=90):
+def request_json(url, headers=None, payload=None, ca_file=None, timeout=90, missing_ok=False):
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
         raise ValidationError("API endpoints must be HTTPS URLs without credentials")
@@ -570,6 +597,8 @@ def request_json(url, headers=None, payload=None, ca_file=None, timeout=90):
             result = response.read(MAX_RESPONSE + 1)
     except urllib.error.HTTPError as error:
         # Response bodies can contain credentials or private issue content.
+        if error.code == 404 and missing_ok:
+            return {}
         if error.code == 429:
             raise RateLimitError(retry_after_seconds((error.headers or {}).get("Retry-After"))) from None
         raise ValidationError(f"API returned HTTP {error.code}") from None
@@ -837,12 +866,35 @@ def capture_issue(key, secrets):
     return issue
 
 
+def configured_images(sources):
+    """Get the project build targets and their input paths from the CI config."""
+    org, repo = sources["repository"].split("/")
+    query = urllib.parse.urlencode({"org": org, "repo": repo, "branch": required("PULL_BASE_REF")})
+    config = request_json(f"https://config.ci.openshift.org/config?{query}")
+    images = {}
+    for image in config.get("images", {}).get("items", []):
+        tag = image["to"]
+        if not IMAGE_TAG.fullmatch(tag):
+            continue
+        ref = image.get("ref")
+        stable_tag = tag.removesuffix(f"-{ref}") if ref else tag
+        paths = [path["source_path"] for entry in image.get("inputs", {}).values()
+                 for path in entry.get("paths", [])]
+        images[tag] = {"context": image.get("context_dir", "."), "inputs": paths,
+                       "published_tag": stable_tag}
+    if not images:
+        raise ValidationError("CI config has no project images to validate")
+    return images
+
+
 def capture_sources():
     """Collect trusted PR identity and private planning input from GitHub/Jira."""
     sources = tested_pull_request()
     sources["mode"] = validation_mode()
     if sources["mode"] == "tools":
         sources["tools"] = tool_names()
+    elif sources["mode"] == "images":
+        sources["images"] = configured_images(sources)
     scope = os.environ.get("VALIDATION_SCOPE", "").strip()
     if scope:
         sources["scope"] = scope
@@ -894,14 +946,18 @@ def validate_check_text(check):
         raise ValidationError(f"check {check_id} has no actions")
 
 
-def validate_check(check, issues, seen):
+def validate_check(check, issues, seen, images):
     """Validate one check and its link to captured source requirements."""
     fields = {
         "id", "source", "reference", "issue", "requirement",
         "prerequisites", "actions", "expected", "evidence",
     }
+    if images is not None:
+        fields.add("image")
     if not isinstance(check, dict) or set(check) != fields:
         raise ValidationError("check has missing or unsupported fields")
+    if images is not None and (not isinstance(check["image"], str) or check["image"] not in images):
+        raise ValidationError("check must select a configured project image")
     check_id = check["id"]
     if not isinstance(check_id, str) or not CHECK_ID.fullmatch(check_id) or check_id in seen:
         raise ValidationError("invalid or duplicate check ID")
@@ -940,6 +996,10 @@ def validate_plan(plan):
     if set(plan) - keys:
         raise ValidationError("plan has unsupported fields")
     if plan.get("ready") is not True:
+        gaps = plan.get("gaps", [])
+        if plan.get("sources", {}).get("mode") == "images" and isinstance(gaps, list) and gaps:
+            raise ValidationError("image validation cannot be planned: " + "; ".join(
+                gap for gap in gaps if isinstance(gap, str))[:1000])
         raise ValidationError("model did not mark the plan ready")
     if plan.get("gaps") != []:
         raise ValidationError("plan has unresolved gaps")
@@ -954,8 +1014,9 @@ def validate_plan(plan):
     seen = set()
     covered = set()
     issues = {item["key"]: item for item in plan.get("sources", {}).get("issues", [])}
+    images = plan["sources"].get("images", {}) if plan["sources"].get("mode") == "images" else None
     for check in checks:
-        issue = validate_check(check, issues, seen)
+        issue = validate_check(check, issues, seen, images)
         validate_reference(check, plan["sources"])
         if issue:
             covered.add(issue)
@@ -985,7 +1046,10 @@ def plan_markdown(plan):
         lines += [f"Assumption: {assumption}", ""]
     for check in plan["checks"]:
         lines += [f'## Check {check["id"]}', "", f'Source: {check["source"]}; {check["reference"]}; {check["issue"]}', "",
-                  f'Requirement: {check["requirement"]}', "", "Prerequisites:"]
+                  f'Requirement: {check["requirement"]}', ""]
+        if "image" in check:
+            lines += [f'Project image: {check["image"]}', ""]
+        lines.append("Prerequisites:")
         lines.extend(f"- {item}" for item in check["prerequisites"])
         lines += ["", "Actions:"]
         lines.extend(f"{index}. {item}" for index, item in enumerate(check["actions"], 1))
@@ -1008,6 +1072,10 @@ def plan_response_format(sources):
     response_format = copy.deepcopy(PLAN_RESPONSE_FORMAT)
     reference = response_format["json_schema"]["schema"]["properties"]["checks"]["items"]["properties"]["reference"]
     reference["pattern"] = "^(" + pages + r')([# ][^"\r\n]*)?$'
+    if sources["mode"] == "images":
+        check = response_format["json_schema"]["schema"]["properties"]["checks"]["items"]
+        check["properties"]["image"] = {"type": "string", "enum": sorted(sources["images"])}
+        check["required"].append("image")
     return response_format
 
 
@@ -1190,6 +1258,14 @@ TOOLS = [
 ]
 
 
+IMAGE_TOOL = tool(
+    "run_image", "Run the planned image and capture its output and status.",
+    {"check_id": {"type": "string"}, "arguments": {"type": "array", "items": {"type": "string"}},
+     "entrypoint": {"type": "string"}, "fixtures": {"type": "object", "additionalProperties": {"type": "string"}}},
+    ["check_id", "arguments", "entrypoint", "fixtures"],
+)
+
+
 class Execution:  # pylint: disable=too-many-instance-attributes
     """Owns evidence and result checkpoints outside the agent sandbox."""
 
@@ -1200,6 +1276,7 @@ class Execution:  # pylint: disable=too-many-instance-attributes
         self.secrets = secrets
         self.results = {}
         self.evidence = {}
+        self.product_evidence = set()
         self.command_number = 0
         self.command_rejections = []
         self.rejected_checks = set()
@@ -1213,8 +1290,10 @@ class Execution:  # pylint: disable=too-many-instance-attributes
             raise ValidationError("tool names an unplanned check")
         if check_id in self.results:
             raise ValidationError("result already recorded; it cannot be replaced")
-        if name == "run_command":
+        if name == "run_command" and isinstance(self.sandbox, Sandbox):
             return self.run_command(args)
+        if name == "run_image" and isinstance(self.sandbox, ProjectImages):
+            return self.run_image(args)
         if name == "record_result":
             return self.record_result(args)
         raise ValidationError("unsupported tool")
@@ -1237,28 +1316,56 @@ class Execution:  # pylint: disable=too-many-instance-attributes
             write_json(self.artifacts / "command-rejections.json", self.command_rejections)
             return {"error": "invalid shell syntax; repair the command and retry run_command",
                     "details": details, "product_observation": False}
-        self.command_number += 1
+        return self.observe(args["check_id"], f"$ {text}", functools.partial(self.sandbox.run, text))
+
+    def run_image(self, args):
         check_id = args["check_id"]
+        image = next(check["image"] for check in self.plan["checks"] if check["id"] == check_id)
+        arguments, entrypoint, fixtures = args.get("arguments"), args.get("entrypoint"), args.get("fixtures")
+        if set(args) != {"check_id", "arguments", "entrypoint", "fixtures"} or (
+                not isinstance(arguments, list) or len(arguments) > 64 or
+                any(not isinstance(arg, str) or len(arg) > 4096 or "\x00" in arg for arg in arguments) or
+                not isinstance(entrypoint, str) or len(entrypoint) > 512 or "\x00" in entrypoint):
+            raise ValidationError("invalid image arguments")
+        with tempfile.TemporaryDirectory(prefix="wave-fixtures-") as temporary:
+            directory = Path(temporary)
+            write_fixtures(directory, fixtures)
+            digest = self.sandbox.images[image]
+            summary = json.dumps({"image": digest, "entrypoint": entrypoint,
+                                  "arguments": arguments, "fixtures": fixtures}, indent=2)
+            return self.observe(check_id, summary, functools.partial(
+                self.sandbox.run, digest, arguments, entrypoint, directory))
+
+    def observe(self, check_id, description, run):
+        """Capture a completed invocation before allowing a product result."""
+        self.command_number += 1
         path = f"evidence/{self.command_number:04d}-{check_id}.txt"
-        atomic_write(self.artifacts / path, redact(f"$ {text}\n\nCommand started; observation incomplete.\n", self.secrets))
+        atomic_write(self.artifacts / path, redact(f"{description}\n\nInvocation started; observation incomplete.\n", self.secrets))
         self.evidence[path] = check_id
         try:
-            output, status = self.sandbox.run(text)
+            output, status = run()
         except (subprocess.SubprocessError, SandboxError, DeadlineExceeded, OSError) as error:
             output = getattr(error, "output", None) or ""
             if isinstance(output, bytes):
                 output = output.decode("utf-8", errors="replace")
             reason = safe_error(error)
-            evidence = redact(f"$ {text}\n\n{output}\n\nObservation incomplete: {reason}\n", self.secrets)
+            evidence = redact(f"{description}\n\n{output}\n\nObservation incomplete: {reason}\n", self.secrets)
             atomic_write(self.artifacts / path, evidence)
             self.record_result({"check_id": check_id, "outcome": "unable_to_verify",
                                 "observed": reason, "evidence": [path]})
             raise
         output = redact(output, self.secrets)
+        if isinstance(self.sandbox, ProjectImages) and status in (125, 126, 127):
+            self.rejected_checks.add(check_id)
+            evidence = redact(f"{description}\n\n{output}\n\nContainer invocation exited with status {status}.\n",
+                              self.secrets)
+            atomic_write(self.artifacts / path, evidence)
+            return {"output": output[-24000:], "exit_status": status, "evidence": path,
+                    "error": "container or executable unavailable; fix invocation or record unable_to_verify"}
         self.rejected_checks.discard(check_id)
-        evidence = redact(f"$ {text}\n\n{output}\n\nExit status: {status}\n", self.secrets)
+        evidence = redact(f"{description}\n\n{output}\n\nExit status: {status}\n", self.secrets)
         atomic_write(self.artifacts / path, evidence)
-        self.evidence[path] = check_id
+        self.product_evidence.add(path)
         return {"output": output[-24000:], "exit_status": status, "evidence": path}
 
     def validate_evidence(self, check_id, evidence):
@@ -1285,10 +1392,10 @@ class Execution:  # pylint: disable=too-many-instance-attributes
         check_id = args["check_id"]
         evidence = args["evidence"]
         self.validate_evidence(check_id, evidence)
-        if outcome in ("pass", "fail") and not evidence:
-            raise ValidationError("pass/fail requires command evidence")
+        if outcome in ("pass", "fail") and not (self.product_evidence.intersection(evidence)):
+            raise ValidationError("pass/fail requires evidence from a completed invocation")
         if outcome in ("pass", "fail") and check_id in self.rejected_checks:
-            raise ValidationError("repair rejected shell before recording a product result")
+            raise ValidationError("complete a valid invocation before recording a product result")
         self.results[check_id] = {
             "check_id": check_id,
             "outcome": outcome,
@@ -1316,20 +1423,31 @@ class Execution:  # pylint: disable=too-many-instance-attributes
     def available_tools(self):
         """Bind tool IDs to pending checks and collect evidence before results."""
         remaining = [check["id"] for check in self.plan["checks"] if check["id"] not in self.results]
-        command_tool = copy.deepcopy(TOOLS[0])
+        command_tool = copy.deepcopy(IMAGE_TOOL if isinstance(self.sandbox, ProjectImages) else TOOLS[0])
         command_tool["function"]["parameters"]["properties"]["check_id"]["enum"] = remaining
         tools = [command_tool]
         observed = [check_id for check_id in remaining
                     if check_id in self.evidence.values() and check_id not in self.rejected_checks]
-        if observed:
+        reportable = remaining if isinstance(self.sandbox, ProjectImages) else observed
+        if reportable:
             result_tool = copy.deepcopy(TOOLS[1])
-            result_tool["function"]["parameters"]["properties"]["check_id"]["enum"] = observed
+            result_tool["function"]["parameters"]["properties"]["check_id"]["enum"] = reportable
             tools.append(result_tool)
         return tools
 
     def run(self, model, mode, runtime):
-        instructions = CLUSTER_EXECUTION if mode == "cluster" else TOOLS_EXECUTION
-        messages = [{"role": "system", "content": EXECUTE_PROMPT + instructions},
+        instructions = {"cluster": CLUSTER_EXECUTION, "tools": TOOLS_EXECUTION, "images": IMAGE_EXECUTION}[mode]
+        prompt = EXECUTE_PROMPT
+        if mode == "images":
+            prompt = prompt.replace("run_command", "run_image")
+            for check in self.plan["checks"]:
+                if check["image"] not in self.sandbox.images:
+                    self.record_result({"check_id": check["id"], "outcome": "unable_to_verify",
+                                        "observed": "The images job did not publish the selected image in time.",
+                                        "evidence": []})
+        if len(self.results) == len(self.plan["checks"]):
+            return
+        messages = [{"role": "system", "content": prompt + instructions},
                     {"role": "user", "content": plan_markdown(self.plan)},
                     {"role": "user", "content": json.dumps(runtime)}]
         for _ in range(integer("VALIDATION_MAX_TURNS", 40, 100)):
@@ -1464,8 +1582,8 @@ def prepare_cluster(shared, directory, artifacts, model_token, registry_auth):
 
 def validation_mode():
     mode = os.environ.get("VALIDATION_MODE", "cluster")
-    if mode not in ("cluster", "tools"):
-        raise ValidationError("VALIDATION_MODE must be cluster or tools")
+    if mode not in ("cluster", "tools", "images"):
+        raise ValidationError("VALIDATION_MODE must be cluster, tools or images")
     return mode
 
 
@@ -1484,9 +1602,9 @@ def pipeline_image_auth(image, directory, registry_auth):
     ns = os.environ.get("NAMESPACE", "")
     if not ns or not repository.startswith(f"{ns}/pipeline@"):
         return registry_auth
-    if not re.fullmatch(r"registry\.build[0-9]+\.ci\.openshift\.org", registry):
+    if not BUILD_REGISTRY.fullmatch(registry):
         raise ValidationError("unexpected CI pipeline registry hostname")
-    token = Path("/var/run/secrets/kubernetes.io/serviceaccount/token")
+    token = SERVICE_ACCOUNT / "token"
     if not token.is_file():
         raise ValidationError("CI pipeline registry requires the job service account token")
     config = json.loads(registry_auth.read_text(encoding="utf-8"))
@@ -1534,6 +1652,136 @@ def prepare_tools(directory, artifacts, sources, registry_auth):
     return {"verified_tools": tools}
 
 
+def ci_image_stream(namespace, stream, headers):
+    """Read only the named ImageStream using the step service account."""
+    api = "https://kubernetes.default.svc/apis/image.openshift.io/v1"
+    return request_json(f"{api}/namespaces/{namespace}/imagestreams/{stream}",
+                        headers, ca_file=str(SERVICE_ACCOUNT / "ca.crt"), timeout=20, missing_ok=True)
+
+
+def published_image(pipeline, stable, namespace, name, stable_tag):
+    """Pin only the current pipeline build that the images target published."""
+    repository = pipeline.get("status", {}).get("publicDockerImageRepository", "")
+    host, _, path = repository.partition("/")
+    if not repository:
+        return None
+    if not BUILD_REGISTRY.fullmatch(host) or path != f"{namespace}/pipeline":
+        raise ValidationError("unexpected CI pipeline image repository")
+    for tag in pipeline.get("status", {}).get("tags", []):
+        if tag["tag"] == name and tag.get("items"):
+            digest = tag["items"][0]["image"]
+            break
+    else:
+        return None
+    if not IMAGE_DIGEST.fullmatch(digest):
+        raise ValidationError("invalid CI image digest")
+    for tag in stable.get("spec", {}).get("tags", []):
+        source = tag.get("from", {})
+        if tag["name"] == stable_tag and source.get("kind") == "ImageStreamImage" and (
+                source.get("namespace", namespace) == namespace and source.get("name") == f"pipeline@{digest}"):
+            return f"{repository}@{digest}"
+    return None
+
+
+def prepare_images(plan, artifacts):
+    """Wait for the selected outputs of the parallel images job."""
+    namespace = required("NAMESPACE")
+    if not re.fullmatch(r"ci-op-[a-z0-9-]+", namespace):
+        raise ValidationError("expected the current ci-operator build namespace")
+    token = (SERVICE_ACCOUNT / "token").read_text(encoding="utf-8").strip()
+    headers = {"Authorization": f"Bearer {token}"}
+    pending = {check["image"] for check in plan["checks"]}
+    images = {}
+    deadline = time.monotonic() + integer("VALIDATION_IMAGE_WAIT_SECONDS", 900, 1800)
+    while pending:
+        pipeline = ci_image_stream(namespace, "pipeline", headers)
+        stable = ci_image_stream(namespace, "stable", headers)
+        for name in sorted(pending):
+            stable_tag = plan["sources"]["images"][name]["published_tag"]
+            image = published_image(pipeline, stable, namespace, name, stable_tag)
+            if image:
+                images[name] = image
+                pending.remove(name)
+        if not pending or time.monotonic() >= deadline:
+            break
+        time.sleep(min(10, max(0, deadline - time.monotonic())))
+    write_json(artifacts / "images.json", {"revision": plan["sources"]["revision"],
+                                          "images": images, "unavailable": sorted(pending)})
+    return {"verified_images": images}
+
+
+def write_fixtures(directory, fixtures):
+    """Stage bounded text files with safe paths in a private, read-only mount."""
+    if not isinstance(fixtures, dict) or len(fixtures) > 20:
+        raise ValidationError("fixtures must contain at most twenty text files")
+    size = 0
+    for name, content in fixtures.items():
+        parts = name.split("/")
+        if len(name) > 240 or any(not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", part) for part in parts):
+            raise ValidationError("invalid fixture path")
+        if not isinstance(content, str):
+            raise ValidationError("fixture content must be text")
+        size += len(content.encode())
+        if size > MAX_COMMAND_OUTPUT_BYTES:
+            raise ValidationError("fixtures exceed the size limit")
+    for name, content in fixtures.items():
+        target = directory / name
+        if any(parent.relative_to(directory).as_posix() in fixtures for parent in target.parents
+               if parent != directory and directory in parent.parents):
+            raise ValidationError("fixture paths overlap")
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+        target.write_text(content, encoding="utf-8")
+        target.chmod(0o644)
+        for parent in target.parents:
+            parent.chmod(0o755)
+            if parent == directory:
+                break
+
+
+def run_project_image(image_id, arguments, entrypoint, fixtures):
+    """Run the exact local image ID with isolated resources and no credentials."""
+    name = "wave-image-" + uuid.uuid4().hex
+    args = [
+        "podman", "run", "--name", name, "--pull=never",
+        "--network=none", "--http-proxy=false", "--read-only",
+        "--cap-drop=ALL", "--security-opt=no-new-privileges",
+        "--security-opt=label=disable", "--image-volume=ignore", "--no-healthcheck",
+        "--pids-limit=128", "--memory=1g", "--cpus=1",
+        "--tmpfs=/work:rw,mode=1777,size=536870912",
+        "--tmpfs=/tmp:rw,mode=1777,size=67108864",
+        "--tmpfs=/run/secrets:rw,noexec,nosuid,nodev,size=1048576,notmpcopyup",
+        "--workdir=/work", "--env=HOME=/work", "--volume", f"{fixtures}:/fixtures:ro",
+    ]
+    if entrypoint:
+        args += ["--entrypoint", entrypoint]
+    try:
+        with subprocess.Popen(args + [image_id, *arguments], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT) as process:
+            try:
+                return command_output(process)
+            except BaseException:
+                process.kill()
+                process.wait(timeout=10)
+                raise
+    finally:
+        with contextlib.suppress(OSError, subprocess.SubprocessError, SandboxError):
+            podman(["rm", "--force", "--time=5", name], timeout=15)
+
+
+class ProjectImages:
+    """Pull approved CI digests with supervisor auth, then run by local ID."""
+
+    def __init__(self, directory, images, registry_auth):
+        self.directory = directory
+        self.images = images
+        self.registry_auth = registry_auth
+
+    def run(self, digest, arguments, entrypoint, fixtures):
+        auth = pipeline_image_auth(digest, self.directory, self.registry_auth)
+        image_id = local_image(digest, auth)
+        return run_project_image(image_id, arguments, entrypoint, fixtures)
+
+
 def execute(shared, artifacts):
     """Run a captured plan and always report partial results on runner failure."""
     started = time.monotonic()
@@ -1557,9 +1805,16 @@ def execute(shared, artifacts):
                 server = config["clusters"][0]["cluster"]["server"]
                 runtime = {"verified_deployment": json.loads(
                     (artifacts / "deployment.json").read_text(encoding="utf-8"))}
-            else:
+            elif mode == "tools":
                 runtime = prepare_tools(directory, artifacts, plan["sources"], registry_auth)
-            with Sandbox(directory, server, registry_auth=registry_auth) as sandbox:
+            else:
+                runtime = prepare_images(plan, artifacts)
+            if mode == "images":
+                sandbox_context = contextlib.nullcontext(
+                    ProjectImages(directory, runtime["verified_images"], registry_auth))
+            else:
+                sandbox_context = Sandbox(directory, server, registry_auth=registry_auth)
+            with sandbox_context as sandbox:
                 execution = Execution(plan, artifacts, sandbox, secrets)
                 results = execution.results
                 execution.run(model, mode, runtime)
