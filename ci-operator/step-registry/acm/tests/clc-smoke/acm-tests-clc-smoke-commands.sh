@@ -276,7 +276,9 @@ _publish_junit_carrier() {
     _escapedName="$(_xml_escape "${_name}")"
 
     typeset -i _failed=0
-    typeset _message='' _escapedMessage='' _outA="${ARTIFACT_DIR}/${_carrierFile}" _outS="${SHARED_DIR}/junit/${_carrierFile}"
+    typeset _message='' _escapedMessage='' _outA="${ARTIFACT_DIR}/${_carrierFile}" _outS="${SHARED_DIR}/${_carrierFile}"
+    mkdir -p "$(dirname "${_outA}")" 2>/dev/null || true
+    mkdir -p "$(dirname "${_outS}")" 2>/dev/null || true
     if [[ -n "${_carrierCondition}" ]]; then
         _failed=1
         _message="${_name}: ${_carrierCondition}"
@@ -285,14 +287,14 @@ _publish_junit_carrier() {
         _escapedMessage="$(_xml_escape "${_message}")"
     fi
 
-    if ! _carrier_document "${_escapedName}" "${_failed}" "${_escapedMessage}" > "${_out}"
+    if ! _carrier_document "${_escapedName}" "${_failed}" "${_escapedMessage}" > "${_outA}"
     then
-        echo "WARNING: could not write the JUnit carrier ${_out}" >&2
+        echo "WARNING: could not write the JUnit carrier ${_outA}" >&2
         _publishFailed=1
         return 0
     fi
-    if ! cp -f "${_out}" "${SHARED_DIR}/${_carrierFile}"; then
-        echo "WARNING: could not copy the JUnit carrier into ${SHARED_DIR}/${_carrierFile}" >&2
+    if ! cp -f "${_outA}" "${_outS}"; then
+        echo "WARNING: could not copy the JUnit carrier into ${_outS}" >&2
     fi
     return 0
 }
