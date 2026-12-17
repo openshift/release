@@ -378,20 +378,313 @@ WaitOdfStorageClusterHealthy() {
     )
     true
 }
+# Retry a read that prints its result to stdout, propagating failure.
+# Distinct from the shared Retry helper above, which ends in an unconditional
+# `true` and so reports success even when its retries are exhausted. A readiness
+# gate cannot use that: an exhausted read would look like a successful empty
+# result, which is exactly the "passes on absence" failure this gate exists to
+# prevent.
+Hpp__RetryRead() {
+    typeset -i maxSecs="${1:?}"; (($#)) && shift
+    typeset -i delay="${1:?}"; (($#)) && shift
+    typeset -i deadline=$(( SECONDS + maxSecs ))
+    typeset out=''
+    while :; do
+        if out="$("$@")"; then
+            printf '%s\n' "${out}"
+            return 0
+        fi
+        if (( SECONDS >= deadline )); then
+            return 1
+        fi
+        : "Read failed; retrying in ${delay}s"
+        sleep "${delay}"
+    done
+}
+
+# As Hpp__RetryRead, but for a command whose result is a side effect rather than
+# stdout. Used for the snapshot, which writes to a file precisely so that a
+# large document never reaches argv or an xtrace line.
+Hpp__RetryCmd() {
+    typeset -i maxSecs="${1:?}"; (($#)) && shift
+    typeset -i delay="${1:?}"; (($#)) && shift
+    typeset -i deadline=$(( SECONDS + maxSecs ))
+    while ! "$@"; do
+        if (( SECONDS >= deadline )); then
+            return 1
+        fi
+        : "Command failed; retrying in ${delay}s"
+        sleep "${delay}"
+    done
+}
+
+# Report whether a resource exists, distinguishing absence from a failed read.
+# Prints "present" or "absent"; returns non-zero when the API call itself fails,
+# so a transient error is never mistaken for "this component is not installed"
+# and silently skipped.
+Hpp__ResourceState() {
+    typeset out
+    out="$(oc get "$@" --ignore-not-found -o name)" || return 1
+    if [[ -n "${out//[[:space:]]/}" ]]; then printf 'present\n'; else printf 'absent\n'; fi
+}
+
+# One consistent view per poll, written to ${outFile}: the hpp-pool-*
+# deployments and the CSI DaemonSet pods, fetched together so the completeness
+# check and the readiness check cannot be computed from two different moments.
+#
+# These documents stay in files and are never passed as arguments. openshift-cnv
+# is large enough that `jq --argjson "$(oc get ... -o json)"` fails with
+# "Argument list too long", and under set -x every byte of such an argument is
+# also copied into the build log once per poll.
+#
+# The label is the operator's own: getNodesByDaemonSet selects CSI pods with it,
+# and storagePoolDeploymentsByStoragePool selects pool deployments with it, so
+# filtering server-side matches what the operator itself considers in scope and
+# keeps both documents small.
+# Returns non-zero when either API call or the merge fails.
+Hpp__Snapshot() {
+    typeset ns="${1:?}"; (($#)) && shift
+    typeset outFile="${1:?}"; (($#)) && shift
+    typeset -r label='k8s-app=hostpath-provisioner'
+    typeset scratch
+    typeset -i rc=0
+    scratch="$(mktemp -d)" || return 1
+    {
+        oc get deployment -n "${ns}" -l "${label}" -o json > "${scratch}/deployments.json" \
+            && oc get pods -n "${ns}" -l "${label}" -o json > "${scratch}/pods.json" \
+            && jq -n --slurpfile d "${scratch}/deployments.json" \
+                     --slurpfile p "${scratch}/pods.json" \
+                     '{deployments: ($d[0].items // []), pods: ($p[0].items // [])}' \
+                 > "${outFile}"
+    } || rc=1
+    rm -rf "${scratch}"
+    return "${rc}"
+}
+
+# Names of the hpp-pool-* deployments in a snapshot file, one per line.
+Hpp__SnapshotPoolNames() {
+    jq -r '.deployments[] | select(.metadata.name | startswith("hpp-pool-")) | .metadata.name' \
+        "${1:?}"
+}
+
+# {uid: generation} for the hpp-pool-* deployments in a snapshot, written to
+# ${outFile}. Recorded before the rollout restart so the gate can require each
+# deployment's generation to have moved past it, which is what proves the
+# restart reached the API rather than the deployment merely looking healthy on
+# the revision it already had. Keyed by uid, not name, so a pool deleted and
+# recreated under the same name is treated as new rather than held to the old
+# generation forever.
+Hpp__WritePoolGenerations() {
+    typeset snapshotFile="${1:?}"; (($#)) && shift
+    typeset outFile="${1:?}"; (($#)) && shift
+    jq '[.deployments[]
+         | select(.metadata.name | startswith("hpp-pool-"))
+         | {key: (.metadata.uid // ""), value: (.metadata.generation // 0)}]
+        | from_entries' "${snapshotFile}" > "${outFile}"
+}
+
+# Blockers describing an incomplete pool set.
+#
+# The expected set is established independently of the pool deployments
+# themselves. The HPP operator creates one pool deployment per storage pool per
+# node on which the CSI DaemonSet has a live pod (reconcileStoragePools iterates
+# getNodesByDaemonSet), and labels each deployment with its pool and pins it to
+# its node through a required nodeAffinity on kubernetes.io/hostname. Counting
+# those CSI pods therefore yields the number and identity of pool deployments
+# that ought to exist, derived from something other than the deployments.
+#
+# HPP's own .status.storagePoolStatuses cannot serve here: it reports
+# DesiredReady as len(deployments) — the pools it found, not the pools it wants
+# — so two healthy deployments report 2/2 while a third is missing entirely.
+#
+# Each declared pool is matched by its exact label rather than counted, because
+# a leftover group covering every node would otherwise stand in for a declared
+# pool that has no deployments at all.
+#
+# The operator labels a pool's deployments
+# getResourceNameWithMaxLength(poolName, "hpp", 63), which is "<poolName>-hpp"
+# while that fits in 63 characters and otherwise
+# "<poolName[0:50]>-<fnv1a32(poolName)>-hpp" — note the hash covers the pool
+# name alone, and the suffix follows it. Reproducing that exactly, FNV-1a and
+# all, is what keeps long names honest: a prefix match would both accept a
+# stale group whose hash differs and reject two legitimately deployed pools
+# that happen to share their first 50 characters.
+#
+# When the expected set cannot be established at all, the gate stays blocked
+# rather than assuming completeness.
+Hpp__ListCompletenessBlockers() {
+    typeset snapshotFile="${1:?}"; (($#)) && shift
+    typeset csiDs="${1:?}"; (($#)) && shift
+    typeset declaredPools="${1:?}"; (($#)) && shift
+    jq -r --arg csiDs "${csiDs}" --arg declaredPools "${declaredPools}" '
+        def poolOf: .metadata.labels["kubevirt.io.hostpath-provisioner/storagePool"] // "<unlabelled>";
+        def nodeOf:
+            (try .spec.template.spec.affinity.nodeAffinity
+                 .requiredDuringSchedulingIgnoredDuringExecution
+                 .nodeSelectorTerms[0].matchExpressions[0].values[0]
+             catch null) // empty;
+
+        # FNV-1a (32-bit), as the operator uses. XOR only ever touches the low
+        # byte here, and the multiply is split into 16-bit halves so no
+        # intermediate exceeds the 2^53 that doubles represent exactly.
+        # Pool names are DNS labels, so codepoints and bytes coincide.
+        def xor8($a; $b):
+            reduce range(0;8) as $i (0;
+                . + (if ((($a / pow(2;$i)) | floor) % 2) != ((($b / pow(2;$i)) | floor) % 2)
+                     then pow(2;$i) else 0 end));
+        def fnv1a32:
+            reduce (explode[]) as $c (2166136261;
+                ((. - (. % 256)) + xor8(. % 256; $c % 256)) as $h
+                | (($h / 65536) | floor) as $hi
+                | ($h % 65536) as $lo
+                | ((($hi * 16777619) % 65536) * 65536 + $lo * 16777619) % 4294967296);
+        def tohex8:
+            . as $n | [range(7;-1;-1) | ((($n / pow(16;.)) | floor) % 16)]
+            | map("0123456789abcdef"[.:.+1]) | join("");
+        def labelOf($n):
+            if (($n | length) + 4) <= 63 then $n + "-hpp"
+            else $n[0:50] + "-" + ($n | fnv1a32 | tohex8) + "-hpp" end;
+
+        ($declaredPools | split("\n") | map(select(length > 0))) as $declared
+        | ( .pods
+            | map(select(.metadata.deletionTimestamp == null))
+            | map(select(any((.metadata.ownerReferences // [])[];
+                             .kind == "DaemonSet" and .name == $csiDs)))
+            | map(.spec.nodeName // empty)
+            | unique ) as $expectedNodes
+        | ( .deployments | map(select(.metadata.name | startswith("hpp-pool-"))) ) as $pools
+        | if ($expectedNodes | length) == 0 then
+              ["no live \($csiDs) DaemonSet pod found, so the expected pool set cannot be established"]
+          else
+              $declared | map(
+                  . as $n
+                  | labelOf($n) as $label
+                  | ($pools | map(select(poolOf == $label))) as $mine
+                  | if ($mine | length) == 0 then
+                        "declared pool \($n) has no deployment at all"
+                    else
+                        ($mine | map(nodeOf) | unique) as $covered
+                        | ($expectedNodes - $covered) as $missing
+                        | if ($missing | length) > 0 then
+                              "pool \($n) has no deployment on node(s): \($missing | join(", "))"
+                          else empty end
+                    end)
+          end
+        | .[]' "${snapshotFile}"
+}
+
+# Names of the hpp-pool-* deployments in a snapshot that are not fully rolled
+# out on the generation the restart created. A deployment counts as ready only
+# once its generation has advanced past the pre-restart baseline, its controller
+# has observed that generation, every replica is updated, ready and available,
+# and no replica from the previous ReplicaSet survives.
+#
+# The baseline comparison matters because the rest of the check only describes
+# whatever generation the deployment currently has. A deployment that was never
+# restarted — because the restart call failed — but is healthy on its old
+# revision would otherwise satisfy every other condition and pass the gate
+# without the remount this step exists to perform. Deployments absent from the
+# baseline were created after it was taken and carry no such requirement.
+Hpp__ListNotReady() {
+    typeset snapshotFile="${1:?}"; (($#)) && shift
+    typeset baselineFile="${1:?}"; (($#)) && shift
+    jq -r --slurpfile baseline "${baselineFile}" '
+        ($baseline[0] // {}) as $base
+        | .deployments[]
+        | select(.metadata.name | startswith("hpp-pool-"))
+        | . as $d
+        | ($d.spec.replicas // 1) as $want
+        | ($d.status.updatedReplicas // 0) as $updated
+        | ($d.metadata.generation // 0) as $gen
+        | ($base[$d.metadata.uid // ""]) as $wasGen
+        | select(
+            ($wasGen != null and $gen <= $wasGen)
+            or ($d.status.observedGeneration // 0) < $gen
+            or $updated < $want
+            or ($d.status.replicas // 0) > $updated
+            or ($d.status.readyReplicas // 0) < $want
+            or ($d.status.availableReplicas // 0) < $want
+            or ($d.status.unavailableReplicas // 0) > 0
+          )
+        | $d.metadata.name' "${snapshotFile}"
+}
+
+# Names of the storage pools the HostPathProvisioner CR declares with a
+# pvcTemplate — the pools that produce hpp-pool-* deployments. Pools without a
+# pvcTemplate provision straight from a host path and create no deployments.
+# Returns non-zero when the API call fails.
+Hpp__ListDeclaredPvcTemplatePools() {
+    typeset crName="${1:?}"; (($#)) && shift
+    typeset json
+    json="$(oc get hostpathprovisioner "${crName}" -o json)" || return 1
+    jq -r '(.spec.storagePools // [])[] | select(.pvcTemplate != null) | (.name // empty)' \
+        <<< "${json}"
+}
+
+# Collect everything needed to tell apart the ways an HPP pool gets stuck:
+# a pool pod that cannot attach its backing volume, a pool whose PVC never
+# bound, and a pool the operator never created on a node.
+Hpp__DumpPoolDiagnostics() {
+    typeset ns="${1:?}"; (($#)) && shift
+    typeset reason="${1:?}"; (($#)) && shift
+    typeset out="${ARTIFACT_DIR}/hpp-pool-deployments-stuck.txt"
+    {
+        printf '=== reason ===\n%s\n' "${reason}"
+        printf '\n=== hostpathprovisioner ===\n'
+        oc get hostpathprovisioner -o yaml 2>&1
+        printf '\n=== deployments in %s ===\n' "${ns}"
+        oc get deployment -n "${ns}" -o wide 2>&1
+        printf '\n=== pods in %s (wide) ===\n' "${ns}"
+        oc get pods -n "${ns}" -o wide 2>&1
+        printf '\n=== hpp pool pod descriptions ===\n'
+        oc describe pods -n "${ns}" -l 'k8s-app=hostpath-provisioner' 2>&1
+        printf '\n=== pvcs in %s ===\n' "${ns}"
+        oc get pvc -n "${ns}" -o wide 2>&1
+        printf '\n=== volumeattachments ===\n'
+        oc get volumeattachment -o wide 2>&1
+        printf '\n=== events in %s ===\n' "${ns}"
+        oc get events -n "${ns}" --sort-by=.lastTimestamp 2>&1
+    } > "${out}" || true
+    : "HPP pool diagnostics written to ${out}"
+    true
+}
 
 # Restart the HPP operator deployment and CSI DaemonSet to flush any stale
 # in-flight volume operation locks that can accumulate after OCP node upgrades
 # (drain/reboot cycle). Mirrors WaitOdfCsiHealthy for the HPP storage stack.
-# Also force-restarts any stuck hpp-pool-* deployments so that the pods remount
-# their ODF-backed PVCs against the freshly restarted CSI node plugin, and then
-# waits for all HPP pool deployments to become available before proceeding.
-# Guard: no-op when HPP is not installed (not all clusters use HPP storage).
+# Also force-restarts every hpp-pool-* deployment so each pool pod remounts the
+# PVC backing its storage pool against the freshly restarted CSI node plugin,
+# then gates on the pool set being both complete and fully rolled out.
+#
+# The gate must not pass on absence. A pool the operator has not created yet, a
+# pool between ReplicaSets, and a failed API list all look identical to a check
+# that merely asks "is anything unready?" — nothing is, so an incomplete pool
+# set passes and the test step starts against a broken pool. Readiness is
+# therefore established positively:
+#   * completeness against an expected pool set derived from the CSI DaemonSet's
+#     live pods, which is independent of the pool deployments being checked;
+#   * per-generation rollout readiness that also requires the previous
+#     ReplicaSet to be gone, so an old replica cannot supply readiness;
+#   * both computed from a single snapshot per poll, so they cannot disagree;
+#   * the same clean result repeated across consecutive polls; and
+#   * every read failure blocking the gate, never skipping it.
+# Guard: no-op when HPP is genuinely not installed (not all clusters use HPP).
 WaitHppCsiHealthy() {
     typeset -r hppNs="openshift-cnv"
     typeset -r hppOperatorDeploy="hostpath-provisioner-operator"
     typeset -r hppCsiDs="hostpath-provisioner-csi"
+    typeset -r hppCr="hostpath-provisioner"
+    typeset -ri readRetryMaxSec=120
+    typeset -ri readRetryDelaySec=10
+    typeset state declaredPools poolDeployments snapshotFile baselineFile
 
-    if ! oc get deployment "${hppOperatorDeploy}" -n "${hppNs}" 1>/dev/null; then
+    state="$(Hpp__RetryRead "${readRetryMaxSec}" "${readRetryDelaySec}" \
+        Hpp__ResourceState deployment "${hppOperatorDeploy}" -n "${hppNs}")" || {
+        printf 'ERROR: could not determine whether the HPP operator is installed in %s\n' \
+            "${hppNs}" >&2
+        exit 1
+    }
+    if [[ "${state}" == "absent" ]]; then
         : "HPP operator not present in ${hppNs} — skipping WaitHppCsiHealthy"
         return 0
     fi
@@ -402,45 +695,147 @@ WaitHppCsiHealthy() {
     oc -n "${hppNs}" rollout restart "daemonset/${hppCsiDs}"
     oc -n "${hppNs}" rollout status "daemonset/${hppCsiDs}" --timeout=10m
 
-    # Rollout restart every hpp-pool-* deployment so each pool pod remounts its
-    # ODF PVC against the freshly restarted CSI node plugin and clears any Ceph
-    # RBD stale locks created by prior OCP upgrade node drain/reboot churn.
-    typeset hppPoolDeploy
+    state="$(Hpp__RetryRead "${readRetryMaxSec}" "${readRetryDelaySec}" \
+        Hpp__ResourceState hostpathprovisioner "${hppCr}")" || {
+        printf 'ERROR: could not determine whether HostPathProvisioner/%s exists\n' "${hppCr}" >&2
+        exit 1
+    }
+    if [[ "${state}" == "absent" ]]; then
+        : "HostPathProvisioner/${hppCr} not present — no storage pools to wait for"
+        return 0
+    fi
+
+    declaredPools="$(Hpp__RetryRead "${readRetryMaxSec}" "${readRetryDelaySec}" \
+        Hpp__ListDeclaredPvcTemplatePools "${hppCr}")" || {
+        Hpp__DumpPoolDiagnostics "${hppNs}" \
+            "could not read .spec.storagePools from HostPathProvisioner/${hppCr}"
+        printf 'ERROR: unable to read storage pools from HostPathProvisioner/%s\n' "${hppCr}" >&2
+        exit 1
+    }
+    if [[ -z "${declaredPools//[[:space:]]/}" ]]; then
+        : "HostPathProvisioner/${hppCr} declares no pvcTemplate storage pools — nothing to wait for"
+        return 0
+    fi
+    : "HPP declares pvcTemplate storage pools: ${declaredPools//$'\n'/ }"
+
+    snapshotFile="$(mktemp)"
+    Hpp__RetryCmd "${readRetryMaxSec}" "${readRetryDelaySec}" \
+        Hpp__Snapshot "${hppNs}" "${snapshotFile}" || {
+        Hpp__DumpPoolDiagnostics "${hppNs}" "could not read ${hppNs} deployments and pods"
+        printf 'ERROR: unable to read deployments and pods in %s\n' "${hppNs}" >&2
+        exit 1
+    }
+    poolDeployments="$(Hpp__SnapshotPoolNames "${snapshotFile}")"
+
+    # Baseline generations, taken before the restart so the gate can require
+    # each deployment to have moved past them.
+    baselineFile="$(mktemp)"
+    Hpp__WritePoolGenerations "${snapshotFile}" "${baselineFile}"
+
+    typeset hppPoolDeploy restartFailures=''
     while read -r hppPoolDeploy; do
         [[ -z "${hppPoolDeploy}" ]] && continue
         : "Rollout restarting HPP pool deployment ${hppPoolDeploy}"
-        oc -n "${hppNs}" rollout restart "${hppPoolDeploy}" || true
-    done < <(oc get deployment -n "${hppNs}" -o name | grep '/hpp-pool-' || true)
+        Hpp__RetryCmd "${readRetryMaxSec}" "${readRetryDelaySec}" \
+            oc -n "${hppNs}" rollout restart "deployment/${hppPoolDeploy}" \
+            || restartFailures+="  ${hppPoolDeploy}"$'\n'
+    done <<< "${poolDeployments}"
+    # A restart that never reached the API means the remount this step exists to
+    # perform did not happen, however healthy the old revision looks.
+    if [[ -n "${restartFailures//[[:space:]]/}" ]]; then
+        Hpp__DumpPoolDiagnostics "${hppNs}" \
+            "could not restart HPP pool deployment(s):"$'\n'"${restartFailures}"
+        printf 'ERROR: could not restart HPP pool deployment(s):\n%s' "${restartFailures}" >&2
+        exit 1
+    fi
 
-    # Wait for all hpp-pool-* deployments to have at least one available replica.
     (
-        typeset -i waitMaxSec=600
-        typeset notReady
+        typeset -ri rolloutPhaseMaxSec=300
+        typeset -ri waitMaxSec=600
+        typeset -ri pollIntervalSec=15
+        typeset -ri requiredStablePolls=3
+
+        typeset -i stablePolls=0
+        typeset -i rolloutTimeout=0
+        typeset blockers notReady incomplete name
+
+        # Per-pool rollout status first: it follows the specific revision the
+        # restart created. Failures here are not fatal — the gate below is the
+        # authority and owns the diagnostics.
         SECONDS=0
-        # Select hpp-pool-* deployments where readyReplicas < replicas using jq on the JSON list.
-        notReady="$(oc get deployment -n "${hppNs}" -o json \
-            | jq -r '.items[] | select(.metadata.name | startswith("hpp-pool-"))
-                | select((.status.readyReplicas // 0) < (.spec.replicas // 1))
-                | .metadata.name' || true)"
-        until [[ -z "${notReady}" ]]; do
+        while read -r name; do
+            [[ -z "${name}" ]] && continue
+            rolloutTimeout=$(( rolloutPhaseMaxSec - SECONDS ))
+            # Stop at the budget rather than granting each remaining deployment
+            # a fresh minimum wait, which would let this phase run well past it.
+            # The readiness gate below waits on whatever is left anyway.
+            if (( rolloutTimeout <= 0 )); then
+                : "Rollout phase budget of ${rolloutPhaseMaxSec}s spent — leaving the rest to the readiness gate"
+                break
+            fi
+            : "Waiting for rollout of ${name} (timeout ${rolloutTimeout}s)"
+            oc -n "${hppNs}" rollout status "deployment/${name}" --timeout="${rolloutTimeout}s" \
+                || : "Rollout of ${name} incomplete — deferring to the readiness gate"
+        done <<< "${poolDeployments}"
+
+        SECONDS=0
+        while :; do
+            blockers=''
+
+            # One snapshot per poll, re-read every poll: the pool set itself
+            # changes while HPP creates or recreates pools.
+            if ! Hpp__Snapshot "${hppNs}" "${snapshotFile}"; then
+                blockers+=$'\n'"  could not read ${hppNs} deployments and pods (retrying)"
+            else
+                if ! incomplete="$(Hpp__ListCompletenessBlockers \
+                        "${snapshotFile}" "${hppCsiDs}" "${declaredPools}")"; then
+                    blockers+=$'\n'"  could not evaluate pool completeness (retrying)"
+                else
+                    while read -r name; do
+                        [[ -z "${name}" ]] && continue
+                        blockers+=$'\n'"  ${name}"
+                    done <<< "${incomplete}"
+                fi
+
+                if ! notReady="$(Hpp__ListNotReady "${snapshotFile}" "${baselineFile}")"; then
+                    blockers+=$'\n'"  could not evaluate pool readiness (retrying)"
+                else
+                    while read -r name; do
+                        [[ -z "${name}" ]] && continue
+                        blockers+=$'\n'"  ${name} (rollout incomplete)"
+                    done <<< "${notReady}"
+                fi
+            fi
+
+            if [[ -z "${blockers}" ]]; then
+                stablePolls+=1
+                (( stablePolls >= requiredStablePolls )) && break
+                : "HPP pools ready on poll ${stablePolls}/${requiredStablePolls}; confirming"
+            else
+                (( stablePolls > 0 )) && : "HPP pool readiness regressed — restarting the count"
+                stablePolls=0
+            fi
+
             if (( SECONDS >= waitMaxSec )); then
-                oc get deployment -n "${hppNs}" -o wide \
-                    > "${ARTIFACT_DIR}/hpp-pool-deployments-stuck.txt" 2>&1 || true
-                oc get pods -n "${hppNs}" -l 'k8s-app=hostpath-provisioner' -o wide \
-                    >> "${ARTIFACT_DIR}/hpp-pool-deployments-stuck.txt" 2>&1 || true
-                : "HPP pool deployments not ready after ${waitMaxSec}s: ${notReady}"
+                # Reachable with no blockers when the budget runs out before the
+                # repeat polls confirm a clean result.
+                [[ -n "${blockers}" ]] \
+                    || blockers=$'\n'"  ready but not stable for ${requiredStablePolls} consecutive polls"
+                Hpp__DumpPoolDiagnostics "${hppNs}" \
+                    "HPP storage pools not ready after ${waitMaxSec}s:${blockers}"
+                printf 'ERROR: HPP storage pools not ready after %ds:%s\n' \
+                    "${waitMaxSec}" "${blockers}" >&2
                 exit 1
             fi
-            : "Waiting for HPP pool deployments to be available (${SECONDS}/${waitMaxSec}s): ${notReady}"
-            sleep 15
-            notReady="$(oc get deployment -n "${hppNs}" -o json \
-                | jq -r '.items[] | select(.metadata.name | startswith("hpp-pool-"))
-                    | select((.status.readyReplicas // 0) < (.spec.replicas // 1))
-                    | .metadata.name' || true)"
+
+            : "Waiting for HPP storage pools (${SECONDS}/${waitMaxSec}s):${blockers}"
+            sleep "${pollIntervalSec}"
         done
-        : "All HPP pool deployments are available"
+
+        : "All declared HPP storage pools are complete and ready: ${declaredPools//$'\n'/ }"
         true
     )
+    rm -f "${snapshotFile}" "${baselineFile}"
     true
 }
 
