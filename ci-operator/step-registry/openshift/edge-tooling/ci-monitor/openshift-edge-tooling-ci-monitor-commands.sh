@@ -55,12 +55,17 @@ fi
 share_monitor_results() {
     local jobs_file="${SHARED_DIR}/failing-jobs.txt"
     local status_file="${SHARED_DIR}/chai-analysis-status.txt"
+    local report_file="${SHARED_DIR}/monitor-report.json"
 
     if [[ "${MONITOR_EXIT}" -eq 0 ]]; then
         sed -nE '/^(BLOCKING|INFORMING)\|/p' "${WORK_DIR}/monitor.stdout" \
             | cut -d '|' -f 1-6 | sort -u > "${jobs_file}" || return
         sed -nE 's/^[0-9:]+ INFO +edge_ocp_ci_monitor — Chai analysis: (complete|partial|unavailable|not_needed) \(([0-9]+\/[0-9]+) targets\).*/\1 \2/p' \
             "${MONITOR_LOG}" | tail -n 1 > "${status_file}" || return
+        if [[ ! -s "${REPORT_STEM}.json" ]] || ! cp "${REPORT_STEM}.json" "${report_file}"; then
+            rm -f -- "${report_file}" || true
+            echo "Could not share the monitor report for Slack triage." >&2
+        fi
     else
         # A readable JSON report supplies the collected counts even when stdout is incomplete.
         jq -ej '

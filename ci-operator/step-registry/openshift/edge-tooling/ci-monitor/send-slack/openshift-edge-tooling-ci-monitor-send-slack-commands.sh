@@ -73,6 +73,82 @@ version_summary() {
     echo "${result}"
 }
 
+# Rank current blockers by affected releases and sampled payloads. Use the same
+# Sippy thresholds as the monitor, with the lowest current pass rate first.
+render_chai_sections() {
+    jq -rs --arg drafts_url "${DASHBOARD_URL}#section-suggested-bugs" '
+        def compact:
+            strings | gsub("[[:space:][:cntrl:]]+"; " ") | sub("^ "; "") | sub(" $"; "");
+        def escape:
+            gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;");
+        def excerpt($limit):
+            compact | gsub("https?://[^[:space:]<>]+"; "[link in dashboard]")
+            | if length > $limit then .[:$limit - 1] + "…" else . end | escape;
+        def evidence($host):
+            strings | select(startswith("https://" + $host + "/"))
+            | select(test("[[:space:][:cntrl:]<>|\\\\]") | not) | escape;
+        def action($target):
+            .deep_analysis | objects
+            | select(.action_required == true)
+            | (.root_cause | compact | select(length > 0)) as $cause
+            | (.recommendation | compact | select(length > 0)) as $next
+            | {key: (if .root_cause_id == null then $target else ["cause", .root_cause_id] end),
+               cause: $cause, next: $next};
+        def scope($version):
+            [$version, .topology] | map(strings | select(length > 0)) | join(" ");
+        def blockers:
+            [ .streams[] | . as $stream
+              | .payloads | to_entries[] | .key as $index | .value | . as $payload
+              | select(.job_data_available != false)
+              | .edge_jobs[] | select(.result == "F" and .job_type == "blocking")
+              | (.prow_url | evidence("prow.ci.openshift.org")) as $url
+              | action(["prow", $url]) as $action
+              | $action + {current: ($index == 0), version: $stream.version,
+                  scope: scope($stream.version), payload: [$stream.stream, $payload.tag],
+                  url: $url, job: .name} ]
+            | group_by(.key)
+            | map(
+                [.[] | select(.current)] as $current | select($current | length > 0)
+                | (map(.payload) | unique | length) as $payloads
+                | ($current | map(.version) | unique | length) as $releases
+                | ($current | sort_by(.version, .job, .url) | first) + {
+                    order: [0, -$releases, -$payloads],
+                    scope: ($current | map(.scope) | unique | join(", ")),
+                    impact: (if $payloads == 1 then "Blocking on latest payload"
+                        else "Blocking on latest payload · seen on \($payloads) sampled payloads" end),
+                    source: "Prow" });
+        def sippy:
+            [ .streams[] | .version as $version | .regressions[]
+              | select((.current_runs | type) == "number" and .current_runs >= 3
+                  and (.sample_pass_rate | type) == "number" and (.basis_pass_rate | type) == "number")
+              | select(.sample_pass_rate < 50 or (.basis_pass_rate > 0 and .sample_pass_rate < .basis_pass_rate / 2))
+              | (.triage_url | evidence("sippy.dptools.openshift.org")) as $url
+              | action(["sippy", $version, .test_name]) as $action
+              | $action + {scope: scope($version), url: $url, source: "Sippy", job: .test_name,
+                  order: [1, .sample_pass_rate,
+                      (if .basis_pass_rate > 0 then .sample_pass_rate / .basis_pass_rate else 1 end), -.current_runs],
+                  impact: "Sippy pass rate \(.basis_pass_rate | round)% → \(.sample_pass_rate | round)% (\(.current_runs) runs)"} ];
+
+        def act_now:
+            blockers + sippy | group_by(.key) | map(min_by([.order, .scope, .job]))
+            | sort_by(.order, .scope, .job) | .[:3]
+            | select(length > 0)
+            | ["*Act now*", (.[]
+                | "• *\(.scope | excerpt(80)) · \(.impact)* — \(.cause | excerpt(130))\n  *Next* — \(.next | excerpt(170)) · <\(.url)|\(.source)>")]
+            | join("\n");
+        def bug_drafts:
+            [ .suggested_bugs[]?
+              | (.title | compact | select(length > 0)) as $title
+              | scope(.versions | join(", ")) as $scope
+              | "• *\($scope | excerpt(80))* — \($title | excerpt(140))" ]
+            | select(length > 0)
+            | ["*Recommended new Jira bugs*", .[], "<\($drafts_url)|Review drafts in the dashboard>"]
+            | join("\n");
+
+        select(length == 1) | first | [act_now, bug_drafts] | join("\n\n")
+    ' "$1"
+}
+
 # ---------------------------------------------------------------------------
 # Read Sippy counts before choosing the status header.
 # The monitor counts every distinct Sippy job/release with at least
@@ -146,8 +222,23 @@ elif [[ -r "${CHAI_STATUS_FILE}" ]] && grep -qE '^unavailable([[:space:]]|$)' "$
     MESSAGE+="${NL}:warning: A problem prevented Chai Bot from providing analysis."
 fi
 
+CHAI_SECTIONS=""
+CHAI_REPORT="${SHARED_DIR}/monitor-report.json"
+if [[ "${DATA_AVAILABLE}" == "true" && -r "${CHAI_STATUS_FILE}" && -s "${CHAI_REPORT}" ]] \
+    && grep -qxE 'complete ([1-9][0-9]*)/\1' "${CHAI_STATUS_FILE}"; then
+    CHAI_SECTIONS=$(render_chai_sections "${CHAI_REPORT}") || CHAI_SECTIONS=""
+fi
+
+if [[ -n "${CHAI_SECTIONS}" ]]; then
+    HEADER=${MESSAGE%%"${NL}"*}
+    DETAILS=${MESSAGE#*"${NL}"}
+    MESSAGE="${HEADER}${NL}${NL}${CHAI_SECTIONS}${NL}${NL}${DETAILS}"
+fi
+
 MESSAGE+="${NL}<${DASHBOARD_URL}|View Dashboard> | <${JOB_URL}|Prow Logs> | <!subteam^S07RZ1H63A6>"
-MESSAGE+="${NL}<@U0AKNPBBVT7> analyze the report and list 5 top issues from the last 24 hours only requiring immediate attention."
+if [[ -z "${CHAI_SECTIONS}" ]]; then
+    MESSAGE+="${NL}<@U0AKNPBBVT7> analyze the report and list 5 top issues from the last 24 hours only requiring immediate attention."
+fi
 
 # ---------------------------------------------------------------------------
 # Send to Slack (or dry-run on PRs)
