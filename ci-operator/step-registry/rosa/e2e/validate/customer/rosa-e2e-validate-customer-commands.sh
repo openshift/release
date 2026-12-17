@@ -28,6 +28,20 @@ if [[ -s "${SHARED_DIR}/bp-kubeconfig" ]]; then
   log "Backplane hosted-cluster kubeconfig available at BP_KUBECONFIG=${BP_KUBECONFIG}"
 fi
 
+# AWS credentials for EC2-side assertions (ROSAENG-77761): the cluster profile
+# carries the same .awscred the pre steps (aws-provision-vpc-shared etc.) use.
+# Exporting it lets InitAWSClients-backed specs run instead of skipping — the
+# Day-2 tag propagation specs describe the pool's EC2 instances, and the
+# existing EBS-tags spec gets the same un-block for free.
+AWSCRED="${CLUSTER_PROFILE_DIR}/.awscred"
+if [[ -f "${AWSCRED}" ]]; then
+  export AWS_SHARED_CREDENTIALS_FILE="${AWSCRED}"
+  export AWS_DEFAULT_REGION="${REGION:-}"
+  log "AWS credentials available (AWS_SHARED_CREDENTIALS_FILE set)"
+else
+  log "No AWS credentials found in cluster profile; EC2-dependent specs will skip"
+fi
+
 # The management-cluster kubeconfig (mc-kubeconfig, also written by
 # rosa-backplane-login) is exported as MC_KUBECONFIG so the suite can verify
 # management-cluster state, e.g. the hypershift NodePool CR autoscaling bounds
