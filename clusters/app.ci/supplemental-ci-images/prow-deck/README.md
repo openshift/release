@@ -7,7 +7,7 @@ cherry-picked on top. This first patch adds the history-bucket flags used by the
 public Deck deployment. The build then applies the second patch from the
 `deck-public-list-patch` ConfigMap.
 
-On [public Deck on core-ci](../../../core-ci/prow/03_deployment/deck.yaml),
+On [public Deck on core-ci](../../../core-ci/prow/03_deployment/deck_deployment.yaml),
 `DECK_PUBLIC_HIDDEN_REPOS` enables the second patch in tenant mode and lists
 additional hidden orgs or `org/repo` pairs separated by commas. The job list
 requires an allowed tenant and excludes jobs marked `hidden` or with primary or
@@ -56,16 +56,17 @@ and logs. The build itself uses the namespace's existing `builder` service
 account to publish to the internal registry; no new registry credentials
 are needed.
 
-Run the whole block below from the release checkout. It runs in a separate
-Bash process so a failed command or pipeline stops the procedure without
-closing your shell. It checks the build inputs before starting a build, and
-does not apply the Deployment until the build log confirms the patch hash and
-the completed build has an image digest.
+Argo CD syncs the standalone public Deck Deployment on core-ci, including the
+filter environment variable. No manual template processing is required to
+apply Deployment changes. The private Deck Deployment and session secret
+remain in the OpenShift Template.
 
-Argo syncs the OpenShift Template, not the Deployments it contains. The block
-processes the Template and applies **only** the public Deployment, leaving the
-private Deployment and session secret untouched. If applying did not change
-the Deployment, it restarts the public pods to pull the rebuilt image.
+For a manual rebuild, run the whole block below. If the core-ci context has a
+different name in your kubeconfig, substitute it in the `oc` commands. The
+block runs in a separate Bash process and stops on any failed check. It only
+restarts public Deck after verifying the patch hash, the published image
+digest, and the live Deployment's filter setting. A restart is needed to
+pull a new image when the Deployment spec has not changed.
 
 ```bash
 bash <<'BASH'
@@ -81,17 +82,16 @@ oc --context=app.ci --namespace=ci logs "$build" | grep -E -- "Building Deck .*-
 expected_digest=$(oc --context=app.ci --namespace=ci get "$build" -o json \
   | jq -er '.status | select(.phase == "Complete") | .output.to.imageDigest | select(type == "string" and test("^sha256:[0-9a-f]{64}$"))')
 
-generation=$(oc --context=core-ci --namespace=ci get deployment deck -o jsonpath='{.metadata.generation}')
-oc process --local -f clusters/core-ci/prow/03_deployment/deck.yaml -o json \
-  | jq -e '.items[] | select(.kind == "Deployment" and .metadata.name == "deck")' \
-  | oc --context=core-ci --namespace=ci apply -f -
-new_generation=$(oc --context=core-ci --namespace=ci get deployment deck -o jsonpath='{.metadata.generation}')
-if [[ "$generation" == "$new_generation" ]]; then
-  oc --context=core-ci --namespace=ci rollout restart deployment/deck
-fi
-oc --context=core-ci --namespace=ci rollout status deployment/deck
 oc --context=core-ci --namespace=ci get deployment deck -o json \
   | jq -e '.spec.template.spec.containers[] | select(.name == "deck") | .env[] | select(.name == "DECK_PUBLIC_HIDDEN_REPOS" and .value == "openshift-priv")'
+published_digest=$(oc --context=app.ci --namespace=ci get imagestreamtag deck:history-bucket -o json \
+  | jq -er '.image.metadata.name')
+if [[ "$published_digest" != "$expected_digest" ]]; then
+  printf 'deck:history-bucket does not point to the verified build; not restarting Deck.\n' >&2
+  exit 1
+fi
+oc --context=core-ci --namespace=ci rollout restart deployment/deck
+oc --context=core-ci --namespace=ci rollout status deployment/deck
 oc --context=core-ci --namespace=ci get pods -l app=prow,component=deck -o json \
   | jq -e --arg digest "$expected_digest" '
       [.items[] | select(.metadata.deletionTimestamp == null)] as $pods
