@@ -17,6 +17,11 @@ workflow:
     # with a different filter; no new step-registry content per family.
     - ref: rosa-e2e-ocm-fvt-validate-customer
     post:
+    # Diagnostics before the deprovision: the CR-status collector needs the
+    # HostedCluster to still exist — after deletion it matches nothing and
+    # reports empty-but-successful dumps.
+    - chain: rosa-gather-hcp-diagnostics
+      best_effort: true
     - chain: rosa-cluster-deprovision
       best_effort: true
     - chain: rosa-sts-oidc-config-delete
@@ -24,8 +29,6 @@ workflow:
     - ref: rosa-e2e-cleanup-vpc
       best_effort: true
     - ref: aws-deprovision-stacks
-      best_effort: true
-    - chain: rosa-gather-hcp-diagnostics
       best_effort: true
   documentation: |-
     Topology-generic HCP row for the ROSAENG-308 FVT-gap cards (first
