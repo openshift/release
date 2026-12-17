@@ -315,8 +315,31 @@ if [[ -n "${prometheus}" ]]; then
 			FILE_NAME="prometheus"
 		fi
 
-		echo "Snapshotting prometheus from ${prompod} as ${FILE_NAME} (may take 15s) ..."
-		queue "${ARTIFACT_DIR}/metrics/${FILE_NAME}.tar.gz" oc --insecure-skip-tls-verify exec -n openshift-monitoring "${prompod}" -- tar cvzf - -C /prometheus .
+		# Prefer a snapshot created via Prometheus's admin API, which is a
+		# coherent, self-consistent copy of the TSDB (head flushed to blocks,
+		# no writer racing the tar). Tarring the live data directory races
+		# the process writing the WAL and head chunks and produces archives
+		# that fail to replay with WAL checksum errors, costing the run its
+		# monitoring history. The admin API is only available when the
+		# cluster-monitoring-config enables it (prometheusK8sConfig:
+		# enableAdminAPI: true); fall back to the live tar otherwise.
+		snapshot_name="$(
+			oc --insecure-skip-tls-verify exec -n openshift-monitoring "${prompod}" -- /bin/bash -c \
+				'curl -sf -XPOST "http://localhost:9090/api/v1/admin/tsdb/snapshot"' 2>/dev/null |
+			grep -oE '"name":"[^"]+"' | cut -d'"' -f4
+		)"
+		if [[ -n "${snapshot_name}" ]]; then
+			echo "Snapshotting prometheus from ${prompod} as ${FILE_NAME} via admin API snapshot ${snapshot_name} (may take a few minutes) ..."
+			# NOTE: there is no delete_snapshot API; snapshots are removed by
+			# deleting their directory, see
+			# https://prometheus.io/docs/prometheus/latest/querying/api/#tsdb-admin-apis
+			queue "${ARTIFACT_DIR}/metrics/${FILE_NAME}.tar.gz" oc --insecure-skip-tls-verify exec -n openshift-monitoring "${prompod}" -- /bin/bash -c \
+				"tar czf - -C /prometheus/snapshots/${snapshot_name} .; rc=\$?; rm -rf \"/prometheus/snapshots/${snapshot_name}\"; exit \$rc"
+		else
+			echo "WARNING: the Prometheus admin API is not enabled on ${prompod}; falling back to tarring the live data directory, which may produce an inconsistent snapshot that fails to replay." >&2
+			echo "Snapshotting prometheus from ${prompod} as ${FILE_NAME} (may take 15s) ..."
+			queue "${ARTIFACT_DIR}/metrics/${FILE_NAME}.tar.gz" oc --insecure-skip-tls-verify exec -n openshift-monitoring "${prompod}" -- tar cvzf - -C /prometheus .
+		fi
 
 		FILTER=gzip queue ${ARTIFACT_DIR}/metrics/${FILE_NAME}-target-metadata.json.gz oc --insecure-skip-tls-verify exec -n openshift-monitoring "${prompod}" -- /bin/bash -c "curl -G http://localhost:9090/api/v1/targets/metadata --data-urlencode 'match_target={instance!=\"\"}'"
 		FILTER=gzip queue ${ARTIFACT_DIR}/metrics/${FILE_NAME}-config.json.gz oc --insecure-skip-tls-verify exec -n openshift-monitoring "${prompod}" -- /bin/bash -c "curl -G http://localhost:9090/api/v1/status/config"
