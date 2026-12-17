@@ -28,6 +28,9 @@ images:
   - dockerfile_path: loaders/dashboards/Containerfile.operator
     from: base
     to: grafana-dashboard-loader
+  - dockerfile_path: metrics-inspector/Containerfile.operator
+    from: base
+    to: metrics-inspector
 promotion:
   to:
   - name: "5.1"
@@ -94,6 +97,14 @@ tests:
       IMAGE_REPO: metrics-collector
       REGISTRY_ORG: stolostron
     workflow: ocm-ci-image-mirror
+- as: pr-image-mirror-metrics-inspector
+  steps:
+    dependencies:
+      SOURCE_IMAGE_REF: metrics-inspector
+    env:
+      IMAGE_REPO: metrics-inspector
+      REGISTRY_ORG: stolostron
+    workflow: ocm-ci-image-mirror
 - as: latest-image-mirror-multicluster-observability-operator
   postsubmit: true
   steps:
@@ -144,6 +155,16 @@ tests:
       IMAGE_TAG: latest-5.1
       REGISTRY_ORG: stolostron
     workflow: ocm-ci-image-mirror
+- as: latest-image-mirror-metrics-inspector
+  postsubmit: true
+  steps:
+    dependencies:
+      SOURCE_IMAGE_REF: metrics-inspector
+    env:
+      IMAGE_REPO: metrics-inspector
+      IMAGE_TAG: latest-5.1
+      REGISTRY_ORG: stolostron
+    workflow: ocm-ci-image-mirror
 - as: test-unit
   commands: |
     export SELF="make"
@@ -168,6 +189,7 @@ tests:
         echo "ENDPOINT_MONITORING_OPERATOR_IMAGE_REF=$ENDPOINT_MONITORING_OPERATOR_IMAGE_REF"
         echo "GRAFANA_DASHBOARD_LOADER_IMAGE_REF=$GRAFANA_DASHBOARD_LOADER_IMAGE_REF"
         echo "METRICS_COLLECTOR_IMAGE_REF=$METRICS_COLLECTOR_IMAGE_REF"
+        echo "METRICS_INSPECTOR_IMAGE_REF=$METRICS_INSPECTOR_IMAGE_REF"
         echo "RBAC_QUERY_PROXY_IMAGE_REF=$RBAC_QUERY_PROXY_IMAGE_REF"
         export SELF="make"
         set -o pipefail
@@ -182,6 +204,8 @@ tests:
         name: grafana-dashboard-loader
       - env: METRICS_COLLECTOR_IMAGE_REF
         name: metrics-collector
+      - env: METRICS_INSPECTOR_IMAGE_REF
+        name: metrics-inspector
       - env: RBAC_QUERY_PROXY_IMAGE_REF
         name: rbac-query-proxy
       from: src
@@ -252,6 +276,7 @@ tests:
         echo "ENDPOINT_MONITORING_OPERATOR_IMAGE_REF=$ENDPOINT_MONITORING_OPERATOR_IMAGE_REF"
         echo "GRAFANA_DASHBOARD_LOADER_IMAGE_REF=$GRAFANA_DASHBOARD_LOADER_IMAGE_REF"
         echo "METRICS_COLLECTOR_IMAGE_REF=$METRICS_COLLECTOR_IMAGE_REF"
+        echo "METRICS_INSPECTOR_IMAGE_REF=$METRICS_INSPECTOR_IMAGE_REF"
         echo "RBAC_QUERY_PROXY_IMAGE_REF=$RBAC_QUERY_PROXY_IMAGE_REF"
 
         export KUBECONFIG="${SHARED_DIR}/hub-1.kc"
@@ -289,6 +314,8 @@ tests:
         name: grafana-dashboard-loader
       - env: METRICS_COLLECTOR_IMAGE_REF
         name: metrics-collector
+      - env: METRICS_INSPECTOR_IMAGE_REF
+        name: metrics-inspector
       - env: RBAC_QUERY_PROXY_IMAGE_REF
         name: rbac-query-proxy
       from: src

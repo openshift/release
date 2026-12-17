@@ -1,0 +1,105 @@
+# Keep old l2s4 deck-internal links working after the hub moved to core-ci.
+# CNAME cannot move a single apps.ci.l2s4 hostname off the app.ci router cert;
+# a 302 to the vanity host preserves path and OAuth on core-ci.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
+    app: prow
+    component: deck-internal-redirect
+  name: deck-internal-redirect-config
+  namespace: ci
+data:
+  default.conf: |
+    server {
+      listen 8080;
+      return 302 https://deck-internal.ci.openshift.org$request_uri;
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
+    app: prow
+    component: deck-internal-redirect
+  name: deck-internal-redirect
+  namespace: ci
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: prow
+      component: deck-internal-redirect
+  template:
+    metadata:
+      labels:
+        app: prow
+        component: deck-internal-redirect
+    spec:
+      containers:
+      - name: nginx
+        image: quay-proxy.ci.openshift.org/openshift/ci:ci_nginx-unprivileged_stable
+        ports:
+        - name: http
+          containerPort: 8080
+        resources:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+          limits:
+            cpu: 100m
+            memory: 128Mi
+        volumeMounts:
+        - name: config
+          mountPath: /etc/nginx/conf.d
+          readOnly: true
+      volumes:
+      - name: config
+        configMap:
+          name: deck-internal-redirect-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
+    app: prow
+    component: deck-internal-redirect
+  name: deck-internal-redirect
+  namespace: ci
+spec:
+  ports:
+  - name: main
+    port: 80
+    protocol: TCP
+    targetPort: 8080
+  selector:
+    app: prow
+    component: deck-internal-redirect
+  type: ClusterIP
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  annotations:
+    haproxy.router.openshift.io/timeout: 30s
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
+    app: prow
+    component: deck-internal-redirect
+  name: deck-internal
+  namespace: ci
+spec:
+  host: deck-internal-ci.apps.ci.l2s4.p1.openshiftapps.com
+  tls:
+    insecureEdgeTerminationPolicy: Redirect
+    termination: edge
+  to:
+    kind: Service
+    name: deck-internal-redirect
+    weight: 100
+  port:
+    targetPort: main
+  wildcardPolicy: None

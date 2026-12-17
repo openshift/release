@@ -1,6 +1,7 @@
 # medik8s-label-filter-preflight
 
-Clusterless Ginkgo dry-run gate used by **stability:candidate** daily jobs.
+Clusterless Ginkgo dry-run gate used by **stability:candidate** daily and
+optional PR jobs.
 
 ## Behavior
 
@@ -32,23 +33,22 @@ pre:
 
 ## Intentional coverage gaps
 
-`stability:candidate` is **not** for specs that need a non-default workflow
+Default per-operator candidate jobs exclude non-default workflows
 (`tier:upgrade`, `tier:upgrade-operator`, `tier:upgrade-cluster`,
 `tier:fresh-install`, `tier:interop`, disconnected-only paths, etc.).
 
-Those specs must not carry `stability:candidate`. Candidate dailies exclude those
-tiers on purpose. Almost all jobs use `!stability:candidate`. The exception is
-jobs that **select** `tier:preview` (today:
-`e2e-system-tests-sbr-pr-aws-odf-block-per-node`), which intentionally leave
-candidates enabled so preview candidates can still be exercised in PR CI.
-A mislabelled upgrade/interop+candidate combo is a docs/review problem, not
-something these dailies try to cover.
+Dedicated lanes exist for some of those combinations (today: interop candidate
+jobs select `tier:interop && stability:candidate`). Upgrade candidate lanes are
+out of scope until added. Almost all other jobs use `!stability:candidate`.
+Jobs that **select** `tier:preview` (today:
+`e2e-system-tests-sbr-pr-aws-odf-block-per-node`) intentionally leave candidates
+enabled so preview candidates can still be exercised in PR CI.
 
 ## Related
 
 - Label constant: `stability:candidate` in `openshift/rhwa-system-tests`
-- Presubmits, stable periodics, and medik8s operator jobs use
-  `!stability:candidate`, except preview-selecting jobs
+- Stable jobs use `!stability:candidate`, except preview-selecting jobs and
+  dedicated candidate PR/daily jobs (including interop candidate)
 - On preflight failure, `${SHARED_DIR}/e2e-test-skipped-by-preflight` lets
   `medik8s-analyze-e2e-failure` exit without polling for missing `e2e-test`
   artifacts

@@ -311,7 +311,7 @@ tests:
 - as: e2e-kubevirt-metal-ovn-multinet
   capabilities:
   - intranet
-  cron: 0 22 * * 6
+  cron: 0 0 31 2 *
   steps:
     cluster_profile: equinix-ocp-hcp
     env:
@@ -323,30 +323,14 @@ tests:
       ODF_OPERATOR_SUB_SOURCE: redhat-operators-v4-22
       REDHAT_OPERATORS_INDEX_TAG: v4.22
     workflow: hypershift-mce-kubevirt-baremetalds-conformance
-- as: e2e-kubevirt-metal-ovn-multinet-default-net
-  capabilities:
-  - intranet
-  cron: 0 4 * * 0
-  steps:
-    cluster_profile: equinix-ocp-hcp
-    env:
-      ATTACH_DEFAULT_NETWORK: "true"
-      HYPERSHIFT_NODE_COUNT: "2"
-      LVM_OPERATOR_SUB_CHANNEL: stable-5.0
-      MCE_VERSION: "5.0"
-      ODF_OPERATOR_SUB_CHANNEL: stable-4.22
-      ODF_OPERATOR_SUB_SOURCE: redhat-operators-v4-22
-      REDHAT_OPERATORS_INDEX_TAG: v4.22
-    workflow: hypershift-mce-kubevirt-baremetalds-conformance
 - as: e2e-kubevirt-aws-ovn-gpu
   minimum_interval: 336h
   steps:
-    cluster_profile: aws-kubevirt
+    cluster_profile: openshift-org-aws
     dependencies:
       OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:stable-latest
       RELEASE_IMAGE_LATEST: release:stable-latest
     env:
-      BASE_DOMAIN: cnv-qe.rhood.us
       MCE_VERSION: "5.0"
     workflow: hypershift-mce-kubevirt-gpu-conformance
 - as: e2e-ibmz-ovn-conformance
@@ -411,6 +395,22 @@ tests:
       MCE_VERSION: "5.0"
       METALLB_OPERATOR_SUB_SOURCE: metallb-konflux
     workflow: hypershift-mce-agent-metal3-conformance-cilium
+- as: e2e-kubevirt-metal-conformance-cilium
+  capabilities:
+  - intranet
+  cron: 0 0 * * 0
+  steps:
+    cluster_profile: equinix-ocp-hcp
+    env:
+      KONFLUX_DEPLOY_CATALOG_SOURCE: "true"
+      KONFLUX_DEPLOY_OPERATORS: "true"
+      KONFLUX_DEPLOY_SUBSCRIPTION: "false"
+      LVM_OPERATOR_SUB_CHANNEL: stable-5.0
+      MCE_VERSION: "5.0"
+      ODF_OPERATOR_SUB_CHANNEL: stable-5.0
+      ODF_OPERATOR_SUB_SOURCE: redhat-operators-v5-0
+      REDHAT_OPERATORS_INDEX_TAG: v5.0
+    workflow: hypershift-mce-kubevirt-baremetalds-conformance-cilium
 - as: e2e-aws-critical
   cron: 0 0 29 2 *
   steps:

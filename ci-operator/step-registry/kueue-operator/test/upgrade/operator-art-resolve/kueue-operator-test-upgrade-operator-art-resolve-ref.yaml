@@ -1,0 +1,25 @@
+ref:
+  as: kueue-operator-test-upgrade-operator-art-resolve
+  from: kueue-operator-src
+  commands: kueue-operator-test-upgrade-operator-art-resolve-commands.sh
+  grace_period: 1m
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  env:
+  - name: KUEUE_OPERATOR_CHANNEL
+    default: "stable-v1.5"
+    documentation: |-
+      FBC channel whose head bundle is the upgrade target. The upgrade source is
+      the head's `replaces`, or (for channels that use `skips`, e.g. stable-v1.4)
+      the newest skipped version.
+  documentation: |-
+    Resolves the in-channel z-stream operator upgrade pair from the ART FBC
+    pinned by kueue-operator-enable-catalogsource-art in
+    ${SHARED_DIR}/kueue_index_image: the channel head is the upgrade target
+    (KUEUE_UPGRADE_TO_CSV) and its `replaces` -- or the newest entry in its
+    `skips` when there is no `replaces` -- is the upgrade source
+    (KUEUE_UPGRADE_FROM_CSV). Both are written to ${SHARED_DIR}/env. Works for
+    both replaces-based (stable-v1.5) and skips-based (stable-v1.4) channels;
+    fails only if the head declares neither.

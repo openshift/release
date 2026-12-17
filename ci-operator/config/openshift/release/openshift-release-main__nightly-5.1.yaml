@@ -2830,7 +2830,7 @@ tests:
     cluster_profile: openshift-org-aws
     env:
       ADDITIONAL_ENABLED_CAPABILITIES: MachineAPI CloudCredential CloudControllerManager
-        Ingress
+        Ingress ClusterAPI CompatibilityRequirements
       BASELINE_CAPABILITY_SET: None
       PERSISTENT_MONITORING: "false"
       SKEW: 30d
@@ -3385,6 +3385,7 @@ tests:
       FEATURE_SET: TechPreviewNoUpgrade
       TEST_ARGS: --disable-monitor=audit-log-analyzer --run OCPFeatureGate|Feature
       TEST_SUITE: openshift/nodes/isolated
+      TEST_TYPE: suite
     observers:
       enable:
       - observers-resource-watch
@@ -3496,34 +3497,12 @@ tests:
       enable:
       - observers-resource-watch
     workflow: openshift-e2e-aws-single-node
-- as: e2e-metal-ipi-bgp-vip-techpreview
-  capabilities:
-  - intranet
-  cron: 0 2 * * *
+- as: transition-sno-to-ha-compact
+  cron: 0 8 * * *
   steps:
-    cluster_profile: equinix-ocp-metal
-    workflow: baremetalds-e2e-bgp-vip
-- as: e2e-metal-ipi-bgp-vip-dualstack-techpreview
-  capabilities:
-  - intranet
-  cron: 0 3,15 * * *
-  steps:
-    cluster_profile: equinix-ocp-metal
-    workflow: baremetalds-e2e-bgp-vip-dualstack
-- as: e2e-metal-ipi-bgp-vip-ovn-bgp-metallb-techpreview
-  capabilities:
-  - intranet
-  cron: 0 2 * * 1,3,5
-  steps:
-    cluster_profile: equinix-ocp-metal
-    workflow: baremetalds-e2e-bgp-vip-ovn-bgp-metallb
-- as: e2e-metal-ipi-bgp-vip-ovn-bgp-evpn-techpreview
-  capabilities:
-  - intranet
-  cron: 0 2 * * 2,4
-  steps:
-    cluster_profile: equinix-ocp-metal
-    workflow: baremetalds-e2e-bgp-vip-ovn-bgp-evpn
+    cluster_profile: openshift-org-aws
+    workflow: openshift-topology-transition-sno-to-ha
+  timeout: 10h0m0s
 zz_generated_metadata:
   branch: main
   org: openshift
