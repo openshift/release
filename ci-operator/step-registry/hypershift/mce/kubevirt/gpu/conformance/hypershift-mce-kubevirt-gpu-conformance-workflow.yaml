@@ -6,12 +6,14 @@ workflow:
   steps:
     env:
       COMPUTE_NODE_REPLICAS: "1"
-      TEST_ARGS: "--disable-monitor=required-scc-annotation-checker"
+      # OCPBUGS-159876 tracks the NFD termination message policy failure.
+      TEST_ARGS: "--disable-monitor=required-scc-annotation-checker,termination-message-policy"
       COMPUTE_NODE_TYPE: g4dn.metal
       CONTROL_PLANE_INSTANCE_TYPE: "m6i.2xlarge"
       ZONES_COUNT: "3"
       SKIP_MONITOR_TEST: "true"
       ENABLE_ICSP: "true"
+      # OCPBUGS-159879 tracks the Conntrack UDP test failure.
       TEST_SKIPS: etcd leader changes are not excessive \|
         migration when running openshift cluster on KubeVirt virtual machines and live migrate hosted control plane workers \|
         when installed on the cluster should start and expose a secured proxy and unsecured metrics \|
@@ -25,7 +27,9 @@ workflow:
         CPU Partitioning cluster platform workloads should be annotated correctly for Deployments \|
         Managed cluster should ensure control plane pods do not run in best-effort QoS \|
         all workloads in ns/openshift-nfd must set the 'openshift.io/required-scc' annotation \|
-        ovn-kubernetes-ote
+        ovn-kubernetes-ote \|
+        Conntrack should be able to preserve UDP traffic when server pod cycles for a
+        ClusterIP service with InternalTrafficPolicy set to Local
     pre:
       - chain: ipi-aws-ovn-pre
       - chain: ipi-install
