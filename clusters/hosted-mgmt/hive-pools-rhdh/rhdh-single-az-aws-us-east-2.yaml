@@ -3,7 +3,7 @@ kind: Secret
 metadata:
   labels:
     ci.openshift.io/gitops-managed: 'true'
-  name: rhdh-aws-us-east-1
+  name: rhdh-single-az-aws-us-east-2
   namespace: rhdh-cluster-pool
 stringData:
   install-config.yaml: |
@@ -37,14 +37,12 @@ stringData:
       - 172.30.0.0/16
     platform:
       aws:
-        region: us-east-1
-        # Pin three zones that offer m6i. Without this the installer builds
-        # subnets and a NAT gateway in all six us-east-1 zones.
+        region: us-east-2
+        # Single zone: the installer builds one public/private subnet pair and
+        # one NAT gateway per cluster, instead of one per zone (three).
         defaultMachinePlatform:
           zones:
-          - us-east-1a
-          - us-east-1b
-          - us-east-1c
+          - us-east-2a
         userTags:
           app-code: rhdh-003
           service-phase: dev
