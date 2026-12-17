@@ -55,7 +55,10 @@ podman_env_file="$(mktemp /tmp/podman.env.XXXXXX)"
 cleanup() {
   rm -f "${podman_env_file}"
   if [[ -n "${ocm_fvt_output:-}" ]]; then
-    rm -rf -- "${ocm_fvt_output}"
+    # Podman-created files in the results dir are root-owned; removal is
+    # best-effort (the tmpdir dies with the pod anyway). Never let cleanup
+    # flip a passing test run to failure.
+    rm -rf -- "${ocm_fvt_output}" 2>/dev/null || true
   fi
 }
 trap cleanup EXIT
