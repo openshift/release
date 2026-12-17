@@ -5,7 +5,7 @@ set -euo pipefail
 # Guards — skip sending in certain conditions
 # ---------------------------------------------------------------------------
 if [[ ! -f "${SHARED_DIR}/monitor-completed" ]]; then
-    echo "Monitor step did not complete — skipping Slack notification."
+    echo "Monitor results are unavailable — skipping Slack notification."
     exit 0
 fi
 
@@ -140,7 +140,9 @@ if [[ -n "${SIPPY_UNAVAILABLE}" ]]; then
 fi
 
 CHAI_STATUS_FILE="${SHARED_DIR}/chai-analysis-status.txt"
-if [[ -r "${CHAI_STATUS_FILE}" ]] && grep -qE '^unavailable([[:space:]]|$)' "${CHAI_STATUS_FILE}"; then
+if [[ -r "${CHAI_STATUS_FILE}" ]] && grep -qx failed "${CHAI_STATUS_FILE}"; then
+    MESSAGE+="${NL}:warning: Chai analysis did not finish. Counts are from the collected CI results."
+elif [[ -r "${CHAI_STATUS_FILE}" ]] && grep -qE '^unavailable([[:space:]]|$)' "${CHAI_STATUS_FILE}"; then
     MESSAGE+="${NL}:warning: A problem prevented Chai Bot from providing analysis."
 fi
 
