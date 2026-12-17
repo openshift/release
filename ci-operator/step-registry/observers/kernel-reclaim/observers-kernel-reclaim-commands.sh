@@ -8,6 +8,10 @@ set -o pipefail
 # for the whole life of the job, writing a CSV that shows whether
 # transient memory pressure is being absorbed by background reclaim
 # (tuned) or stalling etcd through direct reclaim (untuned).
+#
+# Observers start before the cluster exists, so we must wait for the
+# shared kubeconfig and retry token minting until the monitoring stack
+# is rolled out.
 
 OUT="${ARTIFACT_DIR}/kernel-reclaim-samples.csv"
 INTERVAL="${OBSERVER_KERNEL_RECLAIM_INTERVAL:-30}"
@@ -21,18 +25,8 @@ function set_proxy () {
 
 set_proxy
 
-TOKEN=$(oc create token -n openshift-monitoring prometheus-k8s --duration=24h) || {
-  echo "could not mint monitoring token; observer will record node signals only"
-  TOKEN=""
-}
-THANOS=""
-if [ -n "${TOKEN}" ]; then
-  THANOS=$(oc get route thanos-querier -n openshift-monitoring -o jsonpath='{.spec.host}')
-fi
-
 echo "ts,kind,series,value" > "${OUT}"
 
-# parse a prometheus instant-query response: emit "series<TAB>value" lines
 PARSE_PY="$(mktemp /tmp/parse.XXXXXX.py)"
 cat > "${PARSE_PY}" <<'PYEOF'
 import json
@@ -56,6 +50,18 @@ parse() {
   python3 "${PARSE_PY}"
 }
 
+TOKEN=""
+THANOS=""
+
+mint() {
+  # (Re-)acquire a monitoring token and the thanos host. Retries are
+  # cheap and expected until the cluster and its monitoring stack are up.
+  TOKEN=$(oc create token -n openshift-monitoring prometheus-k8s --duration=24h 2>/dev/null) || TOKEN=""
+  if [ -n "${TOKEN}" ]; then
+    THANOS=$(oc get route thanos-querier -n openshift-monitoring -o jsonpath='{.spec.host}' 2>/dev/null) || THANOS=""
+  fi
+}
+
 query() {
   # query <promql>  -> lines of "series<TAB>value"
   if [ -z "${THANOS}" ]; then
@@ -77,8 +83,29 @@ record() {
   done
 }
 
-echo "observer starting: interval=${INTERVAL}s thanos=$( [ -n "${THANOS}" ] && echo yes || echo no)"
+# Wait for the cluster kubeconfig to exist (observers start before install).
+echo "waiting for kubeconfig: KUBECONFIG=${KUBECONFIG:-unset}"
+n=0
+while [ ! -f "${KUBECONFIG:-/nonexistent}" ] && [ "${n}" -lt 240 ]; do
+  sleep 30
+  n=$((n + 1))
+done
+if [ -f "${KUBECONFIG:-/nonexistent}" ]; then
+  echo "kubeconfig available after $((n * 30))s"
+else
+  echo "WARNING: kubeconfig never appeared; observer will keep retrying"
+fi
+
+echo "observer sampling: interval=${INTERVAL}s"
 while true; do
+  if [ -z "${THANOS}" ]; then
+    mint
+    if [ -n "${THANOS}" ]; then
+      echo "$(date -u +%Y-%m-%dT%H:%M:%SZ),status,observer,thanos-connected" >> "${OUT}"
+    else
+      echo "$(date -u +%Y-%m-%dT%H:%M:%SZ),status,observer,waiting-for-monitoring" >> "${OUT}"
+    fi
+  fi
   # major faults per second, per node
   record pgmajfault_ps 'sum by (instance) (rate(node_vmstat_pgmajfault{job="node-exporter"}[2m]))'
   # available memory per node
