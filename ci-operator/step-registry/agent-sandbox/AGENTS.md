@@ -34,12 +34,16 @@ agent-sandbox/
 │   ├── ...-ref.yaml
 │   ├── ...-commands.sh
 │   └── ...-ref.metadata.json
+├── verify-downstream/           # ref: verifies downstream OpenShift config
+│   ├── ...-ref.yaml
+│   ├── ...-commands.sh
+│   └── ...-ref.metadata.json
 ├── e2e/
 │   ├── test/                    # ref: runs agent-sandbox e2e tests
 │   │   ├── ...-ref.yaml
 │   │   ├── ...-commands.sh
 │   │   └── ...-ref.metadata.json
-│   └── azure/                   # workflow: Azure standalone (no OSC)
+│   └── azure/                   # workflow: Azure standalone + downstream verify
 │       └── ...-workflow.yaml
 ├── kata-e2e/
 │   ├── OWNERS
@@ -74,16 +78,34 @@ Runs Go e2e tests from `./test/e2e/extensions/...` via `gotestsum`.
 - Key env vars: `SANDBOX_RUNTIME_CLASS` (default `"kata"`; set to `"kata-remote"`
   for peer-pods), `SANDBOX_TEST_TIMEOUT`, `SANDBOX_TEST_PATTERN`
 
+### `agent-sandbox-verify-downstream`
+Verifies the downstream-only OpenShift configuration after the operator is
+installed: Konflux image mirror sets, service-ca serving certificates, HTTPS
+metrics on the controller (8443) and router (9090), ServiceMonitor TLS,
+hardened NetworkPolicies (`openshift-dns:5353`, `openshift-monitoring:9090`),
+router TLS proxy (8443), RBAC to read `config.openshift.io/apiservers`, TLS
+profile adherence, and the downstream CSV annotations. Optionally requires the
+downstream metrics families.
+
+- `from: cli` — needs `oc`, `jq` and `curl`
+- Key env vars: `AGENT_SANDBOX_VERIFY_DOWNSTREAM` (gate, default `"true"`),
+  `AGENT_SANDBOX_NAMESPACE`, `AGENT_SANDBOX_VERIFY_ROUTER`,
+  `AGENT_SANDBOX_REQUIRE_DOWNSTREAM_METRICS`,
+  `AGENT_SANDBOX_VERIFY_TLS_MIN_VERSION`, `AGENT_SANDBOX_VERIFY_TIMEOUT`
+
 ## Workflows
 
-All five workflows share the same test step (`agent-sandbox-e2e-test`).
+The e2e workflows share the same test step (`agent-sandbox-e2e-test`).
 The difference is cloud provisioning (pre/post), whether OSC is installed,
-and whether peer-pods networking is configured.
+whether peer-pods networking is configured, and whether downstream
+verification runs.
 
 ### `agent-sandbox-e2e-azure`
-Azure standalone (no OSC). Pre: `ipi-azure-pre` → `install-operator`.
-Post: `ipi-azure-post`. Uses `SANDBOX_RUNTIME_CLASS: default` (cluster's
-default runtime), testing operator lifecycle without kata/peer-pods.
+Azure standalone (no OSC) plus downstream verification. Pre:
+`ipi-azure-pre` → `install-operator`. Test: `agent-sandbox-e2e-test`
+(`SANDBOX_RUNTIME_CLASS: default`) → `agent-sandbox-verify-downstream`.
+Post: `ipi-azure-post`. Testing the operator lifecycle without kata or
+peer-pods, then verifying the OpenShift-specific configuration.
 
 ### `agent-sandbox-kata-e2e-azure`
 Azure + kata. Pre: `sandboxed-containers-operator-ipi-azure-pre` →
