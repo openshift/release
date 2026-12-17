@@ -1,15 +1,23 @@
 #!/bin/bash
-set -euo pipefail
+# xtrace makes bootstrap failures diagnosable from the log alone;
+# inherit_errexit keeps a failing command substitution from being swallowed.
+set -euxo pipefail; shopt -s inherit_errexit
 
 # Bootstrap for interop-opp-must-gather-acs: fetches payload out of the
 # single bash -c argument to stay below MAX_ARG_STRLEN (131072).
 # Payload lives alongside this file as interop-opp-must-gather-acs-payload-commands.sh
 # and is fetched from raw.githubusercontent at the Prow-provided commit ref.
+# From-image was considered; kept pinned fetch to avoid image rebuilds and stay under the arg limit.
 
 PAYLOAD_SHA256="803f4e2321d0d44b2c9a396488ba871e89933fa28f42c2a0585e2ff217837e7e"
 STEP_SUBDIR="ci-operator/step-registry/interop/opp/must-gather-acs"
 PAYLOAD_FILE="interop-opp-must-gather-acs-payload-commands.sh"
 
+# The payload URL targets openshift/release, so the ref must be an
+# openshift/release sha. PULL_PULL_SHA is that on presubmits; on periodics
+# PULL vars are empty and JOB_SPEC carries the test repo sha, never
+# openshift/release, so fetching from JOB_SPEC would 404 on every periodic.
+# Post-merge the payload lives on main, which is the periodic fallback.
 resolve_ref() {
   if [[ -n "${PULL_PULL_SHA:-}" ]]; then
     printf '%s' "${PULL_PULL_SHA}"
@@ -18,17 +26,6 @@ resolve_ref() {
   if [[ -n "${PULL_BASE_SHA:-}" ]]; then
     printf '%s' "${PULL_BASE_SHA}"
     return 0
-  fi
-  if [[ -n "${JOB_SPEC:-}" ]] && command -v jq >/dev/null 2>&1; then
-    local js_ref
-    js_ref=$(echo "${JOB_SPEC}" | jq -r '
-      (.refs.base_sha // empty),
-      (.extra_refs[0].base_sha // empty)
-      | select(length > 0)' 2>/dev/null | head -n1)
-    if [[ -n "${js_ref}" ]]; then
-      printf '%s' "${js_ref}"
-      return 0
-    fi
   fi
   printf 'main'
 }
@@ -41,6 +38,11 @@ cleanup() {
   rm -f "${TMP_PAYLOAD}"
 }
 trap cleanup EXIT
+
+# shellcheck disable=SC1091
+if [[ -f "${SHARED_DIR:-}/proxy-conf.sh" ]]; then
+  source "${SHARED_DIR}/proxy-conf.sh"
+fi
 
 echo "[bootstrap] fetching payload from ${PAYLOAD_URL}" >&2
 if ! curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 60 \
