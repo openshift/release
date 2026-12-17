@@ -6,7 +6,10 @@ set -o pipefail
 
 infra_name=${NAMESPACE}-${UNIQUE_HASH}
 
-if [[ "${ENABLE_MIN_PERMISSION_FOR_STS}" == "true" ]]; then
+if [[ "${GCP_LIFECYCLE_WIF:-false}" == true ]]; then
+  source "${SHARED_DIR}/lifecycle-wif.sh" || exit 1
+  export GCP_SHARED_CREDENTIALS_FILE="$GOOGLE_APPLICATION_CREDENTIALS"
+elif [[ "${ENABLE_MIN_PERMISSION_FOR_STS}" == "true" ]]; then
   echo "> Using minimal permissions for 'ccoctl'..."
   export GCP_SHARED_CREDENTIALS_FILE=${CLUSTER_PROFILE_DIR}/ccoctl_sa.json
 else
