@@ -58,7 +58,7 @@ else
     echo "STS credentials detected in ${CSI_DRIVER_CONTROLLER_SECRET}, skipping wait for ${CSI_DRIVER_NODE_SECRET}"
 fi
 
-/usr/bin/volume-create s3 create --kubeconfig "${KUBECONFIG}" --local-aws-creds=true
+/usr/bin/volume-create s3 create --kubeconfig "${KUBECONFIG}" --local-aws-creds=true --skip-permissions
 echo "Using storageclass ${STORAGECLASS_LOCATION}"
 cat "${STORAGECLASS_LOCATION}"
 
