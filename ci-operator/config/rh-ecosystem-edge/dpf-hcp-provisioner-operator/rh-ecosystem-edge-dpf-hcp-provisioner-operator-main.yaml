@@ -32,6 +32,11 @@ releases:
       product: ocp
       stream: nightly
       version: "4.22"
+  openshift-dpf-default:
+    release:
+      architecture: multi
+      channel: stable
+      version: 4.22.12
 resources:
   '*':
     limits:
@@ -113,16 +118,16 @@ tests:
   steps:
     cluster_profile: aws-edge-infra
     dependencies:
-      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:multi-latest
+      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:openshift-dpf-default
     env:
       BASE_DOMAIN: edge-sro.rhecoeng.com
+      DPF_INSTALLER_REF: simulated-dpus-ci-upstream-defaults
+      HOSTED_OPENSHIFT_VERSION: "4.22.12"
     test:
     - as: set-operator-override
       commands: |
-        # Rehearsal only: drop this override when the pipeline includes PRs #433 and #434.
-        provisioner_image=quay.io/otuchfel/dpf-hcp-provisioner-operator@sha256:3d4c7a56829aedb00c7bf682991ec9aa62efdebd85c7202f82cb497ca5902df0
-        printf '%s\n' "${provisioner_image}" > "${SHARED_DIR}/dpf-hcp-provisioner-operator-override"
-        echo "Temporary stock DPF 26.8 and nightly OVN compatibility image: ${provisioner_image}"
+        printf '%s\n' "${IMAGE_DPF_HCP_PROVISIONER_OPERATOR}" > "${SHARED_DIR}/dpf-hcp-provisioner-operator-override"
+        echo "Testing provisioner built by CI: ${IMAGE_DPF_HCP_PROVISIONER_OPERATOR}"
       dependencies:
       - env: IMAGE_DPF_HCP_PROVISIONER_OPERATOR
         name: dpf-hcp-provisioner-operator

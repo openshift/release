@@ -83,14 +83,15 @@ chmod 600 "${overrides}"
   echo "ETCD_STORAGE_CLASS=lvms-vg1"
   echo "HOSTED_PLACE_ON_LVMS_WORKERS=true"
   echo "WORKER_PROVISIONING=virtual-media"
-  # Current HCP provisioner ignition requires the deploymentMode API, absent in DPF 26.4.
-  echo "DPF_VERSION=v26.8.0"
-  # The TLS certificate's DNS SAN survives registry leader moves; its IP SAN does not.
+  # Match openshift-dpf/main's ci/env.defaults and DPFOperatorConfig.
+  echo "DPF_HELM_REPO=oci://quay.io/itsoiref"
+  echo "DPF_VERSION=v30.0.0-main.7af627cc6c30.ocp-workarounds.6"
+  echo "DPF_DPU_AGENT_BOOTSTRAP_CREDENTIAL=ServiceAccountToken"
+  echo "SIMULATED_DPU_HOSTDRIVER_SOURCE_REPO=quay.io/itsoiref/hostdriver"
+  # Expose the registry on the simulator management network without changing TLS identity.
   echo "DPF_SIM_BFB_STABLE_DNS=true"
-  # Stock host-trusted 26.8 agents submit CSRs using DPF bootstrap tokens.
-  echo "DPF_SIM_DPU_AGENT_BOOTSTRAP_AUTH=true"
-  # Stock 26.8 installs OVS CNI via the unified installer on the DPU.
-  echo "SIMULATED_DPU_CNI_INSTALLER_IMAGE=quay.io/otuchfel/sim-dpu@sha256:e9009dfec9c9f1046c2b2289c13a3b2e2ff814a817cce2840f74482a2b12a6d9"
+  # DPF 30's CNI installer with the simulator-compatible OVS plugin.
+  echo "SIMULATED_DPU_CNI_INSTALLER_IMAGE=quay.io/otuchfel/sim-dpu@sha256:9d574ed48c0e970cf1213b2999c20f727efc5914fdcda508d8ea26ba7a5e6724"
   # Keep the configured starting CSV for this test instead of upgrading mid-install.
   echo "GITOPS_OPERATOR_APPROVAL=Manual"
   echo "SIMULATED_DPUS_ONLY=true"
