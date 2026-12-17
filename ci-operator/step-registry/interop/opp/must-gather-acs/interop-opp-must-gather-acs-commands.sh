@@ -39,9 +39,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# shellcheck disable=SC1091
 if [[ -f "${SHARED_DIR:-}/proxy-conf.sh" ]]; then
+  # proxy-conf.sh may export HTTP_PROXY with embedded credentials.
+  # shellcheck disable=SC1091
+  set +x
   source "${SHARED_DIR}/proxy-conf.sh"
+  set -x
 fi
 
 echo "[bootstrap] fetching payload from ${PAYLOAD_URL}" >&2
