@@ -1,0 +1,68 @@
+#!/bin/bash
+
+set -e
+set -u
+set -o pipefail
+
+# observers-kernel-reclaim: sample memory-reclaim and etcd fsync signals
+# for the whole life of the job, writing a CSV that shows whether
+# transient memory pressure is being absorbed by background reclaim
+# (tuned) or stalling etcd through direct reclaim (untuned).
+
+OUT="${ARTIFACT_DIR}/kernel-reclaim-samples.csv"
+INTERVAL="${OBSERVER_KERNEL_RECLAIM_INTERVAL:-30}"
+
+function set_proxy () {
+    if [ -s "${SHARED_DIR}/proxy-conf.sh" ]; then
+        # shellcheck source=/dev/null
+        source "${SHARED_DIR}/proxy-conf.sh"
+    fi
+}
+
+set_proxy
+
+TOKEN=$(oc create token -n openshift-monitoring prometheus-k8s --duration=24h) || {
+  echo "could not mint monitoring token; observer will record node signals only"
+  TOKEN=""
+}
+THANOS=""
+if [ -n "${TOKEN}" ]; then
+  THANOS=$(oc get route thanos-querier -n openshift-monitoring -o jsonpath='{.spec.host}')
+fi
+
+echo "ts,kind,series,value" > "${OUT}"
+
+query() {
+  # query <promql>  -> lines of "series<TAB>value"
+  if [ -z "${THANOS}" ]; then
+    return 1
+  fi
+  curl -s --max-time 20 -H "Authorization: Bearer ${TOKEN}" \
+    "https://${THANOS}/api/v1/query" --data-urlencode "query=$1" |
+  jq -r '.data.result[]? | [((.metric.instance // .metric.node // "?")), (.value[1] | tonumber)] | @tsv' 2>/dev/null
+}
+
+record() {
+  # record <kind> <promql>
+  local ts kind promql
+  ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  kind=$1
+  promql=$2
+  query "${promql}" | while IFS=$'\t' read -r series value; do
+    [ -n "${series}" ] || continue
+    echo "${ts},${kind},${series},${value}" >> "${OUT}"
+  done
+}
+
+echo "observer starting: interval=${INTERVAL}s thanos=$( [ -n "${THANOS}" ] && echo yes || echo no)"
+while true; do
+  # major faults per second, per node
+  record pgmajfault_ps 'sum by (instance) (rate(node_vmstat_pgmajfault{job="node-exporter"}[2m]))'
+  # available memory per node
+  record memavailable 'node_memory_MemAvailable_bytes{job="node-exporter"}'
+  # etcd WAL fsync p99 per member
+  record etcd_fsync_p99_ms 'histogram_quantile(0.99, sum by (instance, le) (rate(etcd_disk_wal_fsync_duration_seconds_bucket{job="etcd"}[2m]))) * 1000'
+  # etcd WAL fsync average per member
+  record etcd_fsync_avg_ms '(sum by (instance) (rate(etcd_disk_wal_fsync_duration_seconds_sum{job="etcd"}[2m])) / sum by (instance) (rate(etcd_disk_wal_fsync_duration_seconds_count{job="etcd"}[2m]))) * 1000'
+  sleep "${INTERVAL}"
+done

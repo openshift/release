@@ -1,0 +1,52 @@
+ref:
+  as: mco-conf-day2-kernel-watermarks-chaos
+  from: cli
+  commands: mco-conf-day2-kernel-watermarks-chaos-commands.sh
+  resources:
+    requests:
+      cpu: 10m
+      memory: 100Mi
+  env:
+    - name: CHAOS_BALLOON_PATTERN
+      default: "ramp:60:2GiB hold:60 free:60 ramp:600:2GiB hold:60 free:120"
+      documentation: |
+        Balloon phase schedule. Default alternates a fast 1-minute 0->2GiB
+        ramp (reproduces the direct-reclaim cliff) with a slow 10-minute
+        build-up (reproduces the gradual squeeze). Also supports
+        jitter:<seconds> for random sawtooth patterns.
+    - name: CHAOS_BALLOON_LOOPS
+      default: "0"
+      documentation: |
+        Number of pattern repetitions. 0 repeats forever; the cluster is
+        deprovisioned at the end of the job regardless. Bounded values
+        keep the pressure window short enough that the test suite itself
+        is not unduly affected.
+    - name: CHAOS_BALLOON_MAX_BYTES
+      default: "2GiB"
+      documentation: |
+        Maximum balloon size, used by the jitter phase and as the reference
+        size for the documented patterns.
+    - name: CHAOS_BALLOON_TARGET_NODES
+      default: ""
+      documentation: |
+        Comma-separated list of node names to run the balloon on. Empty
+        (default) targets every master, stressing the whole control plane
+        simultaneously.
+  documentation: |-
+    This step deploys a memory balloon DaemonSet on master nodes that
+    consumes anonymous memory on a configurable schedule (0->2GiB fast
+    ramp, slow build-up, or random sawtooth), reproducing on demand the
+    transient control-plane memory growth that stalls etcd WAL fsyncs
+    through direct reclaim when the kernel watermarks are at their
+    defaults (watermark_scale_factor=10, min_free_kbytes~66MB on 16GB
+    nodes).
+
+    Pair it with the mco-conf-day2-kernel-watermarks step (tuned) or run
+    it alone (untuned control) and observe node_vmstat_pgmajfault,
+    node_memory_MemAvailable_bytes and etcd WAL fsync latency during the
+    subsequent test steps, e.g. with the observers-kernel-reclaim
+    observer.
+
+    The DaemonSet runs with BestEffort QoS so nothing caps the balloon
+    and the node OOM killer treats it as the first victim, which is the
+    safe failure mode. Do not enable on production clusters.

@@ -1,0 +1,30 @@
+observer:
+  name: observers-kernel-reclaim
+  from_image:
+    namespace: ocp
+    name: cli-jq
+    tag: latest
+  commands: observers-kernel-reclaim-commands.sh
+  resources:
+    requests:
+      cpu: 10m
+      memory: 100Mi
+  env:
+  - name: OBSERVER_KERNEL_RECLAIM_INTERVAL
+    default: "30"
+    documentation: |-
+      Sampling interval in seconds for the memory-reclaim and etcd fsync
+      signals.
+  timeout: 24h
+  grace_period: 10m
+  documentation: |-
+    An observer that samples, for the whole life of the job, the signals
+    that show whether transient control-plane memory pressure is being
+    absorbed by background reclaim or is stalling etcd through direct
+    reclaim: per-node major faults per second, per-node MemAvailable, and
+    per-etcd-member WAL fsync p99 and average latency.
+
+    Results are written to kernel-reclaim-samples.csv in the job
+    artifacts (columns: ts,kind,series,value). The signals are queried
+    through thanos-querier with a prometheus-k8s service account token;
+    when no token can be minted the observer idles rather than failing.
