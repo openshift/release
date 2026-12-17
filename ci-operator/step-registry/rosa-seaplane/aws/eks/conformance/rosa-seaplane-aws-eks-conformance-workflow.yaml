@@ -26,7 +26,12 @@ workflow:
       #   OCP-84783 TLS secrets, OCP-25926/33831/41899/41900 alert rules,
       #   OCP-10862/22056/41414 image registry operator config.
       # Environment: subscription-content builds need an entitlement secret (skipped at runtime
-      # on AKS); etcd runs on the management cluster (AKS conformance skips it too).
+      # on AKS); etcd runs on the management cluster (AKS conformance skips it too);
+      # OCP-71273/71275 (extract rhel8/rhel9 oc from the payload) also fails on hypershift AKS.
+      # cloud-provider-aws NLB security group tests that call the AWS API: the
+      # hypershift-conformance chain gives tests the HyperShift team's AWS credentials, while the
+      # guest infra is in the eph-ci customer account (InvalidInstanceID.NotFound, load balancer
+      # not found). The LB tests that don't call AWS directly (NLB/CLB reachability) still run.
       IGNORE_EMPTY_TEST_SKIPS: "true"
       TEST_SKIPS: loadbalancer NLB should be reachable with target-node-labels\|
         loadbalancer NLB internal should be reachable with hairpinning traffic\|
@@ -50,7 +55,14 @@ workflow:
         \[OCP-22056\]\|
         \[OCP-41414\]\|
         \[subscription-content\]\|
-        etcd leader changes are not excessive
+        etcd leader changes are not excessive\|
+        71273-Medium-71275\|
+        AWSServiceLBNetworkSecurityGroup\] should create NLB service with security group attached\|
+        AWSServiceLBNetworkSecurityGroup\] should cleanup security groups when service is deleted\|
+        AWSServiceLBNetworkSecurityGroup\] should have correct security group rules for service ports\|
+        AWSServiceLBNetworkSecurityGroup\] should update security group rules when service is updated\|
+        loadbalancer NLB created with BYO Security Group\|
+        loadbalancer NLB should transition from
   documentation: |-
     Runs the OCP conformance suite (hypershift-conformance chain) against a
     HostedCluster on a Seaplane EKS management cluster.
