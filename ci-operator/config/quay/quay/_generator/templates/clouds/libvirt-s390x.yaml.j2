@@ -8,6 +8,10 @@ tests:
     cluster_profile: libvirt-s390x-vpn
     dependencies:
       OPENSHIFT_INSTALL_TARGET: release:s390x-latest
+{%- if test != "e2e-legacy" %}
     env:
+      # Mailpit is only in the e2e-install test chain; skip it on libvirt
+      # (no usable external DNS for the service).
       QUAY_DEPLOY_MAILPIT: "false"
+{%- endif %}
     workflow: quay-tests-libvirt-s390x
