@@ -233,9 +233,10 @@ generates Markdown from the issue description; it does not download an existing
 it does not build a product component from the release repository's PR diff.
 
 Wait for the runner image to be promoted before starting a rehearsal that needs
-new Python code. The consumer requires `intranet` and `nested-podman`
-capabilities and runs on build03. Corporate endpoint reachability and CA trust
-must both be present. Certificate verification remains enabled.
+new Python code. The runner needs nested Podman and access to the corporate
+model endpoint. The ci-tools pilot uses the repository’s usual build cluster,
+which currently provides both capabilities. The corporate endpoint requires a
+trusted CA.
 
 ## Tools workflow
 
