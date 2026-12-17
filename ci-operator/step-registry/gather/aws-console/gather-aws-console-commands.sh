@@ -55,8 +55,12 @@ fi
 echo "Installed locales"
 locale -a
 
-cat "${TMPDIR}/node-provider-IDs.txt" | sort | grep . | uniq | while read -r INSTANCE_ID
+sort -u "${TMPDIR}/node-provider-IDs.txt" | while read -r INSTANCE_ID
 do
+	# Synthetic nodes can have provider IDs without backing EC2 instances.
+	if [[ ! "${INSTANCE_ID}" =~ ^i-([0-9a-f]{8}|[0-9a-f]{17})$ ]]; then
+		continue
+	fi
 	echo "Gathering console logs for ${INSTANCE_ID}"
 	LC_ALL=C.utf8 aws --region "${REGION}" ec2 get-console-output --instance-id "${INSTANCE_ID}" --output text > "${ARTIFACT_DIR}/${INSTANCE_ID}" &
 	wait "$!"
