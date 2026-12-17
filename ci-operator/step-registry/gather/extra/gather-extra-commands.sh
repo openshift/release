@@ -322,9 +322,12 @@ if [[ -n "${prometheus}" ]]; then
 		# that fail to replay with WAL checksum errors, costing the run its
 		# monitoring history. The admin API is only available when the
 		# cluster-monitoring-config enables it (prometheusK8sConfig:
-		# enableAdminAPI: true); fall back to the live tar otherwise.
+		# enableAdminAPI: true); fall back to the live tar otherwise. The
+		# probe is bounded so a stalled snapshot request or exec connection
+		# cannot wedge the gather: on timeout the name is empty and the
+		# fallback runs.
 		snapshot_name="$(
-			oc --insecure-skip-tls-verify exec -n openshift-monitoring "${prompod}" -- /bin/bash -c \
+			timeout 5m oc --insecure-skip-tls-verify exec -n openshift-monitoring "${prompod}" -- /bin/bash -c \
 				'curl -sf -XPOST "http://localhost:9090/api/v1/admin/tsdb/snapshot"' 2>/dev/null |
 			grep -oE '"name":"[^"]+"' | cut -d'"' -f4
 		)"
@@ -336,7 +339,7 @@ if [[ -n "${prometheus}" ]]; then
 			queue "${ARTIFACT_DIR}/metrics/${FILE_NAME}.tar.gz" oc --insecure-skip-tls-verify exec -n openshift-monitoring "${prompod}" -- /bin/bash -c \
 				"tar czf - -C /prometheus/snapshots/${snapshot_name} .; rc=\$?; rm -rf \"/prometheus/snapshots/${snapshot_name}\"; exit \$rc"
 		else
-			echo "WARNING: the Prometheus admin API is not enabled on ${prompod}; falling back to tarring the live data directory, which may produce an inconsistent snapshot that fails to replay." >&2
+			echo "WARNING: the Prometheus admin API is not enabled or did not respond in time on ${prompod}; falling back to tarring the live data directory, which may produce an inconsistent snapshot that fails to replay." >&2
 			echo "Snapshotting prometheus from ${prompod} as ${FILE_NAME} (may take 15s) ..."
 			queue "${ARTIFACT_DIR}/metrics/${FILE_NAME}.tar.gz" oc --insecure-skip-tls-verify exec -n openshift-monitoring "${prompod}" -- tar cvzf - -C /prometheus .
 		fi
