@@ -1,0 +1,346 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
+  name: deck-public-list-patch
+  namespace: ci
+data:
+  public-list.patch: |
+    diff --git a/cmd/deck/main.go b/cmd/deck/main.go
+    index 8c268d34f..fe3a0c63c 100644
+    --- a/cmd/deck/main.go
+    +++ b/cmd/deck/main.go
+    @@ -112,6 +112,13 @@ const (
+     	defaultSpyglassFilesLocation = "/lenses"
+
+     	defaultPRHistLinkTemplate = "/pr-history?org={{.Org}}&repo={{.Repo}}&pr={{.Number}}"
+    +
+    +	// publicHiddenReposEnv names the deployment-provided, comma-separated list
+    +	// of orgs or org/repo entries that a public tenant Deck must hide even when
+    +	// the job's tenant is allowlisted. The variable is opt-in: when unset or
+    +	// empty, Deck keeps its historical tenant behavior so old images roll out
+    +	// safely.
+    +	publicHiddenReposEnv = "DECK_PUBLIC_HIDDEN_REPOS"
+     )
+
+     type options struct {
+    @@ -217,6 +224,21 @@ func gatherOptions(fs *flag.FlagSet, args ...string) options {
+     	return o
+     }
+
+    +// publicHiddenReposFromEnv parses the raw value of publicHiddenReposEnv into
+    +// trimmed, non-empty entries. It returns nil when the variable is empty so the
+    +// caller can keep the historical, non-public behavior.
+    +func publicHiddenReposFromEnv(value string) []string {
+    +	var repos []string
+    +	for _, entry := range strings.Split(value, ",") {
+    +		entry = strings.TrimSpace(entry)
+    +		if entry == "" {
+    +			continue
+    +		}
+    +		repos = append(repos, entry)
+    +	}
+    +	return repos
+    +}
+    +
+     func staticHandlerFromDir(dir string) http.Handler {
+     	return gziphandler.GzipHandler(handleCached(http.FileServer(http.Dir(dir))))
+     }
+    @@ -465,7 +487,12 @@ func main() {
+     		indexHandler(w, r)
+     	})
+
+    -	ja := jobs.NewJobAgent(context.Background(), pjListingClient, o.hiddenOnly, o.showHidden, o.tenantIDs.Strings(), podLogClients, cfg)
+    +	tenantIDs := o.tenantIDs.Strings()
+    +	publicHiddenRepos := publicHiddenReposFromEnv(os.Getenv(publicHiddenReposEnv))
+    +	if len(tenantIDs) > 0 && len(publicHiddenRepos) > 0 {
+    +		logrus.WithField("repos", publicHiddenRepos).Info("Serving only non-hidden jobs for allowlisted public tenants")
+    +	}
+    +	ja := jobs.NewJobAgentWithPublicHiddenRepos(context.Background(), pjListingClient, o.hiddenOnly, o.showHidden, tenantIDs, podLogClients, cfg, publicHiddenRepos)
+     	ja.Start()
+
+     	// setup prod only handlers. These handlers can work with runlocal as long
+    diff --git a/cmd/deck/main_test.go b/cmd/deck/main_test.go
+    index f213cde30..6347f8411 100644
+    --- a/cmd/deck/main_test.go
+    +++ b/cmd/deck/main_test.go
+    @@ -977,6 +977,43 @@ func Test_gatherOptions(t *testing.T) {
+
+     }
+
+    +func TestPublicHiddenReposFromEnv(t *testing.T) {
+    +	var testCases = []struct {
+    +		name     string
+    +		value    string
+    +		expected []string
+    +	}{
+    +		{
+    +			name:     "unset keeps historical behavior",
+    +			value:    "",
+    +			expected: nil,
+    +		},
+    +		{
+    +			name:     "single org",
+    +			value:    "org",
+    +			expected: []string{"org"},
+    +		},
+    +		{
+    +			name:     "orgs and repos with surrounding whitespace",
+    +			value:    " org , org/repo\n",
+    +			expected: []string{"org", "org/repo"},
+    +		},
+    +		{
+    +			name:     "only separators is treated as unset",
+    +			value:    " , ,, ",
+    +			expected: nil,
+    +		},
+    +	}
+    +
+    +	for _, tc := range testCases {
+    +		t.Run(tc.name, func(t *testing.T) {
+    +			if diff := cmp.Diff(tc.expected, publicHiddenReposFromEnv(tc.value)); diff != "" {
+    +				t.Errorf("unexpected repos (-want +got):\n%s", diff)
+    +			}
+    +		})
+    +	}
+    +}
+    +
+     func TestHandleConfig(t *testing.T) {
+     	configPath := filepath.Join(t.TempDir(), "config.yaml")
+     	if err := os.WriteFile(configPath, []byte("tide:\n  queries:\n  - repos: [prowapi.netes/test-infra]\n"), 0600); err != nil {
+    diff --git a/pkg/deck/jobs/jobs.go b/pkg/deck/jobs/jobs.go
+    index d067b0dd8..9d687a724 100644
+    --- a/pkg/deck/jobs/jobs.go
+    +++ b/pkg/deck/jobs/jobs.go
+    @@ -89,14 +89,25 @@ type PJListingClient interface {
+
+     // NewJobAgent is a JobAgent constructor.
+     func NewJobAgent(ctx context.Context, pjLister PJListingClient, hiddenOnly, showHidden bool, tenantIDs []string, plClients map[string]PodLogClient, cfg config.Getter) *JobAgent {
+    +	return NewJobAgentWithPublicHiddenRepos(ctx, pjLister, hiddenOnly, showHidden, tenantIDs, plClients, cfg, nil)
+    +}
+    +
+    +// NewJobAgentWithPublicHiddenRepos is like NewJobAgent, but when
+    +// publicHiddenRepos is non-empty it additionally requires tenant-filtered jobs
+    +// to be neither hidden nor in a hidden repo, including entries from
+    +// publicHiddenRepos. This keeps a Deck instance that serves public tenants from
+    +// leaking hidden jobs through the shared job list. Passing nil preserves the
+    +// historical behavior for private and non-tenant deployments.
+    +func NewJobAgentWithPublicHiddenRepos(ctx context.Context, pjLister PJListingClient, hiddenOnly, showHidden bool, tenantIDs []string, plClients map[string]PodLogClient, cfg config.Getter, publicHiddenRepos []string) *JobAgent {
+     	return &JobAgent{
+     		kc: &filteringProwJobLister{
+    -			ctx:        ctx,
+    -			client:     pjLister,
+    -			hiddenOnly: hiddenOnly,
+    -			showHidden: showHidden,
+    -			tenantIDs:  tenantIDs,
+    -			cfg:        cfg,
+    +			ctx:               ctx,
+    +			client:            pjLister,
+    +			hiddenOnly:        hiddenOnly,
+    +			showHidden:        showHidden,
+    +			tenantIDs:         tenantIDs,
+    +			cfg:               cfg,
+    +			publicHiddenRepos: sets.New[string](publicHiddenRepos...),
+     		},
+     		pkcs:          plClients,
+     		config:        cfg,
+    @@ -106,12 +117,23 @@ func NewJobAgent(ctx context.Context, pjLister PJListingClient, hiddenOnly, show
+     }
+
+     type filteringProwJobLister struct {
+    -	ctx        context.Context
+    -	client     PJListingClient
+    -	cfg        config.Getter
+    -	hiddenOnly bool
+    -	showHidden bool
+    -	tenantIDs  []string
+    +	ctx               context.Context
+    +	client            PJListingClient
+    +	cfg               config.Getter
+    +	hiddenOnly        bool
+    +	showHidden        bool
+    +	tenantIDs         []string
+    +	publicHiddenRepos sets.Set[string]
+    +}
+    +
+    +// pjPubliclyVisible reports whether a tenant-matched job may be served in
+    +// public tenant mode. hidden holds the hidden repos from the Prow config plus
+    +// the deployment-provided entries.
+    +func pjPubliclyVisible(pj prowapi.ProwJob, hidden sets.Set[string]) bool {
+    +	if pj.Spec.Hidden {
+    +		return false
+    +	}
+    +	return !pjHasHiddenRefsIn(pj, hidden)
+     }
+
+     func (c *filteringProwJobLister) TenantIDMatch(pj prowapi.ProwJob) bool {
+    @@ -137,10 +159,16 @@ func (c *filteringProwJobLister) ListProwJobs(selector string, hiddenRepos func(
+     	}
+
+     	var filtered []prowapi.ProwJob
+    +	publicOnly := len(c.tenantIDs) > 0 && len(c.publicHiddenRepos) > 0
+    +	var publicHidden sets.Set[string]
+    +	if publicOnly {
+    +		publicHidden = hiddenRepos().Union(c.publicHiddenRepos)
+    +	}
+     	for _, item := range prowJobList.Items {
+     		if len(c.tenantIDs) != 0 {
+    -			if c.TenantIDMatch(item) {
+    -				// Deck has tenantID and it matches Prowjob
+    +			if c.TenantIDMatch(item) && (!publicOnly || pjPubliclyVisible(item, publicHidden)) {
+    +				// Deck has tenantID and it matches Prowjob, and in public
+    +				// tenant mode the job is safe to expose.
+     				filtered = append(filtered, item)
+     			}
+     		} else if len(c.tenantIDs) == 0 {
+    @@ -259,12 +287,22 @@ func (ja *JobAgent) GetJobLog(job, id string, container string) ([]byte, error)
+     }
+
+     func pjHasHiddenRefs(hiddenRepos func() sets.Set[string], pj prowapi.ProwJob) bool {
+    -	allRefs := pj.Spec.ExtraRefs
+    -	if pj.Spec.Refs != nil {
+    -		allRefs = append(allRefs, *pj.Spec.Refs)
+    +	if len(pj.Spec.ExtraRefs) == 0 && pj.Spec.Refs == nil {
+    +		// Nothing to match, and some callers do not populate the hidden repo
+    +		// provider for jobs without refs.
+    +		return false
+    +	}
+    +	return pjHasHiddenRefsIn(pj, hiddenRepos())
+    +}
+    +
+    +// pjHasHiddenRefsIn reports whether any of the job's Refs or ExtraRefs belongs
+    +// to hiddenRepos, which may contain orgs or org/repo entries.
+    +func pjHasHiddenRefsIn(pj prowapi.ProwJob, hiddenRepos sets.Set[string]) bool {
+    +	if refs := pj.Spec.Refs; refs != nil && hiddenRepos.HasAny(refs.Org, refs.Org+"/"+refs.Repo) {
+    +		return true
+     	}
+    -	for _, refs := range allRefs {
+    -		if hiddenRepos().HasAny(fmt.Sprintf("%s/%s", refs.Org, refs.Repo), refs.Org) {
+    +	for _, refs := range pj.Spec.ExtraRefs {
+    +		if hiddenRepos.HasAny(refs.Org, refs.Org+"/"+refs.Repo) {
+     			return true
+     		}
+     	}
+    diff --git a/pkg/deck/jobs/jobs_test.go b/pkg/deck/jobs/jobs_test.go
+    index 5290c26b5..7a9e10dfb 100644
+    --- a/pkg/deck/jobs/jobs_test.go
+    +++ b/pkg/deck/jobs/jobs_test.go
+    @@ -297,6 +297,8 @@ func TestListProwJobs(t *testing.T) {
+     		expected    sets.Set[string]
+     		expectedErr bool
+     		tenantIDs   []string
+    +		// publicHiddenRepos enables public tenant mode when non-empty.
+    +		publicHiddenRepos sets.Set[string]
+     	}{
+     		{
+     			name:        "list error results in filter error",
+    @@ -736,6 +738,90 @@ func TestListProwJobs(t *testing.T) {
+     			},
+     			expected: sets.New[string]("empty tenant id", "No ProwJobDefault"),
+     		},
+    +		{
+    +			name: "public tenant mode keeps only allowlisted non-hidden jobs",
+    +			prowJobs: []func(*prowapi.ProwJob) runtime.Object{
+    +				func(in *prowapi.ProwJob) runtime.Object {
+    +					in.Name = "authorized"
+    +					in.Spec.ProwJobDefault = &prowapi.ProwJobDefault{TenantID: "ID"}
+    +					return in
+    +				},
+    +				func(in *prowapi.ProwJob) runtime.Object {
+    +					in.Name = "hidden"
+    +					in.Spec.Hidden = true
+    +					in.Spec.ProwJobDefault = &prowapi.ProwJobDefault{TenantID: "ID"}
+    +					return in
+    +				},
+    +				func(in *prowapi.ProwJob) runtime.Object {
+    +					in.Name = "other tenant"
+    +					in.Spec.ProwJobDefault = &prowapi.ProwJobDefault{TenantID: "Other ID"}
+    +					return in
+    +				},
+    +			},
+    +			expected:          sets.New[string]("authorized"),
+    +			tenantIDs:         []string{"ID"},
+    +			publicHiddenRepos: sets.New[string]("public-hidden-org"),
+    +		},
+    +		{
+    +			name: "public tenant mode hides config and env repos on refs and extra refs",
+    +			prowJobs: []func(*prowapi.ProwJob) runtime.Object{
+    +				func(in *prowapi.ProwJob) runtime.Object {
+    +					in.Name = "authorized"
+    +					in.Spec.Refs = &prowapi.Refs{Org: "public", Repo: "visible"}
+    +					in.Spec.ExtraRefs = []prowapi.Refs{{Org: "also-public", Repo: "visible"}}
+    +					in.Spec.ProwJobDefault = &prowapi.ProwJobDefault{TenantID: "ID"}
+    +					return in
+    +				},
+    +				func(in *prowapi.ProwJob) runtime.Object {
+    +					in.Name = "config hidden refs"
+    +					in.Spec.Refs = &prowapi.Refs{Org: "hide", Repo: "me"}
+    +					in.Spec.ProwJobDefault = &prowapi.ProwJobDefault{TenantID: "ID"}
+    +					return in
+    +				},
+    +				func(in *prowapi.ProwJob) runtime.Object {
+    +					in.Name = "env hidden org on extra refs"
+    +					in.Spec.ExtraRefs = []prowapi.Refs{{Org: "public-hidden-org"}}
+    +					in.Spec.ProwJobDefault = &prowapi.ProwJobDefault{TenantID: "ID"}
+    +					return in
+    +				},
+    +				func(in *prowapi.ProwJob) runtime.Object {
+    +					in.Name = "env hidden repo on extra refs"
+    +					in.Spec.ExtraRefs = []prowapi.Refs{{Org: "public-hidden", Repo: "repo"}}
+    +					in.Spec.ProwJobDefault = &prowapi.ProwJobDefault{TenantID: "ID"}
+    +					return in
+    +				},
+    +			},
+    +			expected:          sets.New[string]("authorized"),
+    +			hiddenRepos:       sets.New[string]("hide/me"),
+    +			tenantIDs:         []string{"ID"},
+    +			publicHiddenRepos: sets.New[string]("public-hidden-org", "public-hidden/repo"),
+    +		},
+    +		{
+    +			name: "no public hidden repos leaves tenant jobs unchanged",
+    +			prowJobs: []func(*prowapi.ProwJob) runtime.Object{
+    +				func(in *prowapi.ProwJob) runtime.Object {
+    +					in.Name = "hidden"
+    +					in.Spec.Hidden = true
+    +					in.Spec.ProwJobDefault = &prowapi.ProwJobDefault{TenantID: "ID"}
+    +					return in
+    +				},
+    +			},
+    +			expected:    sets.New[string]("hidden"),
+    +			hiddenRepos: sets.New[string]("hide/me"),
+    +			tenantIDs:   []string{"ID"},
+    +		},
+    +		{
+    +			name: "public hidden repos do not affect non-tenant listings",
+    +			prowJobs: []func(*prowapi.ProwJob) runtime.Object{
+    +				func(in *prowapi.ProwJob) runtime.Object {
+    +					in.Name = "no tenant id"
+    +					in.Spec.Refs = &prowapi.Refs{Org: "public-hidden-org", Repo: "repo"}
+    +					return in
+    +				},
+    +			},
+    +			expected:          sets.New[string]("no tenant id"),
+    +			publicHiddenRepos: sets.New[string]("public-hidden-org"),
+    +		},
+     	}
+
+     	for _, testCase := range testCases {
+    @@ -748,11 +834,12 @@ func TestListProwJobs(t *testing.T) {
+     			shouldError: testCase.listErr,
+     		}
+     		lister := filteringProwJobLister{
+    -			client:     fakeProwJobClient,
+    -			hiddenOnly: testCase.hiddenOnly,
+    -			showHidden: testCase.showHidden,
+    -			tenantIDs:  testCase.tenantIDs,
+    -			cfg:        func() *config.Config { return &config.Config{} },
+    +			client:            fakeProwJobClient,
+    +			hiddenOnly:        testCase.hiddenOnly,
+    +			showHidden:        testCase.showHidden,
+    +			tenantIDs:         testCase.tenantIDs,
+    +			publicHiddenRepos: testCase.publicHiddenRepos,
+    +			cfg:               func() *config.Config { return &config.Config{} },
+     		}
+
+     		hiddenRepos := func() sets.Set[string] {
