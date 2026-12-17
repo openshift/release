@@ -21,6 +21,12 @@ images:
     from: os
     to: wave-fixture
   run_if_changed: ^$
+releases:
+  latest:
+    integration:
+      name: "4.21"
+      namespace: ocp
+      include_built_images: true
 resources:
   '*':
     requests:
@@ -43,6 +49,9 @@ tests:
         writes expected 7 to stderr. Run both checks with the image's default entrypoint.
     test:
     - as: prepare-image-fixture
+      dependencies:
+      - name: release:latest
+        env: RELEASE_IMAGE_LATEST
       from: agentic-validation
       commands: |
         #!/bin/bash
