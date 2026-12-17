@@ -74,7 +74,19 @@ tests:
                -e "s|^  namespace: system$|  namespace: ${OPERATOR_NS}|" \
           /tmp/model-registry-operator/config/overlays/openshift/tls_clusterrole_binding.yaml
         grep -q "${OPERATOR_NS}" /tmp/model-registry-operator/config/overlays/openshift/tls_clusterrole_binding.yaml
-        oc apply -k /tmp/model-registry-operator/config/overlays/openshift
+        # The ServiceMonitor in config/prometheus hardcodes namespace: system
+        # and enters via the overlay outside config/default's namespace
+        # transform; a one-off wrapper overlay rewrites all namespaces to
+        # the target.
+        mkdir -p /tmp/model-registry-operator/config/overlays/tls-scan-ci
+        cat > /tmp/model-registry-operator/config/overlays/tls-scan-ci/kustomization.yaml <<EOF
+        apiVersion: kustomize.config.k8s.io/v1beta1
+        kind: Kustomization
+        namespace: ${OPERATOR_NS}
+        resources:
+        - ../openshift
+        EOF
+        oc apply -k /tmp/model-registry-operator/config/overlays/tls-scan-ci
         oc -n "${OPERATOR_NS}" wait --for=condition=Available --timeout=10m deployment/model-registry-operator-controller-manager
 
         oc create namespace "${NS}"
