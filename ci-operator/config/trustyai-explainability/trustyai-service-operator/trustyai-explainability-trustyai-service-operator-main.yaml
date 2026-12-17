@@ -91,9 +91,9 @@ tests:
           NAMESPACE="${OPERATOR_NAMESPACE}" \
           OVERLAY=odh \
           OPERATOR_IMAGE="${OPERATOR_IMAGE}"
-        # odh overlay defaults to quay.io/opendatahub/...; Makefile sed only
-        # rewrites quay.io/trustyai/..., so force the CI-built image here.
-        sed -i "s|quay.io/opendatahub/trustyai-service-operator:latest|${OPERATOR_IMAGE}|g; s|quay.io/trustyai/trustyai-service-operator:latest|${OPERATOR_IMAGE}|g" \
+        # odh overlay pins quay.io/opendatahub/...:odh-stable; Makefile sed only
+        # rewrites quay.io/trustyai/...:latest, so force the CI-built image here.
+        sed -i "s|quay.io/opendatahub/trustyai-service-operator:odh-stable|${OPERATOR_IMAGE}|g; s|quay.io/opendatahub/trustyai-service-operator:latest|${OPERATOR_IMAGE}|g; s|quay.io/trustyai/trustyai-service-operator:latest|${OPERATOR_IMAGE}|g" \
           release/trustyai_odh_bundle.yaml
 
         oc create namespace "${OPERATOR_NAMESPACE}" --dry-run=client -o yaml | oc apply -f -
