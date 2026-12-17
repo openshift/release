@@ -1,6 +1,6 @@
 periodics:
 - agent: kubernetes
-  cluster: build01
+  cluster: build05
   cron: 30 3 * * *
   decorate: true
   decoration_config:
@@ -13,9 +13,11 @@ periodics:
     sparse_checkout_files:
     - Dockerfile
   labels:
+    ci-operator.openshift.io/cloud: aws
+    ci-operator.openshift.io/cloud-cluster-profile: aws-observability
     ci.openshift.io/generator: prowgen
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
-  name: periodic-ci-openshift-cluster-logging-operator-master-openshift-logging-6-8-e2e-full
+  name: periodic-ci-openshift-cluster-logging-operator-master-aws-ipi-openshift-logging-6-8-e2e-full
   spec:
     containers:
     - args:
@@ -24,12 +26,11 @@ periodics:
       - --gsm-config=/etc/gsm-config/gsm-config.yaml
       - --gsm-credentials-file=/etc/gsm-credentials/key.json
       - --gsm-project-config=/etc/gsm-config/gsm-project-config.yaml
-      - --hive-kubeconfig=/secrets/hive-hive-credentials/kubeconfig
       - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
       - --lease-server-credentials-file=/etc/boskos/credentials
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
-      - --target=openshift-logging-6-8-e2e-full
+      - --target=aws-ipi-openshift-logging-6-8-e2e-full
       command:
       - ci-operator
       env:
@@ -62,9 +63,6 @@ periodics:
       - mountPath: /etc/gsm-credentials
         name: gsm-sa-key
         readOnly: true
-      - mountPath: /secrets/hive-hive-credentials
-        name: hive-hive-credentials
-        readOnly: true
       - mountPath: /secrets/manifest-tool
         name: manifest-tool-local-pusher
         readOnly: true
@@ -94,9 +92,6 @@ periodics:
         volumeAttributes:
           secretProviderClass: ci-operator-sa-key-spc
       name: gsm-sa-key
-    - name: hive-hive-credentials
-      secret:
-        secretName: hive-hive-credentials
     - name: manifest-tool-local-pusher
       secret:
         secretName: manifest-tool-local-pusher
