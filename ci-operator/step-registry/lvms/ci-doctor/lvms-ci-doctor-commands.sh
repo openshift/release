@@ -15,16 +15,6 @@ set -euo pipefail
 
 echo "=== LVMS CI doctor report (release ${RELEASE_VERSION}) ==="
 
-# TEMPORARY: lvm-operator release PR for the ci-doctor rehearsal.
-# REMOVE BEFORE MERGE.
-if [[ "${RELEASE_VERSION:-}" == "5.0" ]]; then
-    REPO_OWNER="openshift"
-    REPO_NAME="lvm-operator"
-    PULL_NUMBER="4747"
-    PULL_PULL_SHA=""
-    PULL_BASE_REF="${DOCTOR_BASE_REF}"
-fi
-
 # ---------------------------------------------------------------------------
 # 1. Only act on presubmits of release pull requests
 # ---------------------------------------------------------------------------
