@@ -32,14 +32,37 @@ fi
 
 echo "ts,kind,series,value" > "${OUT}"
 
+# parse a prometheus instant-query response: emit "series<TAB>value" lines
+PARSE_PY="$(mktemp /tmp/parse.XXXXXX.py)"
+cat > "${PARSE_PY}" <<'PYEOF'
+import json
+import sys
+
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+for r in d.get("data", {}).get("result", []):
+    m = r.get("metric", {})
+    series = m.get("instance") or m.get("node") or "?"
+    try:
+        value = r["value"][1]
+    except (KeyError, IndexError):
+        continue
+    print(series + "\t" + str(value))
+PYEOF
+
+parse() {
+  python3 "${PARSE_PY}"
+}
+
 query() {
   # query <promql>  -> lines of "series<TAB>value"
   if [ -z "${THANOS}" ]; then
     return 1
   fi
   curl -s --max-time 20 -H "Authorization: Bearer ${TOKEN}" \
-    "https://${THANOS}/api/v1/query" --data-urlencode "query=$1" |
-  jq -r '.data.result[]? | [((.metric.instance // .metric.node // "?")), (.value[1] | tonumber)] | @tsv' 2>/dev/null
+    "https://${THANOS}/api/v1/query" --data-urlencode "query=$1" | parse
 }
 
 record() {

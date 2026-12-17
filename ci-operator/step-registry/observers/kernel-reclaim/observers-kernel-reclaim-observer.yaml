@@ -1,9 +1,11 @@
 observer:
   name: observers-kernel-reclaim
-  from_image:
-    namespace: ocp
-    name: cli-jq
-    tag: latest
+  # NOTE: use `from: cli` (the release-payload cli pipeline alias) rather
+  # than `from_image` - ci-operator does not import from_image tags for
+  # observers, so an observer referencing ocp/cli-jq ends up with an
+  # unpullable pipeline tag (ImagePullBackOff). The cli image ships oc,
+  # curl and python3, which is all this observer needs.
+  from: cli
   commands: observers-kernel-reclaim-commands.sh
   resources:
     requests:
