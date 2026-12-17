@@ -19,26 +19,26 @@ fi
 AZURE_CLIENT_ID=""
 AZURE_CLIENT_SECRET=""
 AZURE_TENANT_ID=""
-AZURE_SUBSCRIPTION_ID=""
-CUSTOMER_SUBSCRIPTION="${CUSTOMER_SUBSCRIPTION:-}"
+AZURE_SUBSCRIPTION_ID="${CUSTOMER_SUBSCRIPTION_ID:-}"
 
 if [[ -n "${VAULT_SECRET_PROFILE:-}" && -d "/var/run/aro-hcp-${VAULT_SECRET_PROFILE}" ]]; then
-  CRED_DIR="/var/run/aro-hcp-${VAULT_SECRET_PROFILE}"
-  if [[ -n "${SELECTED_CLUSTER_PROFILE_DIR:-}" ]]; then
-    CRED_DIR="${SELECTED_CLUSTER_PROFILE_DIR}"
+  if [[ ! -f "${SLOT_ENV_FILE}" ]]; then
+    echo "[write-env] ERROR: slot-manager runtime contract not found at ${SLOT_ENV_FILE}" >&2
+    exit 1
   fi
+  : "${CUSTOMER_SUBSCRIPTION_ID:?slot-manager did not export CUSTOMER_SUBSCRIPTION_ID}"
+  : "${SELECTED_CLUSTER_PROFILE_DIR:?slot-manager did not export SELECTED_CLUSTER_PROFILE_DIR}"
+  CRED_DIR="${SELECTED_CLUSTER_PROFILE_DIR}"
   AZURE_CLIENT_ID="$(cat "${CRED_DIR}/client-id")"
   AZURE_CLIENT_SECRET="$(cat "${CRED_DIR}/client-secret")"
   AZURE_TENANT_ID="$(cat "${CRED_DIR}/tenant")"
-  if [[ -s "${CRED_DIR}/subscription-id" ]]; then
-    CUSTOMER_SUBSCRIPTION="$(cat "${CRED_DIR}/subscription-id")"
-  fi
+  AZURE_SUBSCRIPTION_ID="${CUSTOMER_SUBSCRIPTION_ID}"
   echo "[write-env] Credentials resolved from ${CRED_DIR}"
 elif [[ -n "${CLUSTER_PROFILE_DIR:-}" && -f "${CLUSTER_PROFILE_DIR}/osServicePrincipal.json" ]]; then
   AZURE_CLIENT_ID=$(jq -r .clientId "${CLUSTER_PROFILE_DIR}/osServicePrincipal.json")
   AZURE_CLIENT_SECRET=$(jq -r .clientSecret "${CLUSTER_PROFILE_DIR}/osServicePrincipal.json")
   AZURE_TENANT_ID=$(jq -r .tenantId "${CLUSTER_PROFILE_DIR}/osServicePrincipal.json")
-  CUSTOMER_SUBSCRIPTION=$(jq -r .subscriptionId "${CLUSTER_PROFILE_DIR}/osServicePrincipal.json")
+  AZURE_SUBSCRIPTION_ID=$(jq -r .subscriptionId "${CLUSTER_PROFILE_DIR}/osServicePrincipal.json")
   echo "[write-env] Credentials resolved from ${CLUSTER_PROFILE_DIR}/osServicePrincipal.json"
 fi
 
@@ -47,11 +47,11 @@ if [[ -d "${CAPZ_CREDS_DIR}" && -f "${CAPZ_CREDS_DIR}/AZURE_CLIENT_ID" ]]; then
   AZURE_CLIENT_ID=$(cat "${CAPZ_CREDS_DIR}/AZURE_CLIENT_ID")
   AZURE_CLIENT_SECRET=$(cat "${CAPZ_CREDS_DIR}/AZURE_CLIENT_SECRET")
   AZURE_TENANT_ID=$(cat "${CAPZ_CREDS_DIR}/AZURE_TENANT_ID")
-  CUSTOMER_SUBSCRIPTION=$(cat "${CAPZ_CREDS_DIR}/AZURE_SUBSCRIPTION_ID")
+  AZURE_SUBSCRIPTION_ID=$(cat "${CAPZ_CREDS_DIR}/AZURE_SUBSCRIPTION_ID")
   echo "[write-env] Credentials overridden from ${CAPZ_CREDS_DIR}"
 fi
 
-for var in AZURE_CLIENT_ID AZURE_CLIENT_SECRET AZURE_TENANT_ID CUSTOMER_SUBSCRIPTION; do
+for var in AZURE_CLIENT_ID AZURE_CLIENT_SECRET AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID; do
   val="${!var}"
   if [[ -z "${val}" || "${val}" == "null" ]]; then
     echo "[write-env] ERROR: ${var} is missing or null" >&2
@@ -64,8 +64,7 @@ az login --service-principal \
   --password "${AZURE_CLIENT_SECRET}" \
   --tenant "${AZURE_TENANT_ID}" \
   --output none
-az account set --subscription "${CUSTOMER_SUBSCRIPTION}"
-AZURE_SUBSCRIPTION_ID="$(az account show --query id --output tsv)"
+az account set --subscription "${AZURE_SUBSCRIPTION_ID}"
 
 # Generate stable identifiers for this job run.
 NAME_PREFIX_FILE="${SHARED_DIR}/name-prefix"
@@ -97,11 +96,19 @@ if [[ -n "${LEASED_MSI_CONTAINERS:-}" && -z "${MSI_RESOURCEGROUPNAME}" ]]; then
   echo "[write-env] Using pre-existing MSI from Boskos pool: ${MSI_RESOURCEGROUPNAME}"
 fi
 
-# Resolve REGION for HCP cluster (not SELECTED_LOCATION — MSI containers
-# may be in a region that doesn't support HCPOpenShiftClusters).
-REGION="${LOCATION:-uksouth}"
-# MSI_REGION is where MSI containers live (from slot-manager or same as REGION).
-MSI_REGION="${SELECTED_LOCATION:-${REGION}}"
+# The slot's region drives the run: the AKS management cluster and the hosted
+# cluster are created there.
+: "${SELECTED_LOCATION:?slot-manager did not export SELECTED_LOCATION}"
+REGION="${SELECTED_LOCATION}"
+
+# The leased identity containers live in the region the catalog provisioned
+# them in, which can differ from the run's region. CAPZ declares the leased
+# identities as ASO resources at MSI_REGION, and Azure rejects a different
+# location for an existing identity, so MSI_REGION must be the containers'
+# region. Slot-manager does not export it yet (follow-up:
+# LEASED_MSI_CONTAINERS_REGION), so jobs whose containers are not in the run's
+# region set MSI_REGION explicitly; otherwise it is the run's region.
+MSI_REGION="${MSI_REGION:-${SELECTED_LOCATION}}"
 
 # Resolve GOCACHE.
 GOCACHE="${GOCACHE:-/tmp/go-cache}"
@@ -135,7 +142,7 @@ export GOCACHE="${GOCACHE}"
 export INFRA_PROVIDER="${INFRA_PROVIDER:-aro}"
 export CAPI_USER="${CAPI_USER:-prow}"
 export DEPLOYMENT_ENV="${DEPLOYMENT_ENV:-ci}"
-export REGION="${REGION:-uksouth}"
+export REGION="${REGION}"
 export OPERATORS_UAMIS_SUFFIX_FILE="${OPERATORS_UAMIS_SUFFIX_FILE:-/tmp/operators-uamis-suffix.txt}"
 export ARO_REPO_URL="${ARO_REPO_URL:-https://github.com/stolostron/cluster-api-installer.git}"
 export ARO_REPO_BRANCH="${ARO_REPO_BRANCH:-main}"
@@ -157,7 +164,7 @@ chmod 600 "${ENV_FILE}"
 
 echo "[write-env] Environment written to ${ENV_FILE}"
 echo "[write-env] INFRA_PROVIDER=${INFRA_PROVIDER:-aro} CAPI_USER=${CAPI_USER:-prow} DEPLOYMENT_ENV=${DEPLOYMENT_ENV:-ci}"
-echo "[write-env] REGION=${REGION:-uksouth} USE_K8S=${USE_K8S:-false} DEPLOYMENT_TIMEOUT=${DEPLOYMENT_TIMEOUT:-90m}"
+echo "[write-env] REGION=${REGION} USE_K8S=${USE_K8S:-false} DEPLOYMENT_TIMEOUT=${DEPLOYMENT_TIMEOUT:-90m}"
 echo "[write-env] ARO_REPO_URL=${ARO_REPO_URL:-https://github.com/stolostron/cluster-api-installer.git} ARO_REPO_BRANCH=${ARO_REPO_BRANCH:-main}"
 echo "[write-env] NAME_PREFIX=${NAME_PREFIX} RESOURCEGROUPNAME=${RESOURCEGROUPNAME}"
 echo "[write-env] MSI_RESOURCEGROUPNAME=${MSI_RESOURCEGROUPNAME} MSI_SUFFIX=${MSI_SUFFIX} MSI_REGION=${MSI_REGION}"
