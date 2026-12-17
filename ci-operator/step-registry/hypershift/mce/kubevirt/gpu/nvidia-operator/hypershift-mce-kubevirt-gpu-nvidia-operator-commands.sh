@@ -10,8 +10,43 @@ if [ ! -f "${SHARED_DIR}/nested_kubeconfig" ]; then
 fi
 export KUBECONFIG="${SHARED_DIR}/nested_kubeconfig"
 
-if ! oc get packagemanifest | grep -q "gpu-operator-certified"; then
-  VERSION=$(oc get clusterversion version -o jsonpath='{.status.desired.version}' | awk -F. -v OFS=. '{$2=$2-1; print $1,$2}')
+wait_for_gpu_package() {
+  local deadline=$((SECONDS + 300))
+  while (( SECONDS < deadline )); do
+    if oc get packagemanifest gpu-operator-certified -n openshift-marketplace --request-timeout=10s >/dev/null; then
+      return 0
+    fi
+    sleep 5
+  done
+  printf 'Timed out waiting for gpu-operator-certified in openshift-marketplace\n' >&2
+  return 1
+}
+
+cluster_version=$(oc get clusterversion version -o jsonpath='{.status.desired.version}')
+if [[ ! "${cluster_version}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\. ]]; then
+  printf 'Cannot determine the OpenShift major and minor version from %s\n' "${cluster_version}" >&2
+  exit 1
+fi
+major=${BASH_REMATCH[1]}
+minor=${BASH_REMATCH[2]}
+
+if ! wait_for_gpu_package; then
+  # Follow the same rule as ci-tools. Its GetPreviousVersionSimple helper in pkg/api/version.go
+  # uses an explicit override for 5.0 → 4.22
+  case "${major}.${minor}" in
+    5.0)
+      # OpenShift 5.0 follows 4.22 in the supported upgrade path.
+      catalog_version=4.22
+      ;;
+    *.0)
+      printf 'No fallback catalog version is defined for OpenShift %s.%s\n' "${major}" "${minor}" >&2
+      exit 1
+      ;;
+    *)
+      catalog_version="${major}.$((minor - 1))"
+      ;;
+  esac
+
   oc apply -f - <<EOF
 kind: CatalogSource
 apiVersion: operators.coreos.com/v1alpha1
@@ -20,7 +55,7 @@ metadata:
   namespace: openshift-marketplace
 spec:
   displayName: Certified Operators gpu
-  image: registry.redhat.io/redhat/certified-operator-index:v${VERSION}
+  image: registry.redhat.io/redhat/certified-operator-index:v${catalog_version}
   priority: -100
   publisher: Red Hat
   sourceType: grpc
@@ -28,6 +63,9 @@ spec:
     registryPoll:
       interval: 10m0s
 EOF
+  oc wait catalogsource/certified-operators-gpu -n openshift-marketplace \
+    --for='jsonpath={.status.connectionState.lastObservedState}=READY' --timeout=3m
+  wait_for_gpu_package
 fi
 
 oc apply -f - <<EOF
@@ -48,8 +86,8 @@ spec:
   - nvidia-gpu-operator
 EOF
 
-channel=$(oc get packagemanifest gpu-operator-certified -ojsonpath='{.status.channels[0].name}')
-catalog=$(oc get packagemanifest gpu-operator-certified -ojsonpath='{.status.catalogSource}')
+channel=$(oc get packagemanifest gpu-operator-certified -n openshift-marketplace -ojsonpath='{.status.channels[0].name}')
+catalog=$(oc get packagemanifest gpu-operator-certified -n openshift-marketplace -ojsonpath='{.status.catalogSource}')
 oc apply -f - <<EOF
 apiVersion: operators.coreos.com/v1alpha1
 kind: Subscription
@@ -100,8 +138,23 @@ if [ $_apiReady -eq 0 ]; then
 fi
 echo "nvidia-gpu-operator installed successfully"
 
+dcgm_image=nvcr.io/nvidia/cloud-native/dcgm:3.3.3-1-ubi9
+dcgm_tester=dcgmproftester12
 oc get csv -n nvidia-gpu-operator $CSVName -o jsonpath='{.metadata.annotations.alm-examples}' | jq '.[0]'  > /tmp/clusterpolicy.json
-oc apply -f /tmp/clusterpolicy.json
+if (( major >= 5 )); then
+  dcgm_image=nvcr.io/nvidia/cloud-native/dcgm:4.7.0-ubi10
+  dcgm_tester=dcgmproftester13
+  # Select the RHEL 10 driver for OpenShift 5 and later (NVIDIA-1652).
+  driver_patch='[
+    {"op": "add", "path": "/spec/driver/version", "value": "615.71.10"},
+    {"op": "add", "path": "/spec/driver/image", "value": "driver"},
+    {"op": "add", "path": "/spec/driver/repository", "value": "nvcr.io/nvidia"}
+  ]'
+  oc patch --local -f /tmp/clusterpolicy.json --type=json \
+    --patch "${driver_patch}" -o json | oc apply -f -
+else
+  oc apply -f /tmp/clusterpolicy.json
+fi
 
 #https://docs.nvidia.com/datacenter/cloud-native/openshift/23.9.2/troubleshooting-gpu-ocp.html#verify-the-nvidia-driver-deployment
 oc wait ClusterPolicy --for=condition=Ready --timeout=15m --all
@@ -126,6 +179,7 @@ metadata:
   namespace: cuda-test
 spec:
   replicas: 5
+  progressDeadlineSeconds: 900
   selector:
     matchLabels:
       app: cuda-test-workload
@@ -139,13 +193,21 @@ spec:
           operator: Exists
           effect: NoSchedule
       containers:
-        - name: dcgmproftester12
-          image: nvcr.io/nvidia/cloud-native/dcgm:3.3.3-1-ubi9
-          command: ["/bin/sh", "-c"]
+        - name: ${dcgm_tester}
+          image: ${dcgm_image}
+          command: ["/bin/sh", "-ec"]
           args:
-           - while true; do /usr/bin/dcgmproftester12 --no-dcgm-validation -t 1004 -d 300; sleep 30; done
+            - |
+              while true; do
+                /usr/bin/${dcgm_tester} --no-dcgm-validation -t 1004 -d 300
+                touch /tmp/dcgm-ready
+                sleep 30
+              done
+          readinessProbe:
+            exec:
+              command: ["/bin/sh", "-c", "test -f /tmp/dcgm-ready"]
           resources:
            limits:
               nvidia.com/gpu: 1
 EOF
-oc wait deployment cuda-test-workload -n cuda-test --for condition=Available=True --timeout=15m
+oc rollout status deployment/cuda-test-workload -n cuda-test --timeout=15m
