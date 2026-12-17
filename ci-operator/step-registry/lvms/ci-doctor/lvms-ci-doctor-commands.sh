@@ -187,6 +187,7 @@ doctor_rc=0
 python3 "${PLUGIN_DIR}/scripts/run-doctor.py" \
     --releases "${RELEASE_VERSION}" \
     --workdir "${WORKDIR}" \
+    --harness claude \
     --model "${CLAUDE_MODEL}" \
     --stages analyze,finalize || doctor_rc=$?
 if [[ "${doctor_rc}" -ne 0 ]]; then
