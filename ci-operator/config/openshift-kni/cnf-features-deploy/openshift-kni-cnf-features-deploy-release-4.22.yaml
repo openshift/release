@@ -57,7 +57,12 @@ tests:
     from: src
   skip_if_only_changed: ^docs/|^hack/.*\.md$|^cnf-tests/submodules/|^ztp/resource-generator/telco-reference$|^telco5g-konflux$|^(?:.*/)?(?:\.gitignore|\.tekton/.*|\.konflux/.*|\-konflux/.*|.*\.md|OWNERS|OWNERS_ALIASES|LICENSE|renovate\.json)$
 - as: ztp-ci
-  commands: make ztp-ci-job
+  commands: |
+    # The ACM Policy Generator and its Kustomize dependency require Go 1.26.
+    toolchain_root=$(GOSUMDB=sum.golang.org GOTOOLCHAIN=go1.26.0 go env GOROOT)
+    export PATH="$toolchain_root/bin:$PATH"
+    go version
+    make ztp-ci-job
   container:
     from: src
   run_if_changed: ^ztp
