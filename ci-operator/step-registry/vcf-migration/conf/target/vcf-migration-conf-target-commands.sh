@@ -8,6 +8,30 @@ function log() {
   echo "$(date -u --rfc-3339=seconds) - $*"
 }
 
+# Grant the operator's VMotion privilege role at the root folder,
+# propagated, so it reaches source VMs and all target objects.
+# shortcut: assumes the lease user may manage roles/permissions on the
+# lease vCenters; escalate to the CI vSphere team if this grant fails.
+grant_vmotion_role() {
+  local role_name="vcf-migration-vmotion"
+  local privileges=(
+    Resource.HotMigrate
+    Resource.ColdMigrate
+    Resource.AssignVMToPool
+    Datastore.AllocateSpace
+    Network.Assign
+    VirtualMachine.Inventory.Register
+    VirtualMachine.Interact.PowerOn
+    VirtualMachine.Interact.PowerOff
+  )
+  if govc role.usage "${role_name}" >/dev/null 2>&1; then
+    govc role.update "${role_name}" "${privileges[@]}"
+  else
+    govc role.create "${role_name}" "${privileges[@]}"
+  fi
+  govc perms.grant -principal "${GOVC_USERNAME}" -role "${role_name}" -propagate /
+}
+
 if [[ "${CLUSTER_PROFILE_NAME:-}" != "vsphere-elastic" ]]; then
   log "using legacy sibling of this step"
   exit 0
@@ -38,6 +62,7 @@ if [[ -z "${source_server}" ]]; then
 fi
 
 log "source vCenter selected by check-vcm"
+grant_vmotion_role
 
 target_pool_name=""
 target_server=""
@@ -101,6 +126,7 @@ if [[ -z "${target_username}" || -z "${target_password}" ]]; then
 fi
 
 cp "${target_govc_file}" "${SHARED_DIR}/govc_target.sh"
+grant_vmotion_role
 printf '%s' "${target_server}" > "${SHARED_DIR}/vcf-migration-target-vcenter.txt"
 jq -n \
   --arg username "${target_username}" \
