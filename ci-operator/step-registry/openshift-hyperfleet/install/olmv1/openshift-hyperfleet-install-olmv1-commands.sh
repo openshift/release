@@ -40,7 +40,6 @@ spec:
     type: image
     image:
       ref: ${catalog_ref}
-      pollIntervalMinutes: 1
 EOF
 
 echo "==> Waiting up to ${TIMEOUT} for ClusterCatalog ${CATALOG_NAME} to serve"

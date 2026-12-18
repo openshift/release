@@ -75,7 +75,7 @@ echo "==> Render the FBC (same opm render as Konflux's run-opm-command task)"
 make catalog-render BUNDLE_IMG="${OO_BUNDLE}"
 
 echo "==> Build the catalog image with the repo's catalog.Dockerfile"
-make catalog-build CONTAINER_TOOL=podman APP_VERSION="ci-${BUILD_ID}"
+make catalog-build CONTAINER_TOOL=podman APP_VERSION="ci-${BUILD_ID}" BUNDLE_IMG="${OO_BUNDLE}"
 
 echo "==> Push the catalog image to ttl.sh"
 make catalog-push CONTAINER_TOOL=podman
