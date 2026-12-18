@@ -17,28 +17,28 @@ source "${SHARED_DIR}/packet-conf.sh"
 
 remote_test_script="$(mktemp /tmp/openperouter-caas-test.XXXXXX.sh)"
 
-echo "### Generating remote test script with substituted variables"
-cat << REMOTE_TESTS > "${remote_test_script}"
+echo "### Generating remote test script"
+cat << 'REMOTE_TESTS' > "${remote_test_script}"
 set -euo pipefail
 
-echo "  ===> Waiting for the OpenShift cluster to become available"
 export KUBECONFIG="/root/kubeconfig"
 
-request_timeout="--request-timeout=10s"
-oc="oc \${request_timeout}"
-
-cluster_json="\$(\${oc} get clusterversion -o json 2>/dev/null || true)"
-available="\$(echo "\${cluster_json}" | jq -r '.items[0].status.conditions[] | select(.type=="Available").status' || true)"
-progressing="\$(echo "\${cluster_json}" | jq -r '.items[0].status.conditions[] | select(.type=="Progressing").status' || true)"
-echo "clusterversion: Available=\${available:-<unset>} Progressing=\${progressing:-<unset>}"
-
-if [[ "\${available}" == "True" && "\${progressing}" == "False" ]]; then
-  echo "  ===> OpenShift cluster is ready"
-  exit 0
+echo "  ===> Extracting openshift-tests from the installed release"
+# Setup copies the cluster pull secret to this path on the remote host.
+export REGISTRY_AUTH_FILE="/opt/pull_secret.json"
+release_image="$(oc --request-timeout=10s get clusterversion version -o jsonpath='{.status.desired.image}')"
+if [[ -z "${release_image}" ]]; then
+  echo "ERROR: Could not determine the installed OpenShift release image" >&2
+  exit 1
 fi
+tests_image="$(oc adm release info --registry-config="${REGISTRY_AUTH_FILE}" --image-for=tests "${release_image}")"
+tests_dir="$(mktemp -d)"
+trap 'rm -rf -- "${tests_dir}"' EXIT
+oc image extract --registry-config="${REGISTRY_AUTH_FILE}" --path="/usr/bin/openshift-tests:${tests_dir}" "${tests_image}"
+chmod +x "${tests_dir}/openshift-tests"
 
-echo "ERROR: OpenShift cluster did not become ready"
-exit 1
+echo "  ===> Running the OpenShift network conformance tests"
+"${tests_dir}/openshift-tests" run openshift/conformance --run '\[sig-network\]'
 REMOTE_TESTS
 
 echo "### Copying remote test script to remote host"
@@ -49,6 +49,6 @@ echo "### Running remote test script"
 ssh "${SSHOPTS[@]}" "root@${IP}" bash /tmp/openperouter-caas-test.sh
 test_rc="$?"
 if [[ "${test_rc}" -ne 0 ]]; then
-  echo "### openperouter caas wait FAILED"
+  echo "### openperouter day0 e2e FAILED"
 fi
 exit "${test_rc}"
