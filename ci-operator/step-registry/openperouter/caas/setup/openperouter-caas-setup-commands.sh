@@ -143,11 +143,15 @@ echo "  ===> Building appliance and config image"
 export SSH_PUB_KEY="\$(cat /root/.ssh/id_rsa.pub)"
 # TODO: Use default 5.0.3 release image until deployment issues with newer versions are fixed.
 # export OPENSHIFT_RELEASE_IMAGE="${RELEASE_IMAGE_LATEST}"
+export OPENSHIFT_RELEASE_IMAGE="quay.io/openshift-release-dev/ocp-release:5.1.0-rc.1-x86_64"
 export IMAGE_OPENPEROUTER_OPERATOR="${IMAGE_OPENPEROUTER_OPERATOR}"
 export OCP_RELEASE_VERSION=\$(
   oc adm release info --registry-config ${PULL_SECRET} ${RELEASE_IMAGE_LATEST} -ojsonpath='{.metadata.version}' |
     cut -d. -f1,2
 )
+echo "OPENSHIFT_RELEASE_IMAGE=\${OPENSHIFT_RELEASE_IMAGE}"
+echo "IMAGE_OPENPEROUTER_OPERATOR=\${IMAGE_OPENPEROUTER_OPERATOR}"
+echo "OCP_RELEASE_VERSION=\${OCP_RELEASE_VERSION}"
 "${REPO_DIR}/openshift/ci/isobuilders/${REPO_DEPLOYMENT}/generate_isos.sh" "${WORKDIR}" "${PULL_SECRET}"
 
 echo "  ===> Capturing system CPU count, memory and disk state"
