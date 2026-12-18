@@ -119,6 +119,7 @@ _on_exit() {
   fi
   exit "${_rc}"
 }
+_exit_rc=0
 trap '_exit_rc=$?; _on_exit "${_exit_rc}"' EXIT
 trap '_on_exit 143 TERM' TERM
 trap '_on_exit 130 INT' INT
