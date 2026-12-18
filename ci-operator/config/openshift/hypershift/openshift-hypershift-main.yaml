@@ -23,6 +23,10 @@ base_images:
     name: hypershift-operator
     namespace: hypershift
     tag: latest
+  karpenter-operator:
+    name: karpenter-operator
+    namespace: autoscaling
+    tag: latest
   manila-csi-driver-operator-test:
     name: "5.2"
     namespace: ocp
@@ -849,6 +853,25 @@ tests:
       TECH_PREVIEW_NO_UPGRADE: "true"
       TEST_PLAN: |
         name: autonode-standalone-ko
+        platform: aws
+        testMatrix:
+          parallel:
+          - name: karpenter
+            variant: karpenter
+            labelFilter: karpenter
+    workflow: hypershift-aws-e2e-v2-karpenter
+- always_run: false
+  as: e2e-v2-aws-autonode-pinned
+  capabilities:
+  - arm64
+  pipeline_run_if_changed: ^hypershift-operator/karpenteroperator-overrides/overrides\.go$
+  steps:
+    cluster_profile: hypershift-aws
+    env:
+      ENABLE_STANDALONE_KARPENTER_OPERATOR: "true"
+      TECH_PREVIEW_NO_UPGRADE: "true"
+      TEST_PLAN: |
+        name: autonode-pinned-ko
         platform: aws
         testMatrix:
           parallel:
