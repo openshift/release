@@ -1,0 +1,25 @@
+workflow:
+  as: openshift-e2e-azure-csi-clone
+  steps:
+    pre:
+    - chain: ipi-azure-pre
+    - ref: storage-conf-csi-azure-disk
+    - ref: storage-conf-wait-for-csi-driver
+    - ref: storage-obj-save
+    test:
+    - ref: openshift-e2e-test
+    post:
+    - ref: storage-obj-check
+    - chain: gather-core-dump
+    - chain: ipi-azure-post
+    env:
+      # Keep the exact name pattern in one shell argument.
+      TEST_ARGS: '--run=^External\x20Storage\x20\x5bDriver:\x20disk\.csi\.azure\.com\x5d\x20\x5bTestpattern:\x20Dynamic\x20PV\x20\(default\x20fs\)\x5d\x20provisioning\x20should\x20provision\x20storage\x20with\x20pvc\x20data\x20source$ --max-parallel-tests=1'
+      # for storage-conf-wait-for-csi-driver
+      CLUSTERCSIDRIVER: disk.csi.azure.com
+      TRUECONDITIONS: AzureDiskDriverControllerServiceControllerAvailable AzureDiskDriverNodeServiceControllerAvailable
+      TEST_CSI_DRIVER_MANIFEST: manifest-azure-disk.yaml
+      TEST_OCP_CSI_DRIVER_MANIFEST: ocp-manifest-azure-disk.yaml
+      TEST_SUITE: openshift/csi
+  documentation: |-
+    Runs only the default-filesystem Azure Disk CSI PVC clone test.
