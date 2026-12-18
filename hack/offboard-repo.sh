@@ -6,7 +6,7 @@
 # shared configuration files:
 #   - core-services/sanitize-prow-jobs/_config.yaml
 #   - core-services/prow/02_config/_config.yaml (tide context options)
-#   - clusters/app.ci/publicize/_config.yaml
+#   - clusters/core-ci/publicize/_config.yaml
 #
 # Usage: hack/offboard-repo.sh <org/repo> [<org/repo> ...]
 #
@@ -45,7 +45,7 @@ CI_DIRS=("ci-operator/config" "ci-operator/jobs" "core-services/prow/02_config")
 JOBS_DIR="${REPO_ROOT}/ci-operator/jobs"
 SANITIZE_CONFIG="${REPO_ROOT}/core-services/sanitize-prow-jobs/_config.yaml"
 PROW_CONFIG="${REPO_ROOT}/core-services/prow/02_config/_config.yaml"
-PUBLICIZE_CONFIG="${REPO_ROOT}/clusters/app.ci/publicize/_config.yaml"
+PUBLICIZE_CONFIG="${REPO_ROOT}/clusters/core-ci/publicize/_config.yaml"
 
 # Present job files, excluding the repositories being offboarded so that
 # --dry-run and repeated runs behave the same as the initial run.
