@@ -1,0 +1,29 @@
+chain:
+  as: p2p-cclm-bidir-migration-test-ote
+  steps:
+    - ref: p2p-create-cclm-test-vms
+    - ref: p2p-ote-cclm-run-suite
+  env:
+    - name: P2P_HS_VM_COUNT
+      default: "5"
+    - name: MTV_TEST_VM_COUNT
+      default: "5"
+  documentation: |-
+    Bi-directional CCLM migration via ote--interop (OTE cutover).
+
+    Requires p2p-mtv-wait-acm-providers, p2p-mtv-create-migration-maps,
+    p2p-mtv-create-return-migration-maps, p2p-install-odf-spokes,
+    p2p-acm-cnv-addon-install, and acm-interop-p2p-submariner-install.
+
+    Step 1 (p2p-create-cclm-test-vms):
+      Creates ODF-backed RWX VMs on the source spoke (spoke-1, index 1).
+
+    Step 2 (p2p-ote-cclm-run-suite):
+      Runs preset//acm//cclm--2spoke (OTE_SUITE default): forward execute →
+      verify → return execute → return verify, with CCLM leg pass markers.
+
+    Classic p2p-mtv-execute/verify* legs are not used. OTE_SUITE precedence:
+    job env > chain env > p2p-ote-cclm-run-suite ref default (2spoke preset).
+    VM count: chain defaults P2P_HS_VM_COUNT / MTV_TEST_VM_COUNT to 5 so
+    create and OTE migrate/verify agree without relying on job overrides
+    (create-cclm-test-vms ref default remains 2 for other callers).
