@@ -11,7 +11,7 @@ This skill drives an agentic loop that takes failing CI test results for the Ope
 
 | JUnit prefix | Suite | Framework | Repo |
 |---|---|---|---|
-| `junit_otel_e2e_instrumentation_go_*` | OpenTelemetry Operator, Go auto-instrumentation suite (upstream step only) | `go test` (gotestsum) | `https://github.com/openshift/open-telemetry-opentelemetry-operator` |
+| `junit_otel_e2e_instrumentation_go_*` | OpenTelemetry Operator, Go instrumentation suite | `go test` (gotestsum) | `https://github.com/openshift/open-telemetry-opentelemetry-operator` |
 | any other `junit_otel_*` | OpenTelemetry Operator | chainsaw | same |
 
 ---
@@ -35,7 +35,7 @@ Read `${SHARED_DIR}/qe-agent-context.json`, written at exit by either `distribut
 ```
 
 - `step_script_ref` — path relative to `ci-operator/step-registry/` in the openshift/release repo; always use the value from the file, never a hard-coded path
-- `env` — export exactly the keys present in the file. Premerge: `OPERATOR_IMG`/`OTEL_COLLECTOR_IMAGE`/`TARGETALLOCATOR_IMG` identify the images under test, `RUN_TESTS`/`SKIP_TESTS` (mutually exclusive) select the suite. Upstream has the same `RUN_TESTS`/`SKIP_TESTS` and `OPERATOR_IMG`/`TARGETALLOCATOR_IMG`, but `OTLPSINK_IMG` in place of `OTEL_COLLECTOR_IMAGE` (the operator's default collector), which the setup section's own validation requires
+- `env` — export exactly the keys present in the file. Premerge: `OPERATOR_IMG`/`OTEL_COLLECTOR_IMAGE`/`TARGETALLOCATOR_IMG` identify the images under test, `OTLPSINK_IMG` is the sink of the Go instrumentation suite, `RUN_TESTS`/`SKIP_TESTS` (mutually exclusive) select the suite. Upstream has the same `RUN_TESTS`/`SKIP_TESTS`, `OPERATOR_IMG`/`TARGETALLOCATOR_IMG` and `OTLPSINK_IMG`, but no `OTEL_COLLECTOR_IMAGE` (the operator's default collector); the setup section's own validation requires them
 
 Construct the raw GitHub URL and fetch the script:
 
@@ -176,7 +176,7 @@ If the failure is reproducible even 1 out of 4 runs, classify as `FLAKY` and pro
 
 ### Go auto-instrumentation suite
 
-The upstream step also runs `tests/e2e-instrumentation-go`, a Go test suite, once, through `./bin/gotestsum` with the operator's default agent images and `-skip '^TestInstrumentation$/^(php|ruby)$'` (report `junit_otel_e2e_instrumentation_go_default.xml`). Its test cases are `TestInstrumentation/<case>` and `TestJavaCrossNamespaceInstrumentation`, with one subtest per assessment. The source is `tests/e2e-instrumentation-go/instrumentation_test.go`, the manifests are in its `testdata/` and the helpers in `internal/testing/e2e/`. Set `TEST_DIR=tests/e2e-instrumentation-go` and rerun the failing case with `go test` instead of the chainsaw commands above:
+Both steps run `tests/e2e-instrumentation-go`, a Go test suite, once, through `./bin/gotestsum` with the operator's default agent images and `-skip '^TestInstrumentation$/^(php|ruby)$'`, because the product does not enable PHP and Ruby auto-instrumentation: in the full suite of the branches that have it and when `RUN_TESTS` names it. The report is `junit_otel_e2e_instrumentation_go.xml` (premerge) or `junit_otel_e2e_instrumentation_go_default.xml` (upstream). Its test cases are `TestInstrumentation/<case>` and `TestJavaCrossNamespaceInstrumentation`, with one subtest per assessment. The source is `tests/e2e-instrumentation-go/instrumentation_test.go`, the manifests are in its `testdata/` and the helpers in `internal/testing/e2e/`. Set `TEST_DIR=tests/e2e-instrumentation-go` and rerun the failing case with `go test` instead of the chainsaw commands above:
 
 ```bash
 make gotestsum

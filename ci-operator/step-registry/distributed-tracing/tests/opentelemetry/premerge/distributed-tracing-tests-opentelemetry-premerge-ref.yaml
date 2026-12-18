@@ -33,6 +33,12 @@ ref:
   - name: OPERATOR_IMG
     default: ""
     documentation: The OpenTelemetry Operator image that must run in the test. Filled from the opentelemetry-operator-art pipeline image and checked against the installed operator.
+  - name: OTLPSINK_IMG
+    default: ""
+    documentation: |-
+      The OTLP sink image that the Go instrumentation suite (tests/e2e-instrumentation-go) deploys as the backend of its
+      collectors. Empty (the default) uses ghcr.io/open-telemetry/opentelemetry-operator/e2e-test-app-otlp-sink:main,
+      the image that the operator repository publishes and the default of its Makefile.
   dependencies:
   - name: "opentelemetry-collector"
     env: OTEL_COLLECTOR_IMAGE
@@ -56,6 +62,13 @@ ref:
     ANNOTATIONS_FILTER and LABELS_FILTER were set on the operator (they stay set for the rest of the run), and
     tests/e2e-openshift-tls-profile last, because it changes the cluster-wide TLS profile and the MachineConfig
     rollout that follows would disrupt other tests.
+
+    On the branches that have them, the full suite also runs two suites on their own, which are not in the list above so
+    that a branch without them still runs: the Go instrumentation suite (tests/e2e-instrumentation-go) after the
+    chainsaw tests, through gotestsum, with the default auto-instrumentation images of the operator and without its PHP
+    and Ruby cases, which the product does not enable; and the automatic RBAC tests (tests/e2e-automatic-rbac) after
+    tests/e2e-metadata-filters, once the operator was granted the permissions that the tests make it grant and was
+    restarted. RUN_TESTS can name tests/e2e-instrumentation-go; SKIP_TESTS can remove either suite.
 
     Unlike the downstream step, the tests are taken from the pull request source that is baked into the
     obs-tests-runner image (tests/e2e-openshift/Dockerfile) instead of being cloned from a branch.
