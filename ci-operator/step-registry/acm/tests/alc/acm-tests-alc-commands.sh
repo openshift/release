@@ -16,11 +16,11 @@
 set -uxo pipefail
 shopt -s inherit_errexit
 
-if [ "${MAP_TESTS}" = "true" ]; then
+if [[ "${MAP_TESTS}" == "true" ]]; then
     eval "$(
-        typeset -a _fURL=()
-        type -t wget 1>/dev/null && _fURL=(wget --timeout=30 -qO-) || _fURL=(curl --connect-timeout 10 --max-time 30 -fsSL)
-        "${_fURL[@]}" \
+        typeset -a fetchUrlArr=()
+        type -t wget 1>/dev/null && fetchUrlArr=(wget --timeout=30 -qO-) || fetchUrlArr=(curl --connect-timeout 10 --max-time 30 -fsSL)
+        "${fetchUrlArr[@]}" \
             https://raw.githubusercontent.com/RedHatQE/OpenShift-LP-QE--Tools/refs/heads/main/libs/bash/ci-operator/interop/common/ExitTrap--PostProcessPrep.sh
     )"
     if type -t ExitTrap--PostProcessPrep 1>/dev/null; then
@@ -37,11 +37,11 @@ fi
 typeset secretsDir="/tmp/secrets"
 
 # Get the creds from ACMQE CI vault and run the automation on pre-exisiting HUB
-SKIP_OCP_DEPLOY="false"
-if [[ $SKIP_OCP_DEPLOY == "true" ]]; then
-    echo "------------ Skipping OCP Deploy = $SKIP_OCP_DEPLOY ------------"
-    cp ${secretsDir}/ci/kubeconfig $SHARED_DIR/kubeconfig
-    cp ${secretsDir}/ci/kubeadmin-password $SHARED_DIR/kubeadmin-password
+isSkipOcpDeploy="false"
+if [[ "${isSkipOcpDeploy}" == "true" ]]; then
+    : "------------ Skipping OCP Deploy = ${isSkipOcpDeploy} ------------"
+    cp "${secretsDir}/ci/kubeconfig" "${SHARED_DIR}/kubeconfig"
+    cp "${secretsDir}/ci/kubeadmin-password" "${SHARED_DIR}/kubeadmin-password"
 fi   
 
 export KUBECONFIG=${SHARED_DIR}/kubeconfig
@@ -147,7 +147,7 @@ export CYPRESS_OC_CLUSTER_URL
 CYPRESS_BASE_URL=$(oc whoami --show-console)
 export CYPRESS_BASE_URL
 
-CYPRESS_OC_CLUSTER_PASS=$(cat $SHARED_DIR/kubeadmin-password)
+CYPRESS_OC_CLUSTER_PASS=$(cat "${SHARED_DIR}/kubeadmin-password")
 export CYPRESS_OC_CLUSTER_PASS
 
 # Playwright equivalents (required by start.sh after Cypress→Playwright migration)
@@ -174,22 +174,22 @@ export TEST_MODE="${CYPRESS_TEST_MODE:-integration}"
 export GREP="${TEST_TAGS:-@ocpInterop}"
 
 # Set the dynamic vars needed to execute application based tests (GitOps, Ansible, ObjectStore, etc.)
-ANSIBLE_TOKEN=$(cat ${secretsDir}/alc/ansible-token)
+ANSIBLE_TOKEN=$(cat "${secretsDir}/alc/ansible-token")
 export ANSIBLE_TOKEN
 
-CYPRESS_OBJECTSTORE_ACCESS_KEY=$(cat ${secretsDir}/alc/objectstore-access-key)
+CYPRESS_OBJECTSTORE_ACCESS_KEY=$(cat "${secretsDir}/alc/objectstore-access-key")
 export CYPRESS_OBJECTSTORE_ACCESS_KEY
 
-CYPRESS_OBJECTSTORE_SECRET_KEY=$(cat ${secretsDir}/alc/objectstore-secret-key)
+CYPRESS_OBJECTSTORE_SECRET_KEY=$(cat "${secretsDir}/alc/objectstore-secret-key")
 export CYPRESS_OBJECTSTORE_SECRET_KEY
 
-GITHUB_PRIVATE_URL=$(cat ${secretsDir}/alc/git-url)
+GITHUB_PRIVATE_URL=$(cat "${secretsDir}/alc/git-url")
 export GITHUB_PRIVATE_URL
 
-GITHUB_USER=$(cat ${secretsDir}/alc/git-user)
+GITHUB_USER=$(cat "${secretsDir}/alc/git-user")
 export GITHUB_USER
 
-GITHUB_TOKEN=$(cat ${secretsDir}/alc/git-token)
+GITHUB_TOKEN=$(cat "${secretsDir}/alc/git-token")
 export GITHUB_TOKEN
 
 # collective-ocp-token is optional; the key may not yet be provisioned in the
@@ -278,8 +278,8 @@ PublishAlcLog() {
 # because the MAP_TESTS JUnit remap above already owns the EXIT trap.
 trap 'PublishAlcLog' INT TERM
 
-typeset -i _test_rc=0
-./start.sh alc > "${alcRawLog}" 2>&1 || _test_rc=$?
+typeset -i testRc=0
+./start.sh alc > "${alcRawLog}" 2>&1 || testRc=$?
 
 trap - INT TERM
 PublishAlcLog
@@ -310,10 +310,11 @@ set -x  # Restore tracing: nothing below this point handles credentials.
 # where the runner wrote it, while the failure row lands in
 # `junit_acm-tests-alc.xml`, which the EXIT trap merge and the prow gather both
 # pick up by the same `*.xml` glob.
-typeset _junit_report="${ARTIFACT_DIR}/test-results/junit.xml"
-typeset _junit_carrier="${ARTIFACT_DIR}/junit_acm-tests-alc.xml"
-typeset -i _junit_cases=0
-while IFS= read -r -d '' _junit_file; do
+typeset junitReport="${ARTIFACT_DIR}/test-results/junit.xml"
+typeset junitCarrier="${ARTIFACT_DIR}/junit_acm-tests-alc.xml"
+typeset junitProbeLog="${ARTIFACT_DIR}/junit-probe-stderr.log"
+typeset -i junitCases=0
+while IFS= read -r -d '' junitFile; do
     # Count every XML artifact, not just `junit*.xml`: the copy loop above
     # also ships `results/` (legacy Cypress) and `playwright-report/`, whose
     # report names are not junit-prefixed, and a run with real rows in one of
@@ -321,27 +322,34 @@ while IFS= read -r -d '' _junit_file; do
     # guard keeps non-JUnit XML out of the count in both directions: a
     # CI-Operator artifact or a must-gather dump cannot manufacture a row, and
     # a stray `<testcase` in a non-report cannot mask a truly empty run.
-    if python3 -c "import sys, xml.etree.ElementTree as ET; ET.parse(sys.argv[1]).getroot().tag in ('testsuite','testsuites') or sys.exit(1)" "${_junit_file}" 2>/dev/null; then
-        _junit_cases+=$(grep -c '<testcase' "${_junit_file}" 2>/dev/null || true)
+    # Best Practices section 4.9 forbids discarding STDERR. The probe is
+    # expected to fail on every non-JUnit XML artifact, so its tracebacks are
+    # diverted to a published log instead of /dev/null: noise stays out of the
+    # step log, but the diagnostics remain available in $ARTIFACT_DIR.
+    if python3 -c "import sys, xml.etree.ElementTree as ET; ET.parse(sys.argv[1]).getroot().tag in ('testsuite','testsuites') or sys.exit(1)" "${junitFile}" 2>>"${junitProbeLog}"; then
+        junitCases+=$(grep -c '<testcase' "${junitFile}" || true)
     fi
-done < <(find "${ARTIFACT_DIR}" -type f -iname '*.xml' -print0 2>/dev/null)
+done < <(find "${ARTIFACT_DIR}" -type f -iname '*.xml' -print0)
 
-if (( _junit_cases == 0 )); then
-    if [[ -f "${_junit_report}" ]]; then
-        _junit_condition="the JUnit report declares zero test cases"
+# Keep the probe log only when it actually recorded something.
+[[ -s "${junitProbeLog}" ]] || rm -f "${junitProbeLog}"
+
+if (( junitCases == 0 )); then
+    if [[ -f "${junitReport}" ]]; then
+        junitCondition="the JUnit report declares zero test cases"
     else
-        _junit_condition="the runner wrote no JUnit report"
+        junitCondition="the runner wrote no JUnit report"
     fi
-    cat > "${_junit_carrier}" <<EOF
+    cat > "${junitCarrier}" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <testsuite name="acm-tests-alc" tests="1" failures="1" errors="0" skipped="0" time="0">
   <testcase name="acm-tests-alc: runner asserted nothing" classname="acm-tests-alc" time="0">
-    <failure message="${_junit_condition}" type="empty-junit-carrier">${_junit_condition}, so this step asserted nothing. Look for the runner abort in the step build log; a known cause is the AAP operator preflight in the runner global setup (INTEROP-9598).</failure>
+    <failure message="${junitCondition}" type="empty-junit-carrier">${junitCondition}, so this step asserted nothing. Look for the runner abort in the step build log; a known cause is the AAP operator preflight in the runner global setup (INTEROP-9598).</failure>
   </testcase>
 </testsuite>
 EOF
-    echo "ERROR: ${_junit_condition}; failing the step and recording a JUnit row that names it (INTEROP-9598)." >&2
-    _test_rc=1
+    echo "ERROR: ${junitCondition}; failing the step and recording a JUnit row that names it (INTEROP-9598)." >&2
+    testRc=1
 fi
 
-exit "${_test_rc}"
+exit "${testRc}"
