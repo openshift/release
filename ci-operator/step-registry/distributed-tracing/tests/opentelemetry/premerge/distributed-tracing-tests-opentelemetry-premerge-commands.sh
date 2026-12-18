@@ -83,6 +83,39 @@ echo "Target allocator image under test: ${TARGETALLOCATOR_IMG}"
 cp -R /tmp/opentelemetry-operator /tmp/otel-tests
 cd /tmp/otel-tests
 
+# Prepare the tests for the product (TRACING-7122), so that the product branch keeps the tests as they are upstream:
+# - The collectors of some tests pin the community contrib collector image. Remove those image fields, so that the
+#   operator runs its default collector, the Red Hat collector of this build (RELATED_IMAGE_COLLECTOR).
+# - The target allocator tests require nodes labeled ingress-ready, as on kind. Remove that nodeAffinity, so that the
+#   tests run on any node (the label is also set on the workers below).
+# The Konflux integration pipelines of distributed-tracing-qe do the same. Both are verified before any test runs.
+CONTRIB_IMAGE_REGEX='^\s*image:.*opentelemetry-collector-releases/opentelemetry-collector-contrib'
+contrib_files=$(grep -rlE --include='*.yaml' --include='*.yml' "${CONTRIB_IMAGE_REGEX}" tests/ || true)
+if [[ -n "${contrib_files}" ]]; then
+  echo "Removing the contrib collector image from: $(tr '\n' ' ' <<< "${contrib_files}")"
+  # shellcheck disable=SC2086 # one file per line, the paths have no spaces
+  sed -i -E '/^\s*image:.*opentelemetry-collector-releases\/opentelemetry-collector-contrib/d' ${contrib_files}
+fi
+affinity_files=$(grep -rl --include='*.yaml' --include='*.yml' 'ingress-ready' tests/ || true)
+for affinity_file in ${affinity_files}; do
+  echo "Removing the ingress-ready nodeAffinity from ${affinity_file}"
+  yq -i 'del(.. | select(tag == "!!map" and has("nodeAffinity")) | select([.nodeAffinity | .. | select(tag == "!!map" and has("key") and .key == "ingress-ready")] | length > 0) | .nodeAffinity)' "${affinity_file}"
+  yq -i 'del(.. | select(tag == "!!map" and has("affinity")) | select((.affinity | tag) == "!!map" and (.affinity | length) == 0) | .affinity)' "${affinity_file}"
+done
+prepared=true
+if grep -rnE --include='*.yaml' --include='*.yml' "${CONTRIB_IMAGE_REGEX}" tests/; then
+  echo "ERROR: the tests above still pin the contrib collector image."
+  prepared=false
+fi
+if grep -rn --include='*.yaml' --include='*.yml' 'ingress-ready' tests/; then
+  echo "ERROR: the tests above still require ingress-ready nodes."
+  prepared=false
+fi
+if [[ "${prepared}" != "true" ]]; then
+  exit 1
+fi
+echo "Verified: no contrib collector image and no ingress-ready nodeAffinity left in the tests."
+
 # Skipped in every job: the must-gather test, until the jobs pass it a must-gather image with the fix for TRACING-7108
 # (open-telemetry/opentelemetry-operator#6042). The released image stops gathering at a collector pod whose logs cannot
 # be read yet, such as a pod of another test that is still starting, so the test fails on that known bug. To re-enable

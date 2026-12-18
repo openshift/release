@@ -73,6 +73,11 @@ ref:
     Unlike the downstream step, the tests are taken from the pull request source that is baked into the
     obs-tests-runner image (tests/e2e-openshift/Dockerfile) instead of being cloned from a branch.
 
+    Before any test runs, the step prepares the tests for the product, so that the product branch keeps them as they are
+    upstream: it removes the image fields that pin the community contrib collector, so that the operator runs the Red Hat
+    collector, and the nodeAffinity of the target allocator tests that requires ingress-ready nodes. It fails if either
+    is left. The Konflux integration pipelines of openshift/distributed-tracing-qe do the same.
+
     This step requires the following pipeline images to be built by the ci-operator config:
     - obs-tests-runner: test runner image that contains the operator repository in /tmp/opentelemetry-operator
     - opentelemetry-collector: Red Hat build of the OpenTelemetry Collector
