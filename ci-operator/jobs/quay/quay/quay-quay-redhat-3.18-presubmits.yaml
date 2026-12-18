@@ -1673,6 +1673,125 @@ presubmits:
     - ^redhat-3\.18$
     - ^redhat-3\.18-
     cluster: build13
+    context: ci/prow/aws-ocp50-fbc-pin-images
+    decorate: true
+    decoration_config:
+      sparse_checkout_files:
+      - web/Containerfile.playwright
+    labels:
+      ci-operator.openshift.io/variant: aws-ocp50-fbc-pin
+      ci.openshift.io/generator: prowgen
+      job-release: "5.0"
+      pj-rehearse.openshift.io/can-be-rehearsed: "true"
+    name: pull-ci-quay-quay-redhat-3.18-aws-ocp50-fbc-pin-images
+    rerun_command: /test aws-ocp50-fbc-pin-images
+    skip_if_only_changed: ^(\.agents/|\.claude/|ci-generator/|docs/|.*\.md$)
+    spec:
+      containers:
+      - args:
+        - --gcs-upload-secret=/secrets/gcs/service-account.json
+        - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
+        - --report-credentials-file=/etc/report/credentials
+        - --target=[images]
+        - --variant=aws-ocp50-fbc-pin
+        command:
+        - ci-operator
+        image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
+        imagePullPolicy: Always
+        name: ""
+        resources:
+          requests:
+            cpu: 10m
+        volumeMounts:
+        - mountPath: /secrets/gcs
+          name: gcs-credentials
+          readOnly: true
+        - mountPath: /secrets/manifest-tool
+          name: manifest-tool-local-pusher
+          readOnly: true
+        - mountPath: /etc/pull-secret
+          name: pull-secret
+          readOnly: true
+        - mountPath: /etc/report
+          name: result-aggregator
+          readOnly: true
+      serviceAccountName: ci-operator
+      volumes:
+      - name: manifest-tool-local-pusher
+        secret:
+          secretName: manifest-tool-local-pusher
+      - name: pull-secret
+        secret:
+          secretName: registry-pull-credentials
+      - name: result-aggregator
+        secret:
+          secretName: result-aggregator
+    trigger: (?m)^/test( | .* )aws-ocp50-fbc-pin-images,?($|\s.*)
+  - agent: kubernetes
+    always_run: false
+    branches:
+    - ^redhat-3\.18$
+    - ^redhat-3\.18-
+    cluster: build13
+    context: ci/prow/aws-ocp50-fbc-pin-upgrade-images
+    decorate: true
+    decoration_config:
+      sparse_checkout_files:
+      - web/Containerfile.playwright
+    labels:
+      ci-operator.openshift.io/variant: aws-ocp50-fbc-pin-upgrade
+      ci.openshift.io/generator: prowgen
+      pj-rehearse.openshift.io/can-be-rehearsed: "true"
+    name: pull-ci-quay-quay-redhat-3.18-aws-ocp50-fbc-pin-upgrade-images
+    rerun_command: /test aws-ocp50-fbc-pin-upgrade-images
+    skip_if_only_changed: ^(\.agents/|\.claude/|ci-generator/|docs/|.*\.md$)
+    spec:
+      containers:
+      - args:
+        - --gcs-upload-secret=/secrets/gcs/service-account.json
+        - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
+        - --report-credentials-file=/etc/report/credentials
+        - --target=[images]
+        - --variant=aws-ocp50-fbc-pin-upgrade
+        command:
+        - ci-operator
+        image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
+        imagePullPolicy: Always
+        name: ""
+        resources:
+          requests:
+            cpu: 10m
+        volumeMounts:
+        - mountPath: /secrets/gcs
+          name: gcs-credentials
+          readOnly: true
+        - mountPath: /secrets/manifest-tool
+          name: manifest-tool-local-pusher
+          readOnly: true
+        - mountPath: /etc/pull-secret
+          name: pull-secret
+          readOnly: true
+        - mountPath: /etc/report
+          name: result-aggregator
+          readOnly: true
+      serviceAccountName: ci-operator
+      volumes:
+      - name: manifest-tool-local-pusher
+        secret:
+          secretName: manifest-tool-local-pusher
+      - name: pull-secret
+        secret:
+          secretName: registry-pull-credentials
+      - name: result-aggregator
+        secret:
+          secretName: result-aggregator
+    trigger: (?m)^/test( | .* )aws-ocp50-fbc-pin-upgrade-images,?($|\s.*)
+  - agent: kubernetes
+    always_run: false
+    branches:
+    - ^redhat-3\.18$
+    - ^redhat-3\.18-
+    cluster: build13
     context: ci/prow/aws-standalone-ha-images
     decorate: true
     decoration_config:
@@ -1792,18 +1911,18 @@ presubmits:
     - ^redhat-3\.18$
     - ^redhat-3\.18-
     cluster: build13
-    context: ci/prow/azure-ocp422-fbc-pin-images
+    context: ci/prow/azure-ocp50-fbc-pin-images
     decorate: true
     decoration_config:
       sparse_checkout_files:
       - web/Containerfile.playwright
     labels:
-      ci-operator.openshift.io/variant: azure-ocp422-fbc-pin
+      ci-operator.openshift.io/variant: azure-ocp50-fbc-pin
       ci.openshift.io/generator: prowgen
-      job-release: "4.22"
+      job-release: "5.0"
       pj-rehearse.openshift.io/can-be-rehearsed: "true"
-    name: pull-ci-quay-quay-redhat-3.18-azure-ocp422-fbc-pin-images
-    rerun_command: /test azure-ocp422-fbc-pin-images
+    name: pull-ci-quay-quay-redhat-3.18-azure-ocp50-fbc-pin-images
+    rerun_command: /test azure-ocp50-fbc-pin-images
     skip_if_only_changed: ^(\.agents/|\.claude/|ci-generator/|docs/|.*\.md$)
     spec:
       containers:
@@ -1812,7 +1931,7 @@ presubmits:
         - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
         - --report-credentials-file=/etc/report/credentials
         - --target=[images]
-        - --variant=azure-ocp422-fbc-pin
+        - --variant=azure-ocp50-fbc-pin
         command:
         - ci-operator
         image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
@@ -1845,7 +1964,7 @@ presubmits:
       - name: result-aggregator
         secret:
           secretName: result-aggregator
-    trigger: (?m)^/test( | .* )azure-ocp422-fbc-pin-images,?($|\s.*)
+    trigger: (?m)^/test( | .* )azure-ocp50-fbc-pin-images,?($|\s.*)
   - agent: kubernetes
     always_run: false
     branches:

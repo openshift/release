@@ -2,7 +2,7 @@ build_root:
   image_stream_tag:
     name: release
     namespace: openshift
-    tag: rhel-9-release-golang-1.25-openshift-4.22
+    tag: rhel-9-release-golang-1.25-openshift-5.0
 images:
   items:
   - dockerfile_path: web/Containerfile.playwright
@@ -14,7 +14,7 @@ releases:
       architecture: amd64
       product: ocp
       stream: nightly
-      version: "4.22"
+      version: "5.0"
 resources:
   '*':
     limits:
@@ -23,7 +23,7 @@ resources:
       cpu: 100m
       memory: 200Mi
 tests:
-- as: azure-blob-postgres-nightly
+- as: aws-s3-nightly
   cron: 0 0 31 2 *
   reporter_config:
     channel: '#team-quay-downstream-notifications'
@@ -33,18 +33,21 @@ tests:
     report_template: ':red_circle: *{{.Spec.Job}}* run {{.Status.BuildID}} ended *{{.Status.State}}*:
       {{.Status.URL}} <@U0AKNPBBVT7>'
   steps:
-    cluster_profile: azure-quay-qe
+    cluster_profile: aws-quay-qe
     env:
-      BASE_DOMAIN_RESOURCE_GROUP: os4-common
-      COMPUTE_NODE_TYPE: Standard_D8as_v7
-      CONTROL_PLANE_INSTANCE_TYPE: Standard_D8as_v7
+      BASE_DOMAIN: quayqe.devcluster.openshift.com
+      COMPUTE_NODE_TYPE: m5.4xlarge
+      CSO_CHANNEL: stable-3.18
+      CSO_SOURCE: fbc-operator-catalog
       ENABLE_BUILD_SUPPORT: "true"
-      MULTISTAGE_PARAM_OVERRIDE_QUAY_INDEX_IMAGE: quay.io/redhat-user-workloads/ocp-art-tenant/art-fbc@sha256:fcebc181f4a760e98981aeb47dc596f601f7582b630c12e8827a8500b086171a
+      MULTISTAGE_PARAM_OVERRIDE_QUAY_INDEX_IMAGE: quay.io/redhat-user-workloads/ocp-art-tenant/art-fbc@sha256:de69bc0de1fa3978f1bf9be4a195b09bae96cacc244c7114c880a8734ca82ad8
       PLAYWRIGHT_GIT_REPO: https://github.com/quay/quay.git
       PLAYWRIGHT_GREP_INVERT: '@auth:OIDC|@auth:LDAP|@feature:QUOTA_NOTIFICATIONS|@upgrade-seed|@upgrade-verify|@webhook|saves
         and loads architecture filter with mirror configuration|loads existing architecture
         filter from saved mirror configuration'
       PLAYWRIGHT_REF_MODE: strict
+      QBO_CHANNEL: stable-3.18
+      QBO_SOURCE: fbc-operator-catalog
       QUAY_EXTRA_CONFIG: |
         FEATURE_PROGRAMMATIC_BOOTSTRAP: false
         FEATURE_USER_METADATA: true
@@ -63,16 +66,16 @@ tests:
         GLOBAL_READONLY_SUPER_USERS:
           - readonly
       QUAY_INDEX_IMAGE_REPO: quay.io/redhat-user-workloads/ocp-art-tenant/art-fbc
-      QUAY_INDEX_IMAGE_TAG: quay-3.18__v4.22__quay-rhel9-operator
+      QUAY_INDEX_IMAGE_TAG: quay-3.18__v5.0__quay-rhel9-operator
       QUAY_OPERATOR_CHANNEL: stable-3.18
       QUAY_OPERATOR_SOURCE: fbc-operator-catalog
-      QUAY_STORAGE_PROVIDER: azure
     post:
     - ref: quay-gather-jaeger-traces
     - ref: quay-gather
     - ref: quay-deprovision
-    - ref: quay-database-intg-azure-postgres-deprovision
-    - chain: ipi-azure-post
+    - chain: ipi-aws-post-manual-oidc-sts
+    pre:
+    - chain: ipi-aws-pre-manual-oidc-sts
     test:
     - ref: merge-stage-registry-credentials
     - ref: quay-enable-catalogsource-art
@@ -80,12 +83,13 @@ tests:
     - ref: quay-provisioning-builder
     - ref: quay-deploy-mailpit
     - ref: quay-deploy-jaeger
-    - ref: quay-database-intg-azure-postgres
-    - ref: quay-deploy-azure-blob
+    - ref: quay-deploy-aws-s3
     - ref: quay-test-e2e
-    workflow: ipi-azure
+    - ref: quay-tests-qbo-qe-test
+    - ref: quay-tests-cso-qe-test
+    workflow: ipi-aws
 zz_generated_metadata:
   branch: redhat-3.18
   org: quay
   repo: quay
-  variant: azure-ocp422-fbc-pin
+  variant: aws-ocp50-fbc-pin
