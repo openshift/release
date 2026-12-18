@@ -59,6 +59,9 @@ TLS_PROFILE_DIR="tests/e2e-openshift-tls-profile"
 GO_INSTRUMENTATION_DIR="tests/e2e-instrumentation-go"
 GO_INSTRUMENTATION_SKIP='^TestInstrumentation$/^(php|ruby)$'
 RBAC_TEST_DIR="tests/e2e-automatic-rbac"
+# Not shipped in the product, removed in every job, also when RUN_TESTS names them (TRACING-7122): the cgroup_runtime
+# extension, which the Red Hat collector does not include.
+NOT_SHIPPED_TESTS="tests/e2e/golang-flags-cgroup-runtime"
 # The OTLP sink of the Go instrumentation suite: the image that the operator repository publishes from main, the
 # default of its Makefile, unless the job sets one.
 OTLPSINK_IMG="${OTLPSINK_IMG:-ghcr.io/open-telemetry/opentelemetry-operator/e2e-test-app-otlp-sink:main}"
@@ -116,6 +119,16 @@ if [[ "${prepared}" != "true" ]]; then
 fi
 echo "Verified: no contrib collector image and no ingress-ready nodeAffinity left in the tests."
 
+# Remove the tests of what the product does not ship (see NOT_SHIPPED_TESTS). The globs are expanded here, in the
+# repository; a pattern that matches nothing stays as it is and is not a directory.
+# shellcheck disable=SC2086 # NOT_SHIPPED_TESTS is a space separated list of globs
+for path in ${NOT_SHIPPED_TESTS}; do
+  if [[ -d "${path}" ]]; then
+    echo "Removing ${path}: not shipped in the product (TRACING-7122)."
+    rm -rf -- "${path}"
+  fi
+done
+
 # Skipped in every job: the must-gather test, until the jobs pass it a must-gather image with the fix for TRACING-7108
 # (open-telemetry/opentelemetry-operator#6042). The released image stops gathering at a collector pod whose logs cannot
 # be read yet, such as a pod of another test that is still starting, so the test fails on that known bug. To re-enable
@@ -141,7 +154,7 @@ if [[ -n "${RUN_TESTS:-}" ]]; then
       continue
     fi
     if [[ ! -d "${dir}" ]]; then
-      echo "ERROR: the test directory ${dir} of RUN_TESTS does not exist in the repository."
+      echo "ERROR: the test directory ${dir} of RUN_TESTS does not exist in the repository, or tests a feature that the product does not ship (see NOT_SHIPPED_TESTS)."
       exit 1
     fi
     selected+=("${dir}")
