@@ -91,7 +91,7 @@ releases:
       include_built_images: true
       name: "5.1"
       namespace: ocp
-  stable-latest:
+  previous-stable:
     release:
       architecture: amd64
       channel: candidate
@@ -246,11 +246,22 @@ tests:
   steps:
     cluster_profile: openshift-org-gcp
     dependencies:
-      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:stable-latest
+      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:previous-stable
       OPENSHIFT_UPGRADE_RELEASE_IMAGE_OVERRIDE: release:latest
     env:
       TEST_TYPE: mco-upgrade
     workflow: openshift-upgrade-gcp
+- always_run: true
+  as: e2e-azure-mco-upgrade
+  optional: true
+  steps:
+    cluster_profile: openshift-org-azure
+    dependencies:
+      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:previous-stable
+      OPENSHIFT_UPGRADE_RELEASE_IMAGE_OVERRIDE: release:latest
+    env:
+      TEST_TYPE: mco-upgrade
+    workflow: openshift-upgrade-azure
 - always_run: false
   as: e2e-gcp-rt-op
   optional: true
