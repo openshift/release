@@ -375,7 +375,18 @@ done < <(find "${reportStage}" -type f -print0)
 rm -rf "${reportStage}"
 
 if [[ -s "${withheldManifest}" ]]; then
-    echo "WARNING: some report files were withheld from ${ARTIFACT_DIR}; see withheld-reports.txt" >&2
+    # The manifest is itself published, and its entries are runner-generated
+    # paths: Playwright and Cypress name report files after spec and test
+    # titles, so a title carrying a credential would put it straight back into
+    # ${ARTIFACT_DIR} through the very file that records the withholding. Scrub
+    # it like any other published text, and withhold it too if that fails.
+    if ! ScrubFile "${withheldManifest}"; then
+        scrubFailed=1
+        rm -f "${withheldManifest}"
+        echo "ERROR: redaction of the withheld-report manifest failed; the manifest was withheld as well." >&2
+    else
+        echo "WARNING: some report files were withheld from ${ARTIFACT_DIR}; see withheld-reports.txt" >&2
+    fi
 fi
 
 set -x  # Restore tracing: nothing below this point handles credentials.
