@@ -14,6 +14,11 @@ tests:
 {{ ops.env(operators, operator_channel, operator_source) | indent(6, true) }}
 {%- endif %}
     test:
+{%- if source == "nightly" %}
+    # The ART FBC's unreleased bundles pull through the registry.stage.redhat.io
+    # mirror that quay-enable-catalogsource-art sets up, which needs stage credentials.
+    - ref: merge-stage-registry-credentials
+{%- endif %}
     - ref: quay-enable-catalogsource-art
 {%- if database_provision_ref %}
     - ref: "{{ database_provision_ref }}"

@@ -2079,3 +2079,18 @@ def test_operators_rejected_outside_install_rows_or_unknown(overrides: dict[str,
     job = {"cron": "daily", "source": "nightly", "clouds": ["aws"], "ocp": ["4.22"], "test": "e2e-install"}
     with pytest.raises(ValueError, match="operators"):
         expand_cells(_matrix_with_job({**job, "operators": ["qbo"], **overrides}))
+
+
+@pytest.mark.parametrize(("source", "merged"), [("nightly", True), ("stable", False)])
+def test_e2e_legacy_merges_stage_credentials_only_for_the_art_fbc(source: str, merged: bool) -> None:
+    test = _single_test(
+        _matrix_with_job(
+            {"cron": "daily", "source": source, "clouds": ["aws"], "ocp": ["4.22"], "test": "e2e-legacy"},
+            {"branch": "redhat-3.14"},
+        )
+    )
+    refs = [step["ref"] for step in test["steps"]["test"]]
+    if merged:
+        assert refs[:2] == ["merge-stage-registry-credentials", "quay-enable-catalogsource-art"]
+    else:
+        assert "merge-stage-registry-credentials" not in refs
