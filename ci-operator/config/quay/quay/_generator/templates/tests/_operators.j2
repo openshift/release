@@ -1,0 +1,14 @@
+{#- Optional QBO/CSO suites (a row's `operators:`), run after the Quay tests on the
+    same cluster. They install from the cell's own catalog source and Quay channel,
+    so a nightly cell tests the FBC's operators, not the released ones. -#}
+{% macro env(operators, channel, source) -%}
+{%- for op in operators %}
+{{ op | upper }}_CHANNEL: "{{ channel }}"
+{{ op | upper }}_SOURCE: {{ source }}
+{%- endfor %}
+{%- endmacro %}
+{% macro refs(operators) -%}
+{%- for op in operators %}
+- ref: quay-tests-{{ op }}-qe-test
+{%- endfor %}
+{%- endmacro %}

@@ -1,3 +1,4 @@
+{% import "tests/_operators.j2" as ops %}
 tests:
 - steps:
     env:
@@ -9,8 +10,17 @@ tests:
           - quayapici
           - quaye2eci
       QUAY_VERSION: "{{ quay_version }}"
+{%- if operators %}
+{{ ops.env(operators, operator_channel, operator_source) | indent(6, true) }}
+{%- endif %}
     test:
     - ref: quay-enable-catalogsource-art
+{%- if database_provision_ref %}
+    - ref: "{{ database_provision_ref }}"
+{%- endif %}
     - ref: "{{ deploy_ref }}"
     - ref: quay-test-e2e-legacy
     - ref: quay-test-api-legacy
+{%- if operators %}
+{{ ops.refs(operators) | indent(4, true) }}
+{%- endif %}

@@ -181,6 +181,7 @@ Per job, `quay[].jobs[]`:
 | `dualstack` | Periodic, `clouds: [aws]` only. IPv6-primary dual-stack cluster (`IP_FAMILY: DualStackIPv6Primary`), `FEATURE_LISTEN_IP_VERSION: dual-stack`, and `quay-check-dualstack` after the deploy to fail unless Quay answers over IPv6. Adds `-dualstack` to the name. Not with `upgrade`, `e2e-chainsaw` or `standalone-ha`. |
 | `database` | `true` provisions a managed Postgres (`DATABASE_BY_CLOUD` in `model.py`: AWS RDS, GCP Cloud SQL, Azure Postgres) and removes it in `post`. Not on `aws-metal` or `libvirt`. Adds the DB kind to the name (`aws-s3-rds-nightly`, `gcp-gcs-sql-nightly`). |
 | `storage` | Override the cloud's default storage. Besides that default, only `odf`, only on `aws`. `e2e-chainsaw` always uses `odf`. |
+| `operators` | Periodic `e2e-install` or `e2e-legacy` only: `[qbo, cso]` or a subset. Runs `quay-tests-qbo-qe-test` and `quay-tests-cso-qe-test` after the Quay tests, installing each operator from the cell's catalog source on the Quay channel (`stable-X.Y`). |
 | `upgrade_from` | Required for `upgrade`, invalid elsewhere: the previous Quay `X.Y`. Derives both channels, both branches and the name `from-<XY>`. |
 | `ocp_channel` | `upgrade` only: `stable` (default) or `candidate`, for an OCP minor without a stable channel yet. |
 

@@ -62,6 +62,8 @@ DATABASE_DEPROVISION_REF_BY_CLOUD = {
 # No rhel-9-release-golang-1.25-openshift-<ocp> build root tag exists for older OCP (e.g. 4.14).
 # The build root only builds the Playwright runner image, so older clusters reuse it.
 BUILD_ROOT_OCP_FLOOR = "4.22"
+# OLM CatalogSource each periodic source installs operators from (Quay, QBO, CSO).
+OPERATOR_SOURCE_BY_SOURCE = {"nightly": "fbc-operator-catalog", "stable": "redhat-operators"}
 # Tests that target another repo in the same org; the rest use global_defaults.repo.
 REPO_BY_TEST = {"e2e-chainsaw": "quay-operator"}
 # Tests rendered from one complete templates/scenarios/<test>.yaml.j2 instead of
@@ -105,6 +107,8 @@ class Cell:
     ocp_channel: str = "stable"
     # A job's `variant:`; replaces the derived variant in the filename and job name.
     variant_override: str | None = None
+    # Operator suites (qbo, cso) run after the Quay tests, from the same catalog and channel.
+    operators: tuple[str, ...] = ()
 
     @property
     def upgrade_from_nodot(self) -> str:
@@ -260,6 +264,8 @@ class Cell:
             "sts": self.sts,
             "ocp_channel": self.ocp_channel,
             "dualstack": self.dualstack,
+            "operators": list(self.operators),
+            "operator_source": OPERATOR_SOURCE_BY_SOURCE.get(self.source or ""),
         }
         if self.quay_version is not None:
             ctx["quay_version"] = self.quay_version

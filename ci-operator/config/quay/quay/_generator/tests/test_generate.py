@@ -2011,3 +2011,71 @@ def test_production_dellecs_rows_share_aws_files() -> None:
         assert {"ref": "quay-deploy-dellecs"} in test["steps"]["test"]
         assert test["steps"]["env"]["QUAY_STORAGE_PROVIDER"] == "dellecs"
         assert "SETUP_NOOBAA" not in test["steps"]["env"]
+
+
+def _single_test(matrix: dict[str, Any]) -> dict[str, Any]:
+    (cell,) = expand_cells(matrix)
+    (test,) = build_config(cell, GENERATOR_DIR / "templates")["tests"]
+    return test
+
+
+def test_operators_run_after_quay_tests_from_the_cells_catalog() -> None:
+    test = _single_test(
+        _matrix_with_job(
+            {
+                "cron": "daily",
+                "source": "nightly",
+                "clouds": ["aws"],
+                "ocp": ["4.22"],
+                "test": "e2e-install",
+                "operators": ["cso", "qbo"],
+            }
+        )
+    )
+    env, refs = test["steps"]["env"], [step["ref"] for step in test["steps"]["test"]]
+    assert refs[-3:] == ["quay-test-e2e", "quay-tests-qbo-qe-test", "quay-tests-cso-qe-test"]
+    for op in ("QBO", "CSO"):
+        assert env[f"{op}_CHANNEL"] == env["QUAY_OPERATOR_CHANNEL"] == "stable-3.18"
+        assert env[f"{op}_SOURCE"] == env["QUAY_OPERATOR_SOURCE"] == "fbc-operator-catalog"
+
+
+def test_rows_without_operators_render_no_operator_suites() -> None:
+    test = _single_test(
+        _matrix_with_job(
+            {"cron": "daily", "source": "nightly", "clouds": ["aws"], "ocp": ["4.22"], "test": "e2e-install"}
+        )
+    )
+    assert not [key for key in test["steps"]["env"] if key.startswith(("QBO_", "CSO_"))]
+    assert not [step for step in test["steps"]["test"] if "qe-test" in step["ref"]]
+
+
+def test_e2e_legacy_takes_a_managed_database_and_operators() -> None:
+    test = _single_test(
+        _matrix_with_job(
+            {
+                "cron": "daily",
+                "source": "nightly",
+                "clouds": ["azure"],
+                "ocp": ["4.22"],
+                "test": "e2e-legacy",
+                "database": True,
+                "operators": ["qbo"],
+            },
+            {"branch": "redhat-3.9"},
+        )
+    )
+    refs = [step["ref"] for step in test["steps"]["test"]]
+    assert refs.index("quay-database-intg-azure-postgres") < refs.index("quay-deploy-azure-blob")
+    assert refs[-1] == "quay-tests-qbo-qe-test"
+    assert test["steps"]["env"]["QBO_CHANNEL"] == "stable-3.9"
+    assert {"ref": "quay-database-intg-azure-postgres-deprovision"} in test["steps"]["post"]
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [{"test": "upgrade", "upgrade_from": "3.17"}, {"operators": ["clair"]}, {"operators": ["qbo", "qbo"]}],
+)
+def test_operators_rejected_outside_install_rows_or_unknown(overrides: dict[str, Any]) -> None:
+    job = {"cron": "daily", "source": "nightly", "clouds": ["aws"], "ocp": ["4.22"], "test": "e2e-install"}
+    with pytest.raises(ValueError, match="operators"):
+        expand_cells(_matrix_with_job({**job, "operators": ["qbo"], **overrides}))
