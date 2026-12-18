@@ -184,6 +184,23 @@ tests:
     - chain: multiarch-tuning-operator
     - ref: openshift-e2e-test
     workflow: openshift-e2e-aws-ovn
+- as: e2e-aws-fips
+  run_if_changed: (^|/)(Dockerfile|\.dockerignore|\.ci-operator\.yaml|Makefile|go\.mod|go\.sum)$|(^|/)vendor/
+  steps:
+    cluster_profile: openshift-org-aws
+    dependencies:
+      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:multi-initial
+      OPERATOR_IMAGE: pipeline:multiarch-tuning-operator
+    env:
+      FIPS_ENABLED: "true"
+      SSH_KEY_TYPE_LIST: ecdsa
+    post:
+    - chain: ipi-aws-post
+    pre:
+    - chain: ipi-aws-pre-fips
+    test:
+    - ref: multiarch-tuning-operator-e2e-olm-kustomize
+    - ref: multiarch-tuning-operator-fips-check
 zz_generated_metadata:
   branch: main
   org: openshift
