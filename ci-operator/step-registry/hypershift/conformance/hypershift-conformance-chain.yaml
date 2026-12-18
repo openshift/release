@@ -38,6 +38,14 @@ chain:
       }
 
       function mirror_test_images() {
+        # The legacy Packet helper validates the CI host type, not the guest platform.
+        local CLUSTER_TYPE="${PACKET_CLUSTER_TYPE}"
+        if [[ ! -f "${SHARED_DIR}/packet-conf.sh" ]]; then
+          echo "Disconnected image mirroring requires packet-conf.sh." >&2
+          exit 1
+        fi
+        source "${SHARED_DIR}/packet-conf.sh" || exit 1
+
         echo "### Mirroring test images"
 
         DEVSCRIPTS_TEST_IMAGE_REPO=${DS_REGISTRY}/localimages/local-test-image
@@ -157,9 +165,8 @@ chain:
       if [ -f "${SHARED_DIR}/ds-vars.conf" ] ; then
         source "${SHARED_DIR}/ds-vars.conf"
       fi
-      if [ -f "${SHARED_DIR}/packet-conf.sh" ] ; then
-        source "${SHARED_DIR}/packet-conf.sh"
-      fi
+      # Preserve the CI host type for Packet initialization if image mirroring is needed.
+      PACKET_CLUSTER_TYPE="${CLUSTER_TYPE:-}"
 
       DEADLINE=$((SECONDS + 1200))
       while true; do

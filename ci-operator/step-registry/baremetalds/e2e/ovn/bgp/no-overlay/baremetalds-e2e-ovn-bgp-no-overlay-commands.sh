@@ -6,12 +6,16 @@ set -o pipefail
 
 echo "************ baremetalds e2e ovn bgp no-overlay command ************"
 
-# Fetch packet basic configuration
-# shellcheck source=/dev/null
-source "${SHARED_DIR}/packet-conf.sh"
-
 ROUTING_MODE="${NO_OVERLAY_ROUTING:-Unmanaged}"
 BGP_TOPOLOGY="${NO_OVERLAY_BGP_TOPOLOGY:-}"
+
+case "${ROUTING_MODE}" in
+    Managed|Unmanaged) ;;
+    *)
+        echo "Invalid NO_OVERLAY_ROUTING '${ROUTING_MODE}': expected Managed or Unmanaged." >&2
+        exit 1
+        ;;
+esac
 
 # bgpManagedConfig is required by the Network API when the default network asks for managed
 # routing, and allowed, but not required, otherwise. Setting it on an unmanaged cluster is
@@ -34,6 +38,10 @@ ROUTE_REFLECTOR_V6="fd2e:6f44:5dd8:c956::1"
 if [ "${ROUTING_MODE}" = "Managed" ]; then
     echo "Managed routing: OVN-Kubernetes peers the nodes with each other, skipping the external route reflector"
 else
+    # Only the external route reflector requires access to the host over SSH.
+    # shellcheck source=/dev/null
+    source "${SHARED_DIR}/packet-conf.sh"
+
     echo "Setting up the FRR route reflector container on the packet server..."
 
 ssh "${SSHOPTS[@]}" "root@${IP}" bash -x << 'EOFSETUP'
