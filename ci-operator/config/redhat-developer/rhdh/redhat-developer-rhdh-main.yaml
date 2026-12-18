@@ -34,7 +34,7 @@ tests:
     product: ocp
     timeout: 1h30m0s
     version: "4.22"
-  pipeline_skip_if_only_changed: ^docs/|\.mdx?$|\.mdc$|^mkdocs\.yaml$|(^|/)OWNERS(_ALIASES)?$|^\.github/|^scripts/|\.toml$|^(renovate\.json|codecov\.yml|catalog-info\.yaml|\.sonarcloud\.properties|\.editorconfig|\.gitignore|\.prettierignore|\.shellcheckrc|\.lintstagedrc\.cjs|LICENSE|DCO|rpms\.lock\.yaml)$|^\.(claude|cursor|opencode|rulesync|agents|vscode|husky)/|^e2e-tests/(unit/|local-harness/|local-[^/]+$|playwright/cluster-free/|playwright\.(local|plugin-sanity)\.config\.ts$)|^\.ci/pipelines/(cluster/(aks|ibm|k8s|osd-gcp)/|cluster/eks/(eks-|manifest/)|cluster/gke/(auto-label/|gke-|manifest)|jobs/(aks|eks|gke|osd|ocp-disconnected|ocp-fips|ocp-localization|ocp-nightly|ocp-operator|auth-providers|upgrade)[^/]*\.sh$|lib/disconnected|resources/(disconnected|rhdh-operator)/|value_files/[^/]*(AKS|EKS|GKE|sanity|fips|disconnected)[^/]*$)
+  pipeline_skip_if_only_changed: ^docs/|\.mdx?$|\.mdc$|^mkdocs\.yaml$|(^|/)OWNERS(_ALIASES)?$|^\.github/|^scripts/|\.toml$|^(renovate\.json|codecov\.yml|catalog-info\.yaml|\.sonarcloud\.properties|\.editorconfig|\.gitignore|\.prettierignore|\.shellcheckrc|\.lintstagedrc\.cjs|LICENSE|DCO|rpms\.lock\.yaml)$|^\.(claude|cursor|opencode|rulesync|agents|vscode|husky)/|^e2e-tests/(unit/|local-harness/|local-[^/]+$|playwright/cluster-free/|playwright\.(local|plugin-sanity)\.config\.ts$)|^\.ci/pipelines/(cluster/(aks|ibm|k8s|osd-gcp)/|cluster/eks/(eks-|manifest/)|cluster/gke/(auto-label/|gke-|manifest)|jobs/(aks|eks|gke|osd|ocp-disconnected|ocp-fips|ocp-localization|ocp-nightly|ocp-operator|ocp-runtime|auth-providers|upgrade)[^/]*\.sh$|lib/disconnected|resources/(disconnected|rhdh-operator)/|value_files/[^/]*(AKS|EKS|GKE|sanity|fips|disconnected)[^/]*$)
   steps:
     allow_skip_on_success: true
     test:
@@ -97,7 +97,7 @@ tests:
     - ref: redhat-developer-rhdh-ocp-helm-nightly
     workflow: generic-claim
 - always_run: false
-  as: e2e-ocp-helm-localization-nightly
+  as: e2e-ocp-helm-runtime-localization-nightly
   cluster_claim:
     architecture: amd64
     cloud: aws
@@ -107,7 +107,7 @@ tests:
     product: ocp
     timeout: 1h30m0s
     version: "4.22"
-  cron: 0 3 * * WED
+  cron: 0 6 * * MON,THU
   max_concurrency: 1
   optional: true
   presubmit: true
@@ -521,6 +521,35 @@ tests:
     timeout: 1h30m0s
     version: "4.22"
   cron: 0 5 * * TUE,THU
+  optional: true
+  presubmit: true
+  reporter_config:
+    channel: '#rhdh-e2e-alerts'
+    job_states_to_report:
+    - error
+    report_template: '<@U08UP0REWG1> :failed: `{{.Spec.Job}}` ended with *{{.Status.State}}*,
+      :scroll: <{{.Status.URL}}| logs>'
+  steps:
+    allow_skip_on_success: true
+    post:
+    - ref: redhat-developer-rhdh-send-alert
+    - chain: gather
+    test:
+    - ref: redhat-developer-rhdh-ocp-operator-nightly
+    workflow: generic-claim
+- always_run: false
+  as: e2e-ocp-operator-runtime-nightly
+  cluster_claim:
+    architecture: amd64
+    cloud: aws
+    labels:
+      region: us-east-2
+    owner: rhdh
+    product: ocp
+    timeout: 1h30m0s
+    version: "4.22"
+  cron: 0 6 * * WED,FRI
+  max_concurrency: 1
   optional: true
   presubmit: true
   reporter_config:

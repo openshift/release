@@ -152,8 +152,11 @@ get_test_artifacts_path_from_job_name() {
     e2e-ocp-v*helm*-nightly*)
       part_2="redhat-developer-rhdh-ocp-helm-nightly"
       ;;
-    e2e-ocp-helm-localization-nightly)
+    e2e-ocp-helm-localization-nightly | e2e-ocp-helm-runtime-localization-nightly)
       part_2="redhat-developer-rhdh-ocp-helm-nightly"
+      ;;
+    e2e-ocp-operator-runtime-nightly)
+      part_2="redhat-developer-rhdh-ocp-operator-nightly"
       ;;
     e2e-ocp-disconnected-helm-nightly)
       part_2="redhat-developer-rhdh-ocp-helm-disconnected-nightly"
