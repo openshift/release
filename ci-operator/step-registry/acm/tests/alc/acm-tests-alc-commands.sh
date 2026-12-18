@@ -91,7 +91,7 @@ ScrubLeaktkPatterns() {
     fi
     typeset patternTarget="${1}"
     typeset patternTmp=
-    patternTmp="$(mktemp)"
+    patternTmp="$(mktemp)" || return 1
 
     # Second sed stage: blank the body of a PEM block, not just its
     # delimiters. Redacting the delimiters alone defeats the leaktk detector
@@ -109,7 +109,14 @@ ScrubLeaktkPatterns() {
         "${patternTarget}" |
     sed -E '/\[REDACTED:PEM-HEADER\]/,/\[REDACTED:PEM-FOOTER\]/{
                 /\[REDACTED:PEM-(HEADER|FOOTER)\]/!s#.*#[REDACTED:PEM-BODY]#
-            }' > "${patternTmp}"
+            }' > "${patternTmp}" || {
+        # Fail closed. pipefail makes either sed stage failing fail the
+        # pipeline; the partial output is destroyed rather than returned,
+        # because a half-applied pattern pass is indistinguishable from an
+        # unredacted one.
+        rm -f "${patternTmp}"
+        return 1
+    }
 
     if (( isInPlace )); then
         mv -f "${patternTmp}" "${patternTarget}"
@@ -119,19 +126,32 @@ ScrubLeaktkPatterns() {
     fi
 }
 
-# Apply both passes to FILE in place. On a Pass-1 failure the original bytes
-# are kept and Pass 2 still runs, so a scrub error never silently drops output.
+# Apply both passes to FILE in place, failing closed.
+#
+# Returns non-zero and leaves FILE untouched if either pass fails. Callers MUST
+# treat a non-zero return as "these bytes are unsafe to publish" and withhold
+# the content: a file that only completed one pass is indistinguishable from an
+# unredacted one. Falling back to the original bytes -- the obvious way to
+# "avoid data loss" -- would publish exactly the material the scrubber exists
+# to remove, so a scrub failure costs the run its log rather than its secrets.
 typeset secretsPattern=""
 ScrubFile() {
     typeset scrubTarget="${1}"
     typeset scrubTmp=
-    scrubTmp="$(mktemp)"
+    scrubTmp="$(mktemp)" || return 1
     if [[ -n "${secretsPattern}" ]]; then
-        sed -E "s/${secretsPattern}/[REDACTED]/g" "${scrubTarget}" > "${scrubTmp}" || cp "${scrubTarget}" "${scrubTmp}"
-    else
-        cp "${scrubTarget}" "${scrubTmp}"
+        if ! sed -E "s/${secretsPattern}/[REDACTED]/g" "${scrubTarget}" > "${scrubTmp}"; then
+            rm -f "${scrubTmp}"
+            return 1
+        fi
+    elif ! cp "${scrubTarget}" "${scrubTmp}"; then
+        rm -f "${scrubTmp}"
+        return 1
     fi
-    ScrubLeaktkPatterns -i "${scrubTmp}"
+    if ! ScrubLeaktkPatterns -i "${scrubTmp}"; then
+        rm -f "${scrubTmp}"
+        return 1
+    fi
     mv -f "${scrubTmp}" "${scrubTarget}"
 }
 
@@ -254,6 +274,16 @@ for secretVal in "${secretValsArr[@]+"${secretValsArr[@]}"}"; do
     secretsPattern="${secretsPattern:+${secretsPattern}|}$(SedEreEscape "${secretVal}")"
 done
 
+# An empty alternation means Pass 1 will scrub nothing. That is legitimate when
+# no secret is mounted, but it is also the exact symptom of a collection bug --
+# the '-size -1M' predicate corrected above silently produced this state for
+# the whole life of the grc scrubber. Say so, so the next occurrence is visible
+# in the step log instead of being mistaken for a clean run.
+typeset -i scrubFailed=0
+if [[ -z "${secretsPattern}" ]]; then
+    echo "WARNING: no secret values were collected; the value-based scrub pass will not redact anything. Pattern-based scrubbing still applies." >&2
+fi
+
 # --- Run the suite with its output captured --------------------------------
 # Captured rather than streamed: once the bytes reach the pod's stdout they are
 # already in build-log.txt and can no longer be scrubbed. The cost is that the
@@ -264,11 +294,22 @@ alcRawLog="$(mktemp)"
 # Scrub, publish as a named artifact, then replay to stdout so the step log
 # still shows the suite output where a reviewer expects to find it. Idempotent:
 # the second call finds no file and returns.
+#
+# Fails closed. If redaction does not complete, not one byte of runner output
+# is printed or published -- only a fixed diagnostic that contains no captured
+# content -- and the step is failed so the withheld run cannot be mistaken for
+# a clean one.
 PublishAlcLog() {
     [[ -n "${alcRawLog}" && -f "${alcRawLog}" ]] || return 0
-    ScrubFile "${alcRawLog}"
-    cp "${alcRawLog}" "${ARTIFACT_DIR}/alc-test-output.log" || true
-    cat "${alcRawLog}"
+    if ScrubFile "${alcRawLog}"; then
+        cp "${alcRawLog}" "${ARTIFACT_DIR}/alc-test-output.log" || true
+        cat "${alcRawLog}"
+    else
+        scrubFailed=1
+        typeset withheldNotice="ERROR: redaction of the ALC runner output failed; the entire suite log has been withheld from both the step log and \${ARTIFACT_DIR} rather than published unscrubbed. Re-run the lane to recover the output."
+        printf '%s\n' "${withheldNotice}" > "${ARTIFACT_DIR}/alc-test-output.log" || true
+        printf '%s\n' "${withheldNotice}" >&2
+    fi
     rm -f "${alcRawLog}"
 }
 
@@ -284,19 +325,58 @@ typeset -i testRc=0
 trap - INT TERM
 PublishAlcLog
 
-# Copy test results (Playwright or legacy Cypress), scrubbing every text
-# report on the way out. Binary report assets (videos, screenshots, traces)
-# are copied untouched: sed would corrupt them, and leaktk's text detectors do
-# not fire on them.
+# --- Publish the test reports ----------------------------------------------
+# Reports are staged outside ${ARTIFACT_DIR} and only moved in once they have
+# been cleared. Scrubbing in place after copying would mean every report spends
+# a window inside the upload directory unredacted, and a step killed during
+# that window uploads exactly those bytes.
+#
+# Three dispositions, by extension:
+#   text      scrubbed, then published. Withheld if the scrub fails.
+#   image     published as-is. sed would corrupt them, leaktk's text detectors
+#             do not fire on them, and screenshots are the main triage aid for
+#             a UI suite, so dropping them has a real cost and little benefit.
+#   anything  withheld. Playwright trace archives and HAR files embed whole
+#   else      network conversations including Authorization headers, and an
+#             unrecognised format cannot be assumed safe. Named in the
+#             withheld manifest so a reviewer can ask for them deliberately.
+typeset reportStage=
+reportStage="$(mktemp -d)"
+typeset withheldManifest="${ARTIFACT_DIR}/withheld-reports.txt"
+
 for reportDir in test-results playwright-report ../tests/cypress/results; do
     [[ -d "${reportDir}" ]] || continue
-    cp -r "${reportDir}" "${ARTIFACT_DIR}/" || true
+    cp -r "${reportDir}" "${reportStage}/" || true
 done
-while IFS= read -r -d '' reportFile; do
-    ScrubFile "${reportFile}"
-done < <(find "${ARTIFACT_DIR}" -type f \
-    \( -iname '*.xml' -o -iname '*.json' -o -iname '*.html' -o -iname '*.txt' -o -iname '*.log' -o -iname '*.md' \) \
-    -print0)
+
+while IFS= read -r -d '' stagedFile; do
+    typeset relPath="${stagedFile#"${reportStage}"/}"
+    typeset destPath="${ARTIFACT_DIR}/${relPath}"
+    case "${stagedFile,,}" in
+        *.xml|*.json|*.html|*.htm|*.txt|*.log|*.md|*.csv|*.yaml|*.yml|*.ndjson)
+            if ScrubFile "${stagedFile}"; then
+                mkdir -p "${destPath%/*}"
+                mv -f "${stagedFile}" "${destPath}"
+            else
+                scrubFailed=1
+                printf '%s\t%s\n' "scrub-failed" "${relPath}" >> "${withheldManifest}"
+            fi
+            ;;
+        *.png|*.jpg|*.jpeg|*.gif|*.webm|*.mp4)
+            mkdir -p "${destPath%/*}"
+            mv -f "${stagedFile}" "${destPath}"
+            ;;
+        *)
+            printf '%s\t%s\n' "unreviewed-format" "${relPath}" >> "${withheldManifest}"
+            ;;
+    esac
+done < <(find "${reportStage}" -type f -print0)
+
+rm -rf "${reportStage}"
+
+if [[ -s "${withheldManifest}" ]]; then
+    echo "WARNING: some report files were withheld from ${ARTIFACT_DIR}; see withheld-reports.txt" >&2
+fi
 
 set -x  # Restore tracing: nothing below this point handles credentials.
 
@@ -350,6 +430,24 @@ if (( junitCases == 0 )); then
 EOF
     echo "ERROR: ${junitCondition}; failing the step and recording a JUnit row that names it (INTEROP-9598)." >&2
     testRc=1
+fi
+
+# A redaction failure is a step failure. Withholding output quietly would let a
+# run whose log was suppressed read as green, which is how a scrubber stops
+# being maintained. Record it as a JUnit row too, so the lane shows why.
+if (( scrubFailed )); then
+    cat > "${ARTIFACT_DIR}/junit_acm-tests-alc-redaction.xml" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="acm-tests-alc-redaction" tests="1" failures="1" errors="0" skipped="0" time="0">
+  <testcase name="acm-tests-alc: output redaction" classname="acm-tests-alc" time="0">
+    <failure message="redaction failed; output withheld" type="scrub-failure">One or more scrub passes failed, so the affected runner output was withheld from the step log and the artifact directory instead of being published unscrubbed. See withheld-reports.txt where present.</failure>
+  </testcase>
+</testsuite>
+EOF
+    echo "ERROR: redaction failed for at least one artifact; failing the step (ACM-53116)." >&2
+    if (( testRc == 0 )); then
+        testRc=1
+    fi
 fi
 
 exit "${testRc}"
