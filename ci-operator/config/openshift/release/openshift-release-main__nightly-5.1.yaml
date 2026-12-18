@@ -593,10 +593,21 @@ tests:
   steps:
     allow_best_effort_post_steps: true
     cluster_profile: equinix-ocp-metal
+    env:
+      DEVSCRIPTS_CONFIG: |
+        IP_STACK=v6
+      TIMEOUT: +8 hours
     observers:
       enable:
       - observers-resource-watch
-    workflow: baremetalds-e2e-ovn-ipv6
+    pre:
+    - chain: baremetalds-ofcir-pre
+    test:
+    - ref: netobserv-mirror-catalog-disconnected
+    - ref: wait
+    - chain: baremetalds-ipi-test
+    post:
+    - chain: baremetalds-ofcir-post
 - as: e2e-metal-ipi-ovn-ipv6-rhcos9-techpreview
   capabilities:
   - intranet
