@@ -28,25 +28,61 @@ if [[ "${MAP_TESTS:-false}" == "true" ]]; then
     )"
     if type -t ExitTrap--PostProcessPrep 1>/dev/null; then
         # shellcheck disable=SC2154
-        trap '
-            _clc_create_trap_rc=$?
+        trap "
+            _clc_create_trap_rc=\$?
             _clc_create_helper_rc=0
             set +e
-            LP_IO__ET_PPP__NEW_TS_NAME="${LP_QE__CR__TS_NAME__PFX__ACM:+${LP_QE__CR__TS_NAME__PFX__ACM}--}%s" \
+            LP_IO__ET_PPP__NEW_TS_NAME=\"\${LP_QE__CR__TS_NAME__PFX__ACM:+\${LP_QE__CR__TS_NAME__PFX__ACM}--}%s\" \\
                 ExitTrap--PostProcessPrep junit--acm__tests__clc-create.xml
-            _clc_create_helper_rc=$?
-            # Remove degenerate zero-byte wrapper (rule-194b empty carrier; INTEROP-9665d)
-            if [[ -f "${ARTIFACT_DIR}/junit--acm__tests__clc-create.xml" && ! -s "${ARTIFACT_DIR}/junit--acm__tests__clc-create.xml" ]]; then
-                rm -f "${ARTIFACT_DIR}/junit--acm__tests__clc-create.xml"
+            _clc_create_helper_rc=\$?
+            # INTEROP-9810: zero-byte JUnit on failed suite reads invalid, not failed.
+            # The helper merges cypress JUnit via yq; when the suite fails early or yq
+            # errors, it leaves a 0-byte file that downstream readers reject as invalid.
+            # The step script owns the failed-path write: on empty, missing, or unparseable
+            # carrier while the step failed, synthesize a valid JUnit with a failure row;
+            # otherwise remove the degenerate file so a green run does not publish invalid XML.
+            _clc_merged=\"\${ARTIFACT_DIR}/junit--acm__tests__clc-create.xml\"
+            _clc_shared=\"\${SHARED_DIR}/junit--acm__tests__clc-create.xml\"
+            _clc_needs=0
+            if [[ ! -f \"\${_clc_merged}\" || ! -s \"\${_clc_merged}\" ]]; then
+                _clc_needs=1
+            elif ! python3 -c \"import xml.etree.ElementTree as ET; ET.parse(\\\"\${_clc_merged}\\\")\" 2>/dev/null; then
+                _clc_needs=1
+            elif ! grep -qE \"<testsuites?\\b\" \"\${_clc_merged}\" 2>/dev/null; then
+                _clc_needs=1
             fi
-            if [[ -f "${SHARED_DIR}/junit--acm__tests__clc-create.xml" && ! -s "${SHARED_DIR}/junit--acm__tests__clc-create.xml" ]]; then
-                rm -f "${SHARED_DIR}/junit--acm__tests__clc-create.xml"
+            if (( _clc_needs == 1 )); then
+                if (( _clc_create_trap_rc != 0 || _clc_create_helper_rc != 0 )); then
+                    _clc_msg=\"acm-tests-clc-create: no valid JUnit (empty or invalid XML); step exit \${_clc_create_trap_rc}, helper \${_clc_create_helper_rc} (INTEROP-9810)\"
+                    _clc_esc=\$(python3 -c \"import sys; s=sys.argv[1]; print(s.replace('&','&amp;').replace('<','&lt;').replace('>','&gt;').replace(chr(34),'&quot;').replace(chr(39),'&apos;'))\" \"\${_clc_msg}\")
+                    _clc_fallback_suite=\"\${LP_QE__CR__TS_NAME__PFX__ACM:+\${LP_QE__CR__TS_NAME__PFX__ACM}--}acm-tests-clc-create\"
+                    _clc_fallback_suite_esc=\$(python3 -c \"import sys; s=sys.argv[1]; print(s.replace('&','&amp;').replace('<','&lt;').replace('>','&gt;').replace(chr(34),'&quot;').replace(chr(39),'&apos;'))\" \"\${_clc_fallback_suite}\")
+                    cat > \"\${_clc_merged}\" <<EOF2
+<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<testsuite name=\"\${_clc_fallback_suite_esc}\" tests=\"1\" failures=\"1\" errors=\"0\" skipped=\"0\">
+  <testcase name=\"acm-tests-clc-create: runner produced no valid JUnit\" classname=\"acm-tests-clc-create\">
+    <failure message=\"\${_clc_esc}\" type=\"empty-junit-carrier\">\${_clc_esc}</failure>
+  </testcase>
+</testsuite>
+EOF2
+                    cp -f \"\${_clc_merged}\" \"\${_clc_shared}\" 2>/dev/null || true
+                    if (( _clc_create_trap_rc == 0 )); then
+                        _clc_create_trap_rc=1
+                    fi
+                else
+                    rm -f \"\${_clc_merged}\" \"\${_clc_shared}\" 2>/dev/null || true
+                fi
+            else
+                rm -f \"\${_clc_shared}\" 2>/dev/null || true
+                cp -f \"\${_clc_merged}\" \"\${_clc_shared}\" 2>/dev/null || true
             fi
             if (( _clc_create_helper_rc != 0 )); then
-                exit ${_clc_create_helper_rc}
+                if (( _clc_create_trap_rc == 0 )); then
+                    exit \${_clc_create_helper_rc}
+                fi
             fi
-            exit ${_clc_create_trap_rc}
-        ' EXIT
+            exit \${_clc_create_trap_rc}
+        " EXIT
     else
         echo "WARNING: ExitTrap--PostProcessPrep not available, skipping junit remapping" >&2
     fi
