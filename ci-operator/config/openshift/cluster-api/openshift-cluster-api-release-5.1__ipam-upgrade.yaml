@@ -1,0 +1,205 @@
+build_root:
+  from_repository: true
+canonical_go_repository: sigs.k8s.io/cluster-api
+releases:
+  initial:
+    release:
+      channel: stable
+      version: 5.0.3
+  latest:
+    candidate:
+      product: ocp
+      stream: nightly
+      version: "5.1"
+resources:
+  '*':
+    requests:
+      cpu: 100m
+      memory: 200Mi
+tests:
+- always_run: false
+  as: e2e-aws-ipam-upgrade
+  optional: true
+  steps:
+    cluster_profile: openshift-org-aws
+    dependency_overrides:
+      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: quay.io/openshift-release-dev/ocp-release@sha256:253759753452443017f2f4510959ff1125d4ff58db485d71d949b7e58402e9d4
+      OPENSHIFT_UPGRADE_RELEASE_IMAGE_OVERRIDE: registry.build05.ci.openshift.org/ci-op-xt44dc2v/release@sha256:c31066d33b66ef960a12f0535adf9446e52a5348c4c56986fc4b8f016dbea7e1
+    env:
+      ADDITIONAL_ENABLED_CAPABILITIES: MachineAPI CloudCredential CloudControllerManager
+        Ingress
+      BASELINE_CAPABILITY_SET: None
+      IPAM_UPGRADE_TARGET_DIGEST: sha256:c31066d33b66ef960a12f0535adf9446e52a5348c4c56986fc4b8f016dbea7e1
+    pre:
+    - as: verify-payloads
+      cli: latest
+      commands: |
+        set -euo pipefail
+
+        # This rehearsal verifies upgrade, not fresh install. The nightly
+        # supplies CLI and test images only; the declared upgrade dependency
+        # must be the #332 payload verified in Prow build 2133166513820012544.
+        # Use the public 5.0.3 pull spec so the AWS pull secret does not
+        # need access to the build farm mirror. Check both before install.
+        : "${IPAM_UPGRADE_TARGET_DIGEST:?Supply the verified #332 payload digest}"
+        [[ "${IPAM_UPGRADE_TARGET_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]
+        source_digest=sha256:253759753452443017f2f4510959ff1125d4ff58db485d71d949b7e58402e9d4
+        release_info=(timeout 2m oc adm release info -a "${CLUSTER_PROFILE_DIR}/pull-secret" -o json)
+        "${release_info[@]}" "${OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE}" \
+          | jq -e --arg digest "${source_digest}" '
+            if .metadata.version == "5.0.3" and .digest == $digest
+            then {version: .metadata.version, digest}
+            else error("Expected the pinned 5.0.3 source payload") end
+          ' > "${ARTIFACT_DIR}/source-payload.json"
+        "${release_info[@]}" "${OPENSHIFT_UPGRADE_RELEASE_IMAGE_OVERRIDE}" \
+          | jq -e --arg digest "${IPAM_UPGRADE_TARGET_DIGEST}" \
+            --arg pullspec "${OPENSHIFT_UPGRADE_RELEASE_IMAGE_OVERRIDE}" '
+            if (.metadata.version | startswith("5.1.")) and .digest == $digest
+            then {version: .metadata.version, digest, pullspec: $pullspec}
+            else error("Expected the verified #332 payload digest on 5.1") end
+          ' > "${ARTIFACT_DIR}/target-payload.json"
+        cp "${ARTIFACT_DIR}/source-payload.json" "${ARTIFACT_DIR}/target-payload.json" "${SHARED_DIR}/"
+      dependencies:
+      - env: OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE
+        name: release:initial
+      - env: OPENSHIFT_UPGRADE_RELEASE_IMAGE_OVERRIDE
+        name: release:latest
+      env:
+      - default: ""
+        documentation: Digest of the assembled 5.1 payload built from openshift/cluster-api#332,
+          supplied through the upgrade dependency override.
+        name: IPAM_UPGRADE_TARGET_DIGEST
+      from: tests
+      resources:
+        requests:
+          cpu: 100m
+    - chain: ipi-aws-pre-stableinitial
+    - ref: openshift-upgrade-aws-patch-master-iam
+    test:
+    - as: seed-ipam-claim
+      cli: latest
+      commands: |
+        set -euo pipefail
+
+        oc get clusterversion version -o json > "${ARTIFACT_DIR}/clusterversion.json"
+        oc get featuregate cluster -o json > "${ARTIFACT_DIR}/featuregate.json"
+        jq -e '(.spec.featureSet // "") | . == "" or . == "Default"' \
+          "${ARTIFACT_DIR}/featuregate.json"
+        jq -e --slurpfile payload "${SHARED_DIR}/source-payload.json" '
+          .status.history[0].version == $payload[0].version
+          and (.status.history[0].image | endswith("@" + $payload[0].digest))
+          and .status.history[0].state == "Completed"
+          and any(.status.conditions[]; .type == "Available" and .status == "True")
+          and .spec.capabilities.baselineCapabilitySet == "None"
+          and (.spec.capabilities.additionalEnabledCapabilities | sort)
+            == ["CloudControllerManager", "CloudCredential", "Ingress", "MachineAPI"]
+          and (.status.capabilities.enabledCapabilities
+            | index("MachineAPI") != null and index("ClusterAPI") == null)
+        ' "${ARTIFACT_DIR}/clusterversion.json"
+        jq '.spec.capabilities' "${ARTIFACT_DIR}/clusterversion.json" > "${SHARED_DIR}/ipam-capabilities.json"
+
+        # v1beta1 must be the active storage version for the new claim.
+        # storedVersions can contain historical entries; it is not the
+        # active storage version selector.
+        oc get crd ipaddressclaims.ipam.cluster.x-k8s.io ipaddresses.ipam.cluster.x-k8s.io -o json \
+          > "${ARTIFACT_DIR}/ipam-crds.json"
+        jq -e '
+          (.items | length == 2) and all(.items[];
+            (.spec.conversion.strategy // "None") == "None"
+            and any(.spec.versions[]; .name == "v1beta1" and .served and .storage)
+            and (.status.storedVersions | index("v1beta1") != null))
+        ' "${ARTIFACT_DIR}/ipam-crds.json"
+        jq '[.items[] | {key: .metadata.name, value: .metadata.uid}] | from_entries' \
+          "${ARTIFACT_DIR}/ipam-crds.json" > "${SHARED_DIR}/ipam-crd-uids.json"
+
+        # The pool does not need to exist. We need a persisted claim to
+        # exercise conversion, not a working address allocator.
+        oc create namespace ipam-upgrade-test
+        oc create -o json -f - > "${ARTIFACT_DIR}/claim.json" <<'EOF'
+        apiVersion: ipam.cluster.x-k8s.io/v1beta1
+        kind: IPAddressClaim
+        metadata:
+          name: retained-claim
+          namespace: ipam-upgrade-test
+        spec:
+          poolRef:
+            apiGroup: ipam.example.com
+            kind: IPPool
+            name: test-pool
+        EOF
+        jq -e '{name: .metadata.name, namespace: .metadata.namespace, uid: .metadata.uid, spec}
+          | select(.uid != null and .uid != "")' "${ARTIFACT_DIR}/claim.json" \
+          > "${SHARED_DIR}/ipam-claim.json"
+      from: tests
+      resources:
+        requests:
+          cpu: 100m
+    - ref: openshift-e2e-test
+    - as: verify-ipam-upgrade
+      cli: latest
+      commands: |
+        set -euo pipefail
+
+        # A failure in the standard upgrade suite skips this assertion.
+        # Inherited post steps still collect diagnostics and tear down AWS.
+        oc get clusterversion version -o json > "${ARTIFACT_DIR}/clusterversion.json"
+        oc get featuregate cluster -o json > "${ARTIFACT_DIR}/featuregate.json"
+        # CVO reports the implicit capability names in the condition's
+        # message, not a separate list. If its format changes, inspect the
+        # saved condition before treating a message mismatch as a regression.
+        jq -e --slurpfile target "${SHARED_DIR}/target-payload.json" \
+          --slurpfile selection "${SHARED_DIR}/ipam-capabilities.json" '
+          .status.history[0].version == $target[0].version
+          and (.status.history[0].image == $target[0].pullspec
+            or (.status.history[0].image | endswith("@" + $target[0].digest)))
+          and .status.history[0].state == "Completed"
+          and .spec.capabilities == $selection[0]
+          and (.status.capabilities.enabledCapabilities
+            | index("MachineAPI") != null and index("ClusterAPI") != null)
+          and any(.status.conditions[];
+            .type == "ImplicitlyEnabledCapabilities" and .status == "True"
+            and ((.message | split(": ") | last | split(", ")) | index("ClusterAPI") != null))
+        ' "${ARTIFACT_DIR}/clusterversion.json"
+        jq -e --slurpfile target "${SHARED_DIR}/target-payload.json" '
+          any(.status.featureGates[]; .version == $target[0].version
+            and any(.enabled[]; .name == "ClusterAPIOperator")
+            and any(.disabled[]; .name == "ClusterAPIMachineManagement"))
+        ' "${ARTIFACT_DIR}/featuregate.json"
+
+        # Deployment readiness does not imply the service CA has been
+        # injected into the CRDs. Check both before trying conversion.
+        oc -n openshift-cluster-api rollout status deployment/capi-ipam-conversion-webhook --timeout=5m
+        oc get crd ipaddressclaims.ipam.cluster.x-k8s.io ipaddresses.ipam.cluster.x-k8s.io -o json \
+          > "${ARTIFACT_DIR}/ipam-crds.json"
+        jq -e --slurpfile uids "${SHARED_DIR}/ipam-crd-uids.json" '
+          (.items | length == 2) and all(.items[];
+            .metadata.uid == $uids[0][.metadata.name]
+            and .spec.conversion.strategy == "Webhook"
+            and .spec.conversion.webhook.clientConfig.service.namespace == "openshift-cluster-api"
+            and .spec.conversion.webhook.clientConfig.service.name == "capi-ipam-conversion-webhook"
+            and (.spec.conversion.webhook.clientConfig.caBundle // "" | length > 0)
+            and any(.spec.versions[]; .name == "v1beta1" and .storage)
+            and any(.spec.versions[]; .name == "v1beta2" and .served))
+        ' "${ARTIFACT_DIR}/ipam-crds.json"
+
+        # Read the same v1beta1-stored object through v1beta2. A generic
+        # GET or a new claim would not prove conversion of existing data.
+        namespace=$(jq -er '.namespace' "${SHARED_DIR}/ipam-claim.json")
+        claim=$(jq -er '.name' "${SHARED_DIR}/ipam-claim.json")
+        oc get --raw "/apis/ipam.cluster.x-k8s.io/v1beta2/namespaces/${namespace}/ipaddressclaims/${claim}" \
+          > "${ARTIFACT_DIR}/converted-claim.json"
+        jq -e --slurpfile seed "${SHARED_DIR}/ipam-claim.json" '
+          .apiVersion == "ipam.cluster.x-k8s.io/v1beta2"
+          and .metadata.uid == $seed[0].uid
+          and .spec == $seed[0].spec
+        ' "${ARTIFACT_DIR}/converted-claim.json"
+      from: tests
+      resources:
+        requests:
+          cpu: 100m
+    workflow: openshift-upgrade-aws
+zz_generated_metadata:
+  branch: release-5.1
+  org: openshift
+  repo: cluster-api
+  variant: ipam-upgrade
