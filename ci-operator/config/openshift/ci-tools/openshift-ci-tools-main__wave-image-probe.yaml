@@ -1,0 +1,154 @@
+base_images:
+  agentic-validation:
+    name: wave-90521-review
+    namespace: ci
+    tag: project-images-3de928e66fbe
+  os:
+    name: ubi-minimal
+    namespace: ocp
+    tag: '9'
+build_root:
+  image_stream_tag:
+    name: builder
+    namespace: ocp
+    tag: rhel-9-golang-1.24-openshift-4.21
+images:
+  items:
+  - dockerfile_literal: |
+      FROM os
+      RUN printf '%s\n' '#!/bin/bash' 'set -euo pipefail' 'case "${1:-}" in' '  7) printf "\x7b\"doubled\":14\x7d\n" ;;' '  *) printf "expected 7\n" >&2; exit 2 ;;' 'esac' > /usr/bin/wave-fixture && chmod 0755 /usr/bin/wave-fixture
+      ENTRYPOINT ["/usr/bin/wave-fixture"]
+    from: os
+    to: wave-fixture
+  run_if_changed: ^$
+releases:
+  latest:
+    integration:
+      name: "4.21"
+      namespace: ocp
+      include_built_images: true
+resources:
+  '*':
+    requests:
+      cpu: 100m
+      memory: 512Mi
+tests:
+- always_run: false
+  as: validate
+  cluster: build06
+  optional: true
+  steps:
+    env:
+      VALIDATION_MODE: images
+      VALIDATION_INCLUDE_DIFF: 'false'
+      VALIDATION_PREPARE_MODEL: granite-3.3-8b-instruct
+      VALIDATION_EXECUTE_MODEL: Qwen3.8-27B-FP8
+      VALIDATION_EXECUTE_REASONING_EFFORT: low
+      VALIDATION_SCOPE: The wave-fixture CLI emits a JSON object with doubled equal
+        to integer 14 when invoked with argument 7. With argument bad it exits 2 and
+        writes expected 7 to stderr. Run both checks with the image's default entrypoint.
+    test:
+    - as: prepare-image-fixture
+      dependencies:
+      - name: release:latest
+        env: RELEASE_IMAGE_LATEST
+      from: agentic-validation
+      commands: |
+        #!/bin/bash
+        set -euo pipefail
+        export VALIDATION_SOURCE_DIR="$PWD"
+        exec python3 - <<'PYTHON'
+        import runpy
+        import sys
+        from pathlib import Path
+
+        path = "/opt/agentic-validation/openshift-agentic-validate-commands.py"
+        runner = runpy.run_path(path)
+        def fixture_config(_sources):
+            return {"wave-fixture": {"context": "rehearsal fixture", "inputs": [], "published_tag": "wave-fixture"}}
+        runner["capture_sources"].__globals__["configured_images"] = fixture_config
+        sys.argv = [path, "prepare"]
+        sys.exit(runner["main"]())
+        PYTHON
+      credentials:
+      - collection: test-platform-infra
+        group: jira-token-dptp-bot
+        mount_path: /var/run/jira-token
+      - collection: test-platform-infra
+        group: agent-validation-model
+        mount_path: /var/run/validation-model
+      env:
+      - name: VALIDATION_MODEL_URL
+        default: https://models.corp.redhat.com/oai/v1/chat/completions
+        documentation: HTTPS Chat Completions endpoint supporting json_schema response
+          format. Redirects are rejected.
+      - name: VALIDATION_PREPARE_MODEL
+        default: NVIDIA-Nemotron-3-Super-120B-A12B-BF16
+        documentation: Planning model; validate compatibility and plan quality before
+          enabling a job.
+      - name: VALIDATION_PREPARE_TEMPERATURE
+        default: '1'
+        documentation: Standard temperature sampling parameter, between 0 and 2. Empty
+          omits the field for the provider default.
+      - name: VALIDATION_PREPARE_TOP_P
+        default: '0.95'
+        documentation: Standard top_p sampling parameter, greater than 0 and at most
+          1. Empty omits the field for the provider default.
+      - name: VALIDATION_MODE
+        default: cluster
+        documentation: Execution environment selected by CI. Use cluster for an installed
+          payload, tools for staged CI-built binaries, or images for project images
+          from the shared CI namespace.
+      - name: VALIDATION_TOOLS
+        default: ''
+        documentation: Space-separated names of the staged executables in tools mode.
+      - name: VALIDATION_SCOPE
+        default: ''
+        documentation: Optional explicit deliverable to validate within a broader
+          Jira issue or epic. Captured in the hashed plan and result reports. A passing
+          scoped plan establishes only this deliverable, not completion of the whole
+          issue.
+      - name: VALIDATION_INCLUDE_DIFF
+        default: 'true'
+        documentation: Include the tested PR implementation diff in planning. Set
+          false only when rehearsing an installed product from a CI-definition PR
+          whose diff does not change that product. Jira and PR procedure retrieval
+          remain enabled; this choice is captured in the hashed plan and reports.
+      - name: VALIDATION_MODEL_TOKEN_FILE
+        default: /var/run/validation-model/token
+        documentation: Bearer token file; never shared with generated commands.
+      - name: VALIDATION_MODEL_CA_FILE
+        default: /var/run/validation-model/ca-bundle
+        documentation: Additional trusted CA bundle for the model endpoint. Extends
+          system trust; set empty for system trust alone. Never shared with generated
+          commands.
+      - name: JIRA_USERNAME
+        default: aos-team-dp-testplatform@redhat.com
+        documentation: Jira account for basic authentication.
+      - name: JIRA_TOKEN_FILE
+        default: /var/run/jira-token/password
+        documentation: Jira API token file. Retrieval failure is recorded and PR fallback
+          is attempted.
+      - name: VALIDATION_TIMEOUT_SECONDS
+        default: '600'
+        documentation: Overall preparation deadline in seconds, including source retrieval
+          (600 seconds = 10 minutes).
+      resources:
+        requests:
+          cpu: 100m
+          memory: 512Mi
+      timeout: 12m0s
+      grace_period: 1m0s
+      documentation: |-
+        Generates a Jira-first, revision-bound validation plan using the PR description
+        and tested diff as fallback. Publishes validation.md, validation.json and source
+        references; passes the checked plan through SHARED_DIR. Requires a single PR,
+        the agentic-validation image alias and model credentials. Reuses a source
+        checkout when available; otherwise fetches the exact tested Git trees.
+        Empty, ambiguous, contradictory and incomplete plans fail preparation.
+    - ref: openshift-agentic-validate-images
+zz_generated_metadata:
+  branch: main
+  org: openshift
+  repo: ci-tools
+  variant: wave-image-probe
