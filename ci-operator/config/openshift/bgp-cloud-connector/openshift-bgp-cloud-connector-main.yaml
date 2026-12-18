@@ -1204,6 +1204,205 @@ tests:
           cpu: 100m
           memory: 200Mi
     workflow: rosa-aws-sts-hcp
+- as: e2e-rosa-metal-operator
+  skip_if_only_changed: ^docs/|^\.tekton/|^hack/konflux/|^Containerfile\.|^catalog/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE|renovate\.json)$
+  steps:
+    cluster_profile: rosa-e2e-01
+    env:
+      CHANNEL_GROUP: stable
+      CLUSTER_SECTOR: rosa-e2e
+      COMPUTE_MACHINE_TYPE: c5.metal
+      ENABLE_BILLING_ACCOUNT: "yes"
+      OPENSHIFT_VERSION: "4.22"
+      REGION: us-west-2
+      REPLICAS: "3"
+      ZONES_COUNT: "3"
+    test:
+    - ref: ipi-install-rbac
+    - as: enable-frr
+      cli: latest
+      commands: hack/enable-frr.sh
+      from: e2e-runner
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
+    - as: install
+      cli: latest
+      commands: |
+        set -euo pipefail
+
+        oc create namespace openshift-bgp-cloud-connector --dry-run=client -o yaml | oc apply -f -
+
+        operator-sdk run bundle -n openshift-bgp-cloud-connector --timeout=10m \
+          --security-context-config restricted --install-mode OwnNamespace "${OO_BUNDLE}"
+
+        oc -n openshift-bgp-cloud-connector wait --for=condition=Available \
+          deployment/openshift-bgp-cloud-connector-controller-manager --timeout=5m
+        oc -n openshift-bgp-cloud-connector get csv
+      dependencies:
+      - env: OO_BUNDLE
+        name: bgp-cloud-connector-bundle
+      from: operator-sdk
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
+    - as: credentials
+      cli: latest
+      commands: |
+        set -euo pipefail
+
+        export AWS_SHARED_CREDENTIALS_FILE="${CLUSTER_PROFILE_DIR}/.awscred"
+
+        region="$(oc get infrastructure cluster -o jsonpath='{.status.platformStatus.aws.region}')"
+        export AWS_REGION="${region}" AWS_DEFAULT_REGION="${region}"
+
+        account="$(aws sts get-caller-identity --query Account --output text)"
+        issuer="$(oc get authentication cluster -o jsonpath='{.spec.serviceAccountIssuer}' | sed 's|^https://||')"
+        infra="$(oc get infrastructure cluster -o jsonpath='{.status.infrastructureName}')"
+
+        ns=openshift-bgp-cloud-connector
+        sa=openshift-bgp-cloud-connector-controller-manager
+        role="cudn-bgp-operator-${infra}"
+
+        cat >/tmp/trust.json <<EOF
+        {
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Effect": "Allow",
+            "Principal": {"Federated": "arn:aws:iam::${account}:oidc-provider/${issuer}"},
+            "Action": "sts:AssumeRoleWithWebIdentity",
+            "Condition": {"StringEquals": {
+              "${issuer}:sub": "system:serviceaccount:${ns}:${sa}",
+              "${issuer}:aud": "openshift"
+            }}
+          }]
+        }
+        EOF
+
+        cat >/tmp/policy.json <<'EOF'
+        {
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Effect": "Allow",
+            "Resource": "*",
+            "Action": [
+              "ec2:DescribeRouteServers",
+              "ec2:DescribeRouteServerEndpoints",
+              "ec2:DescribeRouteServerPeers",
+              "ec2:DescribeSubnets",
+              "ec2:DescribeInstances",
+              "ec2:CreateRouteServerPeer",
+              "ec2:DeleteRouteServerPeer",
+              "ec2:CreateTags",
+              "ec2:ModifyNetworkInterfaceAttribute"
+            ]
+          }]
+        }
+        EOF
+
+        aws iam create-role --role-name "${role}" \
+          --assume-role-policy-document file:///tmp/trust.json >/dev/null
+        aws iam put-role-policy --role-name "${role}" \
+          --policy-name "${role}" --policy-document file:///tmp/policy.json
+
+        arn="arn:aws:iam::${account}:role/${role}"
+        echo "${arn}" >"${SHARED_DIR}/cudn-bgp-operator-role-arn"
+
+        token="$(oc -n "${ns}" create token "${sa}" --audience=openshift --duration=1h)"
+
+        assumed=""
+        for attempt in $(seq 1 6); do
+          if assumed="$(aws sts assume-role-with-web-identity --role-arn "${arn}" \
+                --role-session-name verify --web-identity-token "${token}" \
+                --query 'AssumedRoleUser.Arn' --output text 2>&1)"; then
+            echo "assumed ${assumed} on attempt ${attempt}"
+            break
+          fi
+          echo "attempt ${attempt}: ${assumed}"
+          assumed=""
+          sleep 10
+        done
+
+        if [[ -z "${assumed}" ]]; then
+          echo "--- token claims ---" >&2
+          printf '%s' "${token}" | cut -d. -f2 | tr '_-' '/+' | base64 -d 2>/dev/null | jq . >&2 || true
+          echo "--- trust policy ---" >&2
+          aws iam get-role --role-name "${role}" \
+            --query 'Role.AssumeRolePolicyDocument' >&2 || true
+          echo "--- oidc providers in the account ---" >&2
+          aws iam list-open-id-connect-providers >&2 || true
+          echo "could not assume ${arn} with a token from this cluster" >&2
+          exit 1
+        fi
+
+        sub="$(oc -n "${ns}" get subscription -o name | head -1)"
+        oc -n "${ns}" patch "${sub}" --type=merge \
+          -p "{\"spec\":{\"config\":{\"env\":[{\"name\":\"ROLEARN\",\"value\":\"${arn}\"}]}}}"
+
+        oc -n "${ns}" rollout status \
+          deployment/openshift-bgp-cloud-connector-controller-manager --timeout=5m
+
+        oc apply -f - <<EOF
+        apiVersion: networking.openshift.io/v1beta1
+        kind: BGPCloudConfiguration
+        metadata:
+          name: cluster
+        spec:
+          platform: AWS
+          bgp:
+            localASN: 65001
+            livenessDetection: bgp-keepalive
+          routerNodeSelector:
+            bgp_router: "true"
+          aws:
+            region: ${region}
+            routeServerIDs:
+            - rs-00000000000000000
+        EOF
+
+        echo "waiting for the operator to get past credentials..."
+        deadline=$((SECONDS + 600))
+        reason=""
+        while (( SECONDS < deadline )); do
+          reason="$(oc get bgpcloudconfiguration cluster \
+            -o jsonpath='{.status.conditions[?(@.type=="CloudEndpointsDiscovered")].reason}' 2>/dev/null || true)"
+          case "${reason}" in
+            CloudCredentialsInvalid)
+              oc get bgpcloudconfiguration cluster -o yaml >&2
+              echo "the operator could not use the role; see the condition above" >&2
+              exit 1 ;;
+            ""|WaitingForCloudCredentials) ;;
+            *)
+              echo "credentials accepted; reason is now ${reason}"
+              break ;;
+          esac
+          sleep 10
+        done
+        if [[ -z "${reason}" || "${reason}" == WaitingForCloudCredentials ]]; then
+          oc get bgpcloudconfiguration cluster -o yaml >&2
+          oc -n "${ns}" logs deployment/openshift-bgp-cloud-connector-controller-manager --tail=50 >&2
+          echo "timed out before the operator resolved credentials" >&2
+          exit 1
+        fi
+
+        oc delete bgpcloudconfiguration cluster --wait=false
+      from: e2e-runner
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
+    - as: test
+      cli: latest
+      commands: E2E_INSTALL_CNV=1 hack/ci-e2e-aws.sh
+      from: e2e-runner
+      grace_period: 30m0s
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
+    workflow: rosa-aws-sts-hcp
 - always_run: false
   as: e2e-aro-classic-operator
   skip_if_only_changed: ^docs/|^\.tekton/|^hack/konflux/|^Containerfile\.|^catalog/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE|renovate\.json)$
