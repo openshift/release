@@ -67,6 +67,17 @@ if [[ "${EVAL_MODE:-}" != "true" ]]; then
 
 fi
 
+# Prow clonerefs fetches by URL and can leave the checkout without origin.
+UPSTREAM_URL="https://github.com/${UPSTREAM_REPO}.git"
+if ! git remote get-url origin >/dev/null 2>&1; then
+    git remote add origin "${UPSTREAM_URL}"
+fi
+if ! origin_fetch_urls=$(git remote get-url --all origin 2>/dev/null) || \
+   [[ "${origin_fetch_urls}" != "${UPSTREAM_URL}" ]]; then
+    echo "ERROR: origin fetch URL does not match the configured upstream"
+    exit 1
+fi
+
 mkdir -p "${WORKDIR}/artifacts"
 
 if [[ "${EVAL_MODE:-}" != "true" ]]; then
