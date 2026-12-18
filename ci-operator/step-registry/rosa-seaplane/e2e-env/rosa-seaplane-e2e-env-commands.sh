@@ -13,7 +13,9 @@
 # Pin resolution (P4): pins are read from the rosa-seaplane commit that was
 # PROVISIONED (rosa-seaplane-source.env / rosa-seaplane-sha in SHARED_DIR),
 # i.e. before CI overrides pins with ci-tags — so tests match what is
-# deployed, not what the PR under test changed.
+# deployed, not what the PR under test changed. Standing environments are not
+# provisioned here, so they fall back to their own `git.revision` pin (see
+# section 1) for the same reason.
 #
 # Readiness: fails with "environment not ready" unless customer credentials
 # (when mounted) work.
@@ -44,11 +46,19 @@ elif [[ -r "${SHARED_DIR}/rosa-seaplane-sha" ]]; then
   echo "Using rosa-seaplane-sha: ${PLATFORM_SHA}"
 else
   # Standing environments (int/stage) are not provisioned by this workflow
-  # and supply neither shared file. An explicit full-SHA
-  # ROSA_REGIONAL_PLATFORM_REF pins resolution to an exact deployed commit;
-  # otherwise the ROSA_SEAPLANE_GIT_REF branch HEAD is resolved (accepted
-  # trade-off: tests may run briefly newer than what is deployed during a
-  # rollout).
+  # and supply neither shared file. Resolution order:
+  #   1. an explicit full-SHA ROSA_REGIONAL_PLATFORM_REF (manual override);
+  #   2. the environment's own pin — config key `git.revision`, which is the
+  #      commit the environment's pipeline checks out and deploys (it also
+  #      feeds pinned_revision in the CodeBuild terraform inputs and the
+  #      ArgoCD targetRevisions). Stage and production set a full SHA;
+  #      promotion is a PR bumping it (ROSAENG-76827). Reading pins from the
+  #      branch HEAD instead would test components newer than the ones the
+  #      environment actually runs;
+  #   3. the ROSA_SEAPLANE_GIT_REF branch HEAD, for environments whose
+  #      git.revision is a branch (int/ephemeral use "main") — accepted
+  #      trade-off: tests may run briefly newer than what is deployed during
+  #      a rollout.
   if [[ -n "${ROSA_REGIONAL_PLATFORM_REF:-}" ]]; then
     # An explicit full commit SHA is required: a mutable branch name would
     # resolve pins from the branch HEAD, which can drift from what is
@@ -65,7 +75,29 @@ else
       echo "ERROR: could not resolve HEAD of ${ROSA_SEAPLANE_GIT_REF:-main} in ${PLATFORM_URL} (got '${PLATFORM_SHA}')" >&2
       exit 1
     fi
-    echo "Resolved rosa-seaplane ${ROSA_SEAPLANE_GIT_REF:-main} HEAD for pin resolution (standing environment): ${PLATFORM_SHA}"
+    echo "Resolved rosa-seaplane ${ROSA_SEAPLANE_GIT_REF:-main} HEAD: ${PLATFORM_SHA}"
+
+    # Honour the environment's own pin, read from that HEAD (promotion PRs
+    # land there). Section 3 re-fetches at whatever this leaves in
+    # PLATFORM_SHA.
+    if [[ -z "${E2E_ENVIRONMENT:-}" ]]; then
+      echo "ERROR: E2E_ENVIRONMENT must be set for a standing environment — it selects the deploy/<env>/ whose git.revision pin is resolved" >&2
+      exit 1
+    fi
+    git init -q "${WORK_DIR}/platform"
+    git -C "${WORK_DIR}/platform" fetch -q --depth 1 "${PLATFORM_URL}" "${PLATFORM_SHA}"
+    git -C "${WORK_DIR}/platform" checkout -q FETCH_HEAD
+
+    MERGED="${WORK_DIR}/platform/deploy/${E2E_ENVIRONMENT}/${E2E_REGION:-us-east-1}/_merged_config.yaml"
+    ENV_REVISION="$(python3 -c \
+      'import sys,yaml; print(yaml.safe_load(open(sys.argv[1]))["git"]["revision"])' \
+      "${MERGED}")"
+    if [[ "${ENV_REVISION}" =~ ^[0-9a-f]{40}$ ]]; then
+      echo "${E2E_ENVIRONMENT} is pinned to ${ENV_REVISION}: resolving pins from it, not ${ROSA_SEAPLANE_GIT_REF:-main} HEAD"
+      PLATFORM_SHA="${ENV_REVISION}"
+    else
+      echo "${E2E_ENVIRONMENT} tracks git.revision=${ENV_REVISION}: resolving pins from ${ROSA_SEAPLANE_GIT_REF:-main} HEAD"
+    fi
   fi
   # Persist so rosa-seaplane-e2e-run clones the platform hooks at the same
   # commit the pins were read from.
