@@ -84,7 +84,8 @@ make catalog-push CONTAINER_TOOL=podman
 catalog_ref="${CATALOG_IMG}"
 if command -v skopeo >/dev/null 2>&1; then
   catalog_digest="$(skopeo inspect --format '{{.Digest}}' "docker://${CATALOG_IMG}")"
-  catalog_ref="${CATALOG_IMG}@${catalog_digest}"
+  # Use name@digest (no tag) so the reference is unambiguous to the catalog controller
+  catalog_ref="${CATALOG_IMG%:*}@${catalog_digest}"
 else
   echo "skopeo not found, handing off the mutable tag reference"
 fi

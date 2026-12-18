@@ -43,7 +43,12 @@ spec:
 EOF
 
 echo "==> Waiting up to ${TIMEOUT} for ClusterCatalog ${CATALOG_NAME} to serve"
-oc wait --for=condition=Serving "clustercatalog/${CATALOG_NAME}" --timeout="${TIMEOUT}"
+if ! oc wait --for=condition=Serving "clustercatalog/${CATALOG_NAME}" --timeout="${TIMEOUT}"; then
+  echo "ERROR: ClusterCatalog did not reach Serving condition" >&2
+  oc describe clustercatalog "${CATALOG_NAME}" >&2
+  oc get events --field-selector "involvedObject.name=${CATALOG_NAME},involvedObject.kind=ClusterCatalog" >&2
+  exit 1
+fi
 oc get clustercatalog "${CATALOG_NAME}"
 
 echo "==> Creating namespace ${INSTALL_NAMESPACE}"
