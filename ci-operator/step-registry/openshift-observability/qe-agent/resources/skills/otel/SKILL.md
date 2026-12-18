@@ -35,7 +35,7 @@ Read `${SHARED_DIR}/qe-agent-context.json`, written at exit by either `distribut
 ```
 
 - `step_script_ref` — path relative to `ci-operator/step-registry/` in the openshift/release repo; always use the value from the file, never a hard-coded path
-- `env` — export exactly the keys present in the file. Premerge: `OPERATOR_IMG`/`OTEL_COLLECTOR_IMAGE`/`TARGETALLOCATOR_IMG` identify the images under test, `OTLPSINK_IMG` is the sink of the Go instrumentation suite, `RUN_TESTS`/`SKIP_TESTS` (mutually exclusive) select the suite. Upstream has the same `RUN_TESTS`/`SKIP_TESTS`, `OPERATOR_IMG`/`TARGETALLOCATOR_IMG` and `OTLPSINK_IMG`, but no `OTEL_COLLECTOR_IMAGE` (the operator's default collector); the setup section's own validation requires them
+- `env` — export exactly the keys present in the file. Premerge: `OPERATOR_IMG`/`OTEL_COLLECTOR_IMAGE`/`TARGETALLOCATOR_IMG` identify the images under test, `OTLPSINK_IMG` is the sink of the Go instrumentation suite, `GO_INSTRUMENTATION_SKIP_CASES` (premerge only) the extra cases it skips (the arm64 job), `RUN_TESTS`/`SKIP_TESTS` (mutually exclusive) select the suite. Upstream has the same `RUN_TESTS`/`SKIP_TESTS`, `OPERATOR_IMG`/`TARGETALLOCATOR_IMG` and `OTLPSINK_IMG`, but no `OTEL_COLLECTOR_IMAGE` (the operator's default collector); the setup section's own validation requires them
 
 Construct the raw GitHub URL and fetch the script:
 
@@ -176,7 +176,7 @@ If the failure is reproducible even 1 out of 4 runs, classify as `FLAKY` and pro
 
 ### Go auto-instrumentation suite
 
-Both steps run `tests/e2e-instrumentation-go`, a Go test suite, once, through `./bin/gotestsum` with the operator's default agent images and `-skip '^TestInstrumentation$/^(php|ruby)$'`, because the product does not enable PHP and Ruby auto-instrumentation: in the full suite of the branches that have it and when `RUN_TESTS` names it. The report is `junit_otel_e2e_instrumentation_go.xml` (premerge) or `junit_otel_e2e_instrumentation_go_default.xml` (upstream). Its test cases are `TestInstrumentation/<case>` and `TestJavaCrossNamespaceInstrumentation`, with one subtest per assessment. The source is `tests/e2e-instrumentation-go/instrumentation_test.go`, the manifests are in its `testdata/` and the helpers in `internal/testing/e2e/`. Set `TEST_DIR=tests/e2e-instrumentation-go` and rerun the failing case with `go test` instead of the chainsaw commands above:
+Both steps run `tests/e2e-instrumentation-go`, a Go test suite, once, through `./bin/gotestsum` with the operator's default agent images and `-skip '^TestInstrumentation$/^(php|ruby)$'`, because the product does not enable PHP and Ruby auto-instrumentation, plus the premerge `GO_INSTRUMENTATION_SKIP_CASES` (the arm64 job skips `dotnet|apache-httpd|nginx|nginx-container-security-context`: the Apache HTTPD agent image is amd64 only and the arm64 .NET test app image is broken): in the full suite of the branches that have it and when `RUN_TESTS` names it. The report is `junit_otel_e2e_instrumentation_go.xml` (premerge) or `junit_otel_e2e_instrumentation_go_default.xml` (upstream). Its test cases are `TestInstrumentation/<case>` and `TestJavaCrossNamespaceInstrumentation`, with one subtest per assessment. The source is `tests/e2e-instrumentation-go/instrumentation_test.go`, the manifests are in its `testdata/` and the helpers in `internal/testing/e2e/`. Set `TEST_DIR=tests/e2e-instrumentation-go` and rerun the failing case with `go test` instead of the chainsaw commands above:
 
 ```bash
 make gotestsum
@@ -187,6 +187,8 @@ make gotestsum
 ```
 
 `<pattern>` is `^TestInstrumentation$/^<case>$` for a case of `TestInstrumentation` (for example `^TestInstrumentation$/^java$`) and `^TestJavaCrossNamespaceInstrumentation$` for that test. Check that the report has the test: a pattern that matches nothing passes with 0 tests.
+
+If every case fails with `runAsUser: Invalid value: 1000: must be in the ranges`, the branch lacks `e2e.AllowSampleAppIDsOnOpenShift` (upstream #5950; on `rhosdt-0.163`, openshift/open-telemetry-opentelemetry-operator PR 801): a test issue, not a product bug.
 
 Each test creates and deletes its own namespaces, so no cleanup is needed between reruns. On failure the test output, also in the JUnit failure text, has the pod and container states, the namespace events, the container and operator logs, and an inventory of the telemetry the sink received. Use the flakiness loop above with `junit_rerun_otel_run${i}.xml`.
 
