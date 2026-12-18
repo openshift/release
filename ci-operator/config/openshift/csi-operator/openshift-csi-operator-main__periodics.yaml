@@ -130,6 +130,21 @@ tests:
     - ref: tls-groups-configure
     - ref: tls-scanner-run
     workflow: openshift-e2e-aws-csi-efs
+- as: aws-efs-sts-cross-account-operator-e2e
+  cron: 0 6 1,15 * *
+  steps:
+    cluster_profile: aws-qe
+    dependencies:
+      OO_INDEX: ci-index-aws-efs-csi-driver-operator-bundle
+    env:
+      BASE_DOMAIN: qe.devcluster.openshift.com
+      OO_CHANNEL: stable
+      TEST_SUITE: openshift/csi
+      TIMEOUT: +8 hours
+    test:
+    - ref: wait
+    workflow: openshift-e2e-aws-csi-efs-sts-cross-account
+  timeout: 12h0m0s
 zz_generated_metadata:
   branch: main
   org: openshift

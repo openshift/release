@@ -98,6 +98,15 @@ cat > "${SHARED_DIR}"/efs-csi-driver-controller-policy.json <<EOF
           "aws:ResourceTag/efs.csi.aws.com/cluster": "true"
         }
       }
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "elasticfilesystem:ClientMount",
+        "elasticfilesystem:ClientWrite",
+        "elasticfilesystem:ClientRootAccess"
+      ],
+      "Resource": "*"
     }
   ]
 }
