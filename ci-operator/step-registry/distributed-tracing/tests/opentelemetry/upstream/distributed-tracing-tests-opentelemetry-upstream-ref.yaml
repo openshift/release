@@ -14,10 +14,12 @@ ref:
     documentation: |-
       Space separated chainsaw test directories of the operator repository to run, relative to the repository root,
       for example "tests/e2e/smoke-deletion tests/e2e-crd-validations tests/e2e-sidecar". Exactly these directories
-      run; a directory that does not exist fails the job. tests/e2e-instrumentation-go and tests/e2e-ta-standalone run
-      the Go auto-instrumentation and standalone target allocator suites as a whole. Empty (the default) runs the full
+      run; a directory that does not exist fails the job. tests/e2e-instrumentation-go runs
+      the Go instrumentation suite as a whole. Empty (the default) runs the full
       suite, minus SKIP_TESTS.
       tests/e2e-openshift/must-gather is skipped in every job until TRACING-7108 is fixed, also when RUN_TESTS names it.
+      The tests of features that the product does not ship (PHP and Ruby auto-instrumentation, the cgroup_runtime
+      extension) are removed in every job, and RUN_TESTS cannot name them.
       Exactly one of RUN_TESTS and SKIP_TESTS must be set: both, or neither, fail the job.
   - name: SKIP_TESTS
     default: ""
@@ -32,49 +34,14 @@ ref:
   - name: OPERATOR_IMG
     default: ""
     documentation: The OpenTelemetry Operator image that must run in the test. Filled from the opentelemetry-operator pipeline image and checked against the installed operator.
-  - name: OPERATOROPAMPBRIDGE_IMG
-    default: ""
-    documentation: The OpenTelemetry Opampbridge image used in testing.
-  - name: OPAMP_BRIDGE_SERVER
-    default: ""
-    documentation: The OpenTelemetry Opampbridge bridge server image used in testing.
-  - name: INSTRUMENTATION_JAVA_IMG
-    default: ""
-    documentation: The OpenTelemetry Java auto-instrumentation image used in testing.
-  - name: INSTRUMENTATION_NODEJS_IMG
-    default: ""
-    documentation: The OpenTelemetry Node.js auto-instrumentation image used in testing.
-  - name: INSTRUMENTATION_PYTHON_IMG
-    default: ""
-    documentation: The OpenTelemetry Python auto-instrumentation image used in testing.
-  - name: INSTRUMENTATION_DOTNET_IMG
-    default: ""
-    documentation: The OpenTelemetry .NET auto-instrumentation image used in testing.
-  - name: INSTRUMENTATION_APACHE_HTTPD_IMG
-    default: ""
-    documentation: The OpenTelemetry Apache HTTPD auto-instrumentation image used in testing.
   - name: OTLPSINK_IMG
     default: ""
-    documentation: The OTLP sink image that the Go auto-instrumentation tests deploy as the backend of their collectors.
+    documentation: The OTLP sink image that the Go instrumentation tests deploy as the backend of their collectors.
   dependencies:
   - name: "opentelemetry-operator"
     env: OPERATOR_IMG
   - name: "opentelemetry-target-allocator"
     env: TARGETALLOCATOR_IMG
-  - name: "opentelemetry-opampbridge"
-    env: OPERATOROPAMPBRIDGE_IMG
-  - name: "opamp-bridge-server"
-    env: OPAMP_BRIDGE_SERVER
-  - name: "opentelemetry-instrumentation-java"
-    env: INSTRUMENTATION_JAVA_IMG
-  - name: "opentelemetry-instrumentation-nodejs"
-    env: INSTRUMENTATION_NODEJS_IMG
-  - name: "opentelemetry-instrumentation-python"
-    env: INSTRUMENTATION_PYTHON_IMG
-  - name: "opentelemetry-instrumentation-dotnet"
-    env: INSTRUMENTATION_DOTNET_IMG
-  - name: "opentelemetry-instrumentation-apache-httpd"
-    env: INSTRUMENTATION_APACHE_HTTPD_IMG
   - name: "otlp-sink"
     env: OTLPSINK_IMG
   documentation: |-
@@ -87,29 +54,23 @@ ref:
     (tests/e2e-openshift/Dockerfile), including the OpenTelemetry collector component tests (tests/e2e-otel), which moved
     from openshift/distributed-tracing-qe to the operator repository.
 
-    The operator is pointed at the target allocator and OpAMP bridge images built in the same run. The standalone target
-    allocator suite (tests/e2e-ta-standalone) deploys the target allocator image of the run and collectors directly, not
-    through the operator, through the make target e2e-ta-standalone of the repository; its collector image is the default
-    of the make target. The tests of the OpAMP bridge use the bridge server image of the run. The instrumentation tests
-    run with the auto-instrumentation images of the run: once for a job with RUN_TESTS, twice for the full suite (first
-    with the default images of the operator). This also holds for the Go auto-instrumentation suite (tests/e2e-instrumentation-go), which runs through the make
-    targets e2e-instrumentation-go and e2e-instrumentation-go-default of the repository and asserts on the telemetry that
-    an OTLP sink of the run receives.
+    The jobs test what the product ships (TRACING-7122): the full suite is the one of the product pre-merge step
+    (distributed-tracing-tests-opentelemetry-premerge), without the OpAMP bridge and the standalone target allocator
+    suite, and the tests of PHP and Ruby auto-instrumentation and of the cgroup_runtime extension are removed. The
+    operator runs with the target allocator image of the run, its default (upstream community) collector image and its
+    default auto-instrumentation images, which the product injects too. The instrumentation tests run once. The Go
+    instrumentation suite (tests/e2e-instrumentation-go) runs through gotestsum with its PHP and Ruby cases skipped and
+    asserts on the telemetry that an OTLP sink of the run receives.
 
-    One chainsaw run with the sidecar selector of the OpenShift version runs the selected tests, then the standalone
-    target allocator suite, then the Go auto-instrumentation suite, then e2e-metadata-filters (the filter variables are
-    set on the operator first), then, for the full suite, the instrumentation tests with the auto-instrumentation images
-    of the run and the automatic RBAC tests (the operator is granted the permissions that the tests need and is
-    restarted; it adds a finalizer to the collectors afterwards, hence they run late), then e2e-openshift-tls-profile last
-    because it triggers a MachineConfig rollout. The operator runs with the default collector image and with PHP auto-instrumentation enabled, which the
-    OpenShift bundle does not enable. JUnit files are written to the artifacts directory and copied to SHARED_DIR for the
-    openshift-observability-qe-agent post step.
+    One chainsaw run with the sidecar selector of the OpenShift version runs the selected tests, then the Go
+    instrumentation suite, then e2e-metadata-filters (the filter variables are set on the operator first), then, for the
+    full suite, the automatic RBAC tests (the operator is granted the permissions that the tests need and is restarted;
+    it adds a finalizer to the collectors afterwards, hence they run late), then e2e-openshift-tls-profile last because
+    it triggers a MachineConfig rollout. JUnit files are written to the artifacts directory and copied to SHARED_DIR for
+    the openshift-observability-qe-agent post step.
 
     This step requires the following pipeline images to be built:
     - obs-tests-runner: test runner image that contains the operator repository in /tmp/opentelemetry-operator
     - opentelemetry-operator: the Operator image, which must be the image of the installed operator
     - opentelemetry-target-allocator: the Target Allocator image
-    - opentelemetry-opampbridge: the OpAMP Bridge image
-    - opamp-bridge-server: the test server image for the OpAMP Bridge tests
-    - opentelemetry-instrumentation-java, -nodejs, -python, -dotnet, -apache-httpd: the auto-instrumentation images
-    - otlp-sink: the OTLP sink of the Go auto-instrumentation tests (tests/test-e2e-apps/otlp-sink)
+    - otlp-sink: the OTLP sink of the Go instrumentation tests (tests/test-e2e-apps/otlp-sink)
