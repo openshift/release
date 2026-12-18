@@ -46,6 +46,14 @@ tests:
       commands: |
         set -eo pipefail
 
+        # Temporary rehearsal with the NVIDIA-1867 collector.
+        pr_checkout="$(mktemp -d)"
+        git -C "${pr_checkout}" init --quiet
+        git -C "${pr_checkout}" fetch --depth=1 https://github.com/rh-ecosystem-edge/nvidia-ci.git refs/pull/912/head
+        git -C "${pr_checkout}" checkout --quiet --detach FETCH_HEAD
+        cd "${pr_checkout}"
+        printf 'Rehearsing nvidia-ci #912 at %s\n' "$(git rev-parse HEAD)"
+
         export OPERATOR_YAML_STEP=nvidia-dra-gpu-e2e-tests
         export OPERATOR_YAML_ARCHIVE_IN_STEP=true
         export TEST_TRACE="true"
