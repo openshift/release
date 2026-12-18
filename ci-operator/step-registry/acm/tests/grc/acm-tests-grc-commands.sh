@@ -74,19 +74,39 @@ _sed_ere_escape() {
 # Usage: _scrub_leaktk_patterns FILE          (writes to stdout)
 #        _scrub_leaktk_patterns -i FILE       (edits file in place)
 _scrub_leaktk_patterns() {
-    local _sed_opts=("-E")
+    typeset -i _is_in_place=0
     if [[ "${1:-}" == "-i" ]]; then
-        _sed_opts+=("-i")
+        _is_in_place=1
         shift
     fi
-    sed "${_sed_opts[@]}" \
+    typeset _pattern_target="$1"
+    typeset _pattern_tmp=
+    _pattern_tmp="$(mktemp)"
+
+    # Second stage: blank the body of a PEM block, not only its delimiters.
+    # Redacting BEGIN/END alone defeats the leaktk detector while leaving the
+    # key material in the artifact, which silences the InfoSec notice without
+    # removing the secret it reports. A header with no matching footer makes
+    # the range run to EOF, so a truncated block over-redacts rather than
+    # leaks.
+    sed -E \
         -e 's|(Authorizatio[n]:[[:blank:]]*([Bb]earer[[:blank:]]+)?)[A-Za-z0-9._~+/=-]{16,}|\1[REDACTED]|g' \
         -e 's|([Bb]eare[r][[:blank:]]+)[A-Za-z0-9._~+/=-]{16,}|\1[REDACTED]|g' \
         -e 's|(toke[n]=[[:blank:]]*)([A-Za-z0-9._~+/=-]{16,})|\1[REDACTED]|g' \
         -e 's#-----BEGI[N] (CERTIFICATE|PRIVATE KEY|RSA PRIVATE KEY|EC PRIVATE KEY|PUBLIC KEY)-----#[REDACTED:PEM-HEADER]#g' \
         -e 's#-----EN[D] (CERTIFICATE|PRIVATE KEY|RSA PRIVATE KEY|EC PRIVATE KEY|PUBLIC KEY)-----#[REDACTED:PEM-FOOTER]#g' \
         -e 's#("[A-Za-z0-9_-]*(passwo[r]d|secre[t]|toke[n]|beare[r]|credentia[l])(_?(key|code))?[[:blank:]]*"[[:blank:]]*:[[:blank:]]*")([^"\\]|\\.)+#\1[REDACTED]#Ig' \
-        "$1"
+        "${_pattern_target}" |
+    sed -E '/\[REDACTED:PEM-HEADER\]/,/\[REDACTED:PEM-FOOTER\]/{
+                /\[REDACTED:PEM-(HEADER|FOOTER)\]/!s#.*#[REDACTED:PEM-BODY]#
+            }' > "${_pattern_tmp}"
+
+    if (( _is_in_place )); then
+        mv -f "${_pattern_tmp}" "${_pattern_target}"
+    else
+        cat "${_pattern_tmp}"
+        rm -f "${_pattern_tmp}"
+    fi
 }
 
 # Collect all secret values to scrub (skip empty / too-short values).
@@ -103,7 +123,12 @@ if [[ -d /tmp/secrets ]]; then
         while IFS= read -r _line || [[ -n "$_line" ]]; do
             [[ ${#_line} -ge 4 ]] && _secret_vals+=("$_line")
         done < "$_sf"
-    done < <(find /tmp/secrets -type f -size -1M -print0 2>/dev/null)
+    # The size guard is expressed in bytes ('c'), not 'M'. find rounds every
+    # size up to a whole unit, so '-size -1M' asks for files smaller than one
+    # rounded-up megabyte, which no file can satisfy: as written it matched
+    # nothing and Pass 1 collected no Vault values at all. The guard exists
+    # only to keep an accidentally-mounted large blob out of the alternation.
+    done < <(find /tmp/secrets -type f -size -1048576c -print0)
 fi
 
 # 2. Explicitly add OC_CLUSTER_PASS and RBAC_PASS (exported env vars).
