@@ -485,9 +485,6 @@ CONFIG = {
     'openstack-nfv-quota-slice': {
         'default': 4,
     },
-    'openstack-vh-mecha-central-quota-slice': {
-        'default': 3,
-    },
     'openstack-ppc64le-quota-slice': {},
     'openstack-rackspace-quota-slice': {
         'default': 1,
