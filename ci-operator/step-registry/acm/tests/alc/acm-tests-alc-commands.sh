@@ -355,7 +355,16 @@ PublishAlcLog() {
 trap 'PublishAlcLog' INT TERM
 
 typeset -i testRc=0
-./start.sh alc > "${alcRawLog}" 2>&1 || testRc=$?
+# Run the suite in the background and wait on it, rather than in the
+# foreground. bash does not act on a trapped signal until the current
+# foreground command finishes, so with a foreground runner the INT/TERM
+# handler above would not fire until the suite exited -- which is precisely
+# the case it exists to cover. Backgrounding makes 'wait' return as soon as
+# the signal arrives, the handler publish what has been captured, and the
+# step still report the runner's own status on the normal path.
+./start.sh alc > "${alcRawLog}" 2>&1 &
+typeset alcPid=$!
+wait "${alcPid}" || testRc=$?
 
 trap - INT TERM
 PublishAlcLog
