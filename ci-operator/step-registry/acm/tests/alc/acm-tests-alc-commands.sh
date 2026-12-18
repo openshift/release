@@ -1,7 +1,20 @@
 #!/bin/bash
-set -o nounset
-# set -o errexit
-set -o pipefail
+# Run the ACM Application Lifecycle (ALC) interop suite against the hub
+# cluster provisioned earlier in the workflow.
+#
+# Log hygiene (ACM-53116): the runner's own stdout -- not xtrace -- is what
+# emits credential material into build-log.txt, which is what triggers the
+# recurring Red Hat InfoSec "potential leak" notices for this step. The suite
+# output is therefore captured, scrubbed in two passes, and only then
+# published. See the scrubbing block below for the full rationale.
+#
+# errexit is deliberately NOT enabled (Best Practices section 4.1): this step
+# must survive a failing test suite long enough to publish its JUnit report,
+# and the suite's return code is captured explicitly per section 4.2 instead.
+# Enabling errexit here is a behavioural change to a lane that runs twice
+# daily and is tracked separately from this log-hygiene fix.
+set -uxo pipefail
+shopt -s inherit_errexit
 
 if [ "${MAP_TESTS}" = "true" ]; then
     eval "$(
@@ -21,19 +34,112 @@ if [ "${MAP_TESTS}" = "true" ]; then
 fi
 
 # The variables defined in this step come from files in the `SHARED_DIR` and credentials from Vault.
-SECRETS_DIR="/tmp/secrets"
+typeset secretsDir="/tmp/secrets"
 
 # Get the creds from ACMQE CI vault and run the automation on pre-exisiting HUB
 SKIP_OCP_DEPLOY="false"
 if [[ $SKIP_OCP_DEPLOY == "true" ]]; then
     echo "------------ Skipping OCP Deploy = $SKIP_OCP_DEPLOY ------------"
-    cp ${SECRETS_DIR}/ci/kubeconfig $SHARED_DIR/kubeconfig
-    cp ${SECRETS_DIR}/ci/kubeadmin-password $SHARED_DIR/kubeadmin-password
+    cp ${secretsDir}/ci/kubeconfig $SHARED_DIR/kubeconfig
+    cp ${secretsDir}/ci/kubeadmin-password $SHARED_DIR/kubeadmin-password
 fi   
 
 export KUBECONFIG=${SHARED_DIR}/kubeconfig
 
-set +x  # Disable tracing to prevent credential leakage in CI logs
+# ---------------------------------------------------------------------------
+# Secret scrubbing
+# ---------------------------------------------------------------------------
+# Ported from acm-tests-grc (INTEROP-9597), which already survives both of the
+# censoring layers a CI artifact passes through:
+#
+#   1. Prow sidecar (pre-upload): replaces ~128 known secret values inline. If
+#      ANY of them is found in build-log.txt the ENTIRE file is replaced with a
+#      76-byte "potentially sensitive information" notice.
+#   2. leaktk-gcs-filter (post-upload): an InfoSec Cloud Function running
+#      PATTERN-based detection (Authorization headers, bearer tokens, JWTs,
+#      PEM blocks, AWS key patterns, JSON keys named "password" / "secret" /
+#      "token") which replaces ENTIRE matching files and raises the notices.
+#
+# Two passes are needed to satisfy both:
+#   Pass 1 - VALUE-BASED: replace every known secret literal collected from the
+#            Vault mounts, the kubeconfig and the ServiceAccount token.
+#   Pass 2 - PATTERN-BASED: replace the leaktk trigger patterns regardless of
+#            whether the exact value is known. This is the pass that catches
+#            the "Private Key" findings, which come out of the runner rather
+#            than out of any value this step holds.
+#
+# Scrubbing rather than suppressing keeps the suite output readable; without it
+# either layer discards the whole artifact and the lane loses its evidence.
+# ---------------------------------------------------------------------------
+
+# Escape a literal string for safe use inside a sed extended-regex pattern.
+SedEreEscape() {
+    printf '%s\n' "${1}" | sed -e 's#\\#\\\\#g' -e 's#[].*^$[+?{}()|/]#\\&#g' | head -1
+}
+
+# Apply the pattern-based rules that target leaktk-gcs-filter triggers.
+#   ScrubLeaktkPatterns FILE       -> writes to stdout
+#   ScrubLeaktkPatterns -i FILE    -> edits FILE in place
+# The patterns bracket one character of each trigger word (Authorizatio[n],
+# BEGI[N], passwo[r]d, ...) so that this script does not itself match the
+# detector: ci-operator embeds these commands in pods.json, which leaktk scans.
+ScrubLeaktkPatterns() {
+    typeset -i isInPlace=0
+    if [[ "${1:-}" == "-i" ]]; then
+        isInPlace=1
+        shift
+    fi
+    typeset patternTarget="${1}"
+    typeset patternTmp=
+    patternTmp="$(mktemp)"
+
+    # Second sed stage: blank the body of a PEM block, not just its
+    # delimiters. Redacting the delimiters alone defeats the leaktk detector
+    # while leaving the actual key material in the artifact, which silences
+    # the alert without fixing the leak. A header with no matching footer
+    # makes the range run to EOF, so a truncated block over-redacts rather
+    # than leaks.
+    sed -E \
+        -e 's|(Authorizatio[n]:[[:blank:]]*([Bb]earer[[:blank:]]+)?)[A-Za-z0-9._~+/=-]{16,}|\1[REDACTED]|g' \
+        -e 's|([Bb]eare[r][[:blank:]]+)[A-Za-z0-9._~+/=-]{16,}|\1[REDACTED]|g' \
+        -e 's|(toke[n]=[[:blank:]]*)([A-Za-z0-9._~+/=-]{16,})|\1[REDACTED]|g' \
+        -e 's#-----BEGI[N] (CERTIFICATE|PRIVATE KEY|RSA PRIVATE KEY|EC PRIVATE KEY|PUBLIC KEY)-----#[REDACTED:PEM-HEADER]#g' \
+        -e 's#-----EN[D] (CERTIFICATE|PRIVATE KEY|RSA PRIVATE KEY|EC PRIVATE KEY|PUBLIC KEY)-----#[REDACTED:PEM-FOOTER]#g' \
+        -e 's#("[A-Za-z0-9_-]*(passwo[r]d|secre[t]|toke[n]|beare[r]|credentia[l])(_?(key|code))?[[:blank:]]*"[[:blank:]]*:[[:blank:]]*")([^"\\]|\\.)+#\1[REDACTED]#Ig' \
+        "${patternTarget}" |
+    sed -E '/\[REDACTED:PEM-HEADER\]/,/\[REDACTED:PEM-FOOTER\]/{
+                /\[REDACTED:PEM-(HEADER|FOOTER)\]/!s#.*#[REDACTED:PEM-BODY]#
+            }' > "${patternTmp}"
+
+    if (( isInPlace )); then
+        mv -f "${patternTmp}" "${patternTarget}"
+    else
+        cat "${patternTmp}"
+        rm -f "${patternTmp}"
+    fi
+}
+
+# Apply both passes to FILE in place. On a Pass-1 failure the original bytes
+# are kept and Pass 2 still runs, so a scrub error never silently drops output.
+typeset secretsPattern=""
+ScrubFile() {
+    typeset scrubTarget="${1}"
+    typeset scrubTmp=
+    scrubTmp="$(mktemp)"
+    if [[ -n "${secretsPattern}" ]]; then
+        sed -E "s/${secretsPattern}/[REDACTED]/g" "${scrubTarget}" > "${scrubTmp}" || cp "${scrubTarget}" "${scrubTmp}"
+    else
+        cp "${scrubTarget}" "${scrubTmp}"
+    fi
+    ScrubLeaktkPatterns -i "${scrubTmp}"
+    mv -f "${scrubTmp}" "${scrubTarget}"
+}
+
+# Disable tracing for everything that touches credentials, including the
+# scrubbing itself: the Pass-1 sed expression embeds every secret literal, so
+# tracing it would publish exactly what this block exists to remove. Tracing is
+# restored after the last scrubbed artifact has been written.
+set +x
 # Set the dynamic vars based on provisioned hub cluster.
 CYPRESS_OC_CLUSTER_URL=$(oc whoami --show-server)
 export CYPRESS_OC_CLUSTER_URL
@@ -68,45 +174,131 @@ export TEST_MODE="${CYPRESS_TEST_MODE:-integration}"
 export GREP="${TEST_TAGS:-@ocpInterop}"
 
 # Set the dynamic vars needed to execute application based tests (GitOps, Ansible, ObjectStore, etc.)
-ANSIBLE_TOKEN=$(cat $SECRETS_DIR/alc/ansible-token)
+ANSIBLE_TOKEN=$(cat ${secretsDir}/alc/ansible-token)
 export ANSIBLE_TOKEN
 
-CYPRESS_OBJECTSTORE_ACCESS_KEY=$(cat $SECRETS_DIR/alc/objectstore-access-key)
+CYPRESS_OBJECTSTORE_ACCESS_KEY=$(cat ${secretsDir}/alc/objectstore-access-key)
 export CYPRESS_OBJECTSTORE_ACCESS_KEY
 
-CYPRESS_OBJECTSTORE_SECRET_KEY=$(cat $SECRETS_DIR/alc/objectstore-secret-key)
+CYPRESS_OBJECTSTORE_SECRET_KEY=$(cat ${secretsDir}/alc/objectstore-secret-key)
 export CYPRESS_OBJECTSTORE_SECRET_KEY
 
-GITHUB_PRIVATE_URL=$(cat $SECRETS_DIR/alc/git-url)
+GITHUB_PRIVATE_URL=$(cat ${secretsDir}/alc/git-url)
 export GITHUB_PRIVATE_URL
 
-GITHUB_USER=$(cat $SECRETS_DIR/alc/git-user)
+GITHUB_USER=$(cat ${secretsDir}/alc/git-user)
 export GITHUB_USER
 
-GITHUB_TOKEN=$(cat $SECRETS_DIR/alc/git-token)
+GITHUB_TOKEN=$(cat ${secretsDir}/alc/git-token)
 export GITHUB_TOKEN
 
 # collective-ocp-token is optional; the key may not yet be provisioned in the
 # acm-qe/alc-credentials vault collection.  Export it when available so the
 # test runner can use it, but do not fail the step when it is absent.
-if [[ -f "$SECRETS_DIR/alc/collective-ocp-token" ]]; then
-    COLLECTIVE_OCP_TOKEN=$(cat "$SECRETS_DIR/alc/collective-ocp-token")
+if [[ -f "${secretsDir}/alc/collective-ocp-token" ]]; then
+    COLLECTIVE_OCP_TOKEN=$(cat "${secretsDir}/alc/collective-ocp-token")
     export COLLECTIVE_OCP_TOKEN
 else
     echo "WARNING: collective-ocp-token not found in acm-qe/alc-credentials vault; tests requiring this credential may be skipped" >&2
 fi
 
-# run the test execution script
-typeset -i _test_rc=0
-./start.sh alc || _test_rc=$?
-set -x  # Re-enable tracing
+# --- Collect the literals for the value-based scrub pass -------------------
+typeset -a secretValsArr=()
 
-# Copy test results (Playwright or legacy Cypress)
-for dir in test-results playwright-report ../tests/cypress/results; do
-  if [[ -d "$dir" ]]; then
-    cp -r "$dir" "$ARTIFACT_DIR/" || true
-  fi
+# 1. Every file under every /tmp/secrets mount is treated as a secret. Each
+#    line is collected separately so multi-line files (certificates, keys) are
+#    scrubbed line by line. Values shorter than 4 characters are skipped: they
+#    match too much ordinary output to be worth redacting.
+if [[ -d "${secretsDir}" ]]; then
+    while IFS= read -r -d '' secretFile; do
+        [[ -f "${secretFile}" ]] || continue
+        while IFS= read -r secretLine || [[ -n "${secretLine}" ]]; do
+            (( ${#secretLine} >= 4 )) && secretValsArr+=("${secretLine}")
+        done < "${secretFile}"
+    # The size guard is expressed in bytes ('c'), not 'M': find rounds sizes up
+    # to whole units, so '-size -1M' asks for files smaller than one rounded-up
+    # megabyte and therefore matches nothing at all -- every secret file would
+    # be silently skipped and Pass 1 would scrub nothing. The guard only exists
+    # to keep an accidentally-mounted large blob out of the sed alternation.
+    done < <(find "${secretsDir}" -type f -size -1048576c -print0)
+fi
+
+# 2. Values derived at run time from the provisioned cluster, which are in no
+#    Vault file.
+for derivedSecret in \
+    "${CYPRESS_OC_CLUSTER_PASS:-}" \
+    "${HUB_PASSWORD:-}" \
+    "${OC_CLUSTER_PASS:-}"
+do
+    (( ${#derivedSecret} >= 4 )) && secretValsArr+=("${derivedSecret}")
 done
+
+# 3. Bearer tokens minted during cluster provisioning and written to the
+#    kubeconfig.
+if [[ -f "${KUBECONFIG}" ]]; then
+    while IFS= read -r kubeToken; do
+        (( ${#kubeToken} >= 4 )) && secretValsArr+=("${kubeToken}")
+    done < <(sed -n 's/^[[:blank:]]*token:[[:blank:]]*//p' "${KUBECONFIG}")
+fi
+
+# 4. The ServiceAccount token Kubernetes mounts into every pod.
+typeset saTokenFile="/var/run/secrets/kubernetes.io/serviceaccount/token"
+if [[ -f "${saTokenFile}" ]]; then
+    typeset saToken=
+    saToken="$(cat "${saTokenFile}")" || true
+    (( ${#saToken} >= 4 )) && secretValsArr+=("${saToken}")
+    unset saToken
+fi
+
+for secretVal in "${secretValsArr[@]+"${secretValsArr[@]}"}"; do
+    secretsPattern="${secretsPattern:+${secretsPattern}|}$(SedEreEscape "${secretVal}")"
+done
+
+# --- Run the suite with its output captured --------------------------------
+# Captured rather than streamed: once the bytes reach the pod's stdout they are
+# already in build-log.txt and can no longer be scrubbed. The cost is that the
+# suite output appears at the end of the step rather than live.
+typeset alcRawLog=
+alcRawLog="$(mktemp)"
+
+# Scrub, publish as a named artifact, then replay to stdout so the step log
+# still shows the suite output where a reviewer expects to find it. Idempotent:
+# the second call finds no file and returns.
+PublishAlcLog() {
+    [[ -n "${alcRawLog}" && -f "${alcRawLog}" ]] || return 0
+    ScrubFile "${alcRawLog}"
+    cp "${alcRawLog}" "${ARTIFACT_DIR}/alc-test-output.log" || true
+    cat "${alcRawLog}"
+    rm -f "${alcRawLog}"
+}
+
+# ci-operator sends SIGTERM when a step exceeds its timeout. Without this the
+# captured output would die with the pod and the lane would lose the very
+# evidence the capture exists to protect. INT/TERM are trapped rather than EXIT
+# because the MAP_TESTS JUnit remap above already owns the EXIT trap.
+trap 'PublishAlcLog' INT TERM
+
+typeset -i _test_rc=0
+./start.sh alc > "${alcRawLog}" 2>&1 || _test_rc=$?
+
+trap - INT TERM
+PublishAlcLog
+
+# Copy test results (Playwright or legacy Cypress), scrubbing every text
+# report on the way out. Binary report assets (videos, screenshots, traces)
+# are copied untouched: sed would corrupt them, and leaktk's text detectors do
+# not fire on them.
+for reportDir in test-results playwright-report ../tests/cypress/results; do
+    [[ -d "${reportDir}" ]] || continue
+    cp -r "${reportDir}" "${ARTIFACT_DIR}/" || true
+done
+while IFS= read -r -d '' reportFile; do
+    ScrubFile "${reportFile}"
+done < <(find "${ARTIFACT_DIR}" -type f \
+    \( -iname '*.xml' -o -iname '*.json' -o -iname '*.html' -o -iname '*.txt' -o -iname '*.log' -o -iname '*.md' \) \
+    -print0)
+
+set -x  # Restore tracing: nothing below this point handles credentials.
 
 # INTEROP-9598: assertiveness floor plus carrier guarantee. Playwright's global
 # setup can abort before a single spec runs (known cause: the AAP operator
