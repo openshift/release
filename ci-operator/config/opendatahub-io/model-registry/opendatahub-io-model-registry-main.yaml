@@ -1,3 +1,12 @@
+base_images:
+  tls-scanner-tool:
+    name: "4.22"
+    namespace: ocp
+    tag: tls-scanner-tool
+  upi-installer:
+    name: "4.20"
+    namespace: ocp
+    tag: upi-installer
 build_root:
   project_image:
     dockerfile_literal: |
@@ -13,7 +22,7 @@ releases:
     release:
       architecture: multi
       channel: stable
-      version: "4.15"
+      version: "4.20"
 resources:
   '*':
     limits:
@@ -21,6 +30,177 @@ resources:
     requests:
       cpu: 100m
       memory: 200Mi
+tests:
+- as: model-registry-tls-scan
+  cluster_claim:
+    architecture: amd64
+    cloud: aws
+    owner: opendatahub
+    product: ocp
+    timeout: 2h0m0s
+    version: "4.20"
+  steps:
+    allow_best_effort_post_steps: true
+    allow_skip_on_success: true
+    env:
+      PQC_CHECK: "true"
+      PQC_REPORT_ONLY: "true"
+      SCAN_NAMESPACE: mr-tls-scan,model-registry-operator-system
+      SCANNER_POD_MODE: "true"
+      STARTTLS_PORTS: postgres=5432
+      TLS_SCANNER_EXPORT_CSV: "true"
+    pre:
+    - ref: ipi-install-rbac
+    test:
+    - as: deploy
+      cli: latest
+      commands: |
+        set -euo pipefail
+        # steps.env is not injected into literal commands; keep the namespaces
+        # literal here and in SCAN_NAMESPACE.
+        OPERATOR_NS="model-registry-operator-system"
+        NS="mr-tls-scan"
+        CR_NAME="modelregistry-sample"
+
+        # No bare :main tag exists; :latest is what the operator repo pushes on
+        # merges to main. The grep makes manager.yaml drift fail fast.
+        git clone --depth=1 https://github.com/opendatahub-io/model-registry-operator /tmp/model-registry-operator
+        sed -i "s|^        image: controller$|        image: quay.io/opendatahub/model-registry-operator:latest|" /tmp/model-registry-operator/config/manager/manager.yaml
+        grep -q "quay.io/opendatahub/model-registry-operator:latest" /tmp/model-registry-operator/config/manager/manager.yaml
+        oc create namespace "${OPERATOR_NS}"
+        # The overlay's TLS-profile-reader binding points at a nonexistent
+        # service account (controller-manager in ns "system"); point it at
+        # the deployed manager service account.
+        sed -i -e "s|^  name: controller-manager$|  name: model-registry-operator-controller-manager|" \
+               -e "s|^  namespace: system$|  namespace: ${OPERATOR_NS}|" \
+          /tmp/model-registry-operator/config/overlays/openshift/tls_clusterrole_binding.yaml
+        grep -q "${OPERATOR_NS}" /tmp/model-registry-operator/config/overlays/openshift/tls_clusterrole_binding.yaml
+        # The ServiceMonitor in config/prometheus hardcodes namespace: system
+        # and enters via the overlay outside config/default's namespace
+        # transform; a one-off wrapper overlay rewrites all namespaces to
+        # the target.
+        mkdir -p /tmp/model-registry-operator/config/overlays/tls-scan-ci
+        cat > /tmp/model-registry-operator/config/overlays/tls-scan-ci/kustomization.yaml <<EOF
+        apiVersion: kustomize.config.k8s.io/v1beta1
+        kind: Kustomization
+        namespace: ${OPERATOR_NS}
+        resources:
+        - ../openshift
+        EOF
+        oc apply -k /tmp/model-registry-operator/config/overlays/tls-scan-ci
+        oc -n "${OPERATOR_NS}" wait --for=condition=Available --timeout=10m deployment/model-registry-operator-controller-manager
+
+        oc create namespace "${NS}"
+        oc label ns "${NS}" security.openshift.io/scc.podSecurityLabelSync=true --overwrite
+
+        # The verify step fails on any plaintext listener; this repo target
+        # generates the certs and credential secret for the secure-db sample.
+        make -C /tmp/model-registry-operator certificates KUBECTL="oc -n ${NS}" DOMAIN="${NS}"
+        # Pin the PR image before the first apply so no default-image pod is
+        # ever created or scanned; CleanupRuntimeDefaults keeps it (the repo
+        # differs from the default).
+        sed -i "s|^  rest:$|  rest:\\n    image: \"${MODEL_REGISTRY_IMAGE}\"|" \
+          /tmp/model-registry-operator/config/samples/postgres/modelregistry_v1beta1_modelregistry.yaml
+        grep -q "${MODEL_REGISTRY_IMAGE}" /tmp/model-registry-operator/config/samples/postgres/modelregistry_v1beta1_modelregistry.yaml
+        oc apply -n "${NS}" -k /tmp/model-registry-operator/config/samples/secure-db/postgres
+
+        # Without --for=create the availability waits exit on NotFound before
+        # the operator has created the Deployments.
+        oc -n "${NS}" wait --for=create --timeout=10m deployment/"${CR_NAME}" deployment/model-registry-db
+        oc -n "${NS}" wait --for=condition=Available --timeout=20m deployment/"${CR_NAME}"
+        oc -n "${NS}" wait --for=condition=Available --timeout=10m deployment/model-registry-db
+
+        # The operand ingress NetworkPolicy admits only the router and
+        # automl-ui; open 8443 to the scanner namespace. The operator
+        # reconciles the policy with full updates while the deployment
+        # settles, which can overwrite an in-flight patch; re-apply after
+        # settling and verify the rule is present before scanning.
+        np_patch='[{"op":"add","path":"/spec/ingress/-","value":{"from":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"tls-scanner"}}}],"ports":[{"protocol":"TCP","port":8443}]}}]'
+        np_has_rule() {
+          grep -q tls-scanner < <(oc -n "${NS}" get networkpolicy "${CR_NAME}"-https-route -o json)
+        }
+        oc -n "${NS}" patch networkpolicy/"${CR_NAME}"-https-route --type=json -p="${np_patch}"
+        sleep 15
+        np_has_rule || oc -n "${NS}" patch networkpolicy/"${CR_NAME}"-https-route --type=json -p="${np_patch}"
+        np_has_rule || {
+          echo "Scanner ingress rule missing from ${CR_NAME}-https-route after re-apply"
+          exit 1
+        }
+      dependencies:
+      - env: MODEL_REGISTRY_IMAGE
+        name: model-registry
+      from: src
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
+      timeout: 45m0s
+    - ref: tls-scanner-run
+    - as: verify-tls-coverage
+      cli: latest
+      commands: |
+        set -euo pipefail
+        csv="${SHARED_DIR}/tls-scanner-results.csv"
+        if [[ ! -f "${csv}" ]]; then
+          echo "Missing ${csv}. tls-scanner-run did not export results.csv."
+          exit 1
+        fi
+        echo "Requiring TLS on every reachable listener in mr-tls-scan and model-registry-operator-system"
+        awk -v operand_ns="mr-tls-scan" -v operator_ns="model-registry-operator-system" '
+          BEGIN { FPAT = "([^,]*)|(\"[^\"]*\")" }
+          NR == 1 {
+            for (i = 1; i <= NF; i++) {
+              gsub(/^"|"$/, "", $i)
+              col[$i] = i
+            }
+            split("Namespace,Port,Status,TLS Version,ML-KEM Supported", required, ",")
+            for (i = 1; i <= 5; i++) {
+              name = required[i]
+              if (!(name in col)) {
+                printf "results.csv is missing column %s\n", name > "/dev/stderr"
+                exit 2
+              }
+            }
+            next
+          }
+          {
+            for (i = 1; i <= NF; i++) gsub(/^"|"$/, "", $i)
+            namespace = $(col["Namespace"])
+            if (namespace != operand_ns && namespace != operator_ns) next
+            port = $(col["Port"])
+            status = $(col["Status"])
+            # LOCALHOST_ONLY listeners are loopback-bound and PROBE_PORT rows
+            # are health probes; TLS is not expected on either.
+            if (status == "NO_TLS") plaintext++
+            if (port != "8443") next
+            tls_version = $(col["TLS Version"])
+            mlkem = $(col["ML-KEM Supported"])
+            printf "8443 %s status=%s tls=%s mlkem=%s\n", namespace, status, tls_version, mlkem
+            if (status == "OK" && mlkem == "Yes" && tls_version ~ /TLSv1\.3/) {
+              if (namespace == operand_ns) seen_operand = 1
+              if (namespace == operator_ns) seen_operator = 1
+            } else {
+              degraded++
+            }
+          }
+          END {
+            reason = ""
+            if (plaintext) reason = reason " " plaintext " plaintext/probe row(s);"
+            if (!seen_operand) reason = reason " missing OK row in mr-tls-scan (operand);"
+            if (!seen_operator) reason = reason " missing OK row in model-registry-operator-system (operator);"
+            if (degraded) reason = reason " " degraded " degraded 8443 row(s);"
+            if (reason == "") exit 0
+            print "TLS coverage check failed:" reason > "/dev/stderr"
+            exit 1
+          }
+        ' "${csv}"
+      from: src
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
+      timeout: 10m0s
+    workflow: generic-claim
 zz_generated_metadata:
   branch: main
   org: opendatahub-io
