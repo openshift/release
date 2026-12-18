@@ -30,29 +30,6 @@ images:
     to: fence-agents-remediation
   - dockerfile_literal: |
       FROM system-tests-builder AS go-builder
-      FROM quay.io/operator-framework/operator-sdk:v1.42.3 AS operator-sdk
-      FROM docker.io/mikefarah/yq:4.53.2 AS yq
-      FROM nested-podman
-      USER 0
-      RUN dnf install -y git make skopeo jq findutils tar gzip gettext && dnf clean all
-      COPY --from=go-builder /opt/app-root/src/go /opt/app-root/src/go
-      COPY --from=operator-sdk /usr/local/bin/operator-sdk /usr/local/bin/operator-sdk
-      COPY --from=yq /usr/bin/yq /usr/local/bin/yq
-      ENV GOROOT=/opt/app-root/src/go
-      ENV PATH=/opt/app-root/src/go/bin:$PATH
-      COPY far-src/ /opt/far-ci-src/
-    from: nested-podman
-    inputs:
-      src:
-        paths:
-        - destination_dir: far-src/
-          source_path: /go/src/github.com/medik8s/fence-agents-remediation/.
-      system-tests-builder:
-        as:
-        - system-tests-builder
-    to: source-upgrade-test-runner
-  - dockerfile_literal: |
-      FROM system-tests-builder AS go-builder
       FROM quay.io/operator-framework/operator-sdk@sha256:1b37b208f424e5abec0dc2045b54d3942e2eb03e085f48baf19aff7e5a333d84 AS operator-sdk
       FROM nested-podman
       USER 0
@@ -92,29 +69,6 @@ resources:
       cpu: 100m
       memory: 500Mi
 tests:
-- always_run: false
-  as: e2e-system-tests-far-upstream-pr-upgrade
-  capabilities:
-  - nested-podman
-  cron: 0 9 * * *
-  optional: true
-  presubmit: true
-  skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$
-  steps:
-    cluster_profile: openshift-org-aws
-    env:
-      BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
-      ECO_DUMP_FAILED_TESTS: "true"
-      SOURCE_OPERATOR: far
-      TEST_NAME: e2e-system-tests-far-upstream-pr-upgrade
-      TEST_STEPS: medik8s-source-upgrade
-    post:
-    - ref: medik8s-analyze-e2e-failure
-    - chain: ipi-aws-post
-    - ref: send-results-to-reportportal
-    test:
-    - ref: medik8s-source-upgrade
-    workflow: ipi-aws
 - always_run: false
   as: e2e-system-tests-far-pr-aws
   capabilities:
