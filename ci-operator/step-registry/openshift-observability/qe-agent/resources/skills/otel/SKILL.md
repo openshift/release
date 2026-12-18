@@ -54,7 +54,7 @@ Mandatory, before Step 0b. Read `/tmp/qe-agent-modules/cluster-stability.md` and
 
 ## Step 0b — Re-establish the Test Environment
 
-Export any env vars from the `env` field, then **run the setup section of the fetched script** — the commands up to (but not including) the first `chainsaw test` invocation. Upstream only: this also clones `https://github.com/openshift/distributed-tracing-qe` and moves its `tests/e2e-otel` into the copied tree (the upstream operator repo lacks those tests) and `sed`-substitutes `OPAMP_BRIDGE_SERVER` into the test fixtures — run that too, it is still setup, before the test-directory logic below.
+Export any env vars from the `env` field, then **run the setup section of the fetched script** — the commands up to (but not including) the first `chainsaw test` invocation. Upstream only: this also `sed`-substitutes `OPAMP_BRIDGE_SERVER` into the test fixtures — run that too, it is still setup, before the test-directory logic below. `tests/e2e-otel` is part of the operator repository, in the copied tree.
 
 Required adaptations:
 

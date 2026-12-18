@@ -94,12 +94,6 @@ echo "Target allocator image under test: ${TARGETALLOCATOR_IMG}"
 cp -R /tmp/opentelemetry-operator /tmp/otel-tests
 cd /tmp/otel-tests
 
-# The upstream repository does not have the additional OpenTelemetry tests (tests/e2e-otel): take them from the main
-# branch of the QE repository.
-git clone --depth 1 --branch main https://github.com/openshift/distributed-tracing-qe.git /tmp/distributed-tracing-qe
-rm -rf tests/e2e-otel
-mv /tmp/distributed-tracing-qe/tests/e2e-otel tests/
-
 # Set the OpAMP bridge server image of the tests to the image built in this CI run. Any tag is replaced: the tests used
 # the ve2e tag, and use main since the e2e test apps were moved to tests/test-e2e-apps.
 find . -path ./.git -prune -o -type f -exec sed -i -E "s|ghcr.io/open-telemetry/opentelemetry-operator/e2e-test-app-bridge-server:[A-Za-z0-9._-]+|${OPAMP_BRIDGE_SERVER}|g" {} +
