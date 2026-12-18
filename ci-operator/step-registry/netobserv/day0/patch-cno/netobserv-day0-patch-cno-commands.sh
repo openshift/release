@@ -18,14 +18,8 @@ dump_netobserv_diagnostics() {
 
     echo "--- Non-Ready eBPF agent pods ---"
     NOT_READY_PODS=$(oc get pods -n "${NETOBSERV_PRIVILEGED_NAMESPACE}" \
-        -l app=netobserv-ebpf-agent \
-        --field-selector=status.phase!=Running --no-headers \
-        -o custom-columns=NAME:.metadata.name 2>/dev/null || true)
-    if [[ -z "${NOT_READY_PODS}" ]]; then
-        NOT_READY_PODS=$(oc get pods -n "${NETOBSERV_PRIVILEGED_NAMESPACE}" \
-            -l app=netobserv-ebpf-agent --no-headers 2>/dev/null | \
-            awk '$2 !~ /^[0-9]+\/[0-9]+$/ || $3 != "Running" {print $1}' || true)
-    fi
+        -l app=netobserv-ebpf-agent --no-headers 2>/dev/null | \
+        awk '{split($2,a,"/"); if ($3 != "Running" || a[1] != a[2]) print $1}' || true)
     for pod in ${NOT_READY_PODS}; do
         echo "--- describe pod/${pod} ---"
         oc describe pod "${pod}" -n "${NETOBSERV_PRIVILEGED_NAMESPACE}" 2>/dev/null | tail -40 || true
