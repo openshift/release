@@ -28,6 +28,8 @@ function notify_qe_agent() {
     "OPERATOR_IMG": "${OPERATOR_IMG:-}",
     "OTEL_COLLECTOR_IMAGE": "${OTEL_COLLECTOR_IMAGE:-}",
     "TARGETALLOCATOR_IMG": "${TARGETALLOCATOR_IMG:-}",
+    "OTLPSINK_IMG": "${OTLPSINK_IMG:-}",
+    "GO_INSTRUMENTATION_SKIP_CASES": "${GO_INSTRUMENTATION_SKIP_CASES:-}",
     "RUN_TESTS": "${RUN_TESTS:-}",
     "SKIP_TESTS": "${SKIP_TESTS:-}"
   }
@@ -48,6 +50,23 @@ tests/e2e-pdb tests/e2e-otel tests/e2e-multi-instrumentation tests/e2e-targetall
 tests/e2e-ta-collector-mtls tests/e2e-prometheuscr tests/e2e-sidecar tests/e2e-metadata-filters tests/e2e-openshift-tls-profile"
 METADATA_FILTERS_DIR="tests/e2e-metadata-filters"
 TLS_PROFILE_DIR="tests/e2e-openshift-tls-profile"
+# Two suites run on their own in the full suite, on the branches that have them. They are not in FULL_SUITE, so a
+# branch without them still runs its full suite.
+# - tests/e2e-instrumentation-go: the Go test suite of the auto-instrumentation (Java, Node.js, Python, .NET, Apache
+#   HTTPD, Nginx). Each test deploys an OTLP sink (OTLPSINK_IMG), a collector and an instrumented app into a namespace
+#   of its own and asserts on the telemetry the sink received. The agents are the default images of the operator, as
+#   in the product. The PHP and Ruby cases are skipped: the product does not enable PHP and Ruby auto-instrumentation.
+#   A job skips more cases with GO_INSTRUMENTATION_SKIP_CASES, such as the arm64 job for the cases that cannot run on arm64.
+# - tests/e2e-automatic-rbac: the automatic RBAC tests, run near the end (see below).
+GO_INSTRUMENTATION_DIR="tests/e2e-instrumentation-go"
+GO_INSTRUMENTATION_SKIP="^TestInstrumentation\$/^(php|ruby${GO_INSTRUMENTATION_SKIP_CASES:+|${GO_INSTRUMENTATION_SKIP_CASES}})\$"
+RBAC_TEST_DIR="tests/e2e-automatic-rbac"
+# Not shipped in the product, removed in every job, also when RUN_TESTS names them (TRACING-7122): the cgroup_runtime
+# extension, which the Red Hat collector does not include.
+NOT_SHIPPED_TESTS="tests/e2e/golang-flags-cgroup-runtime"
+# The OTLP sink of the Go instrumentation suite: the image that the operator repository publishes from main, the
+# default of its Makefile, unless the job sets one.
+OTLPSINK_IMG="${OTLPSINK_IMG:-ghcr.io/open-telemetry/opentelemetry-operator/e2e-test-app-otlp-sink:main}"
 
 if [[ -z "${OPERATOR_IMG:-}" || -z "${OTEL_COLLECTOR_IMAGE:-}" || -z "${TARGETALLOCATOR_IMG:-}" ]]; then
   echo "ERROR: OPERATOR_IMG, OTEL_COLLECTOR_IMAGE and TARGETALLOCATOR_IMG must be set. They are filled from the opentelemetry-operator-art, opentelemetry-collector and opentelemetry-target-allocator-art pipeline images."
@@ -68,6 +87,49 @@ echo "Target allocator image under test: ${TARGETALLOCATOR_IMG}"
 # Copy the operator repository (the pull request source baked into the obs-tests-runner image) to a writable directory.
 cp -R /tmp/opentelemetry-operator /tmp/otel-tests
 cd /tmp/otel-tests
+
+# Prepare the tests for the product (TRACING-7122), so that the product branch keeps the tests as they are upstream:
+# - The collectors of some tests pin the community contrib collector image. Remove those image fields, so that the
+#   operator runs its default collector, the Red Hat collector of this build (RELATED_IMAGE_COLLECTOR).
+# - The target allocator tests require nodes labeled ingress-ready, as on kind. Remove that nodeAffinity, so that the
+#   tests run on any node (the label is also set on the workers below).
+# The Konflux integration pipelines of distributed-tracing-qe do the same. Both are verified before any test runs.
+CONTRIB_IMAGE_REGEX='^\s*image:.*opentelemetry-collector-releases/opentelemetry-collector-contrib'
+contrib_files=$(grep -rlE --include='*.yaml' --include='*.yml' "${CONTRIB_IMAGE_REGEX}" tests/ || true)
+if [[ -n "${contrib_files}" ]]; then
+  echo "Removing the contrib collector image from: $(tr '\n' ' ' <<< "${contrib_files}")"
+  # shellcheck disable=SC2086 # one file per line, the paths have no spaces
+  sed -i -E '/^\s*image:.*opentelemetry-collector-releases\/opentelemetry-collector-contrib/d' ${contrib_files}
+fi
+affinity_files=$(grep -rl --include='*.yaml' --include='*.yml' 'ingress-ready' tests/ || true)
+for affinity_file in ${affinity_files}; do
+  echo "Removing the ingress-ready nodeAffinity from ${affinity_file}"
+  yq -i 'del(.. | select(tag == "!!map" and has("nodeAffinity")) | select([.nodeAffinity | .. | select(tag == "!!map" and has("key") and .key == "ingress-ready")] | length > 0) | .nodeAffinity)' "${affinity_file}"
+  yq -i 'del(.. | select(tag == "!!map" and has("affinity")) | select((.affinity | tag) == "!!map" and (.affinity | length) == 0) | .affinity)' "${affinity_file}"
+done
+prepared=true
+if grep -rnE --include='*.yaml' --include='*.yml' "${CONTRIB_IMAGE_REGEX}" tests/; then
+  echo "ERROR: the tests above still pin the contrib collector image."
+  prepared=false
+fi
+if grep -rn --include='*.yaml' --include='*.yml' 'ingress-ready' tests/; then
+  echo "ERROR: the tests above still require ingress-ready nodes."
+  prepared=false
+fi
+if [[ "${prepared}" != "true" ]]; then
+  exit 1
+fi
+echo "Verified: no contrib collector image and no ingress-ready nodeAffinity left in the tests."
+
+# Remove the tests of what the product does not ship (see NOT_SHIPPED_TESTS). The globs are expanded here, in the
+# repository; a pattern that matches nothing stays as it is and is not a directory.
+# shellcheck disable=SC2086 # NOT_SHIPPED_TESTS is a space separated list of globs
+for path in ${NOT_SHIPPED_TESTS}; do
+  if [[ -d "${path}" ]]; then
+    echo "Removing ${path}: not shipped in the product (TRACING-7122)."
+    rm -rf -- "${path}"
+  fi
+done
 
 # Skipped in every job: the must-gather test, until the jobs pass it a must-gather image with the fix for TRACING-7108
 # (open-telemetry/opentelemetry-operator#6042). The released image stops gathering at a collector pod whose logs cannot
@@ -94,7 +156,7 @@ if [[ -n "${RUN_TESTS:-}" ]]; then
       continue
     fi
     if [[ ! -d "${dir}" ]]; then
-      echo "ERROR: the test directory ${dir} of RUN_TESTS does not exist in the repository."
+      echo "ERROR: the test directory ${dir} of RUN_TESTS does not exist in the repository, or tests a feature that the product does not ship (see NOT_SHIPPED_TESTS)."
       exit 1
     fi
     selected+=("${dir}")
@@ -144,17 +206,24 @@ else
   done
 fi
 
-# The metadata filters and the TLS profile tests run on their own after the rest, in that order (see FULL_SUITE).
+# The Go instrumentation suite, the metadata filters, the automatic RBAC tests and the TLS profile tests run on their
+# own after the rest, in that order (see FULL_SUITE and GO_INSTRUMENTATION_DIR).
 main_dirs=()
+run_go_instrumentation=false
 run_metadata_filters=false
 run_tls_profile=false
 for dir in "${selected[@]}"; do
   case "${dir}" in
+    "${GO_INSTRUMENTATION_DIR}") run_go_instrumentation=true ;;
     "${METADATA_FILTERS_DIR}") run_metadata_filters=true ;;
     "${TLS_PROFILE_DIR}") run_tls_profile=true ;;
     *) main_dirs+=("${dir}") ;;
   esac
 done
+# The full suite runs the Go instrumentation suite when the branch has it and SKIP_TESTS did not remove it.
+if [[ -z "${RUN_TESTS:-}" && -d "${GO_INSTRUMENTATION_DIR}" ]]; then
+  run_go_instrumentation=true
+fi
 
 # Enable user workload monitoring
 oc apply -f tests/e2e-openshift/otlp-metrics-traces/01-workload-monitoring.yaml
@@ -356,6 +425,21 @@ if [[ ${#main_dirs[@]} -gt 0 ]]; then
     "${main_dirs[@]}" || any_errors=true
 fi
 
+# The Go instrumentation suite runs through gotestsum, which the make target of the repository installs, and writes a
+# JUnit report to ARTIFACT_DIR. The instrumentation images are not set, so the operator injects its default images.
+if [[ "${run_go_instrumentation}" == "true" ]]; then
+  echo "=== Running: ${GO_INSTRUMENTATION_DIR} (skipping ${GO_INSTRUMENTATION_SKIP}, OTLP sink ${OTLPSINK_IMG})"
+  if make gotestsum; then
+    env -u INSTRUMENTATION_JAVA_IMG -u INSTRUMENTATION_NODEJS_IMG -u INSTRUMENTATION_PYTHON_IMG \
+      -u INSTRUMENTATION_DOTNET_IMG -u INSTRUMENTATION_APACHE_HTTPD_IMG \
+      OTLPSINK_IMG="${OTLPSINK_IMG}" ./bin/gotestsum --junitfile "${ARTIFACT_DIR}/junit_otel_e2e_instrumentation_go.xml" -- \
+      -tags e2e -count=1 -timeout 30m -skip "${GO_INSTRUMENTATION_SKIP}" "./${GO_INSTRUMENTATION_DIR}/..." || any_errors=true
+  else
+    echo "ERROR: could not install gotestsum for ${GO_INSTRUMENTATION_DIR}."
+    any_errors=true
+  fi
+fi
+
 if [[ "${run_metadata_filters}" == "true" ]]; then
   set_operator_env "ANNOTATIONS_FILTER=.*filter.out,config.*.gke.io.*" "LABELS_FILTER=.*filter.out"
   echo "=== Running: ${METADATA_FILTERS_DIR} (selector ${selector})"
@@ -367,6 +451,59 @@ if [[ "${run_metadata_filters}" == "true" ]]; then
     --selector "${selector}" \
     --test-dir \
     "${METADATA_FILTERS_DIR}" || any_errors=true
+fi
+
+# The automatic RBAC tests run near the end: once the Operator can create the RBAC resources it adds a finalizer to the
+# collectors, which affects other tests. Only the full suite runs them, a job with RUN_TESTS names its tests, and
+# SKIP_TESTS can remove them. The Operator creates the RBAC resources of the collectors only when its service account
+# is allowed to manage cluster roles and cluster role bindings (the documented procedure), and it can only grant
+# permissions that it holds itself, so the permissions that the tests make it grant are added as well. The rules are
+# read from the test directory to stay in sync with the tests of the branch.
+if [[ -z "${RUN_TESTS:-}" && -d "${RBAC_TEST_DIR}/extra-permissions-operator" ]]; then
+  RBAC_RULES=$(for rules_file in "${RBAC_TEST_DIR}"/extra-permissions-operator/*.yaml; do yq -o=json '[.[].value]' "$rules_file"; done | jq -s -c 'add')
+  rbac_sa=$(oc -n "${OPERATOR_NAMESPACE}" get deployment "${OPERATOR_DEPLOYMENT}" -o jsonpath='{.spec.template.spec.serviceAccountName}')
+  jq -n --argjson rules "$RBAC_RULES" --arg sa "${rbac_sa}" --arg ns "${OPERATOR_NAMESPACE}" '{
+    apiVersion: "v1",
+    kind: "List",
+    items: [
+      {apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRole", metadata: {name: "generate-processors-rbac"}, rules: $rules},
+      {apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRoleBinding", metadata: {name: "generate-processors-rbac"},
+       roleRef: {apiGroup: "rbac.authorization.k8s.io", kind: "ClusterRole", name: "generate-processors-rbac"},
+       subjects: [{kind: "ServiceAccount", name: $sa, namespace: $ns}]}
+    ]}' | oc apply -f -
+
+  # The Operator detects the permissions when it starts, restart the controller and the webhook. The pods are deleted
+  # because OLM reverts a "rollout restart" of the deployments, which are managed by the CSV.
+  oc -n "${OPERATOR_NAMESPACE}" delete pods -l app.kubernetes.io/name=opentelemetry-operator
+  for operator_deployment in "${OPERATOR_DEPLOYMENT}" "${WEBHOOK_DEPLOYMENT}"; do
+    # "oc wait" does not wait for pods to appear, so retry until the replacement pods exist and are Ready.
+    pod_selector=$(oc -n "${OPERATOR_NAMESPACE}" get deployment "${operator_deployment}" -o json |
+      jq -r '.spec.selector.matchLabels | to_entries | map("\(.key)=\(.value)") | join(",")')
+    deadline=$((SECONDS + 300))
+    pods_ready=false
+    while (( SECONDS < deadline )); do
+      if oc -n "${OPERATOR_NAMESPACE}" wait --for=condition=Ready pod -l "${pod_selector}" --timeout=10s; then
+        pods_ready=true
+        break
+      fi
+      sleep 5
+    done
+    if [[ "${pods_ready}" != "true" ]]; then
+      echo "ERROR: the replacement pods of ${operator_deployment} did not become ready."
+      exit 1
+    fi
+    oc -n "${OPERATOR_NAMESPACE}" rollout status "deployment/${operator_deployment}" --timeout=300s
+  done
+
+  echo "=== Running: ${RBAC_TEST_DIR} (selector ${selector})"
+  chainsaw test \
+    --quiet \
+    --report-name "junit_otel_e2e_automatic_rbac" \
+    --report-path "$ARTIFACT_DIR" \
+    --report-format "XML" \
+    --selector "${selector}" \
+    --test-dir \
+    "${RBAC_TEST_DIR}" || any_errors=true
 fi
 
 # Last: the TLS profile tests change the cluster-wide TLS profile and wait for the MachineConfig rollout.

@@ -11,8 +11,7 @@ This skill drives an agentic loop that takes failing CI test results for the Ope
 
 | JUnit prefix | Suite | Framework | Repo |
 |---|---|---|---|
-| `junit_otel_e2e_instrumentation_go_*` | OpenTelemetry Operator, Go auto-instrumentation suite (upstream step only) | `go test` (gotestsum) | `https://github.com/openshift/open-telemetry-opentelemetry-operator` |
-| `junit_otel_e2e_ta_standalone` | OpenTelemetry Operator, standalone target allocator suite (upstream step only) | `go test` (gotestsum) | same |
+| `junit_otel_e2e_instrumentation_go_*` | OpenTelemetry Operator, Go instrumentation suite | `go test` (gotestsum) | `https://github.com/openshift/open-telemetry-opentelemetry-operator` |
 | any other `junit_otel_*` | OpenTelemetry Operator | chainsaw | same |
 
 ---
@@ -36,7 +35,7 @@ Read `${SHARED_DIR}/qe-agent-context.json`, written at exit by either `distribut
 ```
 
 - `step_script_ref` — path relative to `ci-operator/step-registry/` in the openshift/release repo; always use the value from the file, never a hard-coded path
-- `env` — export exactly the keys present in the file. Premerge: `OPERATOR_IMG`/`OTEL_COLLECTOR_IMAGE`/`TARGETALLOCATOR_IMG` identify the images under test, `RUN_TESTS`/`SKIP_TESTS` (mutually exclusive) select the suite. Upstream has the same `RUN_TESTS`/`SKIP_TESTS` but `OPERATOROPAMPBRIDGE_IMG`/`OPAMP_BRIDGE_SERVER` in place of `OTEL_COLLECTOR_IMAGE`, plus five `INSTRUMENTATION_*_IMG` vars (`JAVA`/`NODEJS`/`PYTHON`/`DOTNET`/`APACHE_HTTPD`) and `OTLPSINK_IMG` that the setup section's own validation requires
+- `env` — export exactly the keys present in the file. Premerge: `OPERATOR_IMG`/`OTEL_COLLECTOR_IMAGE`/`TARGETALLOCATOR_IMG` identify the images under test, `OTLPSINK_IMG` is the sink of the Go instrumentation suite, `GO_INSTRUMENTATION_SKIP_CASES` (premerge only) the extra cases it skips (the arm64 job), `RUN_TESTS`/`SKIP_TESTS` (mutually exclusive) select the suite. Upstream has the same `RUN_TESTS`/`SKIP_TESTS`, `OPERATOR_IMG`/`TARGETALLOCATOR_IMG` and `OTLPSINK_IMG`, but no `OTEL_COLLECTOR_IMAGE` (the operator's default collector); the setup section's own validation requires them
 
 Construct the raw GitHub URL and fetch the script:
 
@@ -54,7 +53,7 @@ Mandatory, before Step 0b. Read `/tmp/qe-agent-modules/cluster-stability.md` and
 
 ## Step 0b — Re-establish the Test Environment
 
-Export any env vars from the `env` field, then **run the setup section of the fetched script** — the commands up to (but not including) the first `chainsaw test` invocation. Upstream only: this also clones `https://github.com/openshift/distributed-tracing-qe` and moves its `tests/e2e-otel` into the copied tree (the upstream operator repo lacks those tests) and `sed`-substitutes `OPAMP_BRIDGE_SERVER` into the test fixtures — run that too, it is still setup, before the test-directory logic below.
+Export any env vars from the `env` field, then **run the setup section of the fetched script** — the commands up to (but not including) the first `chainsaw test` invocation. Upstream only: this also removes the tests of features the product does not ship (`NOT_SHIPPED_TESTS`) — run that too, it is still setup, before the test-directory logic below. `tests/e2e-otel` is part of the operator repository, in the copied tree.
 
 Required adaptations:
 
@@ -177,34 +176,21 @@ If the failure is reproducible even 1 out of 4 runs, classify as `FLAKY` and pro
 
 ### Go auto-instrumentation suite
 
-The upstream step also runs `tests/e2e-instrumentation-go`, a Go test suite, through `make e2e-instrumentation-go-default` (report `junit_otel_e2e_instrumentation_go_default.xml`, the operator's default agent images, run before the step sets the CI-built images on the operator) and `make e2e-instrumentation-go` (report `junit_otel_e2e_instrumentation_go_pipeline_images.xml`, the CI-built images set in the Instrumentation CRs). Its test cases are `TestInstrumentation/<case>` and `TestJavaCrossNamespaceInstrumentation`, with one subtest per assessment. The source is `tests/e2e-instrumentation-go/instrumentation_test.go`, the manifests are in its `testdata/` and the helpers in `internal/testing/e2e/`. Set `TEST_DIR=tests/e2e-instrumentation-go` and rerun the failing case with `go test` instead of the chainsaw commands above:
+Both steps run `tests/e2e-instrumentation-go`, a Go test suite, once, through `./bin/gotestsum` with the operator's default agent images and `-skip '^TestInstrumentation$/^(php|ruby)$'`, because the product does not enable PHP and Ruby auto-instrumentation, plus the premerge `GO_INSTRUMENTATION_SKIP_CASES` (the arm64 job skips `dotnet|apache-httpd|nginx|nginx-container-security-context`: the Apache HTTPD agent image is amd64 only and the arm64 .NET test app image is broken): in the full suite of the branches that have it and when `RUN_TESTS` names it. The report is `junit_otel_e2e_instrumentation_go.xml` (premerge) or `junit_otel_e2e_instrumentation_go_default.xml` (upstream). Its test cases are `TestInstrumentation/<case>` and `TestJavaCrossNamespaceInstrumentation`, with one subtest per assessment. The source is `tests/e2e-instrumentation-go/instrumentation_test.go`, the manifests are in its `testdata/` and the helpers in `internal/testing/e2e/`. Set `TEST_DIR=tests/e2e-instrumentation-go` and rerun the failing case with `go test` instead of the chainsaw commands above:
 
 ```bash
 make gotestsum
-# For a failure in the _default report, first unset INSTRUMENTATION_JAVA_IMG INSTRUMENTATION_NODEJS_IMG
-# INSTRUMENTATION_PYTHON_IMG INSTRUMENTATION_DOTNET_IMG INSTRUMENTATION_APACHE_HTTPD_IMG; the operator CSV state rule
-# of Step 0b applies (the step sets RELATED_IMAGE_AUTO_INSTRUMENTATION_* on the operator after the _default run).
+# Unset INSTRUMENTATION_JAVA_IMG INSTRUMENTATION_NODEJS_IMG INSTRUMENTATION_PYTHON_IMG INSTRUMENTATION_DOTNET_IMG
+# INSTRUMENTATION_APACHE_HTTPD_IMG if they are set: the suite sets them in the Instrumentation CRs.
 ./bin/gotestsum --junitfile "${ARTIFACT_DIR}/junit_rerun_otel.xml" -- \
   -tags e2e -count=1 -timeout 30m -run '<pattern>' ./tests/e2e-instrumentation-go/...
 ```
 
 `<pattern>` is `^TestInstrumentation$/^<case>$` for a case of `TestInstrumentation` (for example `^TestInstrumentation$/^java$`) and `^TestJavaCrossNamespaceInstrumentation$` for that test. Check that the report has the test: a pattern that matches nothing passes with 0 tests.
 
+If every case fails with `runAsUser: Invalid value: 1000: must be in the ranges`, the branch lacks `e2e.AllowSampleAppIDsOnOpenShift` (upstream #5950; on `rhosdt-0.163`, openshift/open-telemetry-opentelemetry-operator PR 801): a test issue, not a product bug.
+
 Each test creates and deletes its own namespaces, so no cleanup is needed between reruns. On failure the test output, also in the JUnit failure text, has the pod and container states, the namespace events, the container and operator logs, and an inventory of the telemetry the sink received. Use the flakiness loop above with `junit_rerun_otel_run${i}.xml`.
-
-### Standalone target allocator suite
-
-The upstream step also runs `tests/e2e-ta-standalone`, a Go test suite, through `make e2e-ta-standalone` (report `junit_otel_e2e_ta_standalone.xml`). It does not use the operator: each test deploys the target allocator image of the run (`TARGETALLOCATOR_IMG`) from `config/target-allocator/` with kustomize, binds the `target-allocator` ClusterRole to it, and deploys collectors as a StatefulSet with the core collector image that the Makefile pins (`COLLECTOR_IMG`), in a namespace of its own. Its test cases are `TestStandaloneTargetAllocator` and `TestPrometheusCRTargetAllocator`, with one subtest per assessment; the helpers are in `tests/e2e-ta-standalone/helpers_test.go` and `internal/testing/e2e/`. Set `TEST_DIR=tests/e2e-ta-standalone` and rerun the failing test with `go test` instead of the chainsaw commands above:
-
-```bash
-make kustomize gotestsum
-# The collector image of the make target: the core collector release of versions.txt.
-COLLECTOR_IMG="ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector:$(awk -F= '/^opentelemetry-collector=/ {print $2}' versions.txt)"
-TARGETALLOCATOR_IMG="${TARGETALLOCATOR_IMG}" COLLECTOR_IMG="${COLLECTOR_IMG}" KUSTOMIZE="$(pwd)/bin/kustomize" ./bin/gotestsum --junitfile "${ARTIFACT_DIR}/junit_rerun_otel.xml" -- \
-  -tags e2e -count=1 -timeout 10m -run '<pattern>' ./tests/e2e-ta-standalone/...
-```
-
-`<pattern>` is `^TestStandaloneTargetAllocator$` or `^TestPrometheusCRTargetAllocator$`. Check that the report has the test: a pattern that matches nothing passes with 0 tests. Each test deletes its namespace and its ClusterRoleBinding; the `target-allocator` ClusterRole stays and is shared.
 
 ---
 
