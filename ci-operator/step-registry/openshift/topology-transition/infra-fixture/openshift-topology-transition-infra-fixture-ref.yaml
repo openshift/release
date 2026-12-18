@@ -1,0 +1,22 @@
+ref:
+  as: openshift-topology-transition-infra-fixture
+  from: upi-installer
+  commands: openshift-topology-transition-infra-fixture-commands.sh
+  timeout: 75m
+  grace_period: 5m
+  resources:
+    requests:
+      cpu: 100m
+      memory: 500Mi
+  documentation: |-
+    Prepare the standalone infrastructure transition fixture on an HA platform None
+    cluster with three dedicated control-plane nodes and two workers, using the
+    dev-scripts kubeconfig and OFCIR proxy from SHARED_DIR. As in the
+    two-node-toolbox infra-to-ha scenario setup, patch
+    Infrastructure.status.infrastructureTopology to SingleReplica, then bring the
+    infrastructure workloads to their SingleReplica state: one default router
+    replica and one Prometheus and Alertmanager replica. Console stays at two
+    because it follows the HA control plane. Fail unless the observed state is
+    controlPlaneTopology=HighlyAvailable and infrastructureTopology=SingleReplica
+    with no pending topology request, MutableTopology enabled, and settled
+    operators. Before and after evidence and phase timings are saved as artifacts.
