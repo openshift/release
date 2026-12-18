@@ -3,6 +3,7 @@
 set -o errexit
 set -o nounset
 set -o pipefail
+set -x
 
 # Detect whether NetObserv is installed by checking for a Ready flowcollector.
 if oc get flowcollector/cluster &>/dev/null 2>&1; then
