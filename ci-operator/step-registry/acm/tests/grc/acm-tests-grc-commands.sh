@@ -81,7 +81,7 @@ _scrub_leaktk_patterns() {
     fi
     typeset _pattern_target="$1"
     typeset _pattern_tmp=
-    _pattern_tmp="$(mktemp)"
+    _pattern_tmp="$(mktemp)" || return 1
 
     # Second stage: blank the body of a PEM block, not only its delimiters.
     # Redacting BEGIN/END alone defeats the leaktk detector while leaving the
@@ -99,7 +99,13 @@ _scrub_leaktk_patterns() {
         "${_pattern_target}" |
     sed -E '/\[REDACTED:PEM-HEADER\]/,/\[REDACTED:PEM-FOOTER\]/{
                 /\[REDACTED:PEM-(HEADER|FOOTER)\]/!s#.*#[REDACTED:PEM-BODY]#
-            }' > "${_pattern_tmp}"
+            }' > "${_pattern_tmp}" || {
+        # Fail closed: destroy the partial output and report the failure. A
+        # half-applied pattern pass is indistinguishable from an unredacted
+        # one, so callers must withhold rather than publish it.
+        rm -f "${_pattern_tmp}"
+        return 1
+    }
 
     if (( _is_in_place )); then
         mv -f "${_pattern_tmp}" "${_pattern_target}"
@@ -419,11 +425,12 @@ typeset -i _test_rc=0
 ./execute_grc_interop_commands.sh > "${_grc_raw_log}" 2>&1 || _test_rc=$?
 
 # --- Pass 1: VALUE-BASED scrub (known secret literals) --------------------
+typeset -i _grc_scrub_failed=0
 _grc_scrubbed_log="$(mktemp)"
 if [[ -n "$_secrets_pattern" ]]; then
-    sed -E "s/${_secrets_pattern}/[REDACTED]/g" "${_grc_raw_log}" > "${_grc_scrubbed_log}"
+    sed -E "s/${_secrets_pattern}/[REDACTED]/g" "${_grc_raw_log}" > "${_grc_scrubbed_log}" || _grc_scrub_failed=1
 else
-    cp "${_grc_raw_log}" "${_grc_scrubbed_log}"
+    cp "${_grc_raw_log}" "${_grc_scrubbed_log}" || _grc_scrub_failed=1
 fi
 rm -f "${_grc_raw_log}"
 
@@ -434,7 +441,7 @@ rm -f "${_grc_raw_log}"
 # scans.
 _grc_pattern_scrubbed="$(mktemp)"
 if ! _scrub_leaktk_patterns "${_grc_scrubbed_log}" > "${_grc_pattern_scrubbed}"; then
-    echo "ERROR: pattern-based scrub (Pass 2) failed; keeping Pass-1 log to avoid data loss" >&2
+    _grc_scrub_failed=1
     rm -f "${_grc_pattern_scrubbed}"
 else
     mv "${_grc_pattern_scrubbed}" "${_grc_scrubbed_log}"
@@ -445,10 +452,21 @@ fi
 # (Prow sidecar inline replacement AND leaktk-gcs-filter post-upload
 # pattern scan).  The scrubbing above is required to prevent either layer
 # from replacing the entire file with the 76-byte redaction notice.
-cp "${_grc_scrubbed_log}" "${ARTIFACT_DIR}/grc-test-output.log"
+#
+# Fail closed. The previous behaviour on a Pass-2 failure was to keep and
+# publish the Pass-1 log "to avoid data loss", which published a file that one
+# of the two required passes had never cleared. Losing a log is recoverable by
+# re-running the lane; publishing an unscrubbed one is not.
+if (( _grc_scrub_failed )); then
+    _grc_withheld="ERROR: redaction of the GRC suite output failed; the entire log has been withheld from both the step log and \${ARTIFACT_DIR} rather than published partially scrubbed. Re-run the lane to recover the output."
+    printf '%s\n' "${_grc_withheld}" > "${ARTIFACT_DIR}/grc-test-output.log" || true
+    printf '%s\n' "${_grc_withheld}" >&2
+else
+    cp "${_grc_scrubbed_log}" "${ARTIFACT_DIR}/grc-test-output.log"
 
-# Also emit to stdout (for build-log.txt, best-effort).
-cat "${_grc_scrubbed_log}"
+    # Also emit to stdout (for build-log.txt, best-effort).
+    cat "${_grc_scrubbed_log}"
+fi
 rm -f "${_grc_scrubbed_log}"
 set -x  # Re-enable tracing
 
@@ -706,6 +724,24 @@ print(json.dumps(result, indent=2))
         if [[ "${_test_rc}" -eq 0 ]]; then
             _test_rc=1
         fi
+    fi
+fi
+
+# A redaction failure is a step failure. Withholding the log quietly would let
+# a run whose output was suppressed read as green, which is how a scrubber
+# stops being maintained.
+if (( _grc_scrub_failed )); then
+    cat > "${ARTIFACT_DIR}/junit_acm-tests-grc-redaction.xml" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="acm-tests-grc-redaction" tests="1" failures="1" errors="0" skipped="0" time="0">
+  <testcase name="acm-tests-grc: output redaction" classname="acm-tests-grc" time="0">
+    <failure message="redaction failed; output withheld" type="scrub-failure">A scrub pass failed, so the GRC suite output was withheld from the step log and the artifact directory instead of being published partially scrubbed.</failure>
+  </testcase>
+</testsuite>
+EOF
+    echo "ERROR: redaction failed; failing the step (INTEROP-9597)." >&2
+    if [[ "${_test_rc}" -eq 0 ]]; then
+        _test_rc=1
     fi
 fi
 
