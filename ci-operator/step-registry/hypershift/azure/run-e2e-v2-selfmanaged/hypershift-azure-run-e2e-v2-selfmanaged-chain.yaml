@@ -53,22 +53,39 @@ chain:
     - name: E2E_AZURE_KMS_KEY_VERSION_ALTERNATE
       default: ""
       documentation: "Alternate Azure Key Vault key version for etcd KMS key-rotation re-encryption tests. When empty and E2E_AZURE_KMS_ROTATION_ENABLED=true, it is read from the GSM-mounted secret. Leave empty to skip Azure KMS re-encryption tests."
+    - name: HYPERSHIFT_AZURE_DETERMINISTIC_LB
+      default: "false"
+      documentation: "Require JUnit to report a result for the Azure deterministic load balancer spec."
     commands: |-
-      set -xuo pipefail
+      set -euo pipefail
       export KUBECONFIG="${SHARED_DIR}/management_cluster_kubeconfig"
-      AZURE_OIDC_ISSUER_URL="$(cat /etc/hypershift-ci-jobs-self-managed-azure-oidc/oidc-issuer-url)" || exit 1
-      AZURE_ENCRYPTION_KEY_ID="$(cat /etc/hypershift-ci-jobs-self-managed-azure-kms/azure-encryption-key-id)" || exit 1
+      AZURE_OIDC_ISSUER_URL="$(cat /etc/hypershift-ci-jobs-self-managed-azure-oidc/oidc-issuer-url)"
+      AZURE_ENCRYPTION_KEY_ID="$(cat /etc/hypershift-ci-jobs-self-managed-azure-kms/azure-encryption-key-id)"
       export AZURE_OIDC_ISSUER_URL AZURE_ENCRYPTION_KEY_ID
       if [[ -f "${SHARED_DIR}/test-plan.yaml" ]]; then
         export TEST_PLAN="${SHARED_DIR}/test-plan.yaml"
       fi
       if [[ "${E2E_AZURE_KMS_ROTATION_ENABLED:-}" == "true" && -z "${E2E_AZURE_KMS_KEY_VERSION_ALTERNATE:-}" ]]; then
-        { set +x; } 2>/dev/null
-        E2E_AZURE_KMS_KEY_VERSION_ALTERNATE="$(cat /etc/hypershift-ci-jobs-self-managed-azure-kms-alternate/azure-encryption-key-version-alternate)" || exit 1
-        set -x
+        E2E_AZURE_KMS_KEY_VERSION_ALTERNATE="$(cat /etc/hypershift-ci-jobs-self-managed-azure-kms-alternate/azure-encryption-key-version-alternate)"
         export E2E_AZURE_KMS_KEY_VERSION_ALTERNATE
       fi
       /hypershift/bin/run-tests
+      if [[ "${HYPERSHIFT_AZURE_DETERMINISTIC_LB}" == "true" ]]; then
+        # Require a result without turning an Informing assertion into a blocking failure.
+        python3 - "${ARTIFACT_DIR}/junit_azure-deterministic-lb.xml" <<'PY'
+      import sys
+      import xml.etree.ElementTree as ET
+
+      cases = ET.parse(sys.argv[1]).findall(".//testcase")
+      if len(cases) != 1 or "Azure Hosted Cluster Deterministic LoadBalancer IP" not in cases[0].get("name", ""):
+          sys.exit("Expected exactly one Azure deterministic load balancer spec in JUnit")
+      case = cases[0]
+      if case.get("status") == "failed" and case.get("lifecycle") == "informing" and case.find("failure") is not None:
+          print("Azure deterministic load balancer Informing spec failed; see the JUnit report")
+      elif case.get("status") != "passed" or any(case.find(tag) is not None for tag in ("failure", "error", "skipped")):
+          sys.exit("The Azure deterministic load balancer spec did not run to completion; see the JUnit report")
+      PY
+      fi
     timeout: 150m
     grace_period: 5m
     from: hypershift-tests
