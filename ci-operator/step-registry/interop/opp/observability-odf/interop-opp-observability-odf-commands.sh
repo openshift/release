@@ -463,7 +463,7 @@ function CheckThanosHealth () {
     typeset -a componentLabels=("app.kubernetes.io/name=thanos-receive" "app.kubernetes.io/name=thanos-compact" "app.kubernetes.io/name=thanos-store" "app.kubernetes.io/name=thanos-query" "alertmanager=observability" "app=rbac-query-proxy")
 
     typeset -g podErrFile=""
-    podErrFile="$(mktemp)"
+    podErrFile="$(mktemp)" || { echo "WARN: mktemp failed; stderr capture disabled" >&2; podErrFile=/dev/null; }
     typeset -i idx=0
     for idx in "${!componentNames[@]}"; do
         typeset component="${componentNames[$idx]}"
