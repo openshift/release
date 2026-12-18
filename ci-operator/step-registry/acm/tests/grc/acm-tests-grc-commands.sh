@@ -83,18 +83,30 @@ _scrub_leaktk_patterns() {
     typeset _pattern_tmp=
     _pattern_tmp="$(mktemp)" || return 1
 
-    # Second stage: blank the body of a PEM block, not only its delimiters.
-    # Redacting BEGIN/END alone defeats the leaktk detector while leaving the
-    # key material in the artifact, which silences the InfoSec notice without
-    # removing the secret it reports. A header with no matching footer makes
-    # the range run to EOF, so a truncated block over-redacts rather than
-    # leaks.
+    # PEM handling must cover every shape a key appears in. Redacting BEGIN/END
+    # alone defeats the leaktk detector while leaving the key material in the
+    # artifact -- it silences the InfoSec notice without removing the secret it
+    # reports -- and blanking only the lines between the markers misses every
+    # single-line form:
+    #
+    #   -----BEGIN X-----BODY-----END X-----          all on one line
+    #   {"tls.key": "-----BEGIN X-----\nBODY\n..."}   JSON-escaped newlines
+    #   -----BEGIN X-----BODY                         header sharing a line
+    #   BODY-----END X-----                           footer sharing a line
+    #
+    # The JSON-escaped form is the common one: it is how a key appears in a
+    # kubeconfig or a dumped secret. So stage 1 collapses any complete block
+    # found on a single line, then truncates whatever follows a lone header or
+    # precedes a lone footer, and stage 2 blanks the lines in between. A header
+    # with no matching footer makes the range run to EOF, so a truncated block
+    # over-redacts rather than leaks.
     sed -E \
         -e 's|(Authorizatio[n]:[[:blank:]]*([Bb]earer[[:blank:]]+)?)[A-Za-z0-9._~+/=-]{16,}|\1[REDACTED]|g' \
         -e 's|([Bb]eare[r][[:blank:]]+)[A-Za-z0-9._~+/=-]{16,}|\1[REDACTED]|g' \
         -e 's|(toke[n]=[[:blank:]]*)([A-Za-z0-9._~+/=-]{16,})|\1[REDACTED]|g' \
-        -e 's#-----BEGI[N] (CERTIFICATE|PRIVATE KEY|RSA PRIVATE KEY|EC PRIVATE KEY|PUBLIC KEY)-----#[REDACTED:PEM-HEADER]#g' \
-        -e 's#-----EN[D] (CERTIFICATE|PRIVATE KEY|RSA PRIVATE KEY|EC PRIVATE KEY|PUBLIC KEY)-----#[REDACTED:PEM-FOOTER]#g' \
+        -e 's#-----BEGI[N] [A-Z ]+-----.*-----EN[D] [A-Z ]+-----#[REDACTED:PEM-INLINE]#g' \
+        -e 's#-----BEGI[N] [A-Z ]+-----.*#[REDACTED:PEM-HEADER]#' \
+        -e 's#.*-----EN[D] [A-Z ]+-----#[REDACTED:PEM-FOOTER]#' \
         -e 's#("[A-Za-z0-9_-]*(passwo[r]d|secre[t]|toke[n]|beare[r]|credentia[l])(_?(key|code))?[[:blank:]]*"[[:blank:]]*:[[:blank:]]*")([^"\\]|\\.)+#\1[REDACTED]#Ig' \
         "${_pattern_target}" |
     sed -E '/\[REDACTED:PEM-HEADER\]/,/\[REDACTED:PEM-FOOTER\]/{
@@ -110,8 +122,12 @@ _scrub_leaktk_patterns() {
     if (( _is_in_place )); then
         mv -f "${_pattern_tmp}" "${_pattern_target}"
     else
-        cat "${_pattern_tmp}"
+        # Capture cat's status before the cleanup overwrites it: a failed write
+        # to the caller's stdout must not be reported as a successful scrub.
+        typeset -i _pattern_cat_rc=0
+        cat "${_pattern_tmp}" || _pattern_cat_rc=$?
         rm -f "${_pattern_tmp}"
+        return "${_pattern_cat_rc}"
     fi
 }
 
@@ -177,7 +193,16 @@ _OPP_PLACEMENT_NS="open-cluster-management-global-set"
 _OPP_PLACEMENT_NAME="placement-openshift-plus-hub"
 _OPP_MC_NAME="local-cluster"
 _OPP_LABEL_KEYS=("local-cluster" "cluster.open-cluster-management.io/clusterset" "cluster.open-cluster-management.io/clustersets")
-_OPP_EVIDENCE_DIR="${ARTIFACT_DIR}/olm-evidence-pre-grc"
+# Staged outside ${ARTIFACT_DIR} and published at the end of the step, once
+# every file in it has been through both scrub passes. Writing it straight into
+# the upload directory meant each snapshot file sat there unredacted until the
+# in-place scrub caught up -- and only the pre-suite *.json files were ever
+# scrubbed at all, so 04-label-restore.log, 05-placement-status-post.json and
+# 06-placementdecisions-post.json, all written after the suite from live oc
+# output, were uploaded raw. The variable is read back by the label restore, so
+# redirecting it here covers every writer and reader without touching them.
+_OPP_EVIDENCE_STAGE="$(mktemp -d)"
+_OPP_EVIDENCE_DIR="${_OPP_EVIDENCE_STAGE}/olm-evidence-pre-grc"
 typeset -i _OPP_ACTIVE=0
 typeset -i _OPP_QUERY_FAILED=0
 typeset -i _OPP_POLICY_COUNT=-1
@@ -477,7 +502,11 @@ set -x  # Re-enable tracing
 # subshell, so a failure cannot be recorded in a variable; each withheld
 # report is appended to the manifest instead, and the manifest is folded back
 # into _grc_scrub_failed once the loops have finished.
-_grc_withheld_manifest="${ARTIFACT_DIR}/withheld-reports.txt"
+# Staged, not written straight into ${ARTIFACT_DIR}: its entries are
+# runner-generated paths, so an unscrubbed manifest sitting in the upload
+# directory is the same exposure as an unscrubbed report. Published at the end
+# of the step once it has been through both passes.
+_grc_withheld_manifest="$(mktemp)"
 set +x  # sed patterns reference escaped secret values
 find test-output/cypress -type f -print0 2>/dev/null | \
     while IFS= read -r -d '' _cy; do
@@ -747,6 +776,60 @@ print(json.dumps(result, indent=2))
         fi
     fi
 fi
+
+# --- Publish the OPP snapshot ----------------------------------------------
+# Everything written to the staging directory during this run goes through both
+# passes here, and only cleared files are moved into ${ARTIFACT_DIR}. This is
+# the last writer, so nothing is added after the scrub.
+if [[ -d "${_OPP_EVIDENCE_DIR}" ]]; then
+    set +x  # sed patterns reference escaped secret values
+    _opp_pub_dir="${ARTIFACT_DIR}/olm-evidence-pre-grc"
+    mkdir -p "${_opp_pub_dir}"
+    while IFS= read -r -d '' _opp_pub_f; do
+        _opp_pub_rel="${_opp_pub_f#"${_OPP_EVIDENCE_DIR}"/}"
+        _opp_pub_tmp="$(mktemp)"
+        _opp_pub_ok=1
+        if [[ -n "${_secrets_pattern}" ]]; then
+            sed -E "s/${_secrets_pattern}/[REDACTED]/g" "${_opp_pub_f}" > "${_opp_pub_tmp}" || _opp_pub_ok=0
+        else
+            cp "${_opp_pub_f}" "${_opp_pub_tmp}" || _opp_pub_ok=0
+        fi
+        if (( _opp_pub_ok )) && _scrub_leaktk_patterns -i "${_opp_pub_tmp}"; then
+            mkdir -p "${_opp_pub_dir}/$(dirname "${_opp_pub_rel}")"
+            cp "${_opp_pub_tmp}" "${_opp_pub_dir}/${_opp_pub_rel}"
+        else
+            _grc_scrub_failed=1
+            printf '%s\t%s\n' "scrub-failed" "olm-evidence-pre-grc/${_opp_pub_rel}" >> "${_grc_withheld_manifest}"
+        fi
+        rm -f "${_opp_pub_tmp}"
+    done < <(find "${_OPP_EVIDENCE_DIR}" -type f -print0)
+    set -x
+fi
+rm -rf "${_OPP_EVIDENCE_STAGE}"
+
+# Publish the withheld-report manifest last, after every writer above. Scrub it
+# like any other published text; if its own redaction fails, publish only the
+# reason codes and their counts so a reviewer still learns something was held
+# back without any runner-generated path being republished.
+if [[ -s "${_grc_withheld_manifest}" ]]; then
+    set +x  # sed patterns reference escaped secret values
+    _grc_man_tmp="$(mktemp)"
+    _grc_man_ok=1
+    if [[ -n "${_secrets_pattern}" ]]; then
+        sed -E "s/${_secrets_pattern}/[REDACTED]/g" "${_grc_withheld_manifest}" > "${_grc_man_tmp}" || _grc_man_ok=0
+    else
+        cp "${_grc_withheld_manifest}" "${_grc_man_tmp}" || _grc_man_ok=0
+    fi
+    if (( _grc_man_ok )) && _scrub_leaktk_patterns -i "${_grc_man_tmp}"; then
+        cp "${_grc_man_tmp}" "${ARTIFACT_DIR}/withheld-reports.txt"
+    else
+        _grc_scrub_failed=1
+        cut -f1 "${_grc_withheld_manifest}" | sort | uniq -c > "${ARTIFACT_DIR}/withheld-reports.txt" || true
+    fi
+    rm -f "${_grc_man_tmp}"
+    set -x
+fi
+rm -f "${_grc_withheld_manifest}"
 
 # A redaction failure is a step failure. Withholding the log quietly would let
 # a run whose output was suppressed read as green, which is how a scrubber
