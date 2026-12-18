@@ -29,6 +29,7 @@ function notify_qe_agent() {
     "OTEL_COLLECTOR_IMAGE": "${OTEL_COLLECTOR_IMAGE:-}",
     "TARGETALLOCATOR_IMG": "${TARGETALLOCATOR_IMG:-}",
     "OTLPSINK_IMG": "${OTLPSINK_IMG:-}",
+    "GO_INSTRUMENTATION_SKIP_CASES": "${GO_INSTRUMENTATION_SKIP_CASES:-}",
     "RUN_TESTS": "${RUN_TESTS:-}",
     "SKIP_TESTS": "${SKIP_TESTS:-}"
   }
@@ -55,9 +56,10 @@ TLS_PROFILE_DIR="tests/e2e-openshift-tls-profile"
 #   HTTPD, Nginx). Each test deploys an OTLP sink (OTLPSINK_IMG), a collector and an instrumented app into a namespace
 #   of its own and asserts on the telemetry the sink received. The agents are the default images of the operator, as
 #   in the product. The PHP and Ruby cases are skipped: the product does not enable PHP and Ruby auto-instrumentation.
+#   A job skips more cases with GO_INSTRUMENTATION_SKIP_CASES, such as the arm64 job for the cases that cannot run on arm64.
 # - tests/e2e-automatic-rbac: the automatic RBAC tests, run near the end (see below).
 GO_INSTRUMENTATION_DIR="tests/e2e-instrumentation-go"
-GO_INSTRUMENTATION_SKIP='^TestInstrumentation$/^(php|ruby)$'
+GO_INSTRUMENTATION_SKIP="^TestInstrumentation\$/^(php|ruby${GO_INSTRUMENTATION_SKIP_CASES:+|${GO_INSTRUMENTATION_SKIP_CASES}})\$"
 RBAC_TEST_DIR="tests/e2e-automatic-rbac"
 # Not shipped in the product, removed in every job, also when RUN_TESTS names them (TRACING-7122): the cgroup_runtime
 # extension, which the Red Hat collector does not include.
