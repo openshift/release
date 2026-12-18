@@ -203,6 +203,153 @@ if [[ "${DISABLE_ENVIRONMENT_CHECKER}" == "true" ]]; then
     EXTRA_ARGS="--disable-environment-checker"
 fi
 
+# --- INTEROP-9829: mirror ocs-ci#16653 — filter non-ODF PVs in environment_check ---
+# Idempotent: skips if helper already present. Uses python import to locate files
+# inside the ocs-ci-tests image (workdir varies by image build).
+python3 <<'PY_9829' 2> >(tee "${ARTIFACT_DIR:-/tmp}/interop-9829-patch.log" >&2) || _rc_9829=$?
+import pathlib, sys
+
+def _find_env_check():
+    # Prefer import discovery; fallback to filesystem search
+    try:
+        import ocs_ci.utility.environment_check as ec
+        return pathlib.Path(ec.__file__)
+    except Exception:
+        for p in pathlib.Path(".").rglob("ocs_ci/utility/environment_check.py"):
+            return p
+        for p in pathlib.Path("/").rglob("ocs_ci/utility/environment_check.py"):
+            # bounded fallback: only search under plausible roots
+            if "/.local/" in str(p) or "/tmp/" in str(p):
+                continue
+            return p
+        return None
+
+def _find_constants():
+    try:
+        import ocs_ci.ocs.constants as c
+        return pathlib.Path(c.__file__)
+    except Exception:
+        for p in pathlib.Path(".").rglob("ocs_ci/ocs/constants.py"):
+            return p
+        return None
+
+ec_path = _find_env_check()
+const_path = _find_constants()
+print(f"INTEROP-9829: environment_check.py at {ec_path}", file=sys.stderr)
+print(f"INTEROP-9829: constants.py at {const_path}", file=sys.stderr)
+
+# 1) Ensure OCS_PROVISIONERS contains the NFS entry (idempotent)
+_const_patched = False
+if const_path and const_path.exists():
+    text = const_path.read_text()
+    # Check OCS_PROVISIONERS list membership, not file-wide occurrence (INTEROP-9829 deep-u1)
+    import re as _re
+    _m = _re.search(r"OCS_PROVISIONERS\s*=\s*\[.*?\]", text, _re.DOTALL)
+    _ocs_block = _m.group(0) if _m else ""
+    _const_patched = "openshift-storage.nfs.csi.ceph.com" in _ocs_block
+    if not _const_patched:
+        # Insert after the cephfs line to match #16653 ordering
+        _new_text = text.replace(
+            '"openshift-storage.cephfs.csi.ceph.com",',
+            '"openshift-storage.cephfs.csi.ceph.com",\n    "openshift-storage.nfs.csi.ceph.com",'
+        )
+        if _new_text != text:
+            const_path.write_text(_new_text)
+            print("INTEROP-9829: patched constants.py OCS_PROVISIONERS", file=sys.stderr)
+            _const_patched = True
+        else:
+            print("INTEROP-9829: cephfs anchor not found; NFS entry not inserted", file=sys.stderr)
+    else:
+        print("INTEROP-9829: constants.py already contains NFS provisioner", file=sys.stderr)
+    # Gate env_check filter on OCS_PROVISIONERS block membership (INTEROP-9829 deep-u1)
+
+# 2) Patch environment_check.py with helpers + filtering (idempotent)
+if ec_path and ec_path.exists() and _const_patched:
+    ec_text = ec_path.read_text()
+    if "_pv_or_pvc_storage_provisioner" in ec_text:
+        print("INTEROP-9829: environment_check.py already patched, skipping", file=sys.stderr)
+    else:
+        # Inject helpers after `log = logging.getLogger(__name__)` line
+        helpers = '''
+def _pv_or_pvc_storage_provisioner(item):
+    """
+    Extract the CSI driver / provisioner string from a PV or PVC resource.
+    Mirrors red-hat-storage/ocs-ci#16653.
+    """
+    kind = item.get("kind")
+    if kind == constants.PV:
+        driver = item.get("spec", {}).get("csi", {}).get("driver")
+        if driver:
+            return driver
+        return (
+            item.get("metadata", {})
+            .get("annotations", {})
+            .get("pv.kubernetes.io/provisioned-by")
+        )
+    if kind == constants.PVC:
+        annotations = item.get("metadata", {}).get("annotations", {})
+        return annotations.get(
+            "volume.kubernetes.io/storage-provisioner"
+        ) or annotations.get("volume.beta.kubernetes.io/storage-provisioner")
+    return None
+
+
+def _is_storageclient_owned(item):
+    """
+    Check whether a resource has a StorageClient ownerReference.
+    Mirrors red-hat-storage/ocs-ci#16653.
+    """
+    owner_refs = item.get("metadata", {}).get("ownerReferences", [])
+    return any(ref.get("kind") == constants.STORAGECLIENT for ref in owner_refs)
+
+'''
+        # Insert helpers
+        marker = "log = logging.getLogger(__name__)"
+        if marker in ec_text:
+            ec_text = ec_text.replace(marker, marker + "\n" + helpers, 1)
+        else:
+            # Fallback: prepend after imports (first def)
+            ec_text = ec_text.replace("def compare_dicts(", helpers + "\ndef compare_dicts(", 1)
+
+        # Insert filtering before `items_filtered.append(item)` inside assign_get_values
+        filt = '''        # INTEROP-9829: skip non-ODF PVs/PVCs and StorageClient-owned SCs (mirror #16653)
+        if item.get("kind") in (constants.PV, constants.PVC):
+            provisioner = _pv_or_pvc_storage_provisioner(item)
+            if provisioner and provisioner not in constants.OCS_PROVISIONERS:
+                name = item.get("metadata", {}).get("name", "<unknown>")
+                log.debug(
+                    "ignoring non-ODF %s %s (provisioner: %s)",
+                    item.get("kind"),
+                    name,
+                    provisioner,
+                )
+                continue
+        if item.get("kind") == constants.STORAGECLASS:
+            if _is_storageclient_owned(item):
+                name = item.get("metadata", {}).get("name", "<unknown>")
+                log.debug("ignoring StorageClient-owned StorageClass: %s", name)
+                continue
+'''
+        # Find the last occurrence of the SRE namespace guard and inject after it;
+        # fallback to injecting before `items_filtered.append(item)`
+        if "ignoring item: {constants.NAMESPACE}" in ec_text:
+            # Insert after the SRE guard's `continue`
+            ec_text = ec_text.replace(
+                '                continue\n        items_filtered.append(item)',
+                '                continue\n' + filt + '        items_filtered.append(item)',
+                1
+            )
+        else:
+            ec_text = ec_text.replace(
+                '        items_filtered.append(item)',
+                filt + '        items_filtered.append(item)',
+                1
+            )
+        ec_path.write_text(ec_text)
+        print("INTEROP-9829: patched environment_check.py", file=sys.stderr)
+PY_9829
+if [[ -n "${_rc_9829:-}" ]]; then echo "WARNING: INTEROP-9829 patch failed (exit ${_rc_9829})" >&2; cat "${ARTIFACT_DIR:-/tmp}/interop-9829-patch.log" >&2 || true; fi
+
 START_TIME=$(date "+%s")
 
 run-ci --color=yes -o cache_dir=/tmp tests/ -m 'acceptance and not ui' -k '' \
