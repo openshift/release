@@ -29,7 +29,12 @@ tests:
   commands: |
     unset GOFLAGS
     export HOME=/tmp
+    # Phase 1: authenticated dependency fetch only.
     git config --global url."https://$(cat /usr/local/github-credentials/oauth)@github.com/".insteadOf "https://github.com/"
+    go mod download
+    # Phase 2: remove the credential rewrite before running PR-controlled tests
+    # so that test code cannot use the mounted token to fetch arbitrary modules.
+    git config --global --remove-section url."https://$(cat /usr/local/github-credentials/oauth)@github.com/"
     make test
   container:
     from: src
