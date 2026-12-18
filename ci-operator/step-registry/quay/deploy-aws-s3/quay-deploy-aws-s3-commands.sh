@@ -715,6 +715,8 @@ for i in $(seq 1 90); do
   sleep 10
 done
 
+sleep 600
+
 echo "Timed out waiting for Quay to become ready" >&2
 ql_conditions="$(oc -n "${QUAY_NS}" get quayregistry quay -o jsonpath='{.status.conditions}' 2>/dev/null || true)"
 QL_INSTALL_STATUS="failed"
