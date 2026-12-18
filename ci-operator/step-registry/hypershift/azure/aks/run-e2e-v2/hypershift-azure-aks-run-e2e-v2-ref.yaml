@@ -1,0 +1,50 @@
+ref:
+  as: hypershift-azure-aks-run-e2e-v2
+  cli: latest
+  commands: hypershift-azure-aks-run-e2e-v2-commands.sh
+  credentials:
+    - mount_path: /etc/ci-pull-credentials
+      bundle: ci-pull-credentials
+      namespace: test-credentials
+    - mount_path: /etc/hypershift-additional-pull-secret
+      group: ci-additional-pullsecret
+      collection: hypershift-team
+    - mount_path: /etc/hypershift-kubeconfig
+      group: ops/clusters/azure-hypershift-ci
+      collection: hypershift-team
+    - mount_path: /etc/hypershift-ci-jobs-azurecreds
+      group: ops/hypershift-ci-jobs-azurecreds
+      collection: hypershift-team
+  dependencies:
+    - env: RELEASE_IMAGE_LATEST
+      name: release:latest
+    - env: E2E_PREVIOUS_RELEASE_IMAGE
+      name: release:initial
+  env:
+    - default: ${SHARED_DIR}/management_cluster_kubeconfig
+      name: KUBECONFIG
+    - default: "eastus"
+      name: HYPERSHIFT_AZURE_LOCATION
+      documentation: Azure region for the test HostedClusters.
+    - default: ""
+      name: CI_TESTS_RUN
+      documentation: Regex filter for selecting which e2e tests to run.
+    - default: "aro4"
+      name: HYPERSHIFT_AZURE_MARKETPLACE_IMAGE_OFFER
+    - default: "azureopenshift"
+      name: HYPERSHIFT_AZURE_MARKETPLACE_IMAGE_PUBLISHER
+    - default: "419.6.20250523"
+      name: HYPERSHIFT_AZURE_MARKETPLACE_IMAGE_VERSION
+    - default: "aro_419"
+      name: HYPERSHIFT_AZURE_MARKETPLACE_IMAGE_SKU
+  from: hypershift-tests
+  grace_period: 5m0s
+  resources:
+    requests:
+      cpu: "1"
+      memory: 200Mi
+  timeout: 150m0s
+  documentation: |-
+    Runs HyperShift V2 e2e tests against an AKS management cluster (ARO-HCP).
+    Sets MANAGED_SERVICE=ARO-HCP so that ARO-HCP-specific code paths are exercised,
+    including the hosted_cluster_managed_azure_info metric validation in ValidateMetricsTest.
