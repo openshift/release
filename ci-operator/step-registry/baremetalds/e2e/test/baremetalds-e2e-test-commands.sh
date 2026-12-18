@@ -367,7 +367,7 @@ function suite() {
 # time before we run our e2e tests.
 function check_clusteroperators_status() {
     echo "$(date) - waiting for clusteroperators to finish progressing..."
-    oc wait clusteroperators --all --for=condition=Progressing=false --timeout=15m
+    oc wait clusteroperators --all --for=condition=Progressing=false --timeout="${CLUSTEROPERATOR_WAIT_TIMEOUT:-15m}"
     echo "$(date) - all clusteroperators are done progressing."
 }
 

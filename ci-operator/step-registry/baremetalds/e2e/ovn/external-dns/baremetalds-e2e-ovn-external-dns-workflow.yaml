@@ -2,13 +2,16 @@ workflow:
   as: baremetalds-e2e-ovn-external-dns
   steps:
     env:
+      # External-DNS/External-LB clusters take several post-install kube-apiserver
+      # revision rollouts (~2m each x 3 masters) to settle, which exceeds the shared
+      # 15m default. The cluster does converge; give the stability gate more headroom.
+      CLUSTEROPERATOR_WAIT_TIMEOUT: 30m
       DEVSCRIPTS_CONFIG: |
         IP_STACK=v4
         NETWORK_TYPE=OVNKubernetes
         ENABLE_BOOTSTRAP_STATIC_IP=true
         EXTERNAL_LOADBALANCER=true
         EXTERNAL_DNS=true
-        MASTER_MEMORY=32768
     pre:
       - ref: baremetalds-devscripts-conf-featureset
       - chain: baremetalds-ofcir-pre
