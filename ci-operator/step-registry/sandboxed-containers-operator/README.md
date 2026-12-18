@@ -41,6 +41,8 @@ Currently not all parameters are enabled. In particular, only GA release type is
 
 The [gather-must-gather](./gather-must-gather/) step defaults to the Konflux
 `quay.io/redhat-user-workloads/ose-osc-tenant/osc-must-gather:latest` image.
+It runs after the test suites regardless of their results. Set
+`ENABLE_MUST_GATHER: "false"` to disable collection and image mirroring.
 It resolves that specific `:latest` to the active version-epoch tag with the
 newest source commit timestamp and logs the selected image. Explicit image
 tags and digests are used unchanged. If no build tag can be resolved, the step
@@ -48,7 +50,7 @@ fails rather than silently using an unrelated image.
 
 In the restricted-network workflow, the mirror step resolves and copies the
 same image before tests, then shares the mirror reference with must-gather.
-Local resolver tests: `make -C ci-operator/config/openshift/sandboxed-containers-operator test-must-gather`.
+Local must-gather tests: `make -C ci-operator/config/openshift/sandboxed-containers-operator test-must-gather`.
 
 ### sandboxed-containers-operator-mirror-konflux
 
