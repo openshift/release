@@ -1,0 +1,1 @@
+../send-slack-notification/telcov10n-functional-cnf-ran-send-slack-notification-commands.sh
