@@ -1,0 +1,59 @@
+workflow:
+  as: rosa-e2e-hcp-fvt
+  steps:
+    env:
+      CHANNEL_GROUP: stable
+      REPLICAS: "3"
+    pre:
+    - chain: rosa-e2e-hcp-rosa-cli-provision
+    - ref: rosa-cluster-wait-ready-hosted-cp
+    - ref: rosa-cluster-wait-ready-nodes
+    test:
+    # Topology-generic FVT (rosa-backend-tests) tail: the job config selects
+    # the case family via OCM_FVT_JOB_NAME (the ocmtest profile, whose
+    # provisioning parameters are bypassed because the cluster comes from
+    # SHARED_DIR) and FVT_CASE_LABEL_FILTER (composed with the profile's own
+    # filters via &&). Future ROSAENG-308 FVT-gap rows reuse this workflow
+    # with a different filter; no new step-registry content per family.
+    - ref: rosa-e2e-ocm-fvt-validate-customer
+    post:
+    # Diagnostics before the deprovision: the CR-status collector needs the
+    # HostedCluster to still exist — after deletion it matches nothing and
+    # reports empty-but-successful dumps.
+    - chain: rosa-gather-hcp-diagnostics
+      best_effort: true
+    - chain: rosa-cluster-deprovision
+      best_effort: true
+    - chain: rosa-sts-oidc-config-delete
+      best_effort: true
+    - ref: rosa-e2e-cleanup-vpc
+      best_effort: true
+    - ref: aws-deprovision-stacks
+      best_effort: true
+  documentation: |-
+    Topology-generic HCP row for the ROSAENG-308 FVT-gap cards (first
+    consumer: ROSAENG-67780, FVT IDP variants): the rosa-CLI HCP provisioner
+    head (rosa-e2e-hcp-rosa-cli-provision, which publishes the SHARED_DIR
+    contract — cluster-id, kubeconfig, cluster-metadata.json) feeding the
+    composable FVT validation tail (rosa-e2e-ocm-fvt-validate-customer,
+    ROSAENG-67586). Compose, don't migrate: the FVT suite and its harness
+    (ocmtest) stay owned by CS/OCM QE; the job config picks the ocmtest
+    profile and the case-family label filter, so each gap card is one
+    periodic on this workflow, not a new workflow.
+
+    The FVT tail runs the profile's Day1Post/Day2Pre/Day2CH scopes against
+    the composed cluster with OCM_FVT_DEFER_CLEAN=true (test phases only);
+    teardown stays with this workflow's post steps. JUnit lands in
+    ARTIFACT_DIR/junit-ocm-fvt-validate-customer.xml.
+
+    Requires the cs-qe-credentials secret collection (declared by the tail
+    ref). Platform-plane validation, where a row needs it, comes from adding
+    the shared rosa-e2e-validate-platform tail (ROSAENG-67779), never from
+    the FVT suite.
+
+    The workflow is topology-generic and provisioner-open: the head chain is
+    the rosa-CLI provisioner today (job names encode it,
+    weekly-rosa-cli-hcp-staging-fvt-*), but any head that publishes the same
+    SHARED_DIR contract can replace it — a terraform head later becomes a
+    sibling workflow (or a head swap here) with jobs named
+    weekly-terraform-hcp-staging-fvt-*, reusing this tail unchanged.
