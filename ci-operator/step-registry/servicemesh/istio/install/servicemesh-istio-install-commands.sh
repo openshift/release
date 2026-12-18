@@ -12,16 +12,6 @@ export CONSOLE_URL
 OCP_API_URL="https://api.${CONSOLE_URL#"https://console-openshift-console.apps."}:6443"
 export OCP_API_URL
 
-# ISTIO_VERSION can be e.g. "v1.24.5" or "v1.31-latest"
-istio_version_at_least() {
-  local required_major="$1" required_minor="$2" version major minor
-  version="${ISTIO_VERSION#v}"
-  major="${version%%.*}"
-  minor="${version#*.}"
-  minor="${minor%%[-.]*}"
-  [[ "${major}" -gt "${required_major}" ]] || [[ "${major}" -eq "${required_major}" && "${minor}" -ge "${required_minor}" ]]
-}
-
 # login for interop
 if test -f ${SHARED_DIR}/kubeadmin-password
 then
@@ -328,10 +318,9 @@ EOF
 echo "Installing KialiCR..."
 TRACING_INGRESS_ROUTE="http://$(oc get -n ${TEMPO_NAMESPACE} route tracing-ui -o jsonpath='{.spec.host}')"
 
+# Istio 1.31.5 fixes the waypoint tracing-span regression, so the
+# use_waypoint_name workaround is no longer needed (and must be reverted to false).
 USE_WAYPOINT_NAME=false
-if istio_version_at_least 1 30; then
-  USE_WAYPOINT_NAME=true
-fi
 
 oc apply -n ${ISTIO_NAMESPACE} -f - <<EOF
 apiVersion: kiali.io/v1alpha1
