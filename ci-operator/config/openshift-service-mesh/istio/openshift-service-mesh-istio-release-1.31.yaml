@@ -128,14 +128,16 @@ tests:
     - ref: servicemesh-istio-int-tests
     workflow: servicemesh-istio-e2e-profile
 - always_run: false
-  as: integ-security
+  as: integ-sail-security
   pipeline_skip_if_only_changed: (^(docs|\.github|\.claude|\.cursor)/)|(\.md$)|((^|/)OWNERS$)|(^\.gitignore$)|(^LICENSE$)
   steps:
     cluster_profile: ossm-aws
     env:
       BASE_DOMAIN: servicemesh.devcluster.openshift.com
-      COMPUTE_NODE_TYPE: m5.2xlarge
+      CONTROL_PLANE_SOURCE: sail
+      CONVERTER_BRANCH: release-1.31
       IMAGE_TAG_SUFFIX: r131
+      INSTALL_SAIL_OPERATOR: "true"
       MAISTRA_BUILDER_IMAGE: registry.istio.io/testing/build-tools:release-1.31-1e91690fdecc6121b740c677fc8049f4f76319c3
       MAISTRA_NAMESPACE: maistra-e2e-test
       MAISTRA_SC_POD: maistra-e2e-test-sc-pod
@@ -145,15 +147,18 @@ tests:
     - ref: servicemesh-sail-operator-copy-src
     - ref: servicemesh-istio-images-build
     - ref: servicemesh-istio-int-tests
-    workflow: servicemesh-istio-e2e-profile
+    workflow: servicemesh-istio-e2e-hypershift
 - always_run: false
-  as: integ-pilot
+  as: integ-sail-pilot
   pipeline_skip_if_only_changed: (^(docs|\.github|\.claude|\.cursor)/)|(\.md$)|((^|/)OWNERS$)|(^\.gitignore$)|(^LICENSE$)
   steps:
     cluster_profile: ossm-aws
     env:
       BASE_DOMAIN: servicemesh.devcluster.openshift.com
+      CONTROL_PLANE_SOURCE: sail
+      CONVERTER_BRANCH: release-1.31
       IMAGE_TAG_SUFFIX: r131
+      INSTALL_SAIL_OPERATOR: "true"
       MAISTRA_BUILDER_IMAGE: registry.istio.io/testing/build-tools:release-1.31-1e91690fdecc6121b740c677fc8049f4f76319c3
       MAISTRA_NAMESPACE: maistra-e2e-test
       MAISTRA_SC_POD: maistra-e2e-test-sc-pod
@@ -163,15 +168,18 @@ tests:
     - ref: servicemesh-sail-operator-copy-src
     - ref: servicemesh-istio-images-build
     - ref: servicemesh-istio-int-tests
-    workflow: servicemesh-istio-e2e-profile
+    workflow: servicemesh-istio-e2e-hypershift
 - always_run: false
-  as: integ-telemetry
+  as: integ-sail-telemetry
   pipeline_skip_if_only_changed: (^(docs|\.github|\.claude|\.cursor)/)|(\.md$)|((^|/)OWNERS$)|(^\.gitignore$)|(^LICENSE$)
   steps:
     cluster_profile: ossm-aws
     env:
       BASE_DOMAIN: servicemesh.devcluster.openshift.com
+      CONTROL_PLANE_SOURCE: sail
+      CONVERTER_BRANCH: release-1.31
       IMAGE_TAG_SUFFIX: r131
+      INSTALL_SAIL_OPERATOR: "true"
       MAISTRA_BUILDER_IMAGE: registry.istio.io/testing/build-tools:release-1.31-1e91690fdecc6121b740c677fc8049f4f76319c3
       MAISTRA_NAMESPACE: maistra-e2e-test
       MAISTRA_SC_POD: maistra-e2e-test-sc-pod
@@ -181,16 +189,19 @@ tests:
     - ref: servicemesh-sail-operator-copy-src
     - ref: servicemesh-istio-images-build
     - ref: servicemesh-istio-int-tests
-    workflow: servicemesh-istio-e2e-profile
+    workflow: servicemesh-istio-e2e-hypershift
 - always_run: false
-  as: integ-ambient
+  as: integ-sail-ambient
   pipeline_skip_if_only_changed: (^(docs|\.github|\.claude|\.cursor)/)|(\.md$)|((^|/)OWNERS$)|(^\.gitignore$)|(^LICENSE$)
   steps:
     cluster_profile: ossm-aws
     env:
       AMBIENT: "true"
       BASE_DOMAIN: servicemesh.devcluster.openshift.com
+      CONTROL_PLANE_SOURCE: sail
+      CONVERTER_BRANCH: release-1.31
       IMAGE_TAG_SUFFIX: r131
+      INSTALL_SAIL_OPERATOR: "true"
       MAISTRA_BUILDER_IMAGE: registry.istio.io/testing/build-tools:release-1.31-1e91690fdecc6121b740c677fc8049f4f76319c3
       MAISTRA_NAMESPACE: maistra-e2e-test
       MAISTRA_SC_POD: maistra-e2e-test-sc-pod
@@ -200,7 +211,7 @@ tests:
     - ref: servicemesh-sail-operator-copy-src
     - ref: servicemesh-istio-images-build
     - ref: servicemesh-istio-int-tests
-    workflow: servicemesh-istio-e2e-profile
+    workflow: servicemesh-istio-e2e-hypershift
 - as: update-istio-module
   commands: |
     export BUILD_WITH_CONTAINER="0"
