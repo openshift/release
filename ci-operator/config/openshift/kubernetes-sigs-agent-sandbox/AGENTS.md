@@ -27,9 +27,9 @@ One file per OCP version, all test types (kata, standalone, peerpods) grouped to
 
 | Variant | Contents | OCP version |
 |---|---|---|
-| `__422` | Azure kata + GCP kata + Azure standalone | 4.22 |
-| `__421` | Azure kata + GCP kata | 4.21 |
-| `__500` | Azure kata + GCP kata | 5.0 |
+| `__422` | Azure kata + GCP kata + Azure standalone with downstream verify | 4.22 |
+| `__421` | Azure kata + GCP kata + Azure standalone with downstream verify | 4.21 |
+| `__500` | Azure kata + GCP kata + Azure standalone with downstream verify | 5.0 |
 
 Peerpods tests will be added to the version files once profile access is granted.
 
@@ -57,9 +57,40 @@ Jobs are staggered by weekday to avoid overlapping cluster provisioning:
 | Monday | kata-e2e-azure, kata-e2e-gcp | `__422` |
 | Tuesday | kata-e2e-azure, kata-e2e-gcp | `__421` |
 | Wednesday | kata-e2e-azure, kata-e2e-gcp | `__500` |
-| Friday | e2e-azure (standalone) | `__422` |
+| Friday | e2e-azure (standalone + downstream verify) | `__422` |
+| Saturday | e2e-azure (standalone + downstream verify) | `__421` |
+| Sunday | e2e-azure (standalone + downstream verify) | `__500` |
 
 All jobs run at 06:00 UTC. Cron format: `0 6 * * <day>`.
+
+## Tests
+
+### `unit` (presubmit, non-variant)
+
+Runs `go test` for the Go packages that carry downstream-only code and tests:
+`api`, `cmd`, `controllers`, `extensions`, `internal`, and `sandbox-router`.
+This covers the OpenShift TLS profile plumbing (`internal/tlsutil`,
+`cmd/agent-sandbox-controller`), the downstream metric families
+(`internal/metrics`), and the sandbox-router config/TLS code. It runs from the
+`src` image.
+
+It is defined in the non-variant
+`openshift-kubernetes-sigs-agent-sandbox-main.yaml`, not in a version variant,
+so its context stays `ci/prow/unit` when a variant is retired.
+
+This is the repo's first presubmit. Because Prow's branch protection uses
+`protect-tested-repos: true`, `ci/prow/unit` becomes a required status on
+`main`. `skip_if_only_changed` keeps docs-, site-, helm-, and FBC-only PRs
+from running the Go tests; Prow reports the job as skipped (success) in that
+case, so the required status is still satisfied.
+
+### `e2e-azure` (periodic)
+
+Runs the `agent-sandbox-e2e-azure` workflow: Azure standalone e2e followed by
+`agent-sandbox-verify-downstream`, which checks the downstream-only cluster
+configuration (secure metrics, service-ca serving certs, ServiceMonitor,
+NetworkPolicies, router TLS, TLS profile adherence, CSV annotations). See the
+step-registry AGENTS.md for the full assertion list.
 
 ## Cluster Profiles
 
@@ -80,8 +111,11 @@ team. Profile ownership for this repo is pending approval in a separate PR.
 2. Update `releases.latest` to the target version
 3. For OCP 5.0+: use `release` mode and add `base_images: upi-installer`
 4. Add all test types (kata, standalone, peerpods) as test entries
-5. Stagger cron schedules to avoid overlap
-6. Run `make update`
+5. Add an `e2e-azure` periodic for the new version
+6. Do not copy the `unit` presubmit into the variant; it lives in the
+   non-variant config so the `ci/prow/unit` context stays stable
+7. Stagger cron schedules to avoid overlap
+8. Run `make update`
 
 ## Verify Changes
 
