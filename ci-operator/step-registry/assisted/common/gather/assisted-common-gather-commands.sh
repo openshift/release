@@ -110,6 +110,108 @@ cat > gather_logs.yaml <<-'EOF'
         args:
           chdir: /home/assisted
 
+      - name: Find spoke cluster kubeconfig files
+        ansible.builtin.find:
+          paths: "{{ LOGS_DIR }}"
+          patterns: "*_kubeconfig.yaml"
+          recurse: true
+        register: spoke_kubeconfig_files
+
+      - name: Collect spoke cluster operator logs
+        ansible.builtin.shell: |
+          set +e
+          KUBECONFIG="{{ item.path }}"
+          CLUSTER_NAME=$(basename "{{ item.path }}" _kubeconfig.yaml)
+          DEST="{{ LOGS_DIR }}/spoke_logs_${CLUSTER_NAME}"
+          mkdir -p "${DEST}"
+
+          echo "=== Collecting operator logs for ${CLUSTER_NAME} ==="
+
+          # --- /etc/hosts setup ---
+          # The download_cluster_logs Python script calls config_etc_hosts()
+          # inside a skipper container, so those entries are not visible here.
+          # Extract the API VIP from the AgentClusterInstall JSON artifact
+          # and the API hostname from the kubeconfig, then write /etc/hosts.
+          API_VIP=$(python3 -c "
+          import json, glob, sys
+          for f in glob.glob('{{ LOGS_DIR }}/agentclusterinstall_*${CLUSTER_NAME}*.json'):
+              with open(f) as fh:
+                  aci = json.load(fh)
+                  vip = aci.get('status', {}).get('apiVIP')
+                  if not vip:
+                      vips = aci.get('spec', {}).get('apiVIPs', [])
+                      vip = vips[0] if vips else None
+                  if vip:
+                      print(vip)
+                      sys.exit(0)
+          sys.exit(1)
+          " 2>/dev/null)
+
+          API_HOST=$(grep -oP 'server:\s+https://\K[^:]+' "${KUBECONFIG}" 2>/dev/null)
+
+          if [[ -n "${API_HOST}" && -n "${API_VIP}" ]]; then
+              echo "${API_VIP} ${API_HOST}" >> /etc/hosts
+              echo "Added /etc/hosts entry: ${API_VIP} ${API_HOST}"
+          else
+              echo "WARNING: Could not resolve API VIP or hostname for ${CLUSTER_NAME}"
+              echo "  API_VIP=${API_VIP:-<empty>} API_HOST=${API_HOST:-<empty>}"
+          fi
+
+          # --- Cluster-wide resources ---
+          kubectl --kubeconfig="${KUBECONFIG}" get clusterversion version -o yaml \
+            > "${DEST}/clusterversion.yaml" 2>&1 || true
+
+          kubectl --kubeconfig="${KUBECONFIG}" get co -o yaml \
+            > "${DEST}/clusteroperators.yaml" 2>&1 || true
+
+          kubectl --kubeconfig="${KUBECONFIG}" get routes -A -o wide \
+            > "${DEST}/routes.txt" 2>&1 || true
+
+          kubectl --kubeconfig="${KUBECONFIG}" get ingresscontroller \
+            -n openshift-ingress-operator -o yaml \
+            > "${DEST}/ingresscontrollers.yaml" 2>&1 || true
+
+          kubectl --kubeconfig="${KUBECONFIG}" get nodes -o wide \
+            > "${DEST}/nodes.txt" 2>&1 || true
+
+          kubectl --kubeconfig="${KUBECONFIG}" describe nodes \
+            > "${DEST}/nodes_describe.txt" 2>&1 || true
+
+          # --- Per-namespace pod logs and events ---
+          for ns in openshift-ingress \
+                    openshift-ingress-operator \
+                    openshift-console \
+                    openshift-console-operator \
+                    openshift-cluster-version \
+                    openshift-authentication \
+                    openshift-monitoring; do
+            ns_dest="${DEST}/${ns}"
+            mkdir -p "${ns_dest}"
+
+            kubectl --kubeconfig="${KUBECONFIG}" get pods -n "${ns}" -o wide \
+              > "${ns_dest}/pods.txt" 2>&1 || true
+
+            kubectl --kubeconfig="${KUBECONFIG}" get events -n "${ns}" \
+              --sort-by='.lastTimestamp' \
+              > "${ns_dest}/events.txt" 2>&1 || true
+
+            for pod in $(kubectl --kubeconfig="${KUBECONFIG}" get pods \
+              -n "${ns}" -o jsonpath='{.items[*].metadata.name}' 2>/dev/null); do
+              kubectl --kubeconfig="${KUBECONFIG}" logs "${pod}" -n "${ns}" \
+                --all-containers --tail=5000 \
+                > "${ns_dest}/${pod}.log" 2>&1 || true
+              kubectl --kubeconfig="${KUBECONFIG}" logs "${pod}" -n "${ns}" \
+                --all-containers --tail=2000 --previous \
+                > "${ns_dest}/${pod}_previous.log" 2>/dev/null || true
+            done
+          done
+
+          echo "=== Done collecting logs for ${CLUSTER_NAME} ==="
+        loop: "{{ spoke_kubeconfig_files.files }}"
+        loop_control:
+          label: "{{ item.path }}"
+        ignore_errors: true
+
       - name: Find kubeconfig files
         ansible.builtin.find:
           paths: /home/assisted/build/kubeconfig
