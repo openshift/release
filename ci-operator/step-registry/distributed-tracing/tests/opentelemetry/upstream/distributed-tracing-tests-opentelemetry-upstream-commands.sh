@@ -59,11 +59,12 @@ METADATA_FILTERS_DIR="tests/e2e-metadata-filters"
 GO_INSTRUMENTATION_DIR="tests/e2e-instrumentation-go"
 GO_INSTRUMENTATION_SKIP='^TestInstrumentation$/^(php|ruby)$'
 TLS_PROFILE_DIR="tests/e2e-openshift-tls-profile"
-# Not shipped in the product, removed in every job, also when RUN_TESTS names them (TRACING-7122): PHP and Ruby
-# auto-instrumentation, which the OpenShift bundle does not enable, and the cgroup_runtime extension, which the Red Hat
-# collector does not include.
-NOT_SHIPPED_TESTS="tests/e2e-instrumentation/instrumentation-php* tests/e2e-instrumentation/instrumentation-ruby*
-tests/e2e-multi-instrumentation/*php* tests/e2e-multi-instrumentation/*ruby* tests/e2e/golang-flags-cgroup-runtime"
+# Not shipped in the product, removed in every job, also when RUN_TESTS names them (TRACING-7122): the OpAMP bridge and
+# the standalone target allocator, whose images the job does not build, PHP and Ruby auto-instrumentation, which the
+# OpenShift bundle does not enable, and the cgroup_runtime extension, which the Red Hat collector does not include.
+NOT_SHIPPED_TESTS="tests/e2e-opampbridge tests/e2e-ta-standalone tests/e2e-instrumentation/instrumentation-php*
+tests/e2e-instrumentation/instrumentation-ruby* tests/e2e-multi-instrumentation/*php* tests/e2e-multi-instrumentation/*ruby*
+tests/e2e/golang-flags-cgroup-runtime"
 
 for required in OPERATOR_IMG TARGETALLOCATOR_IMG OTLPSINK_IMG; do
   if [[ -z "${!required:-}" ]]; then
