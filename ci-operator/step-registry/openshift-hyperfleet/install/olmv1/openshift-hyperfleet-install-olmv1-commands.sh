@@ -37,7 +37,7 @@ metadata:
   name: ${CATALOG_NAME}
 spec:
   source:
-    type: image
+    type: Image
     image:
       ref: ${catalog_ref}
 EOF
@@ -78,8 +78,6 @@ apiVersion: olm.operatorframework.io/v1
 kind: ClusterExtension
 metadata:
   name: ${PACKAGE_NAME}
-  annotations:
-    olm.operatorframework.io/watch-namespace: ${INSTALL_NAMESPACE}
 spec:
   namespace: ${INSTALL_NAMESPACE}
   serviceAccount:
@@ -88,7 +86,6 @@ spec:
     sourceType: Catalog
     catalog:
       packageName: ${PACKAGE_NAME}
-      name: ${CATALOG_NAME}
 EOF
 
 echo "==> Waiting up to ${TIMEOUT} for ClusterExtension ${PACKAGE_NAME} to be installed"
