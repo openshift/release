@@ -55,7 +55,14 @@ run_tls_scan() {
         export KUBECONFIG="${SHARED_DIR}/kubeconfig"
         if [[ -z "${SCAN_NAMESPACE:-}" && -f "${SHARED_DIR}/cluster-name" ]]; then
           CLUSTER_NAME="$(<"${SHARED_DIR}/cluster-name")"
-          SCAN_NAMESPACE="clusters-${CLUSTER_NAME}"
+          # AWS HyperShift uses clusters-<name>; IBM Z kubevirt HCP uses
+          # <cluster-namespace>-<name> (see SHARED_DIR/cluster-namespace).
+          if [[ -f "${SHARED_DIR}/cluster-namespace" ]]; then
+            CLUSTER_NS="$(<"${SHARED_DIR}/cluster-namespace")"
+            SCAN_NAMESPACE="${CLUSTER_NS}-${CLUSTER_NAME}"
+          else
+            SCAN_NAMESPACE="clusters-${CLUSTER_NAME}"
+          fi
         fi
         ;;
       guest)

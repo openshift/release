@@ -81,22 +81,28 @@ echo "$(date) Fixed NodePort for lease ${MGMT_CLUSTER_LEASE}: ${FIXED_NODEPORT}"
 
 # Render the manifests to a file so we can patch before applying.
 HC_MANIFEST="/tmp/hcp-kubevirt-manifests.yaml"
-hcp create cluster kubevirt \
-  --name ${HC_NAME} \
-  --node-pool-replicas 2 \
-  --pull-secret "${PULL_SECRET_FILE}" \
-  --namespace ${HC_NS} \
-  --base-domain phc-cicd.cis.ibm.net \
-  --control-plane-availability-policy SingleReplica \
-  --arch s390x \
-  --memory 16Gi \
-  --cores 4 \
-  --root-volume-size 60 \
-  --release-image ${OCP_IMAGE_MULTI} \
-  --annotations "resource-request-override.hypershift.openshift.io/kube-apiserver.kube-apiserver=memory=3Gi,cpu=2000m" \
-  --annotations "resource-request-override.hypershift.openshift.io/kube-scheduler.kube-scheduler=memory=512Mi,cpu=500m" \
-  --annotations "resource-request-override.hypershift.openshift.io/kube-controller-manager.kube-controller-manager=memory=1Gi,cpu=1000m" \
-  --render-sensitive --render > "${HC_MANIFEST}"
+HCP_CREATE_ARGS=(
+  create cluster kubevirt
+  --name "${HC_NAME}"
+  --node-pool-replicas 2
+  --pull-secret "${PULL_SECRET_FILE}"
+  --namespace "${HC_NS}"
+  --base-domain phc-cicd.cis.ibm.net
+  --control-plane-availability-policy SingleReplica
+  --arch s390x
+  --memory 16Gi
+  --cores 4
+  --root-volume-size 60
+  --release-image "${OCP_IMAGE_MULTI}"
+  --annotations "resource-request-override.hypershift.openshift.io/kube-apiserver.kube-apiserver=memory=3Gi,cpu=2000m"
+  --annotations "resource-request-override.hypershift.openshift.io/kube-scheduler.kube-scheduler=memory=512Mi,cpu=500m"
+  --annotations "resource-request-override.hypershift.openshift.io/kube-controller-manager.kube-controller-manager=memory=1Gi,cpu=1000m"
+)
+if [[ -n "${GUEST_FEATURE_SET:-}" ]]; then
+  echo "$(date) Enabling guest feature set: ${GUEST_FEATURE_SET}"
+  HCP_CREATE_ARGS+=(--feature-set "${GUEST_FEATURE_SET}")
+fi
+hcp "${HCP_CREATE_ARGS[@]}" --render-sensitive --render > "${HC_MANIFEST}"
  #--vm-node-selector role=kubevirt \
 
 echo "$(date) Rendered HCP manifests to ${HC_MANIFEST}"
@@ -138,6 +144,15 @@ echo "$(date) NodePort pinned to ${FIXED_NODEPORT} on Service ${KAPI_SVC_NAME}"
 
 oc wait --timeout=45m --for=condition=Available --namespace="${HC_NS}" hostedclusters.hypershift.openshift.io/"${HC_NAME}"
 echo "$(date) Kubevirt cluster is available"
+
+if [[ -n "${GUEST_FEATURE_SET:-}" ]]; then
+  hc_feature_set="$(oc get hostedcluster "${HC_NAME}" -n "${HC_NS}" -o jsonpath='{.spec.configuration.featureGate.featureSet}')"
+  if [[ "${hc_feature_set}" != "${GUEST_FEATURE_SET}" ]]; then
+    echo "$(date) ERROR: HostedCluster featureSet is '${hc_feature_set}', expected '${GUEST_FEATURE_SET}'"
+    exit 1
+  fi
+  echo "$(date) ✓ HostedCluster spec.configuration.featureGate.featureSet is ${hc_feature_set}"
+fi
 
 # --- Step 2: Retrieve the guest cluster kubeconfig ---
 echo "$(date) Retrieving guest cluster kubeconfig"

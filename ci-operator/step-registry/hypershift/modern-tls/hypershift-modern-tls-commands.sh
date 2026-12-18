@@ -7,7 +7,13 @@ export KUBECONFIG=${SHARED_DIR}/kubeconfig
 
 if [[ -f "${SHARED_DIR}/cluster-name" ]]; then
   HOSTED_CLUSTER_NAME="$(<"${SHARED_DIR}/cluster-name")"
-  HOSTED_CLUSTER_NAMESPACE="clusters"
+  # AWS HyperShift defaults to the clusters namespace; IBM Z kubevirt HCP
+  # writes the real HostedCluster namespace to SHARED_DIR/cluster-namespace.
+  if [[ -f "${SHARED_DIR}/cluster-namespace" ]]; then
+    HOSTED_CLUSTER_NAMESPACE="$(<"${SHARED_DIR}/cluster-namespace")"
+  else
+    HOSTED_CLUSTER_NAMESPACE="clusters"
+  fi
 else
   HOSTED_CLUSTER_NAME=$(oc get hostedcluster -A -o jsonpath='{.items[0].metadata.name}')
   HOSTED_CLUSTER_NAMESPACE=$(oc get hostedcluster -A -o jsonpath='{.items[0].metadata.namespace}')
@@ -25,6 +31,170 @@ fi
 
 echo "Found HostedCluster: ${HOSTED_CLUSTER_NAME} in namespace ${HOSTED_CLUSTER_NAMESPACE}"
 echo "Hosted control plane namespace: ${HCP_NAMESPACE}"
+
+# IBM Z kubevirt create (hcpvirt-oz) may set spec.pausedUntil=true so CPO does not
+# reset the ingress-operator NO_PROXY workaround. That pause also blocks MCS/ignition
+# payload updates, so NodePool config never rolls after a TLS Security Profile change.
+# Clear it before recording baselines / applying Modern TLS, then restore the
+# NO_PROXY + pause workaround before guest stability checks. Other modern-tls
+# consumers (no pausedUntil / no test-apps LB) are unaffected.
+HOSTEDCLUSTER_CLEARED_PAUSE=false
+HCPVIRT_OZ_LB_IP=""
+HCPVIRT_OZ_RESTORE_NOPROXY=false
+
+# Lookup test-apps LB. Distinguishes absence vs API failure (do not || true).
+# Sets HCPVIRT_OZ_LB_IP on success. Returns:
+#   0 = LB IP available
+#   1 = service absent or IP empty/pending after retries (genuine no-workaround path)
+#   2 = oc/API failure
+lookup_test_apps_lb_ip() {
+  local attempt err_file out rc
+  err_file="$(mktemp)"
+  for attempt in $(seq 1 12); do
+    out=""
+    set +e
+    out="$(oc get svc test-apps -n "${HCP_NAMESPACE}" -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>"${err_file}")"
+    rc=$?
+    set -e
+    if [[ ${rc} -ne 0 ]]; then
+      if grep -qiE 'not found|NotFound' "${err_file}"; then
+        rm -f "${err_file}"
+        HCPVIRT_OZ_LB_IP=""
+        return 1
+      fi
+      echo "  test-apps LB lookup failed (attempt ${attempt}/12): $(tr '\n' ' ' <"${err_file}")"
+      sleep 5
+      continue
+    fi
+    if [[ -n "${out}" && "${out}" != "<pending>" ]]; then
+      rm -f "${err_file}"
+      HCPVIRT_OZ_LB_IP="${out}"
+      return 0
+    fi
+    echo "  test-apps LB IP not ready yet ('${out:-<empty>}'), retrying... (${attempt}/12)"
+    sleep 5
+  done
+  if [[ -s "${err_file}" ]] && ! grep -qiE 'not found|NotFound' "${err_file}"; then
+    echo "Error: failed to look up test-apps LB in ${HCP_NAMESPACE}: $(tr '\n' ' ' <"${err_file}")"
+    rm -f "${err_file}"
+    return 2
+  fi
+  rm -f "${err_file}"
+  HCPVIRT_OZ_LB_IP=""
+  return 1
+}
+
+ensure_hostedcluster_unpaused() {
+  local paused_until err_file rc
+  err_file="$(mktemp)"
+  set +e
+  paused_until="$(oc get hostedcluster -n "${HOSTED_CLUSTER_NAMESPACE}" "${HOSTED_CLUSTER_NAME}" -o jsonpath='{.spec.pausedUntil}' 2>"${err_file}")"
+  rc=$?
+  set -e
+  if [[ ${rc} -ne 0 ]]; then
+    echo "Error: failed to read HostedCluster ${HOSTED_CLUSTER_NAMESPACE}/${HOSTED_CLUSTER_NAME}: $(tr '\n' ' ' <"${err_file}")"
+    rm -f "${err_file}"
+    exit 1
+  fi
+  rm -f "${err_file}"
+
+  if [[ -z "${paused_until}" ]]; then
+    echo "HostedCluster is not paused (spec.pausedUntil unset)"
+    return 0
+  fi
+
+  # Capture LB before clearing pause so restore does not depend on a later lookup.
+  echo "Capturing test-apps LB IP before clearing pausedUntil..."
+  set +e
+  lookup_test_apps_lb_ip
+  rc=$?
+  set -e
+  if [[ ${rc} -eq 2 ]]; then
+    exit 1
+  fi
+  if [[ ${rc} -eq 0 ]]; then
+    HCPVIRT_OZ_RESTORE_NOPROXY=true
+    echo "  Saved test-apps LB IP ${HCPVIRT_OZ_LB_IP} for post-TLS NO_PROXY restore"
+  else
+    echo "  test-apps LB not present; will not restore NO_PROXY after TLS rollout"
+  fi
+
+  echo "HostedCluster spec.pausedUntil='${paused_until}' — removing so TLS/NodePool rollout can proceed"
+  oc patch hostedcluster -n "${HOSTED_CLUSTER_NAMESPACE}" "${HOSTED_CLUSTER_NAME}" --type=json \
+    -p '[{"op":"remove","path":"/spec/pausedUntil"}]'
+  HOSTEDCLUSTER_CLEARED_PAUSE=true
+
+  local deadline=$((SECONDS + 300))
+  while (( SECONDS < deadline )); do
+    local hcp_active
+    hcp_active="$(oc get hostedcontrolplane -n "${HCP_NAMESPACE}" "${HOSTED_CLUSTER_NAME}" \
+      -o jsonpath='{.status.conditions[?(@.type=="ReconciliationActive")].status}' 2>/dev/null || true)"
+    if [[ "${hcp_active}" == "True" ]]; then
+      echo "✓ HostedControlPlane ReconciliationActive=True"
+      return 0
+    fi
+    echo "  Waiting for HostedControlPlane ReconciliationActive=True (current='${hcp_active:-<empty>}')..."
+    sleep 10
+  done
+  echo "Warning: HostedControlPlane ReconciliationActive did not become True within 5m; continuing"
+  oc get hostedcontrolplane -n "${HCP_NAMESPACE}" "${HOSTED_CLUSTER_NAME}" \
+    -o jsonpath='{range .status.conditions[*]}{.type}={.status} | {.reason} | {.message}{"\n"}{end}' || true
+}
+
+# Mirror of hypershift-mce-ibmz-create-hcpvirt-oz ingress canary workaround. Only runs
+# when this step cleared pausedUntil and a test-apps LB was captured (or is still available).
+restore_hcpvirt_oz_ingress_workaround() {
+  if [[ "${HOSTEDCLUSTER_CLEARED_PAUSE}" != "true" ]]; then
+    return 0
+  fi
+
+  export KUBECONFIG="${SHARED_DIR}/kubeconfig"
+
+  local lb_ip apps_domain noproxy_cur rc
+  lb_ip="${HCPVIRT_OZ_LB_IP}"
+  if [[ -z "${lb_ip}" || "${lb_ip}" == "<pending>" ]]; then
+    if [[ "${HCPVIRT_OZ_RESTORE_NOPROXY}" != "true" ]]; then
+      echo "HostedCluster was unpaused for TLS rollout without a prior test-apps LB; skipping NO_PROXY restore"
+      return 0
+    fi
+    echo "Cached test-apps LB IP missing; retrying lookup before NO_PROXY restore..."
+    set +e
+    lookup_test_apps_lb_ip
+    rc=$?
+    set -e
+    if [[ ${rc} -eq 2 ]]; then
+      exit 1
+    fi
+    lb_ip="${HCPVIRT_OZ_LB_IP}"
+    if [[ -z "${lb_ip}" || "${lb_ip}" == "<pending>" ]]; then
+      echo "Error: HostedCluster was unpaused and test-apps LB was required for NO_PROXY restore, but LB IP is unavailable"
+      exit 1
+    fi
+  fi
+
+  apps_domain="apps.${HOSTED_CLUSTER_NAME}.phc-cicd.cis.ibm.net"
+  echo "Restoring ingress-operator NO_PROXY workaround for ${apps_domain} (LB ${lb_ip})"
+  oc set env deploy/ingress-operator -n "${HCP_NAMESPACE}" -c ingress-operator \
+    "NO_PROXY=kube-apiserver,${lb_ip},.${apps_domain},phc-cicd.cis.ibm.net,127.0.0.1,localhost"
+
+  echo "Re-pausing HostedCluster so CPO does not reset ingress-operator NO_PROXY"
+  oc patch hostedcluster -n "${HOSTED_CLUSTER_NAMESPACE}" "${HOSTED_CLUSTER_NAME}" --type=merge \
+    -p '{"spec":{"pausedUntil":"true"}}'
+
+  noproxy_cur="$(oc get deploy ingress-operator -n "${HCP_NAMESPACE}" \
+    -o jsonpath='{.spec.template.spec.containers[?(@.name=="ingress-operator")].env[?(@.name=="NO_PROXY")].value}')"
+  echo "ingress-operator NO_PROXY=${noproxy_cur}"
+  if [[ "${noproxy_cur}" != *"${lb_ip}"* ]]; then
+    echo "WARNING: NO_PROXY missing ${lb_ip} after pause; re-applying"
+    oc set env deploy/ingress-operator -n "${HCP_NAMESPACE}" -c ingress-operator \
+      "NO_PROXY=kube-apiserver,${lb_ip},.${apps_domain},phc-cicd.cis.ibm.net,127.0.0.1,localhost"
+  fi
+
+  oc rollout status deploy/ingress-operator -n "${HCP_NAMESPACE}" --timeout=120s || true
+  echo "✓ Restored hcpvirt-oz ingress NO_PROXY workaround and paused HostedCluster"
+}
+
+ensure_hostedcluster_unpaused
 
 NODEPOOL_CONFIG_VERSION_ANNOTATION="hypershift.openshift.io/nodePoolCurrentConfigVersion"
 NODEPOOL_CONFIG_ANNOTATION="hypershift.openshift.io/nodePoolCurrentConfig"
@@ -51,10 +221,56 @@ nodepool_condition_status() {
     -o jsonpath="{.status.conditions[?(@.type==\"${condition_type}\")].status}" 2>/dev/null || true
 }
 
+nodepool_condition_reason() {
+  local nodepool_name=$1
+  local condition_type=$2
+  oc get "nodepool/${nodepool_name}" -n "${HOSTED_CLUSTER_NAMESPACE}" \
+    -o jsonpath="{.status.conditions[?(@.type==\"${condition_type}\")].reason}" 2>/dev/null || true
+}
+
 mapfile -t NODEPOOLS < <(oc get nodepool -n "${HOSTED_CLUSTER_NAMESPACE}" \
   -o jsonpath="{range .items[?(@.spec.clusterName==\"${HOSTED_CLUSTER_NAME}\")]}{.metadata.name}{\"\\n\"}{end}")
 if [[ ${#NODEPOOLS[@]} -eq 0 ]]; then
   mapfile -t NODEPOOLS < <(oc get nodepool -n "${HOSTED_CLUSTER_NAMESPACE}" -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}')
+fi
+
+# After clearing pausedUntil, wait for MCS/ignition payload generation to become valid
+# before recording NodePool baselines. Otherwise TLS rollout can hang on
+# ValidGeneratedPayload=InvalidConfig (machine-config-server configmap out of date).
+wait_nodepools_payload_ready() {
+  if [[ ${#NODEPOOLS[@]} -eq 0 ]]; then
+    return 0
+  fi
+  echo "Waiting for NodePool ValidGeneratedPayload to become ready..."
+  local deadline=$((SECONDS + 600))
+  for np in "${NODEPOOLS[@]}"; do
+    while (( SECONDS < deadline )); do
+      local payload_status payload_reason payload_msg
+      payload_status="$(nodepool_condition_status "${np}" "ValidGeneratedPayload")"
+      payload_reason="$(nodepool_condition_reason "${np}" "ValidGeneratedPayload")"
+      payload_msg="$(oc get "nodepool/${np}" -n "${HOSTED_CLUSTER_NAMESPACE}" \
+        -o jsonpath='{.status.conditions[?(@.type=="ValidGeneratedPayload")].message}' 2>/dev/null || true)"
+      if [[ "${payload_status}" == "True" ]]; then
+        echo "  ✓ NodePool/${np} ValidGeneratedPayload=True"
+        break
+      fi
+      if [[ "${payload_reason}" == "InvalidConfig" ]]; then
+        echo "  NodePool/${np} ValidGeneratedPayload still InvalidConfig: ${payload_msg}"
+      else
+        echo "  NodePool/${np} ValidGeneratedPayload status='${payload_status:-<empty>}' reason='${payload_reason:-<empty>}'"
+      fi
+      sleep 15
+    done
+    if [[ "$(nodepool_condition_status "${np}" "ValidGeneratedPayload")" != "True" ]]; then
+      echo "Warning: NodePool/${np} ValidGeneratedPayload did not become True within 10m; continuing"
+      oc get "nodepool/${np}" -n "${HOSTED_CLUSTER_NAMESPACE}" \
+        -o jsonpath='{range .status.conditions[?(@.type=="ValidGeneratedPayload")]}{.type}={.status} | {.reason} | {.message}{"\n"}{end}' || true
+    fi
+  done
+}
+
+if [[ ${#NODEPOOLS[@]} -gt 0 ]]; then
+  wait_nodepools_payload_ready
 fi
 
 declare -A NODEPOOL_BASELINE_CONFIG_VERSIONS=()
@@ -246,6 +462,10 @@ wait_nodepool_rollout() {
 }
 
 wait_nodepool_rollout
+
+# After TLS/NodePool reconciliation, restore the hcpvirt-oz pause + NO_PROXY
+# workaround before guest stability checks (ingress canary). No-op for other jobs.
+restore_hcpvirt_oz_ingress_workaround
 
 verify_modern_tls_endpoint() {
   local api_server api_host api_port
