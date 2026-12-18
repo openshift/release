@@ -400,6 +400,29 @@ if ! oc wait --timeout=45m --for=condition=Available --namespace="${HC_NS}" host
 fi
 echo "$(date) Agent hosted cluster is available"
 
+# Container image signature policy written to /etc/containers/policy.json on the discovered agents.
+# The JSON is kept readable here and base64-encoded on the fly for the ignition override.
+POLICY_JSON=$(cat <<'JSON'
+{
+    "default": [
+        {
+            "type": "insecureAcceptAnything"
+        }
+    ],
+    "transports":
+        {
+            "docker-daemon":
+                {
+                    "": [{"type":"insecureAcceptAnything"}]
+                }
+        }
+}
+JSON
+)
+POLICY_B64=$(printf '%s\n' "${POLICY_JSON}" | base64 | tr -d '\n')
+IGNITION_OVERRIDE=$(jq -nc --arg src "data:text/plain;charset=utf-8;base64,${POLICY_B64}" \
+  '{ignition:{version:"3.2.0"},storage:{files:[{path:"/etc/containers/policy.json",mode:420,overwrite:true,contents:{source:$src}}]}}')
+
 # Applying InfraEnv
 echo "$(date) Applying InfraEnv"
 cat <<EOF | oc apply -f -
@@ -413,7 +436,7 @@ spec:
   pullSecretRef:
     name: pull-secret
   sshAuthorizedKey: "${ssh_key}"
-  ignitionConfigOverride: '{"ignition":{"version":"3.2.0"},"storage":{"files":[{"path":"/etc/containers/policy.json","mode":420,"overwrite":true,"contents":{"source":"data:text/plain;charset=utf-8;base64,ewogICAgImRlZmF1bHQiOiBbCiAgICAgICAgewogICAgICAgICAgICAidHlwZSI6ICJpbnNlY3VyZUFjY2VwdEFueXRoaW5nIgogICAgICAgIH0KICAgIF0sCiAgICAidHJhbnNwb3J0cyI6CiAgICAgICAgewogICAgICAgICAgICAiZG9ja2VyLWRhZW1vbiI6CiAgICAgICAgICAgICAgICB7CiAgICAgICAgICAgICAgICAgICAgIiI6IFt7InR5cGUiOiJpbnNlY3VyZUFjY2VwdEFueXRoaW5nIn1dCiAgICAgICAgICAgICAgICB9CiAgICAgICAgfQp9"}}]}}'
+  ignitionConfigOverride: '${IGNITION_OVERRIDE}'
 EOF
 
 # Waiting for discovery ISO to become ready
@@ -441,12 +464,18 @@ echo "$(date) Patched nested_kubeconfig server → https://${MGMT_HOST_IP}:${FIX
 
 # Verify the fixed NodePort is reachable via the LPAR HAProxy
 echo "$(date) Probing kube-apiserver via LPAR HAProxy at ${MGMT_HOST_IP}:${FIXED_NODEPORT}"
+READYZ=""
 for i in {1..10}; do
   READYZ=$(curl -sk --connect-timeout 5 "https://${MGMT_HOST_IP}:${FIXED_NODEPORT}/readyz" 2>/dev/null || true)
   echo "$(date) [probe ${i}/10] /readyz: ${READYZ}"
   [[ "${READYZ}" == "ok" ]] && break
   sleep 10
 done
+if [[ "${READYZ}" != "ok" ]]; then
+  echo "$(date) ERROR: kube-apiserver not reachable via LPAR HAProxy at ${MGMT_HOST_IP}:${FIXED_NODEPORT} after 10 probes"
+  dump_debug
+  exit 1
+fi
 
 echo "$(date) Successfully completed the Hosted Cluster creation with type agent in OZ."
 
