@@ -1,0 +1,33 @@
+ref:
+  as: openshift-hyperfleet-install-olmv1
+  from: cli
+  cli: latest
+  commands: openshift-hyperfleet-install-olmv1-commands.sh
+  grace_period: 5m
+  resources:
+    requests:
+      cpu: 10m
+      memory: 100Mi
+  env:
+  - name: PACKAGE_NAME
+    default: "hyperfleet-operator"
+    documentation: The hyperfleet-operator package name in the catalog.
+  - name: CATALOG_NAME
+    default: "hyperfleet-catalog"
+    documentation: The name of the ClusterCatalog serving the CI-built FBC.
+  - name: INSTALL_NAMESPACE
+    default: "hyperfleet"
+    documentation: The namespace into which the operator is deployed.
+  - name: INSTALL_TIMEOUT_MINUTES
+    default: "10"
+    documentation: Timeout in minutes for ClusterCatalog Serving, ClusterExtension
+      Installed, and deployment Available waits.
+  documentation: |-
+    Installs hyperfleet-operator via OLM v1 from the catalog image built by the
+    openshift-hyperfleet-catalog-build step. Reads the catalog image reference
+    from ${SHARED_DIR}/hyperfleet-catalog-image, creates a ClusterCatalog and
+    waits for it to serve, creates the install namespace, ServiceAccount and
+    cluster-admin ClusterRoleBinding, then creates a ClusterExtension and waits
+    for the Installed condition and the operator deployment to become
+    available. The claimed cluster must have OLM v1 available (ClusterCatalog
+    and ClusterExtension APIs); the step fails fast if they are absent.
