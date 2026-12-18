@@ -1,0 +1,26 @@
+workflow:
+  as: baremetalds-e2e-ovn-external-dns
+  steps:
+    env:
+      # External-DNS/External-LB clusters take several post-install kube-apiserver
+      # revision rollouts (~2m each x 3 masters) to settle, which exceeds the shared
+      # 15m default. The cluster does converge; give the stability gate more headroom.
+      CLUSTEROPERATOR_WAIT_TIMEOUT: 30m
+      DEVSCRIPTS_CONFIG: |
+        IP_STACK=v4
+        NETWORK_TYPE=OVNKubernetes
+        ENABLE_BOOTSTRAP_STATIC_IP=true
+        EXTERNAL_LOADBALANCER=true
+        EXTERNAL_DNS=true
+    pre:
+      - ref: baremetalds-devscripts-conf-featureset
+      - chain: baremetalds-ofcir-pre
+    test:
+      - chain: baremetalds-ipi-test
+    post:
+      - chain: baremetalds-ofcir-post
+  documentation: |-
+    This workflow executes the common end-to-end test suite on a cluster provisioned by running dev-scripts
+    on a packet server using NetworkType OVNKubernetes with IPv4 enabled, and with the on-prem External DNS
+    records type (platform.baremetal.dnsRecordsType: External) served by host dnsmasq via an external load
+    balancer. Intended to be paired with FEATURE_SET=TechPreviewNoUpgrade so OnPremDNSRecords-gated tests run.
