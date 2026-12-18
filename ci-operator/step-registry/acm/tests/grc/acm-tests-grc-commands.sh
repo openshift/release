@@ -470,22 +470,33 @@ fi
 rm -f "${_grc_scrubbed_log}"
 set -x  # Re-enable tracing
 
-# Scrub cypress test results before copying to ARTIFACT_DIR
+# Scrub cypress test results before copying to ARTIFACT_DIR.
+#
+# Fail closed, as for the suite log above: a report reaches ${ARTIFACT_DIR}
+# only when BOTH passes succeeded. Both loops below run in a 'find | while'
+# subshell, so a failure cannot be recorded in a variable; each withheld
+# report is appended to the manifest instead, and the manifest is folded back
+# into _grc_scrub_failed once the loops have finished.
+_grc_withheld_manifest="${ARTIFACT_DIR}/withheld-reports.txt"
 set +x  # sed patterns reference escaped secret values
 find test-output/cypress -type f -print0 2>/dev/null | \
     while IFS= read -r -d '' _cy; do
         _cy_tmp="$(mktemp)"
+        _cy_ok=1
         # Pass 1: value-based scrub
         if [[ -n "$_secrets_pattern" ]]; then
-            sed -E "s/${_secrets_pattern}/[REDACTED]/g" "$_cy" > "$_cy_tmp"
+            sed -E "s/${_secrets_pattern}/[REDACTED]/g" "$_cy" > "$_cy_tmp" || _cy_ok=0
         else
-            cp "$_cy" "$_cy_tmp"
+            cp "$_cy" "$_cy_tmp" || _cy_ok=0
         fi
         # Pass 2: pattern-based scrub
-        _scrub_leaktk_patterns -i "$_cy_tmp"
         _cy_rel="${_cy#test-output/}"
-        mkdir -p "$ARTIFACT_DIR/$(dirname "$_cy_rel")"
-        cp "$_cy_tmp" "$ARTIFACT_DIR/$_cy_rel"
+        if (( _cy_ok )) && _scrub_leaktk_patterns -i "$_cy_tmp"; then
+            mkdir -p "$ARTIFACT_DIR/$(dirname "$_cy_rel")"
+            cp "$_cy_tmp" "$ARTIFACT_DIR/$_cy_rel"
+        else
+            printf '%s\t%s\n' "scrub-failed" "$_cy_rel" >> "${_grc_withheld_manifest}"
+        fi
         rm -f "$_cy_tmp"
     done
 set -x
@@ -496,18 +507,28 @@ set +x  # sed patterns reference escaped secret values
 find test-output -name '*.xml' -not -path 'test-output/cypress/*' -print0 2>/dev/null | \
     while IFS= read -r -d '' _xml; do
         _xml_tmp="$(mktemp)"
+        _xml_ok=1
         # Pass 1: value-based scrub
         if [[ -n "$_secrets_pattern" ]]; then
-            sed -E "s/${_secrets_pattern}/[REDACTED]/g" "$_xml" > "$_xml_tmp"
+            sed -E "s/${_secrets_pattern}/[REDACTED]/g" "$_xml" > "$_xml_tmp" || _xml_ok=0
         else
-            cp "$_xml" "$_xml_tmp"
+            cp "$_xml" "$_xml_tmp" || _xml_ok=0
         fi
         # Pass 2: pattern-based scrub
-        _scrub_leaktk_patterns -i "$_xml_tmp"
-        cp --backup=numbered "$_xml_tmp" "$ARTIFACT_DIR/$(basename "$_xml")"
+        if (( _xml_ok )) && _scrub_leaktk_patterns -i "$_xml_tmp"; then
+            cp --backup=numbered "$_xml_tmp" "$ARTIFACT_DIR/$(basename "$_xml")"
+        else
+            printf '%s\t%s\n' "scrub-failed" "$_xml" >> "${_grc_withheld_manifest}"
+        fi
         rm -f "$_xml_tmp"
     done
 set -x
+
+# Fold the subshell loops' outcome back into the step-level failure flag.
+if [[ -s "${_grc_withheld_manifest}" ]]; then
+    _grc_scrub_failed=1
+    echo "ERROR: redaction failed for one or more reports; they were withheld from ${ARTIFACT_DIR}. See withheld-reports.txt" >&2
+fi
 
 # Rewrite JUnit classname to step name (INTEROP-9729): preserve name and suite
 python3 <<'PYEOF' 2>/dev/null || true
