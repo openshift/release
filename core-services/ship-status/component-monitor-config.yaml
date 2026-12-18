@@ -156,6 +156,54 @@ components:
           duration: "5m"
           step: "30s"
           severity: "Down"
+        # Evaluate five minutes of queue depth at 30s steps in one instant query.
+        # Check targets still visible in up and require scrapes newer than 90s.
+        - query: >-
+            (min_over_time((
+              max(pj_rehearse_handlers_queued{clusterName="core-ci",namespace="ci",job="pj-rehearse-plugin"}
+              and on (instance) (time() - timestamp(pj_rehearse_handlers_queued{clusterName="core-ci",namespace="ci",job="pj-rehearse-plugin"}) < 90))
+            )[5m:30s]) < 10)
+            and on () (min(up{clusterName="core-ci",namespace="ci",job="pj-rehearse-plugin"}) == 1)
+            and on () (min(timestamp(up{clusterName="core-ci",namespace="ci",job="pj-rehearse-plugin"})) > time() - 90)
+            unless on () (
+              up{clusterName="core-ci",namespace="ci",job="pj-rehearse-plugin"}
+              unless on (instance) (time() - timestamp(pj_rehearse_handlers_queued{clusterName="core-ci",namespace="ci",job="pj-rehearse-plugin"}) < 90)
+            )
+          failure_query: >-
+            max by (instance) (last_over_time(pj_rehearse_handlers_queued{clusterName="core-ci",namespace="ci",job="pj-rehearse-plugin"}[90s]))
+          severity: "Degraded"
+        # The reason series appears on the first drop. Require two timeout-counter
+        # samples in 90s per current target. Apply the same 90s requirement to
+        # reason series observed in the ten-minute increase window.
+        - query: >-
+            (min(up{clusterName="core-ci",namespace="ci",job="pj-rehearse-plugin"}) == 1)
+            and on () (min(timestamp(up{clusterName="core-ci",namespace="ci",job="pj-rehearse-plugin"})) > time() - 90)
+            unless on () (
+              up{clusterName="core-ci",namespace="ci",job="pj-rehearse-plugin"}
+              unless on (instance) (count_over_time(pj_rehearse_handler_timeouts_total{clusterName="core-ci",namespace="ci",job="pj-rehearse-plugin"}[90s]) >= 2)
+            )
+            unless on () (
+              sum(increase(pj_rehearse_handler_requests_dropped_total{clusterName="core-ci",namespace="ci",job="pj-rehearse-plugin",reason="queue_timeout"}[10m])) >= 2
+            )
+            unless on () (
+              (present_over_time(pj_rehearse_handler_requests_dropped_total{clusterName="core-ci",namespace="ci",job="pj-rehearse-plugin",reason="queue_timeout"}[10m])
+              and on (instance) up{clusterName="core-ci",namespace="ci",job="pj-rehearse-plugin"})
+              unless on (instance) (count_over_time(pj_rehearse_handler_requests_dropped_total{clusterName="core-ci",namespace="ci",job="pj-rehearse-plugin",reason="queue_timeout"}[90s]) >= 2)
+            )
+          failure_query: >-
+            sum by (instance) (increase(pj_rehearse_handler_requests_dropped_total{clusterName="core-ci",namespace="ci",job="pj-rehearse-plugin",reason="queue_timeout"}[10m]))
+          severity: "Degraded"
+        - query: >-
+            (sum(increase(pj_rehearse_handler_timeouts_total{clusterName="core-ci",namespace="ci",job="pj-rehearse-plugin"}[10m])) < 2)
+            and on () (min(up{clusterName="core-ci",namespace="ci",job="pj-rehearse-plugin"}) == 1)
+            and on () (min(timestamp(up{clusterName="core-ci",namespace="ci",job="pj-rehearse-plugin"})) > time() - 90)
+            unless on () (
+              up{clusterName="core-ci",namespace="ci",job="pj-rehearse-plugin"}
+              unless on (instance) (count_over_time(pj_rehearse_handler_timeouts_total{clusterName="core-ci",namespace="ci",job="pj-rehearse-plugin"}[90s]) >= 2)
+            )
+          failure_query: >-
+            sum by (instance) (increase(pj_rehearse_handler_timeouts_total{clusterName="core-ci",namespace="ci",job="pj-rehearse-plugin"}[10m]))
+          severity: "Degraded"
   - component_slug: "downstream-ci"
     sub_component_slug: "retester"
     prometheus_monitor:
