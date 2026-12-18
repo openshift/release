@@ -1,0 +1,71 @@
+ref:
+  as: p2p-ote-cclm-run-suite
+  from: ote-interop
+  commands: p2p-ote-cclm-run-suite-commands.sh
+  timeout: 4h0m0s
+  grace_period: 15m0s
+  resources:
+    requests:
+      cpu: 200m
+      memory: 400Mi
+  documentation: |-
+    Run an ACM+Virt CCLM suite from the ote--interop binary built from
+    RedHatQE/interop-testing (images/Dockerfile.ci).
+
+    Replaces the classic p2p-mtv-execute/verify migration legs. Direction and
+    plan names come from the selected OTE scenario env; this step remaps CI
+    MTV_*/P2P_* variables to the MTV__*/P2P__* names the OTE scripts read.
+
+    Requires KUBECONFIG (hub) and SHARED_DIR with spoke kubeconfigs written by
+    earlier ACM/p2p steps. Presets:
+      - preset//acm//cclm--2spoke
+      - preset//acm//cclm--hub-spoke
+  env:
+  - name: OTE_SUITE
+    default: "preset//acm//cclm--2spoke"
+    documentation: |-
+      OTE suite identifier passed to `ote--interop run-suite`.
+      Precedence (highest wins): job/test `env` → chain `env` → this ref default.
+      Defaults: 2spoke chain leaves this default; hub-spoke chain/job sets
+      preset//acm//cclm--hub-spoke. Explicit job env is the source of truth.
+  - name: OTE_COMPONENT
+    default: "acm:layered-product:interop-test"
+    documentation: OTE component that owns the CCLM catalog.
+  - name: MTV_TEST_VM_COUNT
+    default: "1"
+    documentation: Remapped to MTV__TEST_VM_COUNT for OTE execute/verify.
+  - name: MTV_VM_SSH_VERIFY
+    default: "true"
+    documentation: Remapped to MTV__VM_SSH_VERIFY.
+  - name: MTV_VM_DATA_INTEGRITY
+    default: "true"
+    documentation: Remapped to MTV__VM_DATA_INTEGRITY.
+  - name: MTV_MIGRATION_TIMEOUT
+    default: "15m"
+    documentation: Remapped to MTV__MIGRATION_TIMEOUT.
+  - name: MTV_PLAN_USE_KUBEADMIN_OAUTH
+    default: "true"
+    documentation: |-
+      Remapped to MTV__PLAN_USE_KUBEADMIN_OAUTH. CI hub kubeconfigs are typically
+      system:admin; mint kube:admin via SHARED_DIR/kubeadmin-password for Plan
+      admission under Constrained Impersonation (matches local OTE CCLM PASS).
+  - name: P2P_HS_VM_COUNT
+    default: "5"
+    documentation: Remapped to P2P__HS__VM_COUNT / used when MTV_TEST_VM_COUNT unset.
+  - name: P2P_HS_SPOKE_VM_PREFIX
+    default: "test-vm"
+    documentation: Remapped to P2P__HS__SPOKE_VM_PREFIX.
+  - name: P2P_CCLM_DEBUG_MODE
+    default: "false"
+    documentation: Remapped to P2P__CCLM__DEBUG_MODE.
+  - name: MTV_HS_SPOKE_VM_PREFIX
+    default: "test-vm"
+    documentation: |-
+      Hub-spoke spoke VM prefix (job override compatibility). Prefer
+      P2P_HS_SPOKE_VM_PREFIX; remapped to P2P__HS__SPOKE_VM_PREFIX when set.
+  - name: P2P_MIGRATION_DIRECTION
+    default: "both"
+    documentation: |-
+      Hub-spoke direction hint retained for job env compatibility. OTE hub-spoke
+      scenarios encode direction via scenario env; this value is exported for
+      scripts that still read it.
