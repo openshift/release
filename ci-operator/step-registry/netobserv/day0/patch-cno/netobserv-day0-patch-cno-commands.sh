@@ -106,6 +106,49 @@ echo "`date +%s`" > "${SHARED_DIR}/netobserv-start-time.txt"
 #  let netobserv soak on the cluster
 sleep 1800
 
+# Re-verify all components after soak — pods can flap during the 30-min window,
+# causing FlowCollector Ready to regress. Wait for full recovery before handing
+# off to measure-resource steps.
+echo "Post-soak: re-verifying all NetObserv components..."
+
+POST_SOAK_TIMEOUT=600
+POST_SOAK_END=$(( SECONDS + POST_SOAK_TIMEOUT ))
+while true; do
+    FC_READY=$(oc get flowcollector/cluster \
+        -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || echo "")
+    if [[ "${FC_READY}" == "True" ]]; then
+        echo "Post-soak: FlowCollector Ready=True confirmed"
+        break
+    fi
+    if [[ "${SECONDS}" -ge "${POST_SOAK_END}" ]]; then
+        echo "ERROR: FlowCollector not Ready after ${POST_SOAK_TIMEOUT}s post-soak wait" >&2
+        oc get flowcollector/cluster -o jsonpath='{.status}' 2>&1 | python3 -m json.tool >&2 || true
+        exit 1
+    fi
+    echo "Post-soak: FlowCollector Ready=${FC_READY:-unknown}, retrying in 30s..."
+    sleep 30
+done
+
+DS_NAME=$(oc get daemonset -n "${NETOBSERV_PRIVILEGED_NAMESPACE}" \
+    -l app=netobserv-ebpf-agent -o jsonpath='{.items[0].metadata.name}')
+while true; do
+    DESIRED=$(oc get daemonset "${DS_NAME}" -n "${NETOBSERV_PRIVILEGED_NAMESPACE}" \
+        -o jsonpath='{.status.desiredNumberScheduled}')
+    READY=$(oc get daemonset "${DS_NAME}" -n "${NETOBSERV_PRIVILEGED_NAMESPACE}" \
+        -o jsonpath='{.status.numberReady}')
+    if [[ -n "${DESIRED}" && "${READY}" == "${DESIRED}" && "${READY}" != "0" ]]; then
+        echo "Post-soak: eBPF agent DaemonSet Ready: ${READY}/${DESIRED}"
+        break
+    fi
+    if [[ "${SECONDS}" -ge "${POST_SOAK_END}" ]]; then
+        echo "ERROR: eBPF agent DaemonSet ${DS_NAME} not fully Ready after post-soak wait (${READY:-0}/${DESIRED:-0})" >&2
+        oc get daemonset "${DS_NAME}" -n "${NETOBSERV_PRIVILEGED_NAMESPACE}" -o yaml >&2 || true
+        exit 1
+    fi
+    echo "Post-soak: eBPF agents ${READY:-0}/${DESIRED:-0}, retrying in 30s..."
+    sleep 30
+done
+
 # Save component state to artifacts for debugging
 oc get flowcollector/cluster -o json > "${ARTIFACT_DIR}/flowcollector.json" || true
 oc get pods -n "${NETOBSERV_OPERATOR_NAMESPACE}" -o wide > "${ARTIFACT_DIR}/pods-netobserv-operator.txt" || true
