@@ -9,9 +9,13 @@ set -o pipefail
 # transient memory pressure is being absorbed by background reclaim
 # (tuned) or stalling etcd through direct reclaim (untuned).
 #
-# Observers start before the cluster exists, so we must wait for the
-# shared kubeconfig and retry token minting until the monitoring stack
-# is rolled out.
+# Observers start before the cluster exists, so we wait for the shared
+# kubeconfig and retry token minting until the monitoring stack is
+# rolled out. Queries go to the prometheus-k8s ROUTE with a
+# prometheus-k8s service-account token, following the pattern proven by
+# the network-mtu-migration step; -k is required because the route's
+# certificate is signed by the cluster's own ingress CA. Failures are
+# recorded as status rows in the CSV so they can never be silent.
 
 OUT="${ARTIFACT_DIR}/kernel-reclaim-samples.csv"
 INTERVAL="${OBSERVER_KERNEL_RECLAIM_INTERVAL:-30}"
@@ -51,36 +55,52 @@ parse() {
 }
 
 TOKEN=""
-THANOS=""
+PROMHOST=""
 
 mint() {
-  # (Re-)acquire a monitoring token and the thanos host. Retries are
-  # cheap and expected until the cluster and its monitoring stack are up.
+  # (Re-)acquire a monitoring token and the prometheus route host.
+  # Retries are cheap and expected until the cluster and its
+  # monitoring stack are up.
   TOKEN=$(oc create token -n openshift-monitoring prometheus-k8s --duration=24h 2>/dev/null) || TOKEN=""
   if [ -n "${TOKEN}" ]; then
-    THANOS=$(oc get route thanos-querier -n openshift-monitoring -o jsonpath='{.spec.host}' 2>/dev/null) || THANOS=""
+    PROMHOST=$(oc get route prometheus-k8s -n openshift-monitoring -o jsonpath='{.spec.host}' 2>/dev/null) || PROMHOST=""
   fi
 }
 
+note() {
+  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ),status,observer,$1" >> "${OUT}"
+}
+
 query() {
-  # query <promql>  -> lines of "series<TAB>value"
-  if [ -z "${THANOS}" ]; then
+  # query <promql> -> lines of "series<TAB>value"
+  if [ -z "${PROMHOST}" ]; then
     return 1
   fi
-  curl -s --max-time 20 -H "Authorization: Bearer ${TOKEN}" \
-    "https://${THANOS}/api/v1/query" --data-urlencode "query=$1" | parse
+  curl -sk --max-time 20 -H "Authorization: Bearer ${TOKEN}" \
+    "https://${PROMHOST}/api/v1/query" --data-urlencode "query=$1"
 }
 
 record() {
   # record <kind> <promql>
-  local ts kind promql
+  local ts kind promql http
   ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   kind=$1
   promql=$2
-  query "${promql}" | while IFS=$'\t' read -r series value; do
+  local tmp
+  tmp=$(mktemp)
+  http=$(curl -sk --max-time 20 -o "${tmp}" -w '%{http_code}' \
+    -H "Authorization: Bearer ${TOKEN}" \
+    "https://${PROMHOST}/api/v1/query" --data-urlencode "query=${promql}") || http="000"
+  if [ "${http}" != "200" ]; then
+    note "query-http-${http:-000}-${kind}"
+    rm -f "${tmp}"
+    return 0
+  fi
+  python3 "${PARSE_PY}" < "${tmp}" | while IFS=$'\t' read -r series value; do
     [ -n "${series}" ] || continue
     echo "${ts},${kind},${series},${value}" >> "${OUT}"
   done
+  rm -f "${tmp}"
 }
 
 # Wait for the cluster kubeconfig to exist (observers start before install).
@@ -97,13 +117,14 @@ else
 fi
 
 echo "observer sampling: interval=${INTERVAL}s"
+errcount=0
 while true; do
-  if [ -z "${THANOS}" ]; then
+  if [ -z "${PROMHOST}" ]; then
     mint
-    if [ -n "${THANOS}" ]; then
-      echo "$(date -u +%Y-%m-%dT%H:%M:%SZ),status,observer,thanos-connected" >> "${OUT}"
+    if [ -n "${PROMHOST}" ]; then
+      note "prometheus-connected"
     else
-      echo "$(date -u +%Y-%m-%dT%H:%M:%SZ),status,observer,waiting-for-monitoring" >> "${OUT}"
+      note "waiting-for-monitoring"
     fi
   fi
   # major faults per second, per node
