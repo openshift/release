@@ -95,7 +95,7 @@ releases:
       product: ocp
       relative: 1
       stream: ci
-      version: "5.3"
+      version: "5.0"
   latest:
     integration:
       include_built_images: true
@@ -105,17 +105,22 @@ releases:
     candidate:
       product: ocp
       stream: ci
-      version: "5.3"
+      version: "5.0"
+  latest-51:
+    candidate:
+      product: ocp
+      stream: ci
+      version: "5.1"
   latest-421:
     candidate:
       product: ocp
       stream: ci
-      version: "5.3"
+      version: "4.21"
   latest-422:
     candidate:
       product: ocp
       stream: ci
-      version: "5.3"
+      version: "4.22"
   multi-latest:
     candidate:
       architecture: multi
@@ -339,6 +344,8 @@ tests:
   steps:
     cluster_profile: hypershift-aws
     env:
+      E2E_AWS_KMS_KEY_ARN_ALTERNATE: alias/hypershift-ci-alternate
+      HYPERSHIFT_ETCD_KMS_KEY_ALIAS: alias/hypershift-ci
       NODEPOOL_N1_VERSION: "5.1"
       TECH_PREVIEW_NO_UPGRADE: "true"
     workflow: hypershift-aws-e2e-v2
@@ -489,6 +496,7 @@ tests:
   steps:
     cluster_profile: hypershift-azure
     env:
+      E2E_AZURE_KMS_ROTATION_ENABLED: "true"
       ENABLE_HYPERSHIFT_CERT_ROTATION_SCALE: "true"
       NODEPOOL_N1_VERSION: "5.1"
     workflow: hypershift-azure-e2e-v2-self-managed
@@ -783,13 +791,13 @@ tests:
   steps:
     cluster_profile: hypershift-aws
     env:
-      CLUSTER_TYPE_OVERRIDE: openstack-vh-mecha-central
+      CLUSTER_TYPE_OVERRIDE: openstack-vexxhost
       TECH_PREVIEW_NO_UPGRADE: "true"
       TEST_CSI_DRIVER_MANIFEST: manifest-openstack-cinder.yaml
       TEST_SUITE: openshift/csi
     leases:
     - env: OPENSTACK_CLOUD
-      resource_type: openstack-vh-mecha-central-quota-slice
+      resource_type: openstack-vexxhost-quota-slice
     workflow: hypershift-openstack-aws-conformance
 - always_run: false
   as: e2e-openstack-aws-csi-manila
@@ -799,13 +807,14 @@ tests:
   steps:
     cluster_profile: hypershift-aws
     env:
-      CLUSTER_TYPE_OVERRIDE: openstack-vh-mecha-central
+      CLUSTER_TYPE_OVERRIDE: openstack-vexxhost
+      MANILA_SHARE_NETWORK_ID: b4b69cfe-b06e-4b01-ac34-4faa4bf94503
       TECH_PREVIEW_NO_UPGRADE: "true"
       TEST_CSI_DRIVER_MANIFEST: manifest-openstack-manila.yaml
       TEST_SUITE: openshift/csi
     leases:
     - env: OPENSTACK_CLOUD
-      resource_type: openstack-vh-mecha-central-quota-slice
+      resource_type: openstack-vexxhost-quota-slice
     workflow: hypershift-openstack-aws-conformance
 - always_run: false
   as: e2e-aws-autonode-standalone-ko
