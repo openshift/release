@@ -11,7 +11,9 @@ function log() {
 # Grant the operator's VMotion privilege role at the root folder,
 # propagated, so it reaches source VMs and all target objects.
 # shortcut: assumes the lease user may manage roles/permissions on the
-# lease vCenters; escalate to the CI vSphere team if this grant fails.
+# lease vCenters; if the role create/update or the permission grant below
+# fails with a permission fault, escalate to the CI vSphere team (DPP) to
+# add the same 8 privileges to the vsphere-elastic lease role directly.
 grant_vmotion_role() {
   local role_name="vcf-migration-vmotion"
   local privileges=(
@@ -29,7 +31,7 @@ grant_vmotion_role() {
   else
     govc role.create "${role_name}" "${privileges[@]}"
   fi
-  govc perms.grant -principal "${GOVC_USERNAME}" -role "${role_name}" -propagate /
+  govc permissions.set -principal "${GOVC_USERNAME}" -role "${role_name}" -propagate /
 }
 
 if [[ "${CLUSTER_PROFILE_NAME:-}" != "vsphere-elastic" ]]; then
