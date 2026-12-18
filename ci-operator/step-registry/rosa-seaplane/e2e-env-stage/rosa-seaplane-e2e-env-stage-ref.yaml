@@ -31,13 +31,17 @@ ref:
     documentation: |-
       Git ref of openshift-online/rosa-seaplane used to resolve suite pins
       for the standing environment. When set it must be a full 40-char
-      commit SHA and pins resolution to that exact commit; when unset, the
-      ROSA_SEAPLANE_GIT_REF branch HEAD is resolved instead.
+      commit SHA and pins resolution to that exact commit, overriding the
+      environment's own git.revision pin; when unset, that pin is used,
+      falling back to the ROSA_SEAPLANE_GIT_REF branch HEAD.
   - name: ROSA_SEAPLANE_GIT_REF
     default: "main"
     documentation: |-
-      Branch of openshift-online/rosa-seaplane whose HEAD is resolved for
-      pin resolution when no full-SHA ROSA_REGIONAL_PLATFORM_REF is set.
+      Branch of openshift-online/rosa-seaplane whose HEAD is resolved when
+      no full-SHA ROSA_REGIONAL_PLATFORM_REF is set. Stage is pinned
+      (config key git.revision in deploy/stage/<region>/_merged_config.yaml
+      is a commit SHA), so in practice that pin wins and this branch is
+      only used to read it — promotion PRs bumping the pin land there.
   - name: E2E_ENVIRONMENT
     default: "stage"
     documentation: |-
