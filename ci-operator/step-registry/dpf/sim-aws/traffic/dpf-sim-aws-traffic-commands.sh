@@ -7,7 +7,8 @@ source "${SHARED_DIR}/dpf-sim-ssh-user.sh"
 source "${SHARED_DIR}/dpf-sim-hypervisors.env"
 export KUBECONFIG="${SHARED_DIR}/kubeconfig"
 k=(oc --request-timeout=25s)
-ns="dpf-traffic-$(date -u +%m%d%H%M%S)-$$"
+# Kubernetes command expansion collapses $$ before Bash sees the script.
+ns="dpf-traffic-$(date -u +%m%d%H%M%S)-${BASHPID}"
 image=registry.access.redhat.com/ubi9/python-312@sha256:2555bda33c1cc13eeaa909bb4433909dd28d4ea6b9011775ac93a1c4784c0c4c
 ssh_key=$(dpf_sim_ssh_key)
 created=false
