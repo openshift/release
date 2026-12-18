@@ -48,6 +48,7 @@ tests:
     cluster_profile: aws-cspi-qe
     env:
       ACM_SUBSCRIPTION_NAMESPACE: ocm
+      ACS_SUBSCRIPTION_NAMESPACE: openshift-operators
       AWS_COMPUTE_VOLUME_SIZE: "500"
       BASE_DOMAIN: cspilp.interop.ccitredhat.com
       COMPUTE_NODE_REPLICAS: "6"
@@ -63,9 +64,10 @@ tests:
       OPERATORS: |
         [
           {"name": "advanced-cluster-management", "source": "redhat-operators", "channel": "release-2.17", "install_namespace": "ocm", "target_namespaces": "ocm", "operator_group": "acm-operator-group"},
+          {"name": "rhacs-operator", "source": "redhat-operators", "channel": "rhacs-4.10", "install_namespace": "openshift-operators"},
           {"name": "quay-operator", "source": "redhat-operators", "channel": "stable-3.17", "install_namespace": "openshift-operators"}
         ]
-      OPP_OPERATORS: advanced-cluster-management,quay-operator
+      OPP_OPERATORS: advanced-cluster-management,rhacs-operator,quay-operator
       ZONES_COUNT: "3"
     post:
     - ref: gather-aws-console
@@ -89,6 +91,8 @@ tests:
     - ref: interop-opp-upgrade
     - ref: cucushift-upgrade-healthcheck
     - ref: interop-opp-product-upgrade-acm
+    - ref: interop-opp-product-upgrade-acs
+    - ref: interop-opp-product-upgrade-quay
     - ref: interop-opp-smoke
     - ref: interop-opp-skip-ratio-gate
 zz_generated_metadata:
