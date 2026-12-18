@@ -15,6 +15,10 @@ base_images:
     name: "4.22"
     namespace: ocp
     tag: installer
+  upi-installer:
+    name: "4.22"
+    namespace: ocp
+    tag: upi-installer
 build_root:
   image_stream_tag:
     name: release
@@ -86,11 +90,9 @@ tests:
           memory: 200Mi
     workflow: generic-claim
 - as: e2e-ibio
-  capabilities:
-  - intranet
   skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)|(^go\.mod$)|(^vendor/modules\.txt$)
   steps:
-    cluster_profile: packet-assisted
+    cluster_profile: openshift-org-aws
     dependencies:
       BIP_ORCHESTRATE_VM_REF: pipeline:bip-orchestrate-vm
       IB_ORCHESTRATE_VM_REF: pipeline:ib-orchestrate-vm
@@ -98,9 +100,8 @@ tests:
       IBIO_IMAGE: image-based-install-operator
       OPENSHIFT_INSTALL_RELEASE_IMAGE: release:latest
     env:
-      CLUSTERTYPE: assisted_medium_el9
       SEED_IMAGE_TAG: "4.22"
-    workflow: image-based-install-operator-ofcir
+    workflow: image-based-install-operator-ec2
 - always_run: false
   as: e2e-ibio-v4v6
   capabilities:
