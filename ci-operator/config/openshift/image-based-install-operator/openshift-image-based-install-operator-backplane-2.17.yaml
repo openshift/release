@@ -28,6 +28,7 @@ images:
       FROM placeholder
     from: src
     to: image-based-install-operator-code
+  skip_if_only_changed: (^renovate\.json$)
 promotion:
   to:
   - name: "2.17"
@@ -52,13 +53,13 @@ tests:
   container:
     from: src
   restrict_network_access: false
-  skip_if_only_changed: (^(docs|config)/)|(\.md$)|((^|/)OWNERS$)
+  skip_if_only_changed: (^(docs|config)/)|(\.md$)|((^|/)OWNERS$)|(^renovate\.json$)
 - as: unit-test
   commands: HOME=/tmp make test
   container:
     from: src
   restrict_network_access: false
-  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)
+  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)|(^renovate\.json$)
 - as: integration
   cluster_claim:
     architecture: amd64
@@ -68,7 +69,7 @@ tests:
     timeout: 1h0m0s
     version: "4.17"
   restrict_network_access: false
-  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)
+  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)|(^renovate\.json$)
   steps:
     allow_best_effort_post_steps: true
     test:
@@ -88,7 +89,7 @@ tests:
 - as: e2e-ibio
   capabilities:
   - intranet
-  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)|(^go\.mod$)|(^vendor/modules\.txt$)
+  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)|(^go\.mod$)|(^vendor/modules\.txt$)|(^renovate\.json$)
   steps:
     cluster_profile: packet-assisted
     dependencies:
@@ -130,7 +131,7 @@ tests:
   capabilities:
   - intranet
   optional: true
-  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)|(^go\.mod$)|(^vendor/modules\.txt$)
+  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)|(^go\.mod$)|(^vendor/modules\.txt$)|(^renovate\.json$)
   steps:
     cluster_profile: packet-assisted
     dependencies:
@@ -183,6 +184,7 @@ tests:
       RELEASE_REF: backplane-2.17
     workflow: ocm-ci-manifest-update
 - as: verify-deps
+  skip_if_only_changed: (^renovate\.json$)
   steps:
     env:
       CHECK_MOD_LIST: "false"
