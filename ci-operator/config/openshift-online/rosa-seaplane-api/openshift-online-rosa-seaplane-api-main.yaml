@@ -111,62 +111,7 @@ tests:
       CI_IMAGE_1: platform-api
       CI_IMAGE_2: seaplane-operator
     env:
-      ROSA_REGIONAL_COMPONENTS: |
-        - image: CI_IMAGE_1
-          repo: quay.io/rrp-dev-ci/platform-api
-          target: argocd/config/regional-cluster/seaplane-api/values.yaml
-          override:
-            seaplane-api:
-              app:
-                image:
-                  repository: IMAGE_REPO
-                  tag: IMAGE_TAG
-        - image: CI_IMAGE_2
-          repo: quay.io/rrp-dev-ci/seaplane-operator
-          target: argocd/config/regional-cluster/seaplane-operator/values.yaml
-          override:
-            seaplane-operator:
-              image:
-                repository: IMAGE_REPO
-                tag: IMAGE_TAG
-    workflow: rosa-seaplane-ephemeral-e2e
-- always_run: false
-  as: on-demand-e2e-v2
-  steps:
-    dependencies:
-      CI_IMAGE_1: platform-api
-      CI_IMAGE_2: seaplane-operator
-    env:
-      E2E_SUITES: api zoa rosa-cli monitoring lifecycle
-      ROSA_REGIONAL_COMPONENTS: |
-        - image: CI_IMAGE_1
-          repo: quay.io/rrp-dev-ci/platform-api
-          target: argocd/config/regional-cluster/seaplane-api/values.yaml
-          override:
-            seaplane-api:
-              app:
-                image:
-                  repository: IMAGE_REPO
-                  tag: IMAGE_TAG
-        - image: CI_IMAGE_2
-          repo: quay.io/rrp-dev-ci/seaplane-operator
-          target: argocd/config/regional-cluster/seaplane-operator/values.yaml
-          override:
-            seaplane-operator:
-              image:
-                repository: IMAGE_REPO
-                tag: IMAGE_TAG
-    workflow: rosa-seaplane-ephemeral-e2e-v2
-- always_run: false
-  as: on-demand-e2e-rosa
-  steps:
-    dependencies:
-      CI_IMAGE_1: platform-api
-      CI_IMAGE_2: seaplane-operator
-    env:
-      E2E_SKIP_HCP: "true"
-      E2E_SKIP_ROSA_CLI: "false"
-      ROSA_LABEL_FILTER: seaplane-sanity
+      E2E_SUITES: api rosa-cli monitoring lifecycle
       ROSA_REGIONAL_COMPONENTS: |
         - image: CI_IMAGE_1
           repo: quay.io/rrp-dev-ci/platform-api
@@ -197,7 +142,7 @@ tests:
       E2E_SUITES: rosa-cli-basic rosa-cli-basic-2 rosa-cli-fips rosa-cli-advanced
         rosa-cli-private
       ROSA_REGIONAL_TEARDOWN_FIRE_AND_FORGET: "false"
-    workflow: rosa-seaplane-ephemeral-e2e-v2
+    workflow: rosa-seaplane-ephemeral-e2e
 zz_generated_metadata:
   branch: main
   org: openshift-online
