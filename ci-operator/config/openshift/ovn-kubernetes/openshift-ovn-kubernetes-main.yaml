@@ -897,6 +897,8 @@ tests:
       BASE_DOMAIN: qe.devcluster.openshift.com
       COMPUTE_NODE_TYPE: m6a.4xlarge
       CONTROL_PLANE_INSTANCE_TYPE: m6a.4xlarge
+      DISABLE_UDN_ARP_NDP_FLOOD: "true"
+      EXTRA_FLAGS: --gateway-check
       NAMESPACES_PER_CUDN: "1"
       OPENSHIFT_INFRA_NODE_INSTANCE_TYPE: r5.4xlarge
       ORION_CONFIG: examples/small-scale-cudn-density-single-ns-800.yaml
@@ -906,9 +908,11 @@ tests:
     post:
     - chain: ipi-aws-post
     pre:
+    - ref: ovn-conf-disable-udn-arp-ndp-flood-manifest
     - chain: ipi-aws-pre
     - chain: create-infra-move-ingress-monitoring-registry
     - ref: openshift-qe-workers-scale
+    - ref: ovn-conf-disable-udn-arp-ndp-flood-verify
     test:
     - chain: openshift-qe-cudn-density
 - always_run: false
@@ -921,6 +925,8 @@ tests:
       BASE_DOMAIN: qe.devcluster.openshift.com
       COMPUTE_NODE_TYPE: m6a.4xlarge
       CONTROL_PLANE_INSTANCE_TYPE: m6a.4xlarge
+      DISABLE_UDN_ARP_NDP_FLOOD: "true"
+      EXTRA_FLAGS: --gateway-check
       NAMESPACES_PER_CUDN: "1"
       OPENSHIFT_INFRA_NODE_INSTANCE_TYPE: r5.4xlarge
       ORION_CONFIG: examples/small-scale-cudn-density-single-ns-1000.yaml
@@ -930,9 +936,11 @@ tests:
     post:
     - chain: ipi-aws-post
     pre:
+    - ref: ovn-conf-disable-udn-arp-ndp-flood-manifest
     - chain: ipi-aws-pre
     - chain: create-infra-move-ingress-monitoring-registry
     - ref: openshift-qe-workers-scale
+    - ref: ovn-conf-disable-udn-arp-ndp-flood-verify
     test:
     - chain: openshift-qe-cudn-density
 - always_run: false
@@ -946,17 +954,21 @@ tests:
       BASE_DOMAIN: ibmcloud-perfscale.devcluster.openshift.com
       COMPUTE_NODE_TYPE: bxf-16x64
       CONTROL_PLANE_INSTANCE_TYPE: bx3d-96x480
+      DISABLE_UDN_ARP_NDP_FLOOD: "true"
       DISK_NAME: vdb
       ENABLE_LAYER_3: "false"
-      KB_FLAGS: --set=metricsEndpoints.0.step=2m --set=metricsEndpoints.1.step=2m
+      KB_FLAGS: --gateway-check --set=metricsEndpoints.0.step=2m --set=metricsEndpoints.1.step=2m
         --local-indexing
+      NAMESPACES_PER_CUDN: "1"
       OPENSHIFT_INFRA_NODE_INSTANCE_TYPE: bxf-64x256
+      OVERRIDE_ITERATIONS: "1000"
       RESOURCE_GROUP: ocp-cpt
       RUN_ORION: "false"
       SET_ENV_BY_PLATFORM: custom
       ZONES_COUNT: "3"
     test:
     - ref: openshift-qe-workers-scale
+    - ref: ovn-conf-disable-udn-arp-ndp-flood-verify
     - chain: openshift-qe-cudn-density
     workflow: openshift-qe-installer-ibmcloud-ipi-ovn
 - always_run: false
@@ -969,8 +981,9 @@ tests:
       BASE_DOMAIN: qe.devcluster.openshift.com
       COMPUTE_NODE_TYPE: m6a.4xlarge
       CONTROL_PLANE_INSTANCE_TYPE: m6a.4xlarge
-      EXTRA_FLAGS: --incremental-step-size=200 --incremental-step-delay=5m --incremental-pattern=linear
-        --timeout=8h
+      DISABLE_UDN_ARP_NDP_FLOOD: "true"
+      EXTRA_FLAGS: --gateway-check --incremental-step-size=200 --incremental-step-delay=5m
+        --incremental-pattern=linear --timeout=8h
       NAMESPACES_PER_CUDN: "1"
       OPENSHIFT_INFRA_NODE_INSTANCE_TYPE: r5.4xlarge
       ORION_CONFIG: examples/small-scale-cudn-incremental-1000.yaml
@@ -980,9 +993,11 @@ tests:
     post:
     - chain: ipi-aws-post
     pre:
+    - ref: ovn-conf-disable-udn-arp-ndp-flood-manifest
     - chain: ipi-aws-pre
     - chain: create-infra-move-ingress-monitoring-registry
     - ref: openshift-qe-workers-scale
+    - ref: ovn-conf-disable-udn-arp-ndp-flood-verify
     test:
     - chain: openshift-qe-cudn-density
 - always_run: false
@@ -995,7 +1010,8 @@ tests:
       BASE_DOMAIN: qe.devcluster.openshift.com
       COMPUTE_NODE_TYPE: m5.4xlarge
       CONTROL_PLANE_INSTANCE_TYPE: m7a.8xlarge
-      EXTRA_FLAGS: --log-level=debug --qps=20 --burst=20 --incremental-step-size=200
+      DISABLE_UDN_ARP_NDP_FLOOD: "true"
+      EXTRA_FLAGS: --gateway-check --log-level=debug --qps=20 --burst=20 --incremental-step-size=200
         --incremental-step-delay=20m --incremental-pattern=linear --timeout=10h --set=jobs.0.incrementalLoad.scrapeMetricsPerStep=true
         --set=jobs.0.objects.10.replicas=0
       NAMESPACES_PER_CUDN: "1"
@@ -1006,9 +1022,11 @@ tests:
     post:
     - chain: ipi-aws-post
     pre:
+    - ref: ovn-conf-disable-udn-arp-ndp-flood-manifest
     - chain: ipi-aws-pre
     - chain: create-infra-move-ingress-monitoring-registry
     - ref: openshift-qe-workers-scale
+    - ref: ovn-conf-disable-udn-arp-ndp-flood-verify
     test:
     - ref: openshift-qe-cudn-density
   timeout: 16h0m0s
