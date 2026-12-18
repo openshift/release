@@ -93,18 +93,32 @@ ScrubLeaktkPatterns() {
     typeset patternTmp=
     patternTmp="$(mktemp)" || return 1
 
-    # Second sed stage: blank the body of a PEM block, not just its
-    # delimiters. Redacting the delimiters alone defeats the leaktk detector
-    # while leaving the actual key material in the artifact, which silences
-    # the alert without fixing the leak. A header with no matching footer
-    # makes the range run to EOF, so a truncated block over-redacts rather
-    # than leaks.
+    # PEM handling has to cover every shape a key appears in, not just the
+    # textbook three-line block. Matching only the delimiters leaves the key
+    # material in the artifact, which silences the leaktk alert without
+    # fixing the leak, and the obvious "blank the lines between the markers"
+    # rule misses every single-line form:
+    #
+    #   -----BEGIN X-----BODY-----END X-----      all on one line
+    #   {"tls.key": "-----BEGIN X-----\nBODY\n..."}  JSON-escaped newlines
+    #   -----BEGIN X-----BODY                     header sharing a line
+    #   BODY-----END X-----                       footer sharing a line
+    #
+    # So stage 1 collapses any complete block found on a single line first,
+    # then truncates whatever follows a lone header or precedes a lone footer;
+    # stage 2 blanks the lines in between. Trailing content on those lines is
+    # destroyed rather than preserved -- over-redacting one line is the
+    # cheaper error. A header with no matching footer makes the stage-2 range
+    # run to EOF, which is safe for secrets but can leave a structured report
+    # unparseable; callers validate XML after scrubbing and withhold it if it
+    # no longer parses.
     sed -E \
         -e 's|(Authorizatio[n]:[[:blank:]]*([Bb]earer[[:blank:]]+)?)[A-Za-z0-9._~+/=-]{16,}|\1[REDACTED]|g' \
         -e 's|([Bb]eare[r][[:blank:]]+)[A-Za-z0-9._~+/=-]{16,}|\1[REDACTED]|g' \
         -e 's|(toke[n]=[[:blank:]]*)([A-Za-z0-9._~+/=-]{16,})|\1[REDACTED]|g' \
-        -e 's#-----BEGI[N] (CERTIFICATE|PRIVATE KEY|RSA PRIVATE KEY|EC PRIVATE KEY|PUBLIC KEY)-----#[REDACTED:PEM-HEADER]#g' \
-        -e 's#-----EN[D] (CERTIFICATE|PRIVATE KEY|RSA PRIVATE KEY|EC PRIVATE KEY|PUBLIC KEY)-----#[REDACTED:PEM-FOOTER]#g' \
+        -e 's#-----BEGI[N] [A-Z ]+-----.*-----EN[D] [A-Z ]+-----#[REDACTED:PEM-INLINE]#g' \
+        -e 's#-----BEGI[N] [A-Z ]+-----.*#[REDACTED:PEM-HEADER]#' \
+        -e 's#.*-----EN[D] [A-Z ]+-----#[REDACTED:PEM-FOOTER]#' \
         -e 's#("[A-Za-z0-9_-]*(passwo[r]d|secre[t]|toke[n]|beare[r]|credentia[l])(_?(key|code))?[[:blank:]]*"[[:blank:]]*:[[:blank:]]*")([^"\\]|\\.)+#\1[REDACTED]#Ig' \
         "${patternTarget}" |
     sed -E '/\[REDACTED:PEM-HEADER\]/,/\[REDACTED:PEM-FOOTER\]/{
@@ -134,20 +148,30 @@ ScrubLeaktkPatterns() {
 # unredacted one. Falling back to the original bytes -- the obvious way to
 # "avoid data loss" -- would publish exactly the material the scrubber exists
 # to remove, so a scrub failure costs the run its log rather than its secrets.
-typeset secretsPattern=""
+# Pass 1 is applied in chunks rather than as one alternation of every secret.
+# A kubeconfig or certificate mount contributes one branch per line, so a
+# single expression can grow past what sed will compile ("regular expression
+# too big"). Before this was fail-closed that produced a silent miss; now it
+# would withhold the log of every run, which is the fastest way to get a
+# scrubber switched off. Chunking keeps each expression small enough to
+# compile while still applying every value.
+typeset -a secretsPatternArr=()
+typeset -i secretsChunkSize=64
 ScrubFile() {
     typeset scrubTarget="${1}"
     typeset scrubTmp=
     scrubTmp="$(mktemp)" || return 1
-    if [[ -n "${secretsPattern}" ]]; then
-        if ! sed -E "s/${secretsPattern}/[REDACTED]/g" "${scrubTarget}" > "${scrubTmp}"; then
-            rm -f "${scrubTmp}"
-            return 1
-        fi
-    elif ! cp "${scrubTarget}" "${scrubTmp}"; then
+    if ! cp "${scrubTarget}" "${scrubTmp}"; then
         rm -f "${scrubTmp}"
         return 1
     fi
+    typeset chunkPattern=
+    for chunkPattern in "${secretsPatternArr[@]+"${secretsPatternArr[@]}"}"; do
+        if ! sed -E -i "s/${chunkPattern}/[REDACTED]/g" "${scrubTmp}"; then
+            rm -f "${scrubTmp}"
+            return 1
+        fi
+    done
     if ! ScrubLeaktkPatterns -i "${scrubTmp}"; then
         rm -f "${scrubTmp}"
         return 1
@@ -270,17 +294,28 @@ if [[ -f "${saTokenFile}" ]]; then
     unset saToken
 fi
 
+typeset secretsChunk=""
+typeset -i secretsChunkCount=0
 for secretVal in "${secretValsArr[@]+"${secretValsArr[@]}"}"; do
-    secretsPattern="${secretsPattern:+${secretsPattern}|}$(SedEreEscape "${secretVal}")"
+    secretsChunk="${secretsChunk:+${secretsChunk}|}$(SedEreEscape "${secretVal}")"
+    secretsChunkCount+=1
+    if (( secretsChunkCount >= secretsChunkSize )); then
+        secretsPatternArr+=("${secretsChunk}")
+        secretsChunk=""
+        secretsChunkCount=0
+    fi
 done
+if [[ -n "${secretsChunk}" ]]; then
+    secretsPatternArr+=("${secretsChunk}")
+fi
 
-# An empty alternation means Pass 1 will scrub nothing. That is legitimate when
+# No collected values means Pass 1 will scrub nothing. That is legitimate when
 # no secret is mounted, but it is also the exact symptom of a collection bug --
 # the '-size -1M' predicate corrected above silently produced this state for
 # the whole life of the grc scrubber. Say so, so the next occurrence is visible
 # in the step log instead of being mistaken for a clean run.
 typeset -i scrubFailed=0
-if [[ -z "${secretsPattern}" ]]; then
+if (( ${#secretsPatternArr[@]} == 0 )); then
     echo "WARNING: no secret values were collected; the value-based scrub pass will not redact anything. Pattern-based scrubbing still applies." >&2
 fi
 
@@ -342,7 +377,13 @@ PublishAlcLog
 #             withheld manifest so a reviewer can ask for them deliberately.
 typeset reportStage=
 reportStage="$(mktemp -d)"
-typeset withheldManifest="${ARTIFACT_DIR}/withheld-reports.txt"
+# The manifest is staged too. It records runner-generated paths, and Playwright
+# and Cypress name report files after spec and test titles, so writing it
+# straight into ${ARTIFACT_DIR} would put unscrubbed text in the upload
+# directory for the length of the loop -- and a step killed inside that window
+# uploads it. It is scrubbed and moved in at the end like any other report.
+typeset withheldManifest="${reportStage}.withheld"
+: > "${withheldManifest}"
 
 for reportDir in test-results playwright-report ../tests/cypress/results; do
     [[ -d "${reportDir}" ]] || continue
@@ -354,13 +395,25 @@ while IFS= read -r -d '' stagedFile; do
     typeset destPath="${ARTIFACT_DIR}/${relPath}"
     case "${stagedFile,,}" in
         *.xml|*.json|*.html|*.htm|*.txt|*.log|*.md|*.csv|*.yaml|*.yml|*.ndjson)
-            if ScrubFile "${stagedFile}"; then
-                mkdir -p "${destPath%/*}"
-                mv -f "${stagedFile}" "${destPath}"
-            else
+            if ! ScrubFile "${stagedFile}"; then
                 scrubFailed=1
                 printf '%s\t%s\n' "scrub-failed" "${relPath}" >> "${withheldManifest}"
+                continue
             fi
+            # Redaction can legitimately destroy a document's structure: a
+            # stray PEM header with no footer blanks everything after it. That
+            # is safe for secrets but leaves XML that no JUnit consumer can
+            # read, and an unparseable report is worse than an absent one
+            # because the carrier below would count it as zero test cases.
+            if [[ "${stagedFile,,}" == *.xml ]] && \
+               ! python3 -c "import sys, xml.etree.ElementTree as ET; ET.parse(sys.argv[1])" \
+                     "${stagedFile}" 2>>"${ARTIFACT_DIR}/junit-probe-stderr.log"; then
+                scrubFailed=1
+                printf '%s\t%s\n' "malformed-after-scrub" "${relPath}" >> "${withheldManifest}"
+                continue
+            fi
+            mkdir -p "${destPath%/*}"
+            mv -f "${stagedFile}" "${destPath}"
             ;;
         *.png|*.jpg|*.jpeg|*.gif|*.webm|*.mp4)
             mkdir -p "${destPath%/*}"
@@ -375,18 +428,20 @@ done < <(find "${reportStage}" -type f -print0)
 rm -rf "${reportStage}"
 
 if [[ -s "${withheldManifest}" ]]; then
-    # The manifest is itself published, and its entries are runner-generated
-    # paths: Playwright and Cypress name report files after spec and test
-    # titles, so a title carrying a credential would put it straight back into
-    # ${ARTIFACT_DIR} through the very file that records the withholding. Scrub
-    # it like any other published text, and withhold it too if that fails.
-    if ! ScrubFile "${withheldManifest}"; then
-        scrubFailed=1
-        rm -f "${withheldManifest}"
-        echo "ERROR: redaction of the withheld-report manifest failed; the manifest was withheld as well." >&2
-    else
+    # Scrub the manifest like any other published text, then move it in. If its
+    # own redaction fails it is withheld too, and the reason codes alone are
+    # published so a reviewer still learns that something was held back.
+    if ScrubFile "${withheldManifest}"; then
+        mv -f "${withheldManifest}" "${ARTIFACT_DIR}/withheld-reports.txt"
         echo "WARNING: some report files were withheld from ${ARTIFACT_DIR}; see withheld-reports.txt" >&2
+    else
+        scrubFailed=1
+        # Publish the reason codes without the paths: the counts still tell a
+        # reviewer what happened, and no runner-generated text is republished.
+        cut -f1 "${withheldManifest}" | sort | uniq -c > "${ARTIFACT_DIR}/withheld-reports.txt" || true
+        echo "ERROR: redaction of the withheld-report manifest failed; only its reason codes were published." >&2
     fi
+    rm -f "${withheldManifest}"
 fi
 
 set -x  # Restore tracing: nothing below this point handles credentials.
@@ -428,6 +483,11 @@ done < <(find "${ARTIFACT_DIR}" -type f -iname '*.xml' -print0)
 if (( junitCases == 0 )); then
     if [[ -f "${junitReport}" ]]; then
         junitCondition="the JUnit report declares zero test cases"
+    elif (( scrubFailed )); then
+        # Do not blame the runner for a report this step withheld. The absence
+        # is ours, and saying so points triage at the redaction failure rather
+        # than at a non-existent runner abort.
+        junitCondition="the JUnit report was withheld because its redaction did not complete"
     else
         junitCondition="the runner wrote no JUnit report"
     fi
