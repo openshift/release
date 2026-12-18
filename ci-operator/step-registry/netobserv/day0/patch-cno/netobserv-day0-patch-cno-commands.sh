@@ -3,6 +3,61 @@
 set -o errexit
 set -o nounset
 set -o pipefail
+set -x
+
+dump_netobserv_diagnostics() {
+    local reason="${1:-unknown}"
+    echo "=== NetObserv diagnostics dump (reason: ${reason}) ==="
+
+    echo "--- FlowCollector status ---"
+    oc get flowcollector/cluster -o json 2>/dev/null | \
+        python3 -c "import sys,json; d=json.load(sys.stdin); print(json.dumps(d.get('status',{}), indent=2))" || true
+
+    echo "--- eBPF agent pods ---"
+    oc get pods -n "${NETOBSERV_PRIVILEGED_NAMESPACE}" -o wide || true
+
+    echo "--- Non-Ready eBPF agent pods ---"
+    NOT_READY_PODS=$(oc get pods -n "${NETOBSERV_PRIVILEGED_NAMESPACE}" \
+        -l app=netobserv-ebpf-agent \
+        --field-selector=status.phase!=Running --no-headers \
+        -o custom-columns=NAME:.metadata.name 2>/dev/null || true)
+    if [[ -z "${NOT_READY_PODS}" ]]; then
+        NOT_READY_PODS=$(oc get pods -n "${NETOBSERV_PRIVILEGED_NAMESPACE}" \
+            -l app=netobserv-ebpf-agent --no-headers 2>/dev/null | \
+            awk '$2 !~ /^[0-9]+\/[0-9]+$/ || $3 != "Running" {print $1}' || true)
+    fi
+    for pod in ${NOT_READY_PODS}; do
+        echo "--- describe pod/${pod} ---"
+        oc describe pod "${pod}" -n "${NETOBSERV_PRIVILEGED_NAMESPACE}" 2>/dev/null | tail -40 || true
+        echo "--- logs pod/${pod} (last 30 lines) ---"
+        oc logs "${pod}" -n "${NETOBSERV_PRIVILEGED_NAMESPACE}" --tail=30 2>/dev/null || true
+        echo "--- previous logs pod/${pod} (last 30 lines) ---"
+        oc logs "${pod}" -n "${NETOBSERV_PRIVILEGED_NAMESPACE}" --previous --tail=30 2>/dev/null || true
+    done
+
+    echo "--- eBPF agent DaemonSet status ---"
+    oc get daemonset -n "${NETOBSERV_PRIVILEGED_NAMESPACE}" -l app=netobserv-ebpf-agent -o yaml || true
+
+    echo "--- eBPF agent DaemonSet events ---"
+    oc get events -n "${NETOBSERV_PRIVILEGED_NAMESPACE}" \
+        --field-selector involvedObject.kind=DaemonSet --sort-by='.lastTimestamp' 2>/dev/null | tail -20 || true
+
+    echo "--- Pod events in ${NETOBSERV_PRIVILEGED_NAMESPACE} ---"
+    oc get events -n "${NETOBSERV_PRIVILEGED_NAMESPACE}" \
+        --field-selector involvedObject.kind=Pod --sort-by='.lastTimestamp' 2>/dev/null | tail -30 || true
+
+    echo "--- Node conditions (NotReady/pressure) ---"
+    oc get nodes -o custom-columns=\
+'NAME:.metadata.name,READY:.status.conditions[?(@.type=="Ready")].status,MEM_PRESSURE:.status.conditions[?(@.type=="MemoryPressure")].status,DISK_PRESSURE:.status.conditions[?(@.type=="DiskPressure")].status,PID_PRESSURE:.status.conditions[?(@.type=="PIDPressure")].status' || true
+
+    echo "--- FLP and plugin pods ---"
+    oc get pods -n "${NETOBSERV_NAMESPACE}" -o wide || true
+
+    echo "--- Operator pods ---"
+    oc get pods -n "${NETOBSERV_OPERATOR_NAMESPACE}" -o wide || true
+
+    echo "=== End diagnostics dump ==="
+}
 
 echo "Patching network.config/cluster: installationPolicy=${CNO_NETOBSERV_INSTALLATION_POLICY}"
 oc patch network.config/cluster --type=merge \
@@ -78,7 +133,7 @@ while true; do
     fi
     if [[ "${SECONDS}" -ge "${DS_WAIT_END}" ]]; then
         echo "ERROR: eBPF agent DaemonSet ${DS_NAME} not Ready after ${DS_WAIT_SECS}s (${READY:-0}/${DESIRED:-0})" >&2
-        oc get daemonset "${DS_NAME}" -n "${NETOBSERV_PRIVILEGED_NAMESPACE}" -o yaml >&2 || true
+        dump_netobserv_diagnostics "eBPF DaemonSet ${READY:-0}/${DESIRED:-0} initial wait"
         exit 1
     fi
     sleep 10
@@ -122,7 +177,7 @@ while true; do
     fi
     if [[ "${SECONDS}" -ge "${POST_SOAK_END}" ]]; then
         echo "ERROR: FlowCollector not Ready after ${POST_SOAK_TIMEOUT}s post-soak wait" >&2
-        oc get flowcollector/cluster -o jsonpath='{.status}' 2>&1 | python3 -m json.tool >&2 || true
+        dump_netobserv_diagnostics "FlowCollector not Ready post-soak"
         exit 1
     fi
     echo "Post-soak: FlowCollector Ready=${FC_READY:-unknown}, retrying in 30s..."
@@ -142,7 +197,7 @@ while true; do
     fi
     if [[ "${SECONDS}" -ge "${POST_SOAK_END}" ]]; then
         echo "ERROR: eBPF agent DaemonSet ${DS_NAME} not fully Ready after post-soak wait (${READY:-0}/${DESIRED:-0})" >&2
-        oc get daemonset "${DS_NAME}" -n "${NETOBSERV_PRIVILEGED_NAMESPACE}" -o yaml >&2 || true
+        dump_netobserv_diagnostics "eBPF DaemonSet ${READY:-0}/${DESIRED:-0} post-soak"
         exit 1
     fi
     echo "Post-soak: eBPF agents ${READY:-0}/${DESIRED:-0}, retrying in 30s..."
@@ -156,6 +211,17 @@ oc get pods -n "${NETOBSERV_NAMESPACE}" -o wide > "${ARTIFACT_DIR}/pods-netobser
 oc get pods -n "${NETOBSERV_PRIVILEGED_NAMESPACE}" -o wide > "${ARTIFACT_DIR}/pods-ebpf.txt" || true
 oc get network.config/cluster -o jsonpath='{.spec.networkObservability}' \
     | python3 -m json.tool > "${ARTIFACT_DIR}/network-config-networkObservability.json" || true
+
+# Save node conditions and events for post-mortem
+oc get nodes -o custom-columns=\
+'NAME:.metadata.name,READY:.status.conditions[?(@.type=="Ready")].status,MEM_PRESSURE:.status.conditions[?(@.type=="MemoryPressure")].status,DISK_PRESSURE:.status.conditions[?(@.type=="DiskPressure")].status,PID_PRESSURE:.status.conditions[?(@.type=="PIDPressure")].status' \
+    > "${ARTIFACT_DIR}/node-conditions.txt" || true
+oc get events -n "${NETOBSERV_PRIVILEGED_NAMESPACE}" --sort-by='.lastTimestamp' \
+    > "${ARTIFACT_DIR}/events-ebpf-ns.txt" || true
+oc get events -n "${NETOBSERV_NAMESPACE}" --sort-by='.lastTimestamp' \
+    > "${ARTIFACT_DIR}/events-netobserv-ns.txt" || true
+oc get daemonset -n "${NETOBSERV_PRIVILEGED_NAMESPACE}" -l app=netobserv-ebpf-agent -o yaml \
+    > "${ARTIFACT_DIR}/ebpf-daemonset.yaml" || true
 
 echo "FlowCollector status:"
 python3 -m json.tool "${ARTIFACT_DIR}/flowcollector.json" 2>/dev/null | \
