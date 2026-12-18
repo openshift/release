@@ -1862,7 +1862,7 @@ tests:
 - as: e2e-external-aws
   cron: 25 4 * * 0
   reporter_config:
-    channel: '#forum-ocp-splat-alerts-aws'
+    channel: '#forum-ocp-platform-external-ci'
     job_states_to_report:
     - failure
     - error
@@ -1874,7 +1874,7 @@ tests:
 - as: e2e-external-aws-ccm
   cron: 23 0 * * 0
   reporter_config:
-    channel: '#forum-ocp-splat-alerts-aws'
+    channel: '#forum-ocp-platform-external-ci'
     job_states_to_report:
     - failure
     - error
@@ -1885,6 +1885,21 @@ tests:
     env:
       PLATFORM_EXTERNAL_CCM_ENABLED: "yes"
     workflow: openshift-e2e-external-aws
+- as: e2e-external-aws-disconnected
+  cron: 42 9 3,18 * 0
+  reporter_config:
+    channel: '#forum-ocp-platform-external-ci'
+    job_states_to_report:
+    - failure
+    - error
+    report_template: |
+      :red_jenkins_circle: :external-link::aws: Periodical job *{{.Spec.Job}}* ended with *{{.Status.State}}*. (<{{.Status.URL}}|View logs>) (<https://prow.ci.openshift.org/job-history/gs/test-platform-results-public/logs/{{.Spec.Job}}|View history>)
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      EXTENSIONS_PAYLOAD_OVERRIDE: cluster
+      TEST_SKIPS: Pod Generation pod observedGeneration field set in pod conditions
+    workflow: openshift-e2e-external-aws-disconnected
 - as: e2e-aws-ovn-kube-apiserver-rollout
   cron: 34 6 * * 3
   steps:
