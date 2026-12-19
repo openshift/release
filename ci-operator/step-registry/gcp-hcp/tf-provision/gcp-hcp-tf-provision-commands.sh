@@ -341,6 +341,44 @@ recover_partial_folder_id() {
   log "Recovered E2E folder ID: ${folder_id}"
 }
 
+# A failed apply also strands the customer project: unlike the region/MC/service
+# projects its ID is not deterministic (it carries a random uniqueness suffix),
+# so the cleanup step can only learn it from Terraform outputs, which a failed
+# apply may never produce. Without recovery the cleanup cannot delete the
+# project, and the per-run folder deletion then fails forever
+# (FOLDER_TO_DELETE_NON_EMPTY_VIOLATION), leaking the project, the folder and
+# the TFC workspace. The cleanup step re-discovers the project by label as a
+# backstop; this recovery covers the cases Terraform state can answer.
+parse_project_id() {
+  awk -F= '$1 ~ /^[[:space:]]*project_id[[:space:]]*$/ { value=$2; gsub(/^[[:space:]]+|[[:space:]]+$/, "", value); gsub(/^"|"$/, "", value); print value; exit }'
+}
+
+recover_partial_customer_project_id() {
+  local project_id=""
+
+  log "Attempting to recover customer project ID from partial Terraform state..."
+
+  # Prefer the root output when Terraform recorded it despite the failed apply.
+  project_id=$(terraform output -json 2>>"${LOG}" | \
+    jq -er '.customer_project_id.value | strings | select(length > 0)' 2>>"${LOG}" || true)
+
+  # The project resource is already present in remote state if it was created;
+  # it lives in the project-factory module under modules/customer-project.
+  if [[ -z "${project_id}" ]]; then
+    project_id=$(terraform state show -no-color \
+      'module.customer_project.module.project.google_project.project' 2>>"${LOG}" | \
+      parse_project_id || true)
+  fi
+
+  if [[ -z "${project_id}" ]]; then
+    log "WARNING: Could not recover customer project ID from partial Terraform state"
+    return 1
+  fi
+
+  printf '%s\n' "${project_id}" > "${SHARED_DIR}/customer-project-id"
+  log "Recovered customer project ID: ${project_id}"
+}
+
 MAX_APPLY_ATTEMPTS=5
 apply_attempt=1
 apply_wait=30
@@ -369,6 +407,7 @@ while (( apply_attempt <= MAX_APPLY_ATTEMPTS )); do
     log "${non_transient}"
     log "Check TFC workspace: https://app.terraform.io/app/${TFC_ORG}/workspaces/${WORKSPACE_NAME}"
     recover_partial_folder_id || true
+    recover_partial_customer_project_id || true
     exit 1
   fi
 
@@ -388,6 +427,7 @@ while (( apply_attempt <= MAX_APPLY_ATTEMPTS )); do
     log "ERROR: Terraform apply failed after ${MAX_APPLY_ATTEMPTS} attempts"
     log "Check TFC workspace: https://app.terraform.io/app/${TFC_ORG}/workspaces/${WORKSPACE_NAME}"
     recover_partial_folder_id || true
+    recover_partial_customer_project_id || true
     exit 1
   fi
 done
