@@ -940,6 +940,21 @@ function CheckThanosQuery () {
             else
                 echo ">>> Thanos query route lookup failed (attempt ${attempt}/${maxRetries}): ${_routeErr:0:200} - retry in ${retryDelay}s"
                 if (( attempt < maxRetries )); then
+                    if (( SECONDS + retryDelay + _thanosPerAttempt > _stepTimeout - 60 )); then
+                        typeset _hasEmptyVector=false
+                        if (( ${#tcResultsArr[@]} > 0 )); then
+                            typeset _prevIdx=$(( ${#tcResultsArr[@]} - 1 ))
+                            if [[ "${tcNamesArr[$_prevIdx]}" == "thanos-query" && "${tcResultsArr[$_prevIdx]}" == "fail" && "${tcMessagesArr[$_prevIdx]}" == *"empty result vector"* ]]; then
+                                _hasEmptyVector=true
+                            fi
+                        fi
+                        if [[ "${_hasEmptyVector}" == "true" ]]; then
+                            echo ">>> Thanos query budget exhausted, retaining empty-vector result"
+                            return
+                        fi
+                        _thanos_add "fail" "Failed to query routes in ${obsNamespace}: ${_routeErr}" "1"
+                        return
+                    fi
                     sleep "${retryDelay}"
                     continue
                 fi
@@ -976,6 +991,21 @@ print(fuzzy[0]['spec']['host'] if fuzzy else '')
                 else
                     echo ">>> Thanos query frontend lookup failed (attempt ${attempt}/${maxRetries}): ${_qfeErr:0:200} - retry in ${retryDelay}s"
                     if (( attempt < maxRetries )); then
+                        if (( SECONDS + retryDelay + _thanosPerAttempt > _stepTimeout - 60 )); then
+                            typeset _hasEmptyVector=false
+                            if (( ${#tcResultsArr[@]} > 0 )); then
+                                typeset _prevIdx=$(( ${#tcResultsArr[@]} - 1 ))
+                                if [[ "${tcNamesArr[$_prevIdx]}" == "thanos-query" && "${tcResultsArr[$_prevIdx]}" == "fail" && "${tcMessagesArr[$_prevIdx]}" == *"empty result vector"* ]]; then
+                                    _hasEmptyVector=true
+                                fi
+                            fi
+                            if [[ "${_hasEmptyVector}" == "true" ]]; then
+                                echo ">>> Thanos query budget exhausted, retaining empty-vector result"
+                                return
+                            fi
+                            _thanos_add "fail" "Failed to query pods in ${obsNamespace}: ${_qfeErr}" "1"
+                            return
+                        fi
                         sleep "${retryDelay}"
                         continue
                     fi
@@ -1032,6 +1062,23 @@ print(items[0]['metadata']['name'] if items else '')
                     else
                         echo ">>> Thanos query pod lookup failed (attempt ${attempt}/${maxRetries}): ${_aqpErr:0:200} - retry in ${retryDelay}s"
                         if (( attempt < maxRetries )); then
+                            if (( SECONDS + retryDelay + _thanosPerAttempt > _stepTimeout - 60 )); then
+                                typeset _hasEmptyVector=false
+                                if (( ${#tcResultsArr[@]} > 0 )); then
+                                    typeset _prevIdx=$(( ${#tcResultsArr[@]} - 1 ))
+                                    if [[ "${tcNamesArr[$_prevIdx]}" == "thanos-query" && "${tcResultsArr[$_prevIdx]}" == "fail" && "${tcMessagesArr[$_prevIdx]}" == *"empty result vector"* ]]; then
+                                        _hasEmptyVector=true
+                                    fi
+                                fi
+                                if [[ "${_hasEmptyVector}" == "true" ]]; then
+                                    echo ">>> Thanos query budget exhausted, retaining empty-vector result"
+                                    _restore_trace
+                                    return
+                                fi
+                                _thanos_add "fail" "Failed to query pods in ${obsNamespace}: ${_aqpErr}" "1"
+                                _restore_trace
+                                return
+                            fi
                             sleep "${retryDelay}"
                             _restore_trace
                             continue
