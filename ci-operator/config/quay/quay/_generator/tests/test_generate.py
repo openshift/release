@@ -78,6 +78,8 @@ def test_expand_matrix_cells() -> None:
     assert master_cell.always_run is False
     assert master_cell.optional is True
     assert master_cell.quay_version is None
+    assert master_cell.claim == "5.0"
+    assert master_cell.sts is False  # suppressed on claim cells
     assert "QUAY_EXTRA_CONFIG" not in cell.env
 
     upgrade_cell = next(c for c in cells if c.test == "upgrade")
@@ -334,6 +336,22 @@ def test_golden_master_bytes() -> None:
     assert test["as"] == "aws-s3"
     assert test["optional"] is True
     assert test["always_run"] is False
+    # claim: "5.0" renders a test-level cluster_claim (sibling of steps, as
+    # ci-operator requires) and no cluster_profile or install pre/post chains.
+    assert test["cluster_claim"] == {
+        "as": "claimed",
+        "architecture": "amd64",
+        "cloud": "aws",
+        "owner": "quay-qe",
+        "product": "ocp",
+        "timeout": "1h0m0s",
+        "version": "5.0",
+    }
+    assert "cluster_profile" not in test["steps"]
+    assert "pre" not in test["steps"]
+    assert test["steps"]["workflow"] == "generic-claim"
+    assert test["timeout"] == "3h0m0s"
+    assert [t["as"] for t in config["tests"]] == ["aws-s3", "gcp-gcs", "azure-blob", "aws-odf"]
     assert config["promotion"] == {
         "to": [{"namespace": "quay", "tag": "latest", "tag_by_commit": True}]
     }
@@ -717,9 +735,24 @@ def test_master_presubmit_expands_all_clouds() -> None:
     by_name = {filename: config for _group, filename, config in results}
     tests = by_name[MASTER_NAME]["tests"]
     by_as = {test["as"]: test for test in tests}
-    assert set(by_as) == {"aws-s3", "gcp-gcs", "azure-blob", "aws-odf", "aws-dellecs"}
+    # aws-dellecs was removed with the claim migration (0 runs ever; not part
+    # of the required CI / Prow / E2E aggregate). All presubmits claim 5.0.
+    assert set(by_as) == {"aws-s3", "gcp-gcs", "azure-blob", "aws-odf"}
+    for test in tests:
+        assert test["cluster_claim"]["version"] == "5.0"
+        assert test["cluster_claim"]["owner"] == "quay-qe"
+        assert "cluster_profile" not in test["steps"]
+        # Gathers first, then the in-cluster Quay teardown (stops the
+        # writers), then the external storage teardown.
+        assert [s["ref"] for s in test["steps"]["post"]] == [
+            "quay-gather-jaeger-traces",
+            "quay-gather",
+            "quay-deprovision-incluster",
+            "quay-deprovision",
+        ]
 
     gcp_test = by_as["gcp-gcs"]
+    assert gcp_test["steps"]["env"]["QUAY_GCP_REGION"] == "us-central1"
     assert gcp_test["optional"] is True
     assert gcp_test["always_run"] is False
 
@@ -741,25 +774,6 @@ def test_master_presubmit_expands_all_clouds() -> None:
     ]
     assert odf_test["steps"]["env"]["SETUP_NOOBAA"] == "true"
     assert odf_test["steps"]["env"]["QUAY_STORAGE_PROVIDER"] == "odf"
-
-    dellecs_test = by_as["aws-dellecs"]
-    assert dellecs_test["optional"] is True
-    assert dellecs_test["always_run"] is False
-    assert "pipeline_run_if_changed" not in dellecs_test
-    dellecs_refs = [step["ref"] for step in dellecs_test["steps"]["test"]]
-    assert dellecs_refs == [
-        "merge-stage-registry-credentials",
-        "quay-enable-catalogsource-art",
-        "quay-provisioning-tls",
-        "quay-provisioning-builder",
-        "quay-deploy-mailpit",
-        "quay-deploy-jaeger",
-        "quay-prepare-ci-image",
-        "quay-deploy-dellecs",
-        "quay-test-e2e",
-    ]
-    assert dellecs_test["steps"]["env"]["QUAY_STORAGE_PROVIDER"] == "dellecs"
-    assert "SETUP_NOOBAA" not in dellecs_test["steps"]["env"]
 
 
 def test_mixed_golden_groups_periodic_and_presubmit_into_one_file() -> None:
@@ -1155,6 +1169,53 @@ def test_kind_must_be_periodic_or_presubmit() -> None:
         }
     )
     with pytest.raises(ValueError, match="kind must be"):
+        expand_cells(matrix)
+
+
+def test_claim_rejects_unsupported_clouds() -> None:
+    matrix = _matrix_with_job(
+        {
+            "kind": "presubmit",
+            "claim": "5.0",
+            "clouds": ["aws-metal"],
+            "ocp": ["4.22"],
+            "test": "e2e-install",
+        }
+    )
+    with pytest.raises(ValueError, match="claim is only supported for clouds aws, gcp, azure"):
+        expand_cells(matrix)
+
+
+def test_claim_rejects_non_amd64_arch() -> None:
+    matrix = _matrix_with_job(
+        {
+            "kind": "presubmit",
+            "claim": "5.0",
+            "clouds": ["aws"],
+            "ocp": ["4.22"],
+            "test": "e2e-install",
+            "arches": ["arm64"],
+        }
+    )
+    with pytest.raises(ValueError, match="claim supports only arch amd64"):
+        expand_cells(matrix)
+
+
+def test_claim_rejects_database() -> None:
+    # Also guards the database read ordering: as the first and only job, a
+    # stale value from a previous loop iteration would raise UnboundLocalError
+    # instead of this ValueError.
+    matrix = _matrix_with_job(
+        {
+            "kind": "presubmit",
+            "claim": "5.0",
+            "clouds": ["aws"],
+            "ocp": ["4.22"],
+            "test": "e2e-install",
+            "database": True,
+        }
+    )
+    with pytest.raises(ValueError, match="claim cannot be combined with database"):
         expand_cells(matrix)
 
 

@@ -105,6 +105,10 @@ class Cell:
     ocp_channel: str = "stable"
     # A job's `variant:`; replaces the derived variant in the filename and job name.
     variant_override: str | None = None
+    # Claim a pre-provisioned cluster from the quay-qe Hive ClusterPool for this
+    # OCP minor (e.g. "5.0") instead of installing one from the cloud's cluster
+    # profile. Presubmit-only; incompatible with `sts` and `database`.
+    claim: str | None = None
 
     @property
     def upgrade_from_nodot(self) -> str:
@@ -260,6 +264,7 @@ class Cell:
             "sts": self.sts,
             "ocp_channel": self.ocp_channel,
             "dualstack": self.dualstack,
+            "claim": self.claim,
         }
         if self.quay_version is not None:
             ctx["quay_version"] = self.quay_version

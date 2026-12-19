@@ -41,7 +41,13 @@ resources:
       memory: 200Mi
 tests:
 - as: "{{ test_as }}"
+{%- if claim %}
+  # Hive destroys a claimed cluster at most 4h after the claim; keep the test
+  # timeout (post/gather included) inside that window.
+  timeout: 3h0m0s
+{%- else %}
   timeout: 4h0m0s
+{%- endif %}
 zz_generated_metadata:
   branch: "{{ branch }}"
   org: "{{ org }}"

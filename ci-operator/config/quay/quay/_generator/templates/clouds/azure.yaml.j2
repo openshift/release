@@ -1,17 +1,47 @@
 tests:
-- steps:
+-
+{%- if claim %}
+  # A pre-provisioned cluster from the quay-qe Hive pool
+  # (clusters/hosted-mgmt/hive-pools-quay-qe). Claims hand the test a fresh
+  # single-use cluster and drop the IPI install from the merge-gating path;
+  # Hive destroys the cluster at most 4h after the claim, so the test timeout
+  # stays under that (templates/presubmit/base.yaml.j2).
+  cluster_claim:
+    as: claimed
+    architecture: amd64
+    cloud: azure
+    owner: quay-qe
+    product: ocp
+    timeout: 1h0m0s
+    version: "{{ claim }}"
+{%- endif %}
+  steps:
+{%- if not claim %}
     cluster_profile: azure-quay-qe
     env:
       BASE_DOMAIN_RESOURCE_GROUP: os4-common
       COMPUTE_NODE_TYPE: Standard_D8as_v7
       CONTROL_PLANE_INSTANCE_TYPE: Standard_D8as_v7
       QUAY_STORAGE_PROVIDER: azure
+{%- else %}
+    env:
+      QUAY_STORAGE_PROVIDER: azure
+{%- endif %}
     post:
     - ref: quay-gather-jaeger-traces
     - ref: quay-gather
+{%- if claim %}
+    # Stop the in-cluster Quay writers and remove the operator, registry and
+    # pods the run deployed before the external storage teardown.
+    - ref: quay-deprovision-incluster
+{%- endif %}
     - ref: quay-deprovision
 {%- if database_deprovision_ref %}
     - ref: "{{ database_deprovision_ref }}"
 {%- endif %}
+{% if claim %}
+    workflow: generic-claim
+{% else %}
     - chain: ipi-azure-post
     workflow: ipi-azure
+{% endif %}

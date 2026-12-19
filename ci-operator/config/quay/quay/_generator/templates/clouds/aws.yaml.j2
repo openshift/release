@@ -1,5 +1,22 @@
 tests:
-- steps:
+-
+{%- if claim %}
+  # A pre-provisioned cluster from the quay-qe Hive pool
+  # (clusters/hosted-mgmt/hive-pools-quay-qe). Claims hand the test a fresh
+  # single-use cluster and drop the ~50min IPI install from the merge-gating
+  # path; Hive destroys the cluster at most 4h after the claim, so the test
+  # timeout stays under that (templates/presubmit/base.yaml.j2).
+  cluster_claim:
+    as: claimed
+    architecture: amd64
+    cloud: aws
+    owner: quay-qe
+    product: ocp
+    timeout: 1h0m0s
+    version: "{{ claim }}"
+{%- endif %}
+  steps:
+{%- if not claim %}
     cluster_profile: aws-quay-qe
     env:
       BASE_DOMAIN: quayqe.devcluster.openshift.com
@@ -9,13 +26,20 @@ tests:
       # --included` by default, and the oc 4.12 and 4.13 clients reject it.
       EXTRACT_MANIFEST_INCLUDED: "false"
 {%- endif %}
+{%- endif %}
     post:
     - ref: quay-gather-jaeger-traces
     - ref: quay-gather
+{%- if claim %}
+    # Stop the in-cluster Quay writers and remove the operator, registry and
+    # pods the run deployed before the external storage teardown.
+    - ref: quay-deprovision-incluster
+{%- endif %}
     - ref: quay-deprovision
 {%- if database_deprovision_ref %}
     - ref: "{{ database_deprovision_ref }}"
 {%- endif %}
+{% if not claim %}
 {% if sts %}
     - chain: ipi-aws-post-manual-oidc-sts
     pre:
@@ -23,4 +47,9 @@ tests:
 {% else %}
     - chain: ipi-aws-post
 {% endif %}
+{% endif %}
+{% if claim %}
+    workflow: generic-claim
+{% else %}
     workflow: ipi-aws
+{% endif %}
