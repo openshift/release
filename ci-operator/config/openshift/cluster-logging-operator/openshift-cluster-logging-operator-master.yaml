@@ -75,6 +75,11 @@ releases:
     release:
       channel: stable
       version: "4.22"
+  ocp-5-0-stable:
+    release:
+      architecture: amd64
+      channel: stable
+      version: "5.0"
 resources:
   '*':
     requests:
@@ -238,28 +243,27 @@ tests:
     - ref: install-operators
     - ref: openshift-observability-logging-e2e-tests
     workflow: generic-claim
-- as: openshift-logging-6-8-e2e-full
-  cluster_claim:
-    architecture: amd64
-    cloud: aws
-    labels:
-      region: us-east-2
-    owner: obs-logging
-    product: ocp
-    timeout: 1h30m0s
-    version: "5.0"
+- as: aws-ipi-openshift-logging-6-8-e2e-full
   cron: 30 3 * * *
   steps:
+    cluster_profile: aws-observability
+    dependencies:
+      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:ocp-5-0-stable
     env:
       AGENT_SKILL: cluster-logging
+      BASE_DOMAIN: devobscluster.devcluster.openshift.com
+      COMPUTE_NODE_TYPE: m6i.2xlarge
+      CONTROL_PLANE_INSTANCE_TYPE: m6i.2xlarge
       OPERATORS: |
         [
             {"name": "loki-operator", "source": "community-operators", "channel": "alpha", "install_namespace": "openshift-operators-redhat", "target_namespaces": "", "operator_group": "loki-operator"},
             {"name": "opentelemetry-product", "source": "redhat-operators", "channel": "stable", "install_namespace": "openshift-opentelemetry-operator", "target_namespaces": "", "operator_group": "openshift-opentelemetry-operator"}
         ]
+      TEST_MAX_CONCURRENCY: "1"
       TEST_SUITE: openshift-logging-e2e-tests/cluster-logging-operator/all
     post:
     - ref: openshift-observability-qe-agent
+    - chain: ipi-aws-post
     test:
     - as: install
       cli: latest
@@ -281,7 +285,7 @@ tests:
           memory: 400Mi
     - ref: install-operators
     - ref: openshift-observability-logging-e2e-tests
-    workflow: generic-claim
+    workflow: ipi-aws
 - always_run: false
   as: benchmark-regression
   cluster_claim:
