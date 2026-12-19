@@ -1,8 +1,9 @@
 #!/bin/bash
 # Offline fixture tests for the provision-version-selection-v1 diagnostic of the rosa-cluster-provision step:
 #   bash hack/tests/rosa-cluster-provision-version-selection_test.sh
-# Needs bash and jq. Nothing touches the network, no cloud or cluster is provisioned and the ROSA CLI is never
-# invoked: the tests source the step's marker-delimited blocks and run them against fixture strings and stubs.
+# Needs only bash, sed and awk -- the tooling the step-registry-shellcheck image provides. Nothing touches
+# the network, no cloud or cluster is provisioned and the ROSA CLI is never invoked: the tests source the
+# step's marker-delimited blocks and run them against fixture strings and stubs.
 
 set -o nounset
 set -o errexit
@@ -37,6 +38,75 @@ expect_absent() {
 expect_no_word() {
     # expect_no_word <description> <haystack> <word regex>
     if grep -qE "$3" <<<"$2"; then fail "$1: '$3' should not appear"; else pass "$1"; fi
+}
+
+# --- Reading the artifact without jq ---------------------------------------
+# The image this runs in under ci/prow/step-registry-shellcheck provides neither jq nor python, so the
+# artifact is read with bash, sed and awk alone. json_object_is_well_formed is deliberately stricter than a
+# generic JSON parse: it accepts only the exact rendering the step emits -- a one-level object, one
+# "key": value per line, a comma on every field line but the last, and values limited to a quoted string
+# with no quote or backslash in it, an integer, or null. That pins the artifact's structure as well as its
+# contents, so a malformed or injected value fails here rather than slipping through as "valid JSON".
+json_object_is_well_formed() {
+    # json_object_is_well_formed <file>
+    awk '
+        { line[NR] = $0; last = NR }
+        END {
+            ok = 1
+            if (last < 3) { ok = 0 }
+            if (line[1] != "{") { ok = 0 }
+            if (line[last] != "}") { ok = 0 }
+            for (i = 2; i <= last - 1; i++) {
+                s = line[i]
+                if (i < last - 1) {
+                    if (s !~ /,$/) { ok = 0 }
+                    sub(/,$/, "", s)
+                } else if (s ~ /,$/) {
+                    ok = 0
+                }
+                if (s !~ /^  "[A-Za-z_][A-Za-z0-9_]*": (null|-?[0-9]+|"[^"\\]*")$/) { ok = 0 }
+            }
+            exit ok ? 0 : 1
+        }
+    ' "$1"
+}
+
+json_keys() {
+    # json_keys <file> -- the object's keys, one per line, in document order.
+    sed -n 's/^  "\([A-Za-z_][A-Za-z0-9_]*\)": .*$/\1/p' "$1"
+}
+
+json_raw() {
+    # json_raw <file> <key> -- the key's raw JSON value token, trailing comma removed.
+    sed -n "s/^  \"$2\": \(.*\)\$/\1/p" "$1" | sed 's/,$//'
+}
+
+json_type() {
+    # json_type <file> <key> -- the JSON type, named as jq's `type` would name it.
+    local raw
+    raw="$(json_raw "$1" "$2")"
+    if [[ -z "${raw}" ]]; then echo "missing"
+    elif [[ "${raw}" == "null" ]]; then echo "null"
+    elif [[ "${raw}" =~ ^-?[0-9]+$ ]]; then echo "number"
+    elif [[ "${raw}" =~ ^\"[^\"\\]*\"$ ]]; then echo "string"
+    else echo "invalid"
+    fi
+}
+
+json_value() {
+    # json_value <file> <key> -- the value as `jq -r` would print it: strings unquoted, null as "null".
+    local raw
+    raw="$(json_raw "$1" "$2")"
+    if [[ "${raw}" =~ ^\".*\"$ ]]; then
+        raw="${raw#\"}"
+        raw="${raw%\"}"
+    fi
+    printf '%s' "${raw}"
+}
+
+expect_well_formed() {
+    # expect_well_formed <description> <file>
+    if json_object_is_well_formed "$2"; then pass "$1"; else fail "$1"; fi
 }
 
 extract_block() {
@@ -138,8 +208,19 @@ expect_eq "timestamp token drops a fractional-second value" "" "$(pvs_timestamp_
 LOOKUP_TIME_FORMAT="$(sed -n 's/^PROVISION_VERSION_LOOKUP_TIME_UTC="\$(date -u '"'"'\(.*\)'"'"' || true)".*/\1/p' \
     "${COMMANDS}" | head -n 1)"
 expect_eq "the step's lookup-time format string was found" "+%Y-%m-%dT%H:%M:%SZ" "${LOOKUP_TIME_FORMAT}"
+# Read the clock once and reuse it. Reading it separately for the expected and the actual value would let a
+# second tick between the two reads fail the test for no reason. The `|| true` keeps a format string that
+# date rejects reporting as a clean assertion failure rather than aborting the suite under errexit.
+LOOKUP_TIME_SAMPLE="$(date -u "${LOOKUP_TIME_FORMAT}" 2>/dev/null || true)"
+# Without this the comparison below would be vacuous when the format string is unusable: both sides empty.
+expect_eq "the step's format produces a timestamp" "yes" \
+    "$([[ -n "${LOOKUP_TIME_SAMPLE}" ]] && echo yes || echo no)"
 expect_eq "the timestamp the step writes is accepted by its own validator" \
-    "$(date -u "${LOOKUP_TIME_FORMAT}")" "$(pvs_timestamp_token "$(date -u "${LOOKUP_TIME_FORMAT}")")"
+    "${LOOKUP_TIME_SAMPLE}" "$(pvs_timestamp_token "${LOOKUP_TIME_SAMPLE}")"
+# Pinned against a fixed instant too, so the contract is checked without depending on the current time.
+LOOKUP_TIME_FIXED="$(date -u -d '2026-12-19 03:04:05' "${LOOKUP_TIME_FORMAT}" 2>/dev/null || true)"
+expect_eq "the step's format renders a fixed instant in the accepted shape" \
+    "2026-12-19T03:04:05Z" "$(pvs_timestamp_token "${LOOKUP_TIME_FIXED}")"
 
 # ---------------------------------------------------------------------------
 # CLI version
@@ -216,36 +297,36 @@ ART_FULL="${TEST_ROOT}/artifacts-full"
 mkdir -p "${ART_FULL}"
 expect_eq "writer succeeds when every field is available" "0" \
     "$(run_writer "${ART_FULL}" "stable" "4.19.2" "2026-12-19T03:04:05Z" "1.2.54" "${REJECTED_VERSION_OUTPUT}")"
-FULL_JSON="$(cat "${ART_FULL}/provision-version-selection.json")"
+FULL_FILE="${ART_FULL}/provision-version-selection.json"
 
-if jq -e . >/dev/null 2>&1 <<<"${FULL_JSON}"; then
-    pass "artifact is valid JSON"
-else
-    fail "artifact is valid JSON"
-fi
+expect_well_formed "artifact is valid JSON" "${FULL_FILE}"
 expect_eq "artifact declares the approved schema" \
-    "provision-version-selection-v1" "$(jq -r '.schema' <<<"${FULL_JSON}")"
+    "provision-version-selection-v1" "$(json_value "${FULL_FILE}" schema)"
 expect_eq "artifact carries exactly the approved field set" \
     "cli_version create_error_code create_http_status lookup_eligible_channels lookup_time_utc requested_channel schema selected_version" \
-    "$(jq -r 'keys_unsorted | sort | join(" ")' <<<"${FULL_JSON}")"
-expect_eq "artifact reports the requested channel" "stable" "$(jq -r '.requested_channel' <<<"${FULL_JSON}")"
-expect_eq "artifact reports the selected version" "4.19.2" "$(jq -r '.selected_version' <<<"${FULL_JSON}")"
-expect_eq "artifact reports the lookup time" "2026-12-19T03:04:05Z" "$(jq -r '.lookup_time_utc' <<<"${FULL_JSON}")"
-expect_eq "artifact reports the CLI version" "1.2.54" "$(jq -r '.cli_version' <<<"${FULL_JSON}")"
-expect_eq "artifact reports the create status as a number" "400" "$(jq -r '.create_http_status' <<<"${FULL_JSON}")"
-expect_eq "create status is JSON-typed as a number" "number" "$(jq -r '.create_http_status | type' <<<"${FULL_JSON}")"
+    "$(json_keys "${FULL_FILE}" | sort | tr '\n' ' ' | sed 's/ $//')"
+expect_eq "artifact repeats no key" "8" "$(json_keys "${FULL_FILE}" | sort -u | wc -l | tr -d ' ')"
+expect_eq "artifact reports the requested channel" "stable" "$(json_value "${FULL_FILE}" requested_channel)"
+expect_eq "artifact reports the selected version" "4.19.2" "$(json_value "${FULL_FILE}" selected_version)"
+expect_eq "artifact reports the lookup time" "2026-12-19T03:04:05Z" "$(json_value "${FULL_FILE}" lookup_time_utc)"
+expect_eq "artifact reports the CLI version" "1.2.54" "$(json_value "${FULL_FILE}" cli_version)"
+expect_eq "artifact reports the create status as a number" "400" "$(json_value "${FULL_FILE}" create_http_status)"
+expect_eq "create status is JSON-typed as a number" "number" "$(json_type "${FULL_FILE}" create_http_status)"
+expect_eq "string fields are JSON-typed as strings" "string" "$(json_type "${FULL_FILE}" selected_version)"
 expect_eq "artifact reports the normalised create error code" \
-    "CLUSTERS-MGMT-400" "$(jq -r '.create_error_code' <<<"${FULL_JSON}")"
+    "CLUSTERS-MGMT-400" "$(json_value "${FULL_FILE}" create_error_code)"
 expect_eq "the artifact is readable by the job's artifact uploader" \
     "644" "$(stat -c '%a' "${ART_FULL}/provision-version-selection.json")"
 # The pinned CLI surfaces no per-version set of eligible channel groups, so the field is explicitly null.
 # null ("the CLI did not surface this") must stay distinguishable from [] ("the CLI surfaced none").
 expect_eq "eligible channels are explicitly null, not absent" \
-    "null" "$(jq -r '.lookup_eligible_channels | type' <<<"${FULL_JSON}")"
+    "null" "$(json_type "${FULL_FILE}" lookup_eligible_channels)"
 expect_eq "eligible channels are not reported as an empty list" \
-    "false" "$(jq -r '.lookup_eligible_channels == []' <<<"${FULL_JSON}")"
+    "false" "$([[ "$(json_raw "${FULL_FILE}" lookup_eligible_channels)" == "[]" ]] && echo true || echo false)"
 expect_eq "eligible channels are not back-filled from the requested channel" \
-    "false" "$(jq -r '.lookup_eligible_channels == [.requested_channel]' <<<"${FULL_JSON}")"
+    "false" \
+    "$([[ "$(json_raw "${FULL_FILE}" lookup_eligible_channels)" == "[\"$(json_value "${FULL_FILE}" requested_channel)\"]" ]] \
+        && echo true || echo false)"
 
 # ---------------------------------------------------------------------------
 # Artifact: lookup fields missing, create status and code unknown
@@ -254,19 +335,16 @@ ART_SPARSE="${TEST_ROOT}/artifacts-sparse"
 mkdir -p "${ART_SPARSE}"
 expect_eq "writer succeeds when lookup and create fields are missing" "0" \
     "$(run_writer "${ART_SPARSE}" "mystery" "release:latest" "" "" "${NO_STATUS_OUTPUT}")"
-SPARSE_JSON="$(cat "${ART_SPARSE}/provision-version-selection.json")"
+SPARSE_FILE="${ART_SPARSE}/provision-version-selection.json"
+SPARSE_JSON="$(cat "${SPARSE_FILE}")"
 
-if jq -e . >/dev/null 2>&1 <<<"${SPARSE_JSON}"; then
-    pass "artifact with missing fields is valid JSON"
-else
-    fail "artifact with missing fields is valid JSON"
-fi
+expect_well_formed "artifact with missing fields is valid JSON" "${SPARSE_FILE}"
 expect_eq "artifact with missing fields keeps the approved field set" \
     "cli_version create_error_code create_http_status lookup_eligible_channels lookup_time_utc requested_channel schema selected_version" \
-    "$(jq -r 'keys_unsorted | sort | join(" ")' <<<"${SPARSE_JSON}")"
+    "$(json_keys "${SPARSE_FILE}" | sort | tr '\n' ' ' | sed 's/ $//')"
 for field in requested_channel selected_version lookup_time_utc cli_version create_http_status create_error_code; do
     expect_eq "unknown ${field} is reported as null" \
-        "null" "$(jq -r ".${field} | type" <<<"${SPARSE_JSON}")"
+        "null" "$(json_type "${SPARSE_FILE}" "${field}")"
 done
 expect_absent "an unresolved version is never copied into the artifact" "${SPARSE_JSON}" "release:latest"
 expect_absent "an unknown channel is never copied into the artifact" "${SPARSE_JSON}" "mystery"
@@ -279,20 +357,17 @@ ART_HOSTILE="${TEST_ROOT}/artifacts-hostile"
 mkdir -p "${ART_HOSTILE}"
 expect_eq "writer succeeds on hostile create output" "0" \
     "$(run_writer "${ART_HOSTILE}" "candidate" "4.19.2" "2026-12-19T03:04:05Z" "1.2.54" "${HOSTILE_OUTPUT}")"
-HOSTILE_JSON="$(cat "${ART_HOSTILE}/provision-version-selection.json")"
+HOSTILE_FILE="${ART_HOSTILE}/provision-version-selection.json"
+HOSTILE_JSON="$(cat "${HOSTILE_FILE}")"
 
-if jq -e . >/dev/null 2>&1 <<<"${HOSTILE_JSON}"; then
-    pass "artifact from hostile output is valid JSON"
-else
-    fail "artifact from hostile output is valid JSON"
-fi
+expect_well_formed "artifact from hostile output is valid JSON" "${HOSTILE_FILE}"
 expect_eq "hostile output still yields only the approved field set" \
     "cli_version create_error_code create_http_status lookup_eligible_channels lookup_time_utc requested_channel schema selected_version" \
-    "$(jq -r 'keys_unsorted | sort | join(" ")' <<<"${HOSTILE_JSON}")"
+    "$(json_keys "${HOSTILE_FILE}" | sort | tr '\n' ' ' | sed 's/ $//')"
 expect_eq "the recognised status is still read from hostile output" \
-    "403" "$(jq -r '.create_http_status' <<<"${HOSTILE_JSON}")"
+    "403" "$(json_value "${HOSTILE_FILE}" create_http_status)"
 expect_eq "the recognised error code is still read from hostile output" \
-    "CLUSTERS-MGMT-403" "$(jq -r '.create_error_code' <<<"${HOSTILE_JSON}")"
+    "CLUSTERS-MGMT-403" "$(json_value "${HOSTILE_FILE}" create_error_code)"
 expect_absent "the request identifier is omitted" "${HOSTILE_JSON}" "7f3c1d9e"
 expect_absent "the operation identifier is omitted" "${HOSTILE_JSON}" "op-9988776655"
 expect_absent "the AWS account id is omitted" "${HOSTILE_JSON}" "123456789012"
@@ -303,7 +378,8 @@ expect_absent "the service endpoint is omitted" "${HOSTILE_JSON}" "api.ocm.examp
 expect_absent "the free-text reason is omitted" "${HOSTILE_JSON}" "unauthorized"
 expect_absent "a shell substitution is never evaluated or copied" "${HOSTILE_JSON}" "whoami"
 expect_absent "the raw error prefix is omitted" "${HOSTILE_JSON}" "ERR:"
-expect_eq "hostile output leaves no stray key" "8" "$(jq -r '[paths] | length' <<<"${HOSTILE_JSON}")"
+expect_eq "hostile output leaves no stray key" "8" "$(json_keys "${HOSTILE_FILE}" | wc -l | tr -d ' ')"
+expect_eq "hostile output leaves no stray line" "10" "$(wc -l < "${HOSTILE_FILE}" | tr -d ' ')"
 
 # No raw-response artifact, and no staging file, is left under ARTIFACT_DIR in any of the runs above.
 for dir in "${ART_FULL}" "${ART_SPARSE}" "${ART_HOSTILE}"; do
