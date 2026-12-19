@@ -1,0 +1,36 @@
+workflow:
+  as: opct-conformance-external-aws-disconnected
+  steps:
+    allow_best_effort_post_steps: true
+    pre:
+    - chain: opct-pre-init
+    - chain: platform-external-cluster-aws-pre-disconnected
+    - ref: opct-conformance-external-aws-disconnected-mirror-images
+    - chain: opct-pre
+    test:
+    - ref: opct-conformance-test-run
+    - ref: opct-conformance-test-results
+    post:
+    - chain: gather
+    - chain: opct-post
+    - chain: platform-external-cluster-aws-post-disconnected
+    dependencies:
+      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: "release:initial"
+      OPENSHIFT_UPGRADE_RELEASE_IMAGE_OVERRIDE: "release:latest"
+    env:
+      PROVIDER_NAME: aws
+      PLATFORM_EXTERNAL_CCM_ENABLED: "no"
+      DISCONNECTED_INSTALL: "yes"
+      MIRROR_IN_BASTION: "yes"
+      QE_IMAGES: "false"
+      ZONES_COUNT: "2"
+      OPCT_RUN_MODE: "disconnected"
+      OPCT_CLI_IMAGE: "quay.io/opct/opct:v0.7.0-rc.1"
+      OPCT_PLUGIN_SRC: "quay.io/opct/plugin-openshift-tests:v0.7.0-rc.1"
+  documentation: |-
+    The OPCT Conformance External AWS Disconnected workflow provisions a
+    disconnected AWS cluster with platform type External (using the
+    platform-external disconnected CI steps), mirrors OPCT images to the
+    bastion registry, then runs OPCT with --workflow=disconnected
+    to validate that tests tagged [Skipped:Disconnected] are excluded
+    and conformance passes on an offline cluster.
