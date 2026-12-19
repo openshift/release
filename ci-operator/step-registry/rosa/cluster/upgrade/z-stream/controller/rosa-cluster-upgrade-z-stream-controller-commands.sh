@@ -8,6 +8,74 @@ log() {
   printf '%s %s\n' "$(date --iso-8601=seconds)" "$*" >&2
 }
 
+# Offline tests for the startup-failure reporting below:
+#   bash hack/tests/rosa-cluster-upgrade-z-stream-controller-commands_test.sh
+#
+# Prow publishes this step's build log as well as its artifacts, so a value the
+# step did not choose belongs in neither. The context is read from the mounted
+# kubeconfig and the namespace is a step parameter, so both are reduced to the
+# values this step is known to be configured with before they are logged or
+# recorded: core-ci, which core-services/ci-secret-bootstrap/gsm-config.yaml
+# names as the credential bundle's cluster, app.ci, which it named before the
+# controller moved, and the "ci" namespace the ref defaults to. Anything else
+# becomes "unknown", which is the safe default rather than a failure.
+safe_context() {
+  case "$1" in
+  core-ci | app.ci) printf '%s\n' "$1" ;;
+  *) printf 'unknown\n' ;;
+  esac
+}
+
+safe_namespace() {
+  case "$1" in
+  ci) printf '%s\n' "$1" ;;
+  *) printf 'unknown\n' ;;
+  esac
+}
+
+# Coarse, static classification of a failed ProwJob lookup. The server message
+# is matched against and then discarded, never logged or copied: it can carry
+# the service account identity, the API server address and request detail.
+# Only the label chosen here is ever reported.
+#
+# An absent or expired token is rejected either as Unauthorized or as a
+# Forbidden for system:anonymous, and both mean the credential needs attention
+# rather than the RBAC, so the authentication branch is matched first. Only the
+# apiserver's own "prowjobs... <name> not found" shape counts as a missing
+# ProwJob; a NotFound for some other resource, or a tooling error that happens
+# to say "not found", stays "other" rather than being guessed at.
+classify_lookup_failure() {
+  local message_file="$1"
+  if grep -qiE 'error from server \(unauthorized\)|must be logged in to the server|asked for the client to provide credentials|system:(anonymous|unauthenticated)' "${message_file}"; then
+    printf 'authentication-failed\n'
+  elif grep -qiE 'error from server \(forbidden\)|is forbidden:|cannot [a-z]+ resource' "${message_file}"; then
+    printf 'authorization-denied\n'
+  elif grep -qE 'prowjobs(\.[a-z0-9.-]+)? "[^"]*" not found' "${message_file}"; then
+    printf 'prowjob-not-found\n'
+  else
+    printf 'other\n'
+  fi
+}
+
+# A failure before the first stream is evaluated produces no per-stream result,
+# so it is reported in its own artifact. The per-stream results file keeps the
+# schema record_result writes, and this record stays bounded: every field is a
+# fixed label, a known name or a number. The record is built before the file is
+# opened, so a failure here leaves no half-written artifact behind, and the
+# caller keeps the lookup's own exit status either way.
+record_startup_failure() {
+  local stage="$1" outcome="$2" oc_exit_code="$3" context="$4" namespace="$5" record
+  record="$(jq -cn \
+    --arg stage "${stage}" \
+    --arg outcome "${outcome}" \
+    --arg prow_context "$(safe_context "${context}")" \
+    --arg prow_namespace "$(safe_namespace "${namespace}")" \
+    --argjson oc_exit_code "${oc_exit_code}" \
+    --arg recorded "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    '{stage: $stage, outcome: $outcome, prow_context: $prow_context, prow_namespace: $prow_namespace, oc_exit_code: $oc_exit_code, recorded: $recorded}')" || return 1
+  printf '%s\n' "${record}" >"${ARTIFACT_DIR}/z-stream-upgrade-controller-startup-failure.json"
+}
+
 read_profile_file() {
   local file="$1"
   if [[ -f "${CLUSTER_PROFILE_DIR}/${file}" ]]; then
@@ -136,12 +204,42 @@ results_file="${ARTIFACT_DIR}/z-stream-upgrade-controller-results.jsonl"
 if ! prow_context="$(oc --kubeconfig="${PROW_KUBECONFIG}" config current-context 2>/dev/null)"; then
   prow_context=unknown
 fi
-log "Looking up controller ProwJob ${PROW_JOB_ID} in namespace ${PROW_NAMESPACE} using Prow context ${prow_context}"
+# Both are reduced to known values here for the log, and again in
+# record_startup_failure for the artifact, so neither published surface can
+# carry a name that was not checked on its own way out.
+log "Looking up controller ProwJob ${PROW_JOB_ID} in namespace $(safe_namespace "${PROW_NAMESPACE}") using Prow context $(safe_context "${prow_context}")"
 
 # The current controller ProwJob is the trusted template for worker instances.
 # Cloning it preserves the generated ci-operator arguments, cluster placement,
 # decoration, secrets and profile mounts without maintaining a second raw job spec.
-controller_prowjob="$(oc --kubeconfig="${PROW_KUBECONFIG}" -n "${PROW_NAMESPACE}" get prowjob "${PROW_JOB_ID}" -o json)"
+#
+# The lookup is the first thing that can fail against the Prow cluster, and it
+# aborts the run while the per-stream results file is still empty, so describe
+# the failure in a startup-failure artifact. It stays fatal with oc's own exit
+# status, is not retried, and the worker dispatch below is untouched.
+#
+# oc's message is captured away from stderr because Prow publishes the build
+# log: it is classified into one static label and then deleted, never replayed.
+# /tmp is explicit so TMPDIR cannot steer the capture into ARTIFACT_DIR, and
+# the trap covers the paths that do not reach the deletions below, such as the
+# step timing out on a hung lookup.
+lookup_message="$(mktemp -p /tmp)"
+trap 'rm -f "${lookup_message}"' EXIT
+set +e
+controller_prowjob="$(oc --kubeconfig="${PROW_KUBECONFIG}" -n "${PROW_NAMESPACE}" get prowjob "${PROW_JOB_ID}" -o json 2>"${lookup_message}")"
+lookup_rc=$?
+set -e
+if (( lookup_rc != 0 )); then
+  lookup_outcome="$(classify_lookup_failure "${lookup_message}")"
+  rm -f "${lookup_message}"
+  log "ERROR: controller ProwJob lookup failed with outcome ${lookup_outcome} (oc exit ${lookup_rc})"
+  # A diagnostic that cannot be written must not mask the lookup's own failure.
+  record_startup_failure controller-prowjob-lookup "${lookup_outcome}" "${lookup_rc}" \
+    "${prow_context}" "${PROW_NAMESPACE}" ||
+    log "ERROR: failed to write the startup-failure artifact"
+  exit "${lookup_rc}"
+fi
+rm -f "${lookup_message}"
 target_arg_count="$(jq '[.spec.pod_spec.containers[0].args[] | select(startswith("--target="))] | length' <<<"${controller_prowjob}")"
 if [[ "${target_arg_count}" != "1" ]]; then
   log "ERROR: controller ProwJob must contain exactly one ci-operator --target argument"
