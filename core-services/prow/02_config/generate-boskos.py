@@ -471,7 +471,6 @@ CONFIG = {
     'nutanix-qe-zone-quota-slice': {},
     'nutanix-qe-gpu-quota-slice': {},
     'nutanix-qe-flow-quota-slice': {},
-    'openstack-osuosl-quota-slice': {},
     'openstack-vexxhost-quota-slice': {
         # 3 * 512GB RAM, 96 cores (with 4x overcommit) hosts
         'default': 15,
@@ -485,7 +484,6 @@ CONFIG = {
     'openstack-nfv-quota-slice': {
         'default': 4,
     },
-    'openstack-ppc64le-quota-slice': {},
     'openstack-rackspace-quota-slice': {
         'default': 1,
     },
@@ -848,12 +846,6 @@ for i in range(3):
 
 for i in range(3):
     CONFIG['nutanix-qe-flow-quota-slice']['nutanix-qe-flow-segment-{0:0>2}'.format(i)] = 1
-
-for i in range(2):
-    CONFIG['openstack-osuosl-quota-slice']['openstack-osuosl-{0:0>2}'.format(i)] = 1
-
-for i in range(4):
-    CONFIG['openstack-ppc64le-quota-slice']['openstack-ppc64le-{0:0>2}'.format(i)] = 1
 
 for i in range(10, 15):
     CONFIG['ovirt-quota-slice']['ovirt-{}'.format(i)] = 1

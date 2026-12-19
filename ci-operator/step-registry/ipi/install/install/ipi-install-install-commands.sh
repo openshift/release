@@ -1381,8 +1381,6 @@ vsphere*)
     fi
     export SSL_CERT_FILE=/tmp/ca-bundle.pem
     ;;
-openstack-osuosl) ;;
-openstack-ppc64le) ;;
 openstack*) export OS_CLIENT_CONFIG_FILE=${SHARED_DIR}/clouds.yaml ;;
 ovirt) export OVIRT_CONFIG="${SHARED_DIR}/ovirt-config.yaml" ;;
 nutanix)
