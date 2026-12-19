@@ -3,10 +3,18 @@ set -euxo pipefail
 shopt -s inherit_errexit # xtrace matching sibling acm scripts
 
 # Enable governance-standalone-hub-templating on all managed clusters.
-# The add-on has installStrategy Manual with no default config, so spokes
-# receiving hub-templated policies ({{hub ...}} functions) need explicit
-# ManagedClusterAddOn resources. Without this, hub templating fails to
-# propagate and secrets like admission-control-tls remain undelivered.
+# The add-on has installStrategy Manual with no default config, so managed
+# clusters need explicit ManagedClusterAddOn resources to resolve the
+# templates that render on the cluster; without it, affected policies report
+# hub-templates-error ("must be enabled to resolve hub templates on the
+# managed cluster").
+# Hub-side secret resolution is a separate failure this step does not fix:
+# {{hub fromSecret ... hub}} lookups resolve on the hub during propagation,
+# and a lookup the hub cannot resolve (for example admission-control-tls in
+# the policies namespace) surfaces as a template-error violation in the
+# delivered policy's status on the cluster, with the referenced Secrets
+# undelivered; spoke-side lookups (for example sensor-tls) are a separate
+# case and can fail after it.
 # See INTEROP-9787: templating add-on missing on cluster opp-aws-1796358249600.
 
 export KUBECONFIG="${SHARED_DIR}/kubeconfig"
