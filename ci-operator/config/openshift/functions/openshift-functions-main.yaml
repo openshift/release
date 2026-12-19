@@ -70,8 +70,15 @@ tests:
       commands: |
         set -euo pipefail
         unset NAMESPACE
+        unset GOFLAGS
         hack/openshift/cluster-prepare.sh
-        hack/openshift/e2e.sh
+        while IFS='=' read -r var val; do
+          if [ -z "${!var+x}" ]; then
+            export "$var=$val"
+          fi
+        done < <(grep '^ARG ' Dockerfile.func.rhel9.ci | sed 's/^ARG //')
+        hack/openshift/build.sh --platform linux amd64
+        FUNC_BIN="${PWD}/func_linux_amd64" hack/openshift/e2e.sh
       dependencies:
       - env: FUNC_UTILS_IMG
         name: func-util
