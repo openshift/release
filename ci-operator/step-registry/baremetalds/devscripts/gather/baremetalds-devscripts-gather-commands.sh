@@ -93,9 +93,22 @@ INTERNAL_SSH_OPTS=(-o 'ConnectTimeout=5'
 echo "Get the bootstrap logs if it is around and we didn't already collect them..."
 if ! compgen -G "/root/dev-scripts/ocp/ostest/log-bundle*.tar.gz" > /dev/null 2>&1
 then
-  # Collect log bundle
-  ssh "\${INTERNAL_SSH_OPTS[@]}" core@\$(wrap_if_ipv6 \$BOOTSTRAP_PROVISIONING_IP) TAR_FILE=/tmp/log-bundle-bootstrap.tar.gz sudo -E /usr/local/bin/installer-gather.sh --id bootstrap \${NODE_IPS[@]} &&
-  scp "\${INTERNAL_SSH_OPTS[@]}" core@\$(wrap_if_ipv6 \$BOOTSTRAP_PROVISIONING_IP):/tmp/log-bundle-bootstrap.tar.gz /tmp/artifacts/log-bundle-bootstrap.tar.gz || true
+  # The provisioning IP may not be up if the bootstrap failed early, so also try
+  # the address the VM got from DHCP. Without -n, ssh eats the rest of this script.
+  for ip in "\$BOOTSTRAP_PROVISIONING_IP" "\$(bootstrap_ip)"
+  do
+    ssh -n "\${INTERNAL_SSH_OPTS[@]}" "core@\$ip" TAR_FILE=/tmp/log-bundle-bootstrap.tar.gz sudo -E /usr/local/bin/installer-gather.sh --id bootstrap \${NODE_IPS[@]} &&
+    scp "\${INTERNAL_SSH_OPTS[@]}" "core@\$(wrap_if_ipv6 "\$ip"):/tmp/log-bundle-bootstrap.tar.gz" /tmp/artifacts/log-bundle-bootstrap.tar.gz && break
+  done
+
+  # CI wipes the whole bundle if it finds a secret in it, so also save the main logs one by one
+  if tar -xzf /tmp/artifacts/log-bundle-bootstrap.tar.gz -C /tmp
+  then
+    for log in kubelet bootkube etcd kube-apiserver
+    do
+      find /tmp/log-bundle-bootstrap/bootstrap -name "\$log*.log" | tar -czf "/tmp/artifacts/bootstrap-\$log.tar.gz" -T - || true
+    done
+  fi
 fi
 
 echo "Get the proxy logs..."
