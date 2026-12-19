@@ -1,0 +1,42 @@
+ref:
+  as: openshift-image-based-seed-prune
+  from_image:
+    namespace: openshift
+    name: release
+    tag: rhel-9-release-golang-1.21-openshift-4.16
+  commands: openshift-image-based-seed-prune-commands.sh
+  timeout: 1h0m0s
+  grace_period: 1m
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  credentials:
+  - collection: ibu
+    group: backup-secret
+    mount_path: /var/run/ibu-backup-secret
+  env:
+  - name: SEED_IMAGE
+    default: quay.io/openshift-kni/image-based-seeds
+    documentation: The quay.io repository that the image-based jobs push seed images to.
+  - name: SEED_PRUNE_AGE_DAYS
+    default: "30"
+    documentation: An image is deleted when every tag on it is older than this many days.
+  - name: SEED_PRUNE_KEEP_PATTERN
+    default: ^([0-9]+\.[0-9]+(-v4v6|-v6v4)?|latest)$
+    documentation: |-
+      Regular expression for the tags that are never deleted, whatever their age. The default matches the floating tags
+      that other jobs install from, such as 4.22, 4.22-v4v6 and latest. An image that carries one of these tags is kept
+      together with every other tag on it.
+  - name: SEED_PRUNE_MAX_DELETE
+    default: "2000"
+    documentation: The step fails without deleting anything when more images than this would be deleted in one run.
+  - name: SEED_PRUNE_DRY_RUN
+    default: "false"
+    documentation: Set to "true" to only print the tags that would be deleted.
+  documentation: |-
+    Delete old seed images from the repository that the image-based jobs push to.
+
+    Every job that builds a seed pushes it under a dated or per-commit tag, and nothing else removes those. quay.io has
+    no retention policy for the repository, so this step applies one: images older than SEED_PRUNE_AGE_DAYS are deleted
+    unless one of their tags matches SEED_PRUNE_KEEP_PATTERN. quay.io keeps a deleted tag restorable for 14 days.
