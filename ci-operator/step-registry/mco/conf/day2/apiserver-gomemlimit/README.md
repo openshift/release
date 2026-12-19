@@ -17,9 +17,20 @@ rather than the symptom.
 * The step rewrites `/etc/kubernetes/manifests/kube-apiserver-pod.yaml` on
   each master, deriving the new manifest from the live pod spec (JSON is a
   YAML subset) with runtime-only fields stripped and the env var added.
+* The manifest is delivered base64-encoded on the `oc debug` command line
+  and read back for a byte-for-byte comparison — never piped through the
+  debug pod's stdin, which can truncate and leave kubelet with an invalid
+  manifest (this deleted all three kube-apiservers simultaneously in
+  rehearsal 2134331975593365504).
+* Masters are patched **one at a time**: the step waits for each
+  kube-apiserver pod to be Ready with the env var before patching the next,
+  and if a pod does not come back within
+  `MCO_CONF_DAY2_APISERVER_GOMEMLIMIT_NODE_READY_TIMEOUT` (default 300s)
+  the original manifest is restored from the backup and the step fails.
+  With two apiservers always running, the API (and therefore `oc debug`)
+  stays available for rollback.
 * kubelet recreates the static pod when the manifest changes — no reboot.
-* The step waits until every kube-apiserver pod is Ready with the env var,
-  then watches for drift for a bounded window
+* The step then watches for drift for a bounded window
   (`MCO_CONF_DAY2_APISERVER_GOMEMLIMIT_DRIFT_TIMEOUT`, default 10m) and
   re-applies the patch if cluster-kube-apiserver-operator re-renders the
   manifest without it.

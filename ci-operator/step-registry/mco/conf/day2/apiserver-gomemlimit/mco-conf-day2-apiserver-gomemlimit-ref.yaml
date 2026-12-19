@@ -19,11 +19,14 @@ ref:
         reclaim, stalling etcd WAL fsyncs. 4GiB was sized from perfscale
         measurements on 16GB masters: steady-state working set ~1.8-2.1GB,
         heap observed growing past 3.4GB under benchmark churn.
-    - name: MCO_CONF_DAY2_APISERVER_GOMEMLIMIT_READY_TIMEOUT
-      default: "900"
+    - name: MCO_CONF_DAY2_APISERVER_GOMEMLIMIT_NODE_READY_TIMEOUT
+      default: "300"
       documentation: |
         Seconds to wait for each kube-apiserver static pod to be recreated by
-        kubelet with the new manifest and become Ready.
+        kubelet with the new manifest and become Ready. Masters are patched
+        one at a time; if a pod does not come back within this window the
+        original manifest is restored and the step fails without taking the
+        whole control plane down.
     - name: MCO_CONF_DAY2_APISERVER_GOMEMLIMIT_DRIFT_TIMEOUT
       default: "600"
       documentation: |
@@ -40,9 +43,12 @@ ref:
     kube-apiserver static pod on every control-plane node by rewriting
     /etc/kubernetes/manifests/kube-apiserver-pod.yaml. kubelet recreates the
     pod when the manifest file changes, so the change takes effect without a
-    reboot. The step verifies that every kube-apiserver pod is Ready and
-    carries the env var, watches for (and repairs) manifest drift caused by
-    cluster-kube-apiserver-operator re-rendering, and writes a junit.
+    reboot. Masters are patched one at a time: the step waits for each
+    kube-apiserver pod to be Ready with the env var before moving on, and
+    restores the backed-up original manifest if a pod fails to come back, so
+    a bad manifest cannot take down the whole control plane. It then watches
+    for (and repairs) manifest drift caused by cluster-kube-apiserver-operator
+    re-rendering, and writes a junit.
 
     The original operator-rendered manifest of each master is preserved in
     the shared directory as kube-apiserver-pod.<node>.orig.yaml.

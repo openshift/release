@@ -8,7 +8,7 @@ JUNIT_SUITE="kube-apiserver GOMEMLIMIT"
 JUNIT_TEST="kube-apiserver heap bounded by GOMEMLIMIT"
 
 GOMEMLIMIT="${MCO_CONF_DAY2_APISERVER_GOMEMLIMIT:-4GiB}"
-READY_TIMEOUT="${MCO_CONF_DAY2_APISERVER_GOMEMLIMIT_READY_TIMEOUT:-900}"
+NODE_READY_TIMEOUT="${MCO_CONF_DAY2_APISERVER_GOMEMLIMIT_NODE_READY_TIMEOUT:-300}"
 DRIFT_TIMEOUT="${MCO_CONF_DAY2_APISERVER_GOMEMLIMIT_DRIFT_TIMEOUT:-600}"
 DRIFT_INTERVAL="${MCO_CONF_DAY2_APISERVER_GOMEMLIMIT_DRIFT_INTERVAL:-60}"
 
@@ -100,8 +100,24 @@ PYEOF
 
   python3 /tmp/kas-patch.py "$GOMEMLIMIT" /tmp/kas-live.json > /tmp/kas-manifest.json
 
-  cat /tmp/kas-manifest.json | \
-    oc -n default debug -q "$NODE" -- chroot /host sh -c "cat > $MANIFEST"
+  # Do NOT pipe the manifest into `oc debug` via stdin: streaming large stdin
+  # through the debug pod is unreliable and a truncated manifest makes kubelet
+  # drop the config and delete the static pod (observed in rehearsal
+  # 2134331975593365504: all three kube-apiservers went away simultaneously).
+  # Pass it base64-encoded on the command line instead, where truncation is
+  # impossible, and verify the written bytes afterwards.
+  local B64
+  B64=$(base64 -w0 /tmp/kas-manifest.json)
+  oc -n default debug -q "$NODE" -- chroot /host \
+    sh -c "echo $B64 | base64 -d > $MANIFEST"
+
+  # Read the manifest back and compare byte-for-byte with what we intended.
+  oc -n default debug -q "$NODE" -- chroot /host cat "$MANIFEST" > /tmp/kas-readback.json
+  if ! cmp -s /tmp/kas-manifest.json /tmp/kas-readback.json; then
+    echo "Manifest write on $SHORT did not round-trip; restoring backup"
+    restore_master "$NODE"
+    return 1
+  fi
 }
 
 function pod_has_memlimit() {
@@ -125,29 +141,32 @@ function pod_ready() {
   [ "$(oc -n openshift-kube-apiserver get pod "$POD" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')" = "True" ]
 }
 
-# Wait until every master's kube-apiserver pod is Ready and carries the env
-# var. kubelet terminates and recreates the pod after the manifest changes,
-# so expect a short window where the pod is not Ready.
-function wait_for_ready() {
-  local NODES="$1"
-  local DEADLINE=$(( SECONDS + READY_TIMEOUT ))
+# Restore the operator-rendered manifest from the backup taken before the
+# first patch. kubelet will recreate the unmodified pod. This only works
+# while the API server is reachable (oc debug needs it), which is why
+# masters are patched one at a time: as long as one kube-apiserver is up,
+# rollback is always possible.
+function restore_master() {
+  local NODE=$1
+  local SHORT="${NODE#node/}"
+  local MANIFEST=/etc/kubernetes/manifests/kube-apiserver-pod.yaml
+  local BACKUP="${SHARED_DIR}/kube-apiserver-pod.${SHORT}.orig.yaml"
 
-  while [ $SECONDS -lt $DEADLINE ]; do
-    local ALL_OK=1
-    for NODE in $NODES; do
-      local POD="kube-apiserver-${NODE#node/}"
-      if pod_has_memlimit "$POD" && pod_ready "$POD"; then
-        echo "$POD is Ready with GOMEMLIMIT set"
-      else
-        echo "Waiting for $POD to become Ready with GOMEMLIMIT set..."
-        ALL_OK=0
-      fi
-    done
-    [ $ALL_OK -eq 1 ] && return 0
-    sleep 15
-  done
-  return 1
+  if [ ! -s "$BACKUP" ]; then
+    echo "No backup manifest for $SHORT, cannot restore"
+    return 1
+  fi
+  echo "Restoring original kube-apiserver manifest on $SHORT"
+  local B64
+  B64=$(base64 -w0 "$BACKUP")
+  oc -n default debug -q "$NODE" -- chroot /host \
+    sh -c "echo $B64 | base64 -d > $MANIFEST" || return 1
+  return 0
 }
+
+# Wait until every master's kube-apiserver pod is Ready and carries the env
+# var. (Per-node waiting happens in the main loop; this remains for the
+# final verification.)
 
 # The kube-apiserver manifest is rendered by cluster-kube-apiserver-operator,
 # which may re-render it (reverting our env var) whenever its observed
@@ -174,14 +193,38 @@ set_proxy
 
 MASTERS=$(oc get nodes -o name -l node-role.kubernetes.io/master)
 
+# Patch ONE master at a time and wait for it to come back Ready before
+# touching the next. Rehearsal 2134331975593365504 showed that a bad
+# manifest makes kubelet drop the config and delete the static pod, and
+# doing that on all three masters at once takes the API server (and with
+# it every possibility of rollback via `oc debug`) away. With one master
+# patched at a time the other two keep the API alive, so any failure can
+# be rolled back.
 for NODE in $MASTERS; do
-  patch_master "$NODE"
-done
+  POD="kube-apiserver-${NODE#node/}"
+  if ! patch_master "$NODE"; then
+    create_failed_junit "$JUNIT_SUITE" "$JUNIT_TEST" "Manifest write failed or did not round-trip on ${NODE#node/}; backup restored"
+    exit 255
+  fi
 
-if ! wait_for_ready "$MASTERS"; then
-  create_failed_junit "$JUNIT_SUITE" "$JUNIT_TEST" "kube-apiserver pods did not become Ready with GOMEMLIMIT=$GOMEMLIMIT within ${READY_TIMEOUT}s"
-  exit 255
-fi
+  NODE_DEADLINE=$(( SECONDS + NODE_READY_TIMEOUT ))
+  NODE_OK=0
+  while [ $SECONDS -lt $NODE_DEADLINE ]; do
+    if pod_has_memlimit "$POD" && pod_ready "$POD"; then
+      echo "$POD is Ready with GOMEMLIMIT set"
+      NODE_OK=1
+      break
+    fi
+    sleep 10
+  done
+
+  if [ $NODE_OK -ne 1 ]; then
+    echo "$POD did not come back within ${NODE_READY_TIMEOUT}s, rolling back"
+    restore_master "$NODE"
+    create_failed_junit "$JUNIT_SUITE" "$JUNIT_TEST" "kube-apiserver pod $POD did not become Ready with GOMEMLIMIT=$GOMEMLIMIT within ${NODE_READY_TIMEOUT}s after patching; the original manifest was restored"
+    exit 255
+  fi
+done
 
 drift_watch "$MASTERS"
 
