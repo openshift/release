@@ -577,6 +577,18 @@ import sys, xml.etree.ElementTree as ET
 try:
     tree = ET.parse(sys.argv[1])
     root = tree.getroot()
+    # Root-level counters first: a <testsuites failures="1"> wrapper with a
+    # zero-counter child suite must fail the scan, never pass green.
+    try:
+        if int(root.get("failures", "0")) > 0:
+            sys.exit(0)
+    except ValueError:
+        pass
+    try:
+        if int(root.get("errors", "0")) > 0:
+            sys.exit(0)
+    except ValueError:
+        pass
     suites = []
     if root.tag.endswith("testsuite") or root.tag == "testsuite":
         suites = [root]
