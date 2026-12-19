@@ -1,0 +1,59 @@
+build_root:
+  image_stream_tag:
+    name: release
+    namespace: openshift
+    tag: rhel-9-release-golang-1.25-openshift-4.22
+images:
+  items:
+  - dockerfile_literal: |
+      FROM registry.access.redhat.com/ubi9/nodejs-22-minimal:latest
+      USER root
+      RUN microdnf install -y --setopt=install_weak_deps=0 --nodocs \
+            --disablerepo='*' \
+            --enablerepo='ubi-9-baseos-rpms' \
+            --enablerepo='ubi-9-appstream-rpms' \
+            nss nspr atk at-spi2-atk at-spi2-core alsa-lib cups-libs libdrm \
+            libxcb libxkbcommon libX11 libXcomposite libXdamage libXext \
+            libXfixes libXrandr mesa-libgbm pango cairo dbus-libs expat glib2 \
+            skopeo git tar gzip && \
+          microdnf clean all
+      # Checksums: crane and oras from each release's published checksums file.
+      # regctl v0.7.1 publishes none; its sha256 is of the binary whose cosign
+      # signature verifies against regclient's release workflow.
+      RUN fetch() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$2" "$1" && \
+            printf '%s  %s\n' "$3" "$2" | sha256sum --check --status; } && \
+          fetch "https://github.com/google/go-containerregistry/releases/download/v0.20.2/go-containerregistry_Linux_x86_64.tar.gz" \
+            /tmp/crane.tar.gz c14340087103ba9dadf61d45acd20675490fd0ccbd56ac7901fc1b502137f44b && \
+          tar -xzf /tmp/crane.tar.gz -C /usr/local/bin crane && \
+          fetch "https://github.com/regclient/regclient/releases/download/v0.7.1/regctl-linux-amd64" \
+            /usr/local/bin/regctl 975343ff6368b1aaff5663f495f90cc52b8bdd45e339d6c9a4bcd038c8652382 && \
+          fetch "https://github.com/oras-project/oras/releases/download/v1.2.2/oras_1.2.2_linux_amd64.tar.gz" \
+            /tmp/oras.tar.gz bff970346470e5ef888e9f2c0bf7f8ee47283f5a45207d6e7a037da1fb0eae0d && \
+          tar -xzf /tmp/oras.tar.gz -C /usr/local/bin oras && \
+          chmod +x /usr/local/bin/crane /usr/local/bin/regctl /usr/local/bin/oras && \
+          rm -f /tmp/crane.tar.gz /tmp/oras.tar.gz
+      RUN crane version && \
+          regctl version && \
+          oras version && \
+          skopeo --version && \
+          git --version && \
+          node --version
+      USER 1001
+    to: quay-playwright-tools
+  run_if_changed: ^web/Containerfile\.playwright$
+promotion:
+  to:
+  - namespace: ci
+    tag: latest
+resources:
+  '*':
+    limits:
+      memory: 4Gi
+    requests:
+      cpu: 100m
+      memory: 200Mi
+zz_generated_metadata:
+  branch: master
+  org: quay
+  repo: quay
+  variant: playwright-tools
