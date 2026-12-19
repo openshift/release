@@ -2,17 +2,11 @@
 
 set -Eeuo pipefail
 
-# Set the LEASED_RESOURCE as the CLUSTER_TYPE in case of
-# using openstack-vh-bm-rhos static pool of resources
-# https://issues.redhat.com/browse/OSASINFRA-3795
-[[ "${LEASED_RESOURCE:-}" == openstack* ]] && CLUSTER_TYPE="${LEASED_RESOURCE}"
-
 CLUSTER_TYPE="${CLUSTER_TYPE_OVERRIDE:-$CLUSTER_TYPE}"
 
 declare -A external_network=(
 	['openstack-vexxhost']='public'
 	['openstack-operators-vexxhost']='public'
-	['openstack-vh-mecha-central']='external'
 	['openstack-nfv']='intel-dpdk'
 	['openstack-hwoffload']='external'
 	['openstack-rackspace']='PUBLICNET'
@@ -21,7 +15,6 @@ declare -A external_network=(
 declare -A controlplane_flavor=(
 	['openstack-vexxhost']='shiftstack-ci.master'
 	['openstack-operators-vexxhost']='ci.m1.large'
-	['openstack-vh-mecha-central']='m1.xlarge'
 	['openstack-nfv']='m1.xlarge'
 	['openstack-hwoffload']='m1.xlarge'
 	['openstack-rackspace']='gp.0.4.16'
@@ -29,7 +22,6 @@ declare -A controlplane_flavor=(
 
 declare -A controlplane_flavor_alternate=(
 	['openstack-vexxhost']='shiftstack-ci.master-alt'
-	['openstack-vh-mecha-central']='m1.xlarge.2'
 	['openstack-nfv']='m1.xlarge.2'
 	['openstack-hwoffload']='m1.xlarge.2'
 	['openstack-rackspace']='gp.0.4.16'
@@ -38,7 +30,6 @@ declare -A controlplane_flavor_alternate=(
 declare -A compute_flavor=(
 	['openstack-vexxhost']='shiftstack-ci.worker'
 	['openstack-operators-vexxhost']='ci.m1.large'
-	['openstack-vh-mecha-central']='m1.xlarge'
 	['openstack-nfv']='m1.xlarge.nfv'
 	['openstack-hwoffload']='m1.xlarge'
 	['openstack-rackspace']='gp.0.4.16'
@@ -47,7 +38,6 @@ declare -A compute_flavor=(
 declare -A compute_azs=(
 	['openstack-vexxhost']=''
 	['openstack-operators-vexxhost']=''
-	['openstack-vh-mecha-central']=''
 	['openstack-nfv']=''
 	['openstack-hwoffload']=''
 	['openstack-rackspace']=''
@@ -56,7 +46,6 @@ declare -A compute_azs=(
 declare -A bastion_flavor=(
 	['openstack-vexxhost']='shiftstack-ci.bastion'
 	['openstack-operators-vexxhost']='ci.m1.small'
-	['openstack-vh-mecha-central']='m1.small'
 	['openstack-nfv']='m1.small'
 	['openstack-hwoffload']='m1.small'
 	['openstack-rackspace']='gp.0.1.2'
