@@ -21,14 +21,18 @@ ref:
     documentation: OCM environment for cluster health checks.
   - name: STALE_LEASE_HOURS
     default: "4"
-    documentation: Hours after which an in-use lease is considered stale and force-released.
+    documentation: Hours after which an in-use lease is reported as stale. Recovery is performed by the controller, not this job.
   documentation: |-
-    Periodic health check for the ROSA cluster lease inventory.
+    Periodic REPORT-ONLY health check for the ROSA cluster lease inventory.
 
     For each lease cluster, checks OCM cluster status and in-cluster
-    ClusterPackage health. Detects stale leases (clusters stuck in-use
-    beyond STALE_LEASE_HOURS) and force-releases them. Marks unhealthy
-    clusters as status=error.
+    ClusterPackage health, and classifies it for the report and for the
+    metrics the Grafana dashboard tracks. This job never mutates a lease:
+    the lease controller is the single owner of lease ConfigMap status and
+    is responsible for marking clusters error, restoring recovered ones, and
+    force-releasing stale in-use leases. Stale leases (in-use beyond
+    STALE_LEASE_HOURS) and unhealthy clusters are reported here, not changed.
+    Leases already retiring are skipped.
 
     After confirming OCM reports the cluster as ready, fetches a
     cluster-admin kubeconfig via the OCM credentials API and inspects
