@@ -30,3 +30,39 @@ ref:
   documentation: |-
     Runs openshift-tests conformance for ROSA Classic STS clusters with
     optional MonitorTest failure override via SKIP_MONITOR_TEST.
+
+    On the failure path only, and before the post phase deprovisions the
+    cluster, the step also writes a best-effort snapshot of the cleanup Jobs in
+    the openshift-ocm-agent-operator namespace to
+    ${ARTIFACT_DIR}/cleanup-diagnostics/cleanup-diagnostics.jsonl. It reads only
+    Jobs, pods and events in that one namespace, using the kubeconfig the step
+    already has, and it never changes the test result or the SKIP_MONITOR_TEST
+    override.
+
+    Each line is a JSON object. Recorded per matching Job: the active,
+    succeeded and failed counts and the status conditions; for each pod, the
+    phase, pod-level failure reason and start time, and each container's
+    waiting reason, termination reason, exit code, finish time and restart
+    count; and for each event, the involved kind, type, reason, count and
+    timestamps.
+
+    The artifact is public, so it is minimized: object names are omitted and
+    replaced by indexes meaningful only within the snapshot, messages and logs
+    are never recorded, and every enumerated value is reported only when it is
+    a documented value for its field and as "other" otherwise. Counters are
+    integers, an unparsable counter is -1, and an exit code is null when the
+    container has not terminated.
+
+    Each query emits exactly one status record, carrying one of "ok", "empty",
+    "truncated" or "unavailable" together with the number of records it
+    accepted and the number it could not parse. Absent evidence therefore stays
+    distinguishable from evidence that could not be read, and objects already
+    deleted when the snapshot is taken are reported as "empty" rather than
+    silently missing; they cannot be recovered.
+
+    The snapshot is bounded to 5 Jobs, 4 pods and 20 events per Job, and the
+    whole collection to 120 seconds. Records that cannot be parsed are counted
+    rather than written, so malformed input cannot grow the artifact either.
+    The scope and the bounds are fixed in the step rather than exposed as
+    environment variables, because widening them would widen what a public
+    artifact carries.
