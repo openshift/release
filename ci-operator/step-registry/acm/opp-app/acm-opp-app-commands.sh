@@ -175,7 +175,8 @@ function RunTestCase1 () {
     if ! oc wait namespace/e2e-opp --for=create --timeout="${_waitBudget}s"; then
         : "ERROR: e2e-opp namespace was not created within 20m of deploy"
         : "=== Policy Status ==="
-        oc get policies -n policies | sed -n '/example/p' || true
+        oc get policies -n policies --request-timeout=30s | sed -n '/example/p' || true
+        _collect_deploy_fail_detail "the e2e-opp namespace" || true
         return 1
     fi
 
@@ -193,7 +194,8 @@ function RunTestCase1 () {
     if (( _waitBudget <= 0 )) || ! oc wait buildconfig/httpd-example -n e2e-opp --for=create --timeout="${_waitBudget}s"; then
         : "ERROR: buildconfig httpd-example was not created within 20m of deploy"
         : "=== Policy Status ==="
-        oc get policies -n policies | sed -n '/example/p' || true
+        oc get policies -n policies --request-timeout=30s | sed -n '/example/p' || true
+        _collect_deploy_fail_detail "buildconfig httpd-example" || true
         return 1
     fi
 
@@ -281,6 +283,42 @@ json.dump(bc,sys.stdout,indent=2)
 # make them local and silently empty the channel.
 typeset _acs_skip_reason=""
 typeset _acs_fail_reason=""
+# INTEROP-9771: pending-policy detail for deploy-opp-application failure.
+# Cheap oc queries only; never changes timing, masking, or best_effort.
+typeset _deploy_fail_detail=""
+function _collect_deploy_fail_detail () {
+    # Args: the resource whose wait failed, so the detail names the failed
+    # gate instead of assuming the buildconfig. Cheap oc queries only;
+    # never changes timing, masking, or best_effort. stderr is captured
+    # separately so a failed list request is never reported as a policy
+    # state, and rows are labeled neutrally: the table itself carries each
+    # policy's state. Every request carries the same 30s deadline the
+    # bounded-query helper uses, so a hung apiserver cannot stall the
+    # failure recording.
+    typeset _gate="${1:-buildconfig httpd-example}"
+    typeset _policies="" _list_err=""
+    _list_err=$(mktemp) || _list_err=/dev/null
+    _policies=$(oc get policies -n policies --request-timeout=30s 2>"${_list_err}" | grep -E 'policy-build-example-httpd|policy-example-httpd' || true)
+    if [[ -n "${_policies}" ]]; then
+        _policies=$(echo "${_policies}" | tr '\n' ';' | tr -s ' ' | head -c 600)
+        _deploy_fail_detail="${_gate} absent after 1200s budget; policy rows: ${_policies}"
+        typeset _p1_detail="" _p2_detail=""
+        # Root policies report per-cluster compliance in .status.status[];
+        # remediation history lives on the replicated policies, so the
+        # root query reads only the per-cluster rows and drops oc errors.
+        _p1_detail=$(oc get policy policy-build-example-httpd -n policies --request-timeout=30s -o jsonpath='{range .status.status[*]}{.clustername}:{.compliant} {end}' 2>/dev/null | head -c 300 || true)
+        _p2_detail=$(oc get policy policy-example-httpd -n policies --request-timeout=30s -o jsonpath='{range .status.status[*]}{.clustername}:{.compliant} {end}' 2>/dev/null | head -c 300 || true)
+        [[ -n "${_p1_detail// }" ]] && _deploy_fail_detail="${_deploy_fail_detail}; policy-build-example-httpd status: ${_p1_detail}"
+        [[ -n "${_p2_detail// }" ]] && _deploy_fail_detail="${_deploy_fail_detail}; policy-example-httpd status: ${_p2_detail}"
+        _deploy_fail_detail=$(echo "${_deploy_fail_detail}" | tr -s ' ' | head -c 900)
+    elif [[ -s "${_list_err}" ]]; then
+        _deploy_fail_detail="${_gate} absent after 1200s budget; policy list request failed: $(head -c 200 "${_list_err}" | tr '\n' ' ')"
+    else
+        _deploy_fail_detail="${_gate} absent after 1200s budget; no rows returned for policy-build-example-httpd or policy-example-httpd"
+    fi
+    [[ -f "${_list_err}" && "${_list_err}" != "/dev/null" ]] && rm -f "${_list_err}" || true
+    : "deploy fail detail: ${_deploy_fail_detail}"
+}
 function RunTestCase2 () {
     : "====== Test Case 2: Test ACS Integration ======"
     : "NOTE: Waiting for ACS to scan the httpd-example image built in Test Case 1."
@@ -522,7 +560,17 @@ else
     case1Duration=$(( $(date +%s) - case1Start ))
     : "Test Case 1 (Deploy OPP Application) Result: FAILED"
     : "Test Case 1 failed, skipping remaining test cases..."
-    RecordTestResult "deploy-opp-application" "failed" "OPP application deployment failed" "${case1Duration}"
+    typeset _deploy_msg="OPP application deployment failed"
+    if [[ -n "${_deploy_fail_detail:-}" ]]; then
+        _deploy_msg="${_deploy_msg}: ${_deploy_fail_detail}"
+    else
+        typeset _fallback=""
+        _fallback=$(oc get policies -n policies --request-timeout=30s 2>/dev/null | grep -E 'policy-build-example-httpd|policy-example-httpd' | head -c 400 || true)
+        if [[ -n "${_fallback}" ]]; then
+            _deploy_msg="${_deploy_msg}; policy rows: $(echo "${_fallback}" | tr '\n' ';' | head -c 500)"
+        fi
+    fi
+    RecordTestResult "deploy-opp-application" "failed" "${_deploy_msg}" "${case1Duration}"
     RecordTestResult "test-acs-integration" "skipped" "Skipped: prerequisite Test Case 1 (deploy) failed" "0"
 fi
 
