@@ -9,4 +9,5 @@ if [[ -s "${release_version_file}" ]]; then
     fi
 fi
 
+export OPERATOR_YAML_STEP=nno-install-signed-driver
 exec bash scripts/nno/run-signed-nno.sh deploy

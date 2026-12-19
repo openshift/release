@@ -10,7 +10,9 @@ workflow:
       - ref: aws-secureboot-verify
       - ref: nvidia-gpu-operator-merge-stage-credentials
       - as: gpu-operator-e2e
-        commands: make run-tests
+        commands: |
+          export OPERATOR_YAML_STEP=gpu-operator-e2e
+          make run-tests
         from: nvidia-ci
         resources:
           requests:
@@ -59,6 +61,7 @@ workflow:
               A JSON patch that if specified, will be applied to the default cluster policy from ALM examples.
               The patch must be written according to RFC 6902, which is used with `kubectl patch` command.
     post:
+      - ref: gather-operator-yaml
       - ref: gather-must-gather
       - ref: aws-deprovision-secureboot
       - ref: ipi-deprovision-deprovision
@@ -67,6 +70,7 @@ workflow:
     allow_best_effort_post_steps: true
     allow_skip_on_success: true
     env:
+      OPERATOR_YAML_STEPS: "gpu-operator-e2e"
       CONTROL_PLANE_REPLICAS: "1"
       CONTROL_PLANE_INSTANCE_TYPE: m5d.2xlarge
       COMPUTE_NODE_REPLICAS: "1"

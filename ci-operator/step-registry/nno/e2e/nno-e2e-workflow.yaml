@@ -64,6 +64,7 @@ workflow:
           export NVIDIANETWORK_RDMA_NETWORK_TYPE=shared-device
           export NVIDIANETWORK_RDMA_WORKLOAD_NAMESPACE=default
           export NVIDIANETWORK_RDMA_GPUDIRECT=false
+          export OPERATOR_YAML_STEP=network-operator-e2e-shared-device
           make run-tests
         env:
           - name: DUMP_FAILED_TESTS
@@ -85,6 +86,7 @@ workflow:
           export TEST_VERBOSE=true
           export NVIDIAGPU_CLEANUP=false
           export NVIDIAGPU_DEPLOY_FROM_BUNDLE=false
+          export OPERATOR_YAML_STEP=gpu-operator-e2e
           make run-tests
         env:
           - name: DUMP_FAILED_TESTS
@@ -128,6 +130,7 @@ workflow:
           export NVIDIANETWORK_RDMA_NETWORK_TYPE=shared-device
           export NVIDIANETWORK_RDMA_WORKLOAD_NAMESPACE=default
           export NVIDIANETWORK_RDMA_GPUDIRECT=true
+          export OPERATOR_YAML_STEP=network-operator-e2e-gpudirect
           make run-tests
         env:
           - name: DUMP_FAILED_TESTS
@@ -253,6 +256,7 @@ workflow:
           export NVIDIANETWORK_OFED_DRIVER_PULLSPEC
           export TEST_LABELS='deploy || rdma-shared-dev'
           export NNO_STEP_NAME=network-operator-e2e-precompiled
+          export OPERATOR_YAML_STEP=network-operator-e2e-precompiled
           make run-tests
           python3 scripts/nno/verify-precompiled-step-result.py
         env:
@@ -268,10 +272,13 @@ workflow:
             cpu: 2000m
             memory: 2Gi
     post:
+      - ref: gather-operator-yaml
       - ref: gather-extra
       - ref: gather-must-gather
     allow_skip_on_success: true
+    allow_best_effort_post_steps: true
     env:
+      OPERATOR_YAML_STEPS: "network-operator-e2e-shared-device gpu-operator-e2e network-operator-e2e-gpudirect network-operator-e2e-precompiled"
       DPF_DEPLOY_MAKE_TARGET: create-base-cluster
       DPF_SKIP_CI_PAYLOAD: "true"
       REDFISH_INSECURE: "true"
