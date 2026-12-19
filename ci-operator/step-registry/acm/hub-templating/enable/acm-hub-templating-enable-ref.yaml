@@ -1,0 +1,21 @@
+ref:
+  as: acm-hub-templating-enable
+  from: cli
+  commands: acm-hub-templating-enable-commands.sh
+  resources:
+    requests:
+      cpu: 10m
+      memory: 100Mi
+  documentation: |-
+    Enable governance-standalone-hub-templating on all managed clusters.
+    The add-on uses installStrategy Manual with no default config, so
+    managed clusters need explicit per-cluster enablement to resolve the
+    templates that render on the cluster; without it, affected policies
+    report hub-templates-error ("must be enabled to resolve hub templates
+    on the managed cluster"). Hub-side secret resolution is a separate
+    failure this step does not fix: {{hub fromSecret ... hub}} lookups
+    resolve on the hub during propagation, and a lookup the hub cannot
+    resolve (for example admission-control-tls in the policies namespace)
+    surfaces as a template-error violation in the delivered policy's status
+    on the cluster, with the referenced Secrets undelivered.
+    See INTEROP-9787.
