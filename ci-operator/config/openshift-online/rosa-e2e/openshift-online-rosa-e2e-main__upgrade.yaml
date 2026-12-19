@@ -34,6 +34,159 @@ resources:
       cpu: 100m
       memory: 200Mi
 tests:
+- as: osd-gcp-wif-upgrade-staging
+  cron: 0 0 31 2 *
+  steps:
+    cluster_profile: rosa-e2e-03
+    env:
+      CHANNEL_GROUP: candidate
+      OCM_LOGIN_ENV: staging
+      OPENSHIFT_VERSION: 4.22.25-candidate
+      REGION: us-east1
+      SUBSCRIPTION_TYPE: marketplace-gcp
+      UPGRADE_CHANNEL: candidate-5.0
+      UPGRADED_TO_VERSION: 5.0.7
+    pre:
+    - ref: osd-ccs-gcp-wif-config-provision
+    - ref: osd-ccs-cluster-provision-gcp
+    - ref: osd-ccs-conf-idp-htpasswd
+    - ref: osd-ccs-cluster-operators-wait-ready
+    test:
+    - as: upgrade-to-5-0
+      cli: latest
+      commands: |
+        set +x
+        set -euo pipefail
+        umask 077
+        export OCM_CONFIG=/tmp/ocm-upgrade.json
+        export OCM_ENV=staging
+        CLUSTER_ID=$(<"${SHARED_DIR}/cluster-id")
+        if [[ -s "${CLUSTER_PROFILE_DIR}/sso-client-id" && -s "${CLUSTER_PROFILE_DIR}/sso-client-secret" ]]; then
+          OCM_CLIENT_ID=$(<"${CLUSTER_PROFILE_DIR}/sso-client-id")
+          OCM_CLIENT_SECRET=$(<"${CLUSTER_PROFILE_DIR}/sso-client-secret")
+          ocm login --url "$OCM_ENV" --client-id "$OCM_CLIENT_ID" --client-secret "$OCM_CLIENT_SECRET" >/dev/null
+        else
+          OCM_TOKEN=$(<"${CLUSTER_PROFILE_DIR}/ocm-token")
+          ocm login --url "$OCM_ENV" --token "$OCM_TOKEN" >/dev/null
+        fi
+
+        cluster="/api/clusters_mgmt/v1/clusters/${CLUSTER_ID}"
+        wif=$(<"${SHARED_DIR}/wif-config-id")
+        source_version=$(ocm get "$cluster" | jq -er --arg wif "$wif" --arg source "${OPENSHIFT_VERSION%-candidate}" '
+          select(.state == "ready" and .cloud_provider.id == "gcp" and .gcp.authentication.id == $wif)
+          | .openshift_version | select(. == $source)')
+        target=$UPGRADED_TO_VERSION
+        if ! ocm get "/api/clusters_mgmt/v1/versions/openshift-v${OPENSHIFT_VERSION}" |
+          jq -e --arg channel "$UPGRADE_CHANNEL" --arg target "$target" '
+            .enabled and .gcp_marketplace_enabled and
+            (.available_channels | index($channel) != null) and
+            (.available_upgrades | index($target) != null)' >/dev/null; then
+          echo "Staging does not advertise ${source_version} -> ${target} on ${UPGRADE_CHANNEL}" >&2
+          exit 1
+        fi
+        jq -n --arg channel "$UPGRADE_CHANNEL" '{channel:$channel}' | ocm patch "$cluster" >/dev/null
+        deadline=$((SECONDS + 900))
+        until ocm get "$cluster" | jq -e --arg channel "$UPGRADE_CHANNEL" --arg target "$target" '
+          .channel == $channel and (.version.available_upgrades | index($target) != null)' >/dev/null; do
+          if (( SECONDS >= deadline )); then
+            echo "Cluster does not offer ${target} on ${UPGRADE_CHANNEL}" >&2
+            exit 1
+          fi
+          sleep 30
+        done
+        echo "Scheduling ${source_version} -> ${target} on ${UPGRADE_CHANNEL}"
+        scratch=$(mktemp -d)
+        export GOOGLE_APPLICATION_CREDENTIALS="${CLUSTER_PROFILE_DIR}/osd-ccs-gcp.json"
+        ocm gcp update wif-config "$wif" --mode auto --version 5.0 --output-dir "$scratch" >/dev/null
+        ocm gcp verify wif-config "$wif" >/dev/null
+        policies="${cluster}/upgrade_policies"
+        jq -n --arg version "$target" '{
+          version: $version, schedule_type: "manual", upgrade_type: "OSD",
+          next_run: (now + 600 | todateiso8601)
+        }' > "$scratch/policy"
+        if ! ocm post "$policies" -p dryRun=true --body "$scratch/policy" >"$scratch/response" 2>&1; then
+          sed -n '/^{/,/^}/p' "$scratch/response" > "$scratch/error.json"
+          # The WIF configuration was updated and verified for this target above.
+          if ! jq -se 'length == 1 and (.[0] |
+            .code == "CLUSTERS-MGMT-400" and
+            .reason == "There are missing version gate agreements for this cluster. See details." and
+            (.details | type == "array" and length > 0 and all(.[];
+              .kind == "VersionGate" and (.id | type == "string" and length > 0) and
+              .version_raw_id_prefix == "5.0" and
+              ((.label == "api.openshift.com/gate-wif" and .value == "5.0") or
+               (.value == "test-value" and .warning_message == "test warning message" and
+                (.description | test("^OCM test only ci-[a-z0-9]+$")) and
+                .label == ("api.openshift.com/gate-test-only-" + (.description | ltrimstr("OCM test only "))))))))' "$scratch/error.json" >/dev/null; then
+            echo "OCM rejected the upgrade dry run. Review the policy and outstanding gates in staging." >&2
+            exit 1
+          fi
+          echo "Acknowledging recognized 5.0 gates and validating the policy again"
+          jq -c '.details[] | {version_gate:{id:.id}}' "$scratch/error.json" |
+            while IFS= read -r agreement; do
+              ocm post "${cluster}/gate_agreements" <<<"$agreement" >/dev/null
+            done
+          ocm post "$policies" -p dryRun=true --body "$scratch/policy" >/dev/null
+        fi
+        ocm post "$policies" --body "$scratch/policy" >/dev/null
+
+        export KUBECONFIG="${SHARED_DIR}/kubeconfig"
+        deadline=$((SECONDS + 10800))
+        while (( SECONDS < deadline )); do
+          if state=$(ocm get "$cluster" | jq -er '[.state, .openshift_version] | join(" ")'); then
+            case "$state" in
+              "error "*) echo "OCM reported a cluster error" >&2; exit 1 ;;
+              "ready ${target}")
+                if oc get clusterversion version --request-timeout=30s -o json | jq -e --arg target "$target" '
+                  .status.history[0] | .state == "Completed" and .version == $target' >/dev/null; then
+                  echo "Completed ${source_version} -> ${target}"
+                  printf '%s\n' "$target" > "${SHARED_DIR}/osd-gcp-upgraded-to"
+                  exit 0
+                fi ;;
+            esac
+          fi
+          sleep 60
+        done
+        echo "Timed out waiting for ${target} to complete" >&2
+        exit 1
+      env:
+      - name: OPENSHIFT_VERSION
+      - name: UPGRADE_CHANNEL
+      - name: UPGRADED_TO_VERSION
+      from: ocm-cli
+      resources:
+        requests:
+          cpu: 100m
+          memory: 300Mi
+      timeout: 3h30m0s
+    - as: verify-upgraded-cluster
+      commands: |
+        set +x
+        set -euo pipefail
+        export OCM_ENV=staging CLUSTER_TOPOLOGY=osd-gcp
+        export KUBECONFIG="${SHARED_DIR}/kubeconfig"
+        CLUSTER_ID=$(<"${SHARED_DIR}/cluster-id")
+        UPGRADE_TARGET_VERSION=$(<"${SHARED_DIR}/osd-gcp-upgraded-to")
+        export CLUSTER_ID UPGRADE_TARGET_VERSION
+        if [[ -s "${CLUSTER_PROFILE_DIR}/sso-client-id" && -s "${CLUSTER_PROFILE_DIR}/sso-client-secret" ]]; then
+          OCM_CLIENT_ID=$(<"${CLUSTER_PROFILE_DIR}/sso-client-id")
+          OCM_CLIENT_SECRET=$(<"${CLUSTER_PROFILE_DIR}/sso-client-secret")
+          export OCM_CLIENT_ID OCM_CLIENT_SECRET
+        else
+          OCM_TOKEN=$(<"${CLUSTER_PROFILE_DIR}/ocm-token")
+          export OCM_TOKEN
+        fi
+        report="${ARTIFACT_DIR}/post-upgrade.json"
+        /usr/local/bin/e2e.test --ginkgo.label-filter='Platform:OSD-GCP && Area:Upgrade' \
+          --ginkgo.focus='Upgrade: Post-Upgrade Verification' --ginkgo.fail-on-empty \
+          --ginkgo.json-report="$report" --ginkgo.junit-report="${ARTIFACT_DIR}/junit_post_upgrade.xml"
+        jq -e '[.[].SpecReports[] | select(.LeafNodeType == "It" and .State == "passed") | .LeafNodeText] | sort ==
+          ["should have all ClusterOperators healthy after upgrade", "should have workloads accessible after upgrade"]' "$report" >/dev/null
+      from: rosa-e2e
+      resources:
+        requests:
+          cpu: 100m
+          memory: 300Mi
+    workflow: rosa-e2e-osd-gcp
 - as: rosa-classic-sts-upgrade-staging-y-minus-3
   cron: 0 2 * * 4
   steps:
