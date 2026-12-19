@@ -66,9 +66,6 @@ if [[ "${MAP_TESTS:-false}" == "true" ]]; then
 </testsuite>
 EOF2
                     cp -f \"\${_clc_merged}\" \"\${_clc_shared}\" 2>/dev/null || true
-                    if (( _clc_create_trap_rc == 0 )); then
-                        _clc_create_trap_rc=1
-                    fi
                 else
                     rm -f \"\${_clc_merged}\" \"\${_clc_shared}\" 2>/dev/null || true
                 fi
