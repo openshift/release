@@ -640,6 +640,31 @@ tests:
         requests:
           cpu: 100m
     workflow: ipi-aws
+- as: e2e-aws-authorization
+  optional: true
+  run_if_changed: ^(tests/e2e/(authorization|framework)/|pkg/controller/(common|compliancescan|compliancesuite|complianceremediation|profilebundle|scansettingbinding)/|pkg/apis/compliance/|cmd/manager/|config/|go\.(mod|sum)$|Makefile|Dockerfile\.ci$|main\.go$)
+  steps:
+    cluster_profile: aws-stackrox
+    dependencies:
+      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:latest-4-22
+    env:
+      BASE_DOMAIN: perfscale.rox.systems
+    test:
+    - as: test
+      cli: latest
+      commands: make e2e-authorization
+      dependencies:
+      - env: IMAGE_FROM_CI
+        name: compliance-operator
+      - env: CONTENT_IMAGE_FROM_CI
+        name: testcontent
+      - env: OPENSCAP_IMAGE_FROM_CI
+        name: testopenscap
+      from: src
+      resources:
+        requests:
+          cpu: 100m
+    workflow: ipi-aws
 - always_run: false
   as: e2e-hypershift
   optional: true
