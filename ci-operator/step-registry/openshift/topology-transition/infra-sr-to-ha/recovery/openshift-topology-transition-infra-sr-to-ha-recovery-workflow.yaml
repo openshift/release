@@ -1,0 +1,33 @@
+workflow:
+  as: openshift-topology-transition-infra-sr-to-ha-recovery
+  steps:
+    allow_best_effort_post_steps: true
+    env:
+      DEVSCRIPTS_TARGET: agent
+      DEVSCRIPTS_CONFIG: |
+        AGENT_E2E_TEST_SCENARIO=HA_IPV4
+        AGENT_PLATFORM_TYPE=none
+        NETWORK_TYPE=OVNKubernetes
+        FEATURE_SET=CustomNoUpgrade
+        FEATURE_GATES=MutableTopology=true
+      TARGET_CONTROL_PLANE_TOPOLOGY: HighlyAvailable
+      TARGET_INFRASTRUCTURE_TOPOLOGY: HighlyAvailable
+      TARGET_CONTROL_PLANE_NODES: '3'
+      TARGET_COMPUTE_NODES: '2'
+      TARGET_ARBITER_NODES: '0'
+      TARGET_CONTROL_PLANE_NODES_SCHEDULABLE: '0'
+    pre:
+    - chain: baremetalds-ofcir-pre
+    - ref: openshift-topology-transition-infra-fixture
+    test:
+    - ref: openshift-topology-transition-infra-test-preflight
+    - ref: openshift-topology-transition-infra-test-recovery
+    post:
+    - chain: baremetalds-ofcir-post
+  documentation: |-
+    Install a platform None cluster with three dedicated control-plane nodes and two
+    workers with the dev-scripts agent flow on an OFCIR host, with MutableTopology
+    enabled. Prepare a fresh controlPlaneTopology=HighlyAvailable,
+    infrastructureTopology=SingleReplica fixture, run the non-consuming origin
+    preflight suite, then run the worker recovery suite: a cordoned worker blocks an
+    infrastructure-only request, which completes after scheduling is restored.
