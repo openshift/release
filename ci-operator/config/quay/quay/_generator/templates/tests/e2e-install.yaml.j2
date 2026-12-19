@@ -1,8 +1,12 @@
 {% import "tests/_e2e-install.defaults.j2" as d %}
+{% import "tests/_operators.j2" as ops %}
 tests:
 - steps:
     env:
       ENABLE_BUILD_SUPPORT: "true"
+{%- if operators %}
+{{ ops.env(operators, operator_channel, operator_source) | indent(6, true) }}
+{%- endif %}
 {%- if fips %}
       FIPS_ENABLED: "true"
       # FEATURE_FIPS requires MAIL_USE_TLS, which Mailpit does not serve, so
@@ -45,3 +49,6 @@ tests:
     - ref: quay-check-dualstack
 {%- endif %}
     - ref: quay-test-e2e
+{%- if operators %}
+{{ ops.refs(operators) | indent(4, true) }}
+{%- endif %}
