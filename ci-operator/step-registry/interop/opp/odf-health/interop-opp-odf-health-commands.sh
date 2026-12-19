@@ -370,6 +370,8 @@ EOF
             if [[ "${phase}" == "Bound" ]]; then
                 break
             fi
+            remaining=$(( deadline - SECONDS ))
+            (( remaining < 1 )) && continue
             sleep $(( remaining < 5 ? remaining : 5 ))
         done
         typeset -i elapsed=$(( SECONDS - (deadline - maxWait) ))
@@ -443,6 +445,8 @@ EOF
         if [[ "${obcPhase}" == "Bound" ]]; then
             break
         fi
+        remaining=$(( deadline - SECONDS ))
+        (( remaining < 1 )) && continue
         sleep $(( remaining < 5 ? remaining : 5 ))
     done
 
