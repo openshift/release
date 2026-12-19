@@ -16,6 +16,13 @@ images:
     to: eco-gotests
   run_if_changed: x^
 releases:
+  initial:
+    prerelease:
+      product: ocp
+      version_bounds:
+        lower: 5.0.0-0
+        stream: 5-stable
+        upper: 5.1.0-0
   latest:
     prerelease:
       product: ocp
@@ -54,6 +61,17 @@ resources:
 tests:
 - always_run: false
   as: kmm-qe-secureboot-2-7-4-21
+  cron: 0 20 * * *
+  reporter_config:
+    channel: '#kmm-nfd-gpu-ci'
+    job_states_to_report:
+    - success
+    - failure
+    - error
+    report_template: '{{if eq .Status.State "success"}} :slack-green: Job *{{.Spec.Job}}*
+      ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs> {{else}} :failed:
+      Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs>
+      {{end}}'
   steps:
     cluster_profile: aws-edge-infra
     dependencies:
@@ -62,12 +80,24 @@ tests:
       AWS_INSTALL_USE_MINIMAL_PERMISSIONS: "yes"
       AWS_SECUREBOOT_ENABLED: "true"
       AWS_SECUREBOOT_ENROLL_KMM_CERT: "true"
-      BASE_DOMAIN: ecoeng-edgeinfra-ci.devcluster.openshift.com
+      BASE_DOMAIN: edge-sro.rhecoeng.com
       ECO_TEST_LABELS: module && secureboot
       KMM_CHANNEL: release-2.7
     workflow: rh-ecosystem-edge-kmm-ci-qe-secureboot
+  timeout: 5h0m0s
 - always_run: false
   as: kmm-qe-secureboot-2-7-4-22
+  cron: 0 21 * * *
+  reporter_config:
+    channel: '#kmm-nfd-gpu-ci'
+    job_states_to_report:
+    - success
+    - failure
+    - error
+    report_template: '{{if eq .Status.State "success"}} :slack-green: Job *{{.Spec.Job}}*
+      ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs> {{else}} :failed:
+      Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs>
+      {{end}}'
   steps:
     cluster_profile: aws-edge-infra
     dependencies:
@@ -76,12 +106,24 @@ tests:
       AWS_INSTALL_USE_MINIMAL_PERMISSIONS: "yes"
       AWS_SECUREBOOT_ENABLED: "true"
       AWS_SECUREBOOT_ENROLL_KMM_CERT: "true"
-      BASE_DOMAIN: ecoeng-edgeinfra-ci.devcluster.openshift.com
+      BASE_DOMAIN: edge-sro.rhecoeng.com
       ECO_TEST_LABELS: module && secureboot
       KMM_CHANNEL: release-2.7
     workflow: rh-ecosystem-edge-kmm-ci-qe-secureboot
+  timeout: 5h0m0s
 - always_run: false
   as: kmm-qe-secureboot-2-7-5-0
+  cron: 0 22 * * *
+  reporter_config:
+    channel: '#kmm-nfd-gpu-ci'
+    job_states_to_report:
+    - success
+    - failure
+    - error
+    report_template: '{{if eq .Status.State "success"}} :slack-green: Job *{{.Spec.Job}}*
+      ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs> {{else}} :failed:
+      Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs>
+      {{end}}'
   steps:
     cluster_profile: aws-edge-infra
     dependencies:
@@ -90,10 +132,11 @@ tests:
       AWS_INSTALL_USE_MINIMAL_PERMISSIONS: "yes"
       AWS_SECUREBOOT_ENABLED: "true"
       AWS_SECUREBOOT_ENROLL_KMM_CERT: "true"
-      BASE_DOMAIN: ecoeng-edgeinfra-ci.devcluster.openshift.com
+      BASE_DOMAIN: edge-sro.rhecoeng.com
       ECO_TEST_LABELS: module && secureboot
       KMM_CHANNEL: release-2.7
-    workflow: rh-ecosystem-edge-kmm-ci-qe-secureboot
+    workflow: rh-ecosystem-edge-kmm-ci-qe-secureboot-stableinitial
+  timeout: 5h0m0s
 - always_run: false
   as: kmm-qe-smoke-2-5
   cluster_claim:
@@ -576,6 +619,17 @@ tests:
     product: ocp
     timeout: 1h0m0s
     version: "4.21"
+  cron: 0 19 * * *
+  reporter_config:
+    channel: '#kmm-nfd-gpu-ci'
+    job_states_to_report:
+    - success
+    - failure
+    - error
+    report_template: '{{if eq .Status.State "success"}} :slack-green: Job *{{.Spec.Job}}*
+      ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs> {{else}} :failed:
+      Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs>
+      {{end}}'
   steps:
     env:
       ECO_HWACCEL_KMM_CATALOG_SOURCE_CHANNEL: release-2.5
@@ -590,6 +644,7 @@ tests:
           {"name":"advanced-cluster-management","source":"redhat-operators","channel":"release-2.15","install_namespace":"ocm","target_namespaces":"ocm","operator_group":"acm-operator-group"}
         ]
     workflow: rh-ecosystem-edge-kmm-ci-hub-spoke
+  timeout: 5h0m0s
 - as: kmm-qe-hub-spoke-2-7-4-21
   cluster_claim:
     architecture: amd64
@@ -598,6 +653,17 @@ tests:
     product: ocp
     timeout: 1h0m0s
     version: "4.21"
+  cron: 0 19 * * *
+  reporter_config:
+    channel: '#kmm-nfd-gpu-ci'
+    job_states_to_report:
+    - success
+    - failure
+    - error
+    report_template: '{{if eq .Status.State "success"}} :slack-green: Job *{{.Spec.Job}}*
+      ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs> {{else}} :failed:
+      Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs>
+      {{end}}'
   steps:
     env:
       ECO_HWACCEL_KMM_CATALOG_SOURCE_CHANNEL: release-2.7
@@ -612,6 +678,7 @@ tests:
           {"name":"advanced-cluster-management","source":"redhat-operators","channel":"release-2.15","install_namespace":"ocm","target_namespaces":"ocm","operator_group":"acm-operator-group"}
         ]
     workflow: rh-ecosystem-edge-kmm-ci-hub-spoke
+  timeout: 5h0m0s
 - as: kmm-qe-hub-spoke-2-5-4-22
   cluster_claim:
     architecture: amd64
@@ -620,6 +687,17 @@ tests:
     product: ocp
     timeout: 1h0m0s
     version: "4.22"
+  cron: 0 23 * * *
+  reporter_config:
+    channel: '#kmm-nfd-gpu-ci'
+    job_states_to_report:
+    - success
+    - failure
+    - error
+    report_template: '{{if eq .Status.State "success"}} :slack-green: Job *{{.Spec.Job}}*
+      ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs> {{else}} :failed:
+      Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs>
+      {{end}}'
   steps:
     env:
       ECO_HWACCEL_KMM_CATALOG_SOURCE_CHANNEL: release-2.5
@@ -634,6 +712,7 @@ tests:
           {"name":"advanced-cluster-management","source":"redhat-operators","channel":"release-2.16","install_namespace":"ocm","target_namespaces":"ocm","operator_group":"acm-operator-group"}
         ]
     workflow: rh-ecosystem-edge-kmm-ci-hub-spoke
+  timeout: 5h0m0s
 - as: kmm-qe-hub-spoke-2-7-4-22
   cluster_claim:
     architecture: amd64
@@ -642,6 +721,17 @@ tests:
     product: ocp
     timeout: 1h0m0s
     version: "4.22"
+  cron: 0 23 * * *
+  reporter_config:
+    channel: '#kmm-nfd-gpu-ci'
+    job_states_to_report:
+    - success
+    - failure
+    - error
+    report_template: '{{if eq .Status.State "success"}} :slack-green: Job *{{.Spec.Job}}*
+      ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs> {{else}} :failed:
+      Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs>
+      {{end}}'
   steps:
     env:
       ECO_HWACCEL_KMM_CATALOG_SOURCE_CHANNEL: release-2.7
@@ -656,6 +746,7 @@ tests:
           {"name":"advanced-cluster-management","source":"redhat-operators","channel":"release-2.16","install_namespace":"ocm","target_namespaces":"ocm","operator_group":"acm-operator-group"}
         ]
     workflow: rh-ecosystem-edge-kmm-ci-hub-spoke
+  timeout: 5h0m0s
 - as: kmm-qe-hub-spoke-2-5-5-0
   cluster_claim:
     architecture: amd64
@@ -664,6 +755,17 @@ tests:
     product: ocp
     timeout: 1h0m0s
     version: "5.0"
+  cron: 0 3 * * *
+  reporter_config:
+    channel: '#kmm-nfd-gpu-ci'
+    job_states_to_report:
+    - success
+    - failure
+    - error
+    report_template: '{{if eq .Status.State "success"}} :slack-green: Job *{{.Spec.Job}}*
+      ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs> {{else}} :failed:
+      Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs>
+      {{end}}'
   steps:
     env:
       ECO_HWACCEL_KMM_CATALOG_SOURCE_CHANNEL: release-2.5
@@ -678,6 +780,7 @@ tests:
           {"name":"advanced-cluster-management","source":"redhat-operators","channel":"release-2.16","install_namespace":"ocm","target_namespaces":"ocm","operator_group":"acm-operator-group"}
         ]
     workflow: rh-ecosystem-edge-kmm-ci-hub-spoke
+  timeout: 5h0m0s
 - as: kmm-qe-hub-spoke-2-7-5-0
   cluster_claim:
     architecture: amd64
@@ -686,6 +789,17 @@ tests:
     product: ocp
     timeout: 1h0m0s
     version: "5.0"
+  cron: 0 3 * * *
+  reporter_config:
+    channel: '#kmm-nfd-gpu-ci'
+    job_states_to_report:
+    - success
+    - failure
+    - error
+    report_template: '{{if eq .Status.State "success"}} :slack-green: Job *{{.Spec.Job}}*
+      ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs> {{else}} :failed:
+      Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs>
+      {{end}}'
   steps:
     env:
       ECO_HWACCEL_KMM_CATALOG_SOURCE_CHANNEL: release-2.7
@@ -700,6 +814,7 @@ tests:
           {"name":"advanced-cluster-management","source":"redhat-operators","channel":"release-2.16","install_namespace":"ocm","target_namespaces":"ocm","operator_group":"acm-operator-group"}
         ]
     workflow: rh-ecosystem-edge-kmm-ci-hub-spoke
+  timeout: 5h0m0s
 zz_generated_metadata:
   branch: main
   org: rh-ecosystem-edge
