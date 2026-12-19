@@ -620,6 +620,10 @@ fi
 
 # Check if job is running in OPCT workflow in allowed job ref to skip upload results to
 # OPCT storage.
+# Rehearsal jobs are always excluded: they run unmerged revisions and would
+# publish unstable artifacts to the production baseline storage (the
+# substring match below also matches "rehearse-<build>-<base-job>", so an
+# explicit guard is required).
 show_reader "Consolidating artifacts as Baseline Results"
 INVALID_OPCT_REPO="true"
 VALID_REPOS=("redhat-openshift-ecosystem-opct")
@@ -630,6 +634,9 @@ for VR in "${VALID_REPOS[@]}"; do
     INVALID_OPCT_REPO=false
   fi
 done
+if [[ $JOB_NAME == "rehearse-"* ]]; then
+  INVALID_OPCT_REPO="true"
+fi
 
 # Ignore persisting data from unexpected jobs
 if [[ "${INVALID_OPCT_REPO}" == "true" ]]; then
