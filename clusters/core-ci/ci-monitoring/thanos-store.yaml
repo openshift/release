@@ -1,0 +1,47 @@
+apiVersion: monitoring.thanos.io/v1alpha1
+kind: ThanosStore
+metadata:
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
+  name: ci-metrics
+  namespace: ci-monitoring
+spec:
+  objectStorageConfig:
+    name: thanos-object-storage
+    key: thanos.yaml
+  additionalEnv:
+  - name: AWS_ROLE_ARN
+    valueFrom:
+      secretKeyRef:
+        name: thanos-aws-credentials
+        key: role-arn
+  - name: AWS_WEB_IDENTITY_TOKEN_FILE
+    value: /var/run/secrets/aws/token
+  additionalVolumes:
+  - name: aws-token
+    projected:
+      sources:
+      - serviceAccountToken:
+          audience: sts.amazonaws.com
+          expirationSeconds: 3600
+          path: token
+  additionalVolumeMounts:
+  - name: aws-token
+    mountPath: /var/run/secrets/aws
+    readOnly: true
+  securityContext: {}
+  replicas: 1
+  shardingStrategy:
+    type: block
+    shards: 2
+  indexHeaderConfig:
+    enableLazyReader: true
+    lazyDownloadStrategy: lazy
+  storage:
+    size: 512Gi
+  resourceRequirements:
+    requests:
+      cpu: '2'
+      memory: 16Gi
+    limits:
+      memory: 32Gi
