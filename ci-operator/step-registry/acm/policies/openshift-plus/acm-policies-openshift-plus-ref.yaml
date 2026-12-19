@@ -21,10 +21,14 @@ ref:
       leading or interior empty comma field) and duplicate entries are
       dropped with one summary warning. While any entry remains, the step
       writes one failing JUnit result per normalized entry to
-      ${ARTIFACT_DIR}/junit_skip_policies.xml (suite and classname
+      ${ARTIFACT_DIR}/skip-policies.xml (suite and classname
       lp-interop--OPP--policies; presence in the cluster is recorded in
       each failure message) so the skip state is countable instead of
-      invisible. The row count is the normalized entry count, never the raw
+      invisible. The filename deliberately avoids the "junit" token:
+      BigQuery junit ingestion harvests junit-named XML from step
+      artifact directories regardless of ${SHARED_DIR} propagation, and
+      these rows must not surface in Component Readiness as permanent
+      unmapped failures. The row count is the normalized entry count, never the raw
       field count: SKIP_POLICIES='a,a' yields tests="1". The step still
       exits 0 on every path that exists today (exit 1 remains only for the
       pre-existing policy-list fetch and compliance-wait failure classes).
@@ -49,13 +53,17 @@ ref:
   documentation: |-
     Setup and apply the openshift-plus policyset.
     While SKIP_POLICIES is non-empty, the step also emits
-    ${ARTIFACT_DIR}/junit_skip_policies.xml with one failing JUnit result
+    ${ARTIFACT_DIR}/skip-policies.xml with one failing JUnit result
     per normalized skip entry (INTEROP-9677 interim visibility). The
     artifact is deliberately NOT propagated to ${SHARED_DIR}/junit:
     interop-opp-skip-ratio-gate counts <skipped> results, and propagating
     failure rows would inflate the gate denominator and mask real
     skip-ratio breaches. Policy skips are counted via this per-step
-    artifact instead. Note: the gate is wired only into jobs that include
+    artifact instead. The filename also deliberately avoids the "junit"
+    token so BigQuery junit ingestion does not harvest it from the step
+    artifacts into Component Readiness (skip-ratio-gate.xml is the
+    precedent for a JUnit-shaped artifact that stays out of BigQuery).
+    Note: the gate is wired only into jobs that include
     the interop-opp-skip-ratio-gate step (the RedHatQE
     cr--full-stack--aws jobs and the stolostron policy-collection
     interop-opp-aws / interop-opp-upgrade-aws jobs); neither
