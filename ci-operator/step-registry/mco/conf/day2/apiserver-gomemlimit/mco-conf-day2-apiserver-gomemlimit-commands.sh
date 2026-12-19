@@ -8,7 +8,7 @@ JUNIT_SUITE="kube-apiserver GOMEMLIMIT"
 JUNIT_TEST="kube-apiserver heap bounded by GOMEMLIMIT"
 
 GOMEMLIMIT="${MCO_CONF_DAY2_APISERVER_GOMEMLIMIT:-4GiB}"
-NODE_READY_TIMEOUT="${MCO_CONF_DAY2_APISERVER_GOMEMLIMIT_NODE_READY_TIMEOUT:-300}"
+NODE_READY_TIMEOUT="${MCO_CONF_DAY2_APISERVER_GOMEMLIMIT_NODE_READY_TIMEOUT:-600}"
 DRIFT_TIMEOUT="${MCO_CONF_DAY2_APISERVER_GOMEMLIMIT_DRIFT_TIMEOUT:-600}"
 DRIFT_INTERVAL="${MCO_CONF_DAY2_APISERVER_GOMEMLIMIT_DRIFT_INTERVAL:-60}"
 
@@ -78,13 +78,25 @@ memlimit, live_path = sys.argv[1], sys.argv[2]
 with open(live_path) as f:
     pod = json.load(f)
 
-# Strip everything that only exists on the live object.
+# Strip runtime-only fields. CRITICAL: keep namespace (and the operator's
+# own annotations/labels) — rehearsal 2134373162584903680 showed that
+# dropping metadata.namespace makes kubelet treat the rewritten manifest
+# as a brand-new static pod (identity: name+namespace) instead of an
+# update of the existing one, killing the old pod and starting nothing.
 pod.pop("status", None)
 meta = pod.get("metadata", {})
-pod["metadata"] = {
+new_meta = {
     "name": meta.get("name"),
+    "namespace": meta.get("namespace"),
     "labels": meta.get("labels", {}),
 }
+# Keep operator-provided annotations, drop kubelet-owned ones
+# (kubernetes.io/config.*, kubernetes.io/psp etc.) which kubelet regenerates.
+anns = {k: v for k, v in (meta.get("annotations") or {}).items()
+        if not k.startswith("kubernetes.io/")}
+if anns:
+    new_meta["annotations"] = anns
+pod["metadata"] = new_meta
 spec = pod["spec"]
 spec.pop("nodeName", None)
 

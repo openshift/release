@@ -20,13 +20,15 @@ ref:
         measurements on 16GB masters: steady-state working set ~1.8-2.1GB,
         heap observed growing past 3.4GB under benchmark churn.
     - name: MCO_CONF_DAY2_APISERVER_GOMEMLIMIT_NODE_READY_TIMEOUT
-      default: "300"
+      default: "600"
       documentation: |
         Seconds to wait for each kube-apiserver static pod to be recreated by
-        kubelet with the new manifest and become Ready. Masters are patched
-        one at a time; if a pod does not come back within this window the
-        original manifest is restored and the step fails without taking the
-        whole control plane down.
+        kubelet with the new manifest and become Ready. Must exceed the
+        apiserver's graceful shutdown (minimal shutdown duration is 2m9s on
+        this payload), during which the old pod keeps holding its host ports.
+        Masters are patched one at a time; if a pod does not come back
+        within this window the original manifest is restored and the step
+        fails without taking the whole control plane down.
     - name: MCO_CONF_DAY2_APISERVER_GOMEMLIMIT_DRIFT_TIMEOUT
       default: "600"
       documentation: |
