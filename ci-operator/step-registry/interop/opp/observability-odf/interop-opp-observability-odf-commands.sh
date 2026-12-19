@@ -150,7 +150,7 @@ _propagate_junit () {
 # Propagate the real exit code: Main exits 1 on a genuine check failure, so
 # forcing exit 0 here masked it (the step went green while its JUnit reported
 # failures). Known-issue skips and the all-pass path still exit 0.
-trap '_jrc=$?; set +e; WriteJunit || true; _opp_cleanup; CollectExitArtifacts; _propagate_junit; exit ${_jrc}' EXIT
+trap '_jrc=$?; set +e; WriteJunit || true; _opp_cleanup; CollectExitArtifacts; _propagate_junit; rm -f "${podErrFile:-}" || true; exit ${_jrc}' EXIT
 
 # ---------------------------------------------------------------------------
 # Check 1: ODF Ceph RGW infrastructure ready
@@ -462,14 +462,19 @@ function CheckThanosHealth () {
     typeset -a componentNames=("thanos-receive"     "thanos-compact"     "thanos-store"       "thanos-query"       "alertmanager"       "rbac-query-proxy")
     typeset -a componentLabels=("app.kubernetes.io/name=thanos-receive" "app.kubernetes.io/name=thanos-compact" "app.kubernetes.io/name=thanos-store" "app.kubernetes.io/name=thanos-query" "alertmanager=observability" "app=rbac-query-proxy")
 
+    typeset -g podErrFile=""
+    podErrFile="$(mktemp)" || { echo "WARN: mktemp failed; stderr capture disabled" >&2; podErrFile=/dev/null; }
     typeset -i idx=0
     for idx in "${!componentNames[@]}"; do
         typeset component="${componentNames[$idx]}"
         typeset labelSelector="${componentLabels[$idx]}"
 
         typeset podList=""
-        if ! podList="$(oc get pods -n "${obsNamespace}" -l "${labelSelector}" \
-            --no-headers 2>&1)"; then
+        : > "${podErrFile}"
+        if ! podList="$(oc get pods -n "${obsNamespace}" -l "${labelSelector}" --no-headers 2>"${podErrFile}")"; then
+            if [[ -s "${podErrFile}" ]]; then
+                echo "WARN: oc get pods failed for ${component} (${labelSelector}): $(cat "${podErrFile}")" >&2 || true
+            fi
             (( ++discoveryErrors ))
             podList=""
         fi
