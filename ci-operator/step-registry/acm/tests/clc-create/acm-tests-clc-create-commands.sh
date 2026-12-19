@@ -36,7 +36,12 @@ if [[ "${MAP_TESTS:-false}" == "true" ]]; then
             if (( _ppp_rc != 0 )); then
                 echo "WARNING: ExitTrap--PostProcessPrep failed with exit ${_ppp_rc} (preserving published carriers)" >&2
             fi
-            if [[ -f "${ARTIFACT_DIR}/junit--acm__tests__clc-create.xml" && ! -s "${ARTIFACT_DIR}/junit--acm__tests__clc-create.xml" ]]; then
+            # A failed merge can leave a truncated wrapper behind: the
+            # helper truncates and fills the file before its yq step, so a
+            # nonzero _ppp_rc means the artifact copy is malformed and is
+            # removed (the zero-byte check stays for the success path, where
+            # a failed merge leaves nothing behind but a prior seed may).
+            if (( _ppp_rc != 0 )) || [[ -f "${ARTIFACT_DIR}/junit--acm__tests__clc-create.xml" && ! -s "${ARTIFACT_DIR}/junit--acm__tests__clc-create.xml" ]]; then
                 rm -f "${ARTIFACT_DIR}/junit--acm__tests__clc-create.xml"
             fi
             if [[ -f "${SHARED_DIR}/junit--acm__tests__clc-create.xml" && ! -s "${SHARED_DIR}/junit--acm__tests__clc-create.xml" ]]; then
@@ -345,8 +350,13 @@ except Exception:
             # A complete root name is followed by whitespace, a tag
             # terminator, or the actual end of the file (the head read is
             # bounded, so only a short read counts as end-of-file).
-            eof = len(head) < 262144 and len(rest) <= len(b"<testsuites")
-            if re.match(br"^<testsuites?[\s/>]", rest) or (eof and re.match(br"^<testsuites?$", rest)):
+            # A short read of the whole file counts as end-of-file; the
+            # bound admits a namespace-prefixed root name.
+            eof = len(head) < 262144 and len(rest) <= 64
+            if (
+                re.match(br"^<(?:[A-Za-z_][\w.-]*:)?testsuites?[\s/>]", rest)
+                or (eof and re.match(br"^<(?:[A-Za-z_][\w.-]*:)?testsuites?$", rest))
+            ):
                 print("__parse-error__")
     except Exception:
         pass
@@ -644,8 +654,15 @@ try:
             if elem.tag.endswith("testsuite") or elem.tag == "testsuite":
                 suites.append(elem)
     for s in suites:
+        # Each counter is checked separately: an unparseable failures value
+        # must not hide a parseable errors="1" on the same suite.
         try:
-            if int(s.get("failures", "0")) > 0 or int(s.get("errors", "0")) > 0:
+            if int(s.get("failures", "0")) > 0:
+                sys.exit(0)
+        except ValueError:
+            pass
+        try:
+            if int(s.get("errors", "0")) > 0:
                 sys.exit(0)
         except ValueError:
             pass

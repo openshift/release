@@ -88,7 +88,9 @@ except Exception:
             # A complete root name is followed by whitespace, a tag
             # terminator, or the actual end of the file (the head read is
             # bounded, so only a short read counts as end-of-file).
-            eof = len(head) < 262144 and len(rest) <= len(b"<testsuites")
+            # A short read of the whole file counts as end-of-file; the
+            # bound admits a namespace-prefixed root name.
+            eof = len(head) < 262144 and len(rest) <= 64
             if re.match(br"^<testsuites?[\s/>]", rest) or (eof and re.match(br"^<testsuites?$", rest)):
                 print("__parse-error__")
     except Exception:
@@ -231,7 +233,11 @@ _published_has_failures() {
         if [[ -d "${_base}" ]]; then
             typeset _tmpFind=""
             _tmpFind="$(mktemp)"
-            if ! find "${_base}" -type f -iname '*.xml' -print0 | LC_ALL=C sort -z > "${_tmpFind}"; then
+            # No name filter: publication copies extensionless JUnit
+            # unchanged, and _xml_probe skips unrelated non-JUnit files on
+            # its own, so a truncated extensionless carrier cannot hide
+            # behind its name.
+            if ! find "${_base}" -type f -print0 | LC_ALL=C sort -z > "${_tmpFind}"; then
                 echo "WARNING: failed to list reports in ${_base}" >&2
                 rm -f "${_tmpFind}"
                 _publishedScanFailed=1
