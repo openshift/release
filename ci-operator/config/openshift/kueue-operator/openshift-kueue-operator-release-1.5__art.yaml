@@ -314,6 +314,35 @@ tests:
     - chain: kueue-operator-post
     test:
     - chain: kueue-operator-test-e2e-downstream-disruptive-art
+- as: test-e2e-downstream-olmv1-5-0
+  capabilities:
+  - arm64
+  cluster_claim:
+    architecture: amd64
+    cloud: aws
+    owner: openshift-ci
+    product: ocp
+    timeout: 1h0m0s
+    version: "5.0"
+  interval: 48h
+  reporter_config:
+    channel: '#forum-node-jira'
+    job_states_to_report:
+    - failure
+    - error
+    report_template: ':failed: Job *{{.Spec.Job}}* ended with *{{.Status.State}}*.
+      <{{.Status.URL}}|View logs>'
+  steps:
+    env:
+      KUEUE_INDEX_IMAGE_REPO: quay.io/redhat-user-workloads/ocp-art-tenant/art-fbc
+      KUEUE_INDEX_IMAGE_TAG: kueue-1.5__v5.0__kueue-rhel9-operator
+      KUEUE_OPERATOR_SOURCE: fbc-operator-catalog
+      POST_FEATURE_SET: TechPreviewNoUpgrade
+    post:
+    - chain: kueue-operator-post
+    test:
+    - ref: ipi-install-post-featureset
+    - chain: kueue-operator-test-e2e-downstream-art-olmv1
 - as: test-e2e-downstream-dra-cc-5-0
   capabilities:
   - arm64
@@ -721,6 +750,35 @@ tests:
     - chain: kueue-operator-post
     test:
     - chain: kueue-operator-test-e2e-upstream-art
+- as: test-e2e-upstream-olmv1-5-0
+  capabilities:
+  - arm64
+  cluster_claim:
+    architecture: amd64
+    cloud: aws
+    owner: openshift-ci
+    product: ocp
+    timeout: 1h0m0s
+    version: "5.0"
+  interval: 48h
+  reporter_config:
+    channel: '#forum-node-jira'
+    job_states_to_report:
+    - failure
+    - error
+    report_template: ':failed: Job *{{.Spec.Job}}* ended with *{{.Status.State}}*.
+      <{{.Status.URL}}|View logs>'
+  steps:
+    env:
+      KUEUE_INDEX_IMAGE_REPO: quay.io/redhat-user-workloads/ocp-art-tenant/art-fbc
+      KUEUE_INDEX_IMAGE_TAG: kueue-1.5__v5.0__kueue-rhel9-operator
+      KUEUE_OPERATOR_SOURCE: fbc-operator-catalog
+      POST_FEATURE_SET: TechPreviewNoUpgrade
+    post:
+    - chain: kueue-operator-post
+    test:
+    - ref: ipi-install-post-featureset
+    - chain: kueue-operator-test-e2e-upstream-art-olmv1
 - as: test-e2e-upstream-dra-5-0
   capabilities:
   - arm64
