@@ -1,0 +1,87 @@
+ref:
+  as: rosa-gather-hcp-lb-readiness
+  from: rosa-aws-cli
+  best_effort: true
+  commands: rosa-gather-hcp-lb-readiness-commands.sh
+  grace_period: 30s
+  timeout: 5m0s
+  resources:
+    requests:
+      cpu: 100m
+      memory: 300Mi
+  env:
+  - name: LB_READINESS_REQUEST_TIMEOUT
+    default: "30s"
+    documentation: Per-request timeout passed to oc as --request-timeout.
+  documentation: |-
+    Publishes a small, bounded, structured projection of guest-cluster
+    LoadBalancer Service readiness and aggregated API discovery readiness to
+    ${ARTIFACT_DIR}/lb-readiness/hcp-lb-readiness.json.
+
+    Purpose: a failed ROSA HCP conformance run that fails en masse on Services
+    or on aggregated APIs currently leaves no machine-readable signal about
+    whether the guest cluster could provision load balancers or serve
+    aggregated discovery at all. This step records that, as counts, while the
+    guest cluster is still alive. Place it first in the post phase, before any
+    deprovision chain.
+
+    What it reads (guest cluster only, read-only):
+    - Services in all namespaces, projected to LoadBalancer Services only.
+    - The "ingress" ClusterOperator, whose conditions track the default
+      router's LoadBalancer Service.
+    - APIServices, split into local and aggregated (spec.service set).
+
+    Each section reports one of three states, so a reader can tell the
+    difference between "nothing to report" and "nothing was looked at":
+    - observed:    the query succeeded; counts follow.
+    - missing:     the server answered, but the resource type or object is
+                   absent.
+    - unavailable: the query could not be completed (no guest kubeconfig in
+                   SHARED_DIR, no oc, API unreachable, timeout, forbidden).
+    Non-observed sections carry only their state, never zeroed counts.
+
+    Scope limit, also stated in the artifact as scope_note: this is a single
+    snapshot taken after the conformance suite finished, not a time series and
+    not a recording. It can only count objects that still exist at that
+    moment. It does not recover objects that were already deleted, and it does
+    not read Events, so nothing it reports describes what happened while the
+    suite was running; a mass Services failure earlier in the run is evidenced
+    here only insofar as the cluster is still in that state. The
+    LoadBalancer Services that conformance itself creates live in per-test
+    namespaces that the test framework normally deletes when each test ends, so
+    they are usually gone by this point; anything counted under non_platform is
+    a leftover, such as a namespace still terminating, a Service still held by
+    its cloud-provider finalizer, or a suite killed before cleanup ran. What
+    remains reliably observable is whether the cluster's surviving (chiefly
+    platform) LoadBalancer Services reconciled, which is the signal that
+    distinguishes a broken load-balancer control path from individual test
+    flakes. Capturing the ephemeral per-test Services as they are created would
+    require changes inside the shared hypershift-conformance chain and is out
+    of scope here.
+
+    Privacy contract: the artifact contains only fixed category keys and
+    non-negative integer counts. The only string values it can contain are the
+    three state words and the condition statuses True/False/Unknown, plus the
+    constant schema and scope_note. No names, namespaces, hostnames, IP
+    addresses, ARNs, cluster or account identifiers, event or condition
+    messages, or raw API objects are written to the artifact or to the step
+    log. Unrecognised APIService Available reasons are counted as "other"
+    rather than written through. A privacy guard re-validates the artifact
+    before the step exits and replaces it with a state-only document if
+    validation fails.
+
+    hack/tests/rosa-gather-hcp-lb-readiness_test.sh exercises this contract,
+    the three states and the always-exit-0 behaviour against synthetic API
+    responses, with no cluster, credentials or network. Run it directly with
+    `bash hack/tests/rosa-gather-hcp-lb-readiness_test.sh`; it needs jq, which
+    the ci_shellcheck image used by the step-registry presubmits does not ship,
+    so it is not wired into hack/validate-registry-commands.sh.
+
+    The step's exit code never changes the conformance result: it pins the
+    guest kubeconfig from SHARED_DIR rather than trusting the ambient
+    KUBECONFIG, performs only read-only queries, and always exits 0. Note that
+    best_effort is inert for this workflow, because the consuming tests do not
+    set allow_best_effort_post_steps, so a ci-operator-level post-step failure
+    such as the 5m timeout or a failed image pull would still fail the job;
+    the three oc calls are each bounded by LB_READINESS_REQUEST_TIMEOUT to
+    keep that well inside the step timeout.
