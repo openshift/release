@@ -161,16 +161,19 @@ step that uses SSH. The matching `ssh_public_key` is not mounted in the Prow
 pod; its authorization for the target account on each configured host is
 unverified.
 
-The API regression still needs these workload credentials before a full run:
+The API regression requires these workload credentials:
 
-| File | Purpose |
+| Secret Manager field | File on the leased host | Purpose |
 | --- | --- |
-| `ocm-vault-password` | API automation vault credential |
-| `route53-vault-password` | DNS automation vault credential |
+| `ocm_vault_password` | `ocm-vault-password` | API automation vault credential |
+| `route53_vault_password` | `route53-vault-password` | DNS automation vault credential |
 
-Workload credential files are transferred with private permissions and removed
-on release. The shared group is not an isolation boundary between scenarios;
-use separate credential groups when workloads require different permissions.
+The API prepare step mounts each field at a separate path, then copies it with
+private permissions into the run's `secrets` directory on the leased host.
+The release post step archives only logs and results, then removes that
+directory and the temporary workspace. The shared group is not an isolation
+boundary between scenarios; use separate credential groups when workloads
+require different permissions.
 
 Hosts require corporate network/CA access, Git, Python, noninteractive sudo and
 the relevant KVM/test prerequisites. The API environment uses the RHEL-specific

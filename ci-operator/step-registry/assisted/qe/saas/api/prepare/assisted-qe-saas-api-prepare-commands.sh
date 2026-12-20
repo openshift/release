@@ -3,6 +3,13 @@ set -euo pipefail
 source "${SHARED_DIR}/qe-ssh.sh"
 [[ "$OCP_EDGE_REPO" == https://* && "$OCP_EDGE_REF" =~ ^[0-9a-f]{40}$ ]]
 qe_export OCP_EDGE_REPO OCP_EDGE_REF ASSISTED_API_ENDPOINT ASSISTED_TEST_INFRA_MARKER ASSISTED_TEST_INFRA_BRANCH KNI_ASSISTED_INSTALLER_AUTO_BRANCH ASSISTED_FUNCTIONAL_API_TESTS_PARALLEL OCM_USER SECOND_OCM_USER_FOR_AUTH_TESTS PROVISION_MASTER_COUNT PROVISION_WORKER_COUNT DEPLOY_MASTER_COUNT DEPLOY_WORKER_COUNT MASTER_MEMORY WORKER_MEMORY MASTER_VCPUS WORKER_VCPUS MASTER_DISK_SIZE WORKER_DISK_SIZE NETWORK_TYPE BASE_DOMAIN PROFILE_NAME
+work=$(cat "${SHARED_DIR}/qe-workspace")
+[[ "$work" =~ ^/home/[a-z_][a-z0-9_-]*/prow-assisted-qe/run\.[[:alnum:]]+$ ]]
+for name in ocm-vault-password route53-vault-password; do
+    credential="/var/run/assisted-qe-vault/$name/$name"
+    [[ -s "$credential" ]] || { echo "Missing required workload credential: $name" >&2; exit 1; }
+    qe_ssh "umask 077; cat > '$work/secrets/$name'" < "$credential"
+done
 qe_remote prepare "$QE_PREPARE_TIMEOUT" <<'REMOTE'
 for credential in ocm-vault-password route53-vault-password; do
     test -s "$QE_SECRETS_DIR/$credential"

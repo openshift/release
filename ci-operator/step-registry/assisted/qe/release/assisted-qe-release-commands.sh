@@ -2,8 +2,8 @@
 set -euo pipefail
 [[ -s "${SHARED_DIR}/qe-workspace" ]] || exit 0
 source "${SHARED_DIR}/qe-ssh.sh"
-qe_stop
 status=0
+qe_stop || status=1
 work=$(cat "${SHARED_DIR}/qe-workspace")
 [[ "$work" =~ ^/home/[a-z_][a-z0-9_-]*/prow-assisted-qe/run\.[[:alnum:]]+$ ]]
 printf -v command 'bash -s -- %q' "$work"
