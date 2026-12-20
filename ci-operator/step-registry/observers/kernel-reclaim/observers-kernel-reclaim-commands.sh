@@ -135,5 +135,15 @@ while true; do
   record etcd_fsync_p99_ms 'histogram_quantile(0.99, sum by (instance, le) (rate(etcd_disk_wal_fsync_duration_seconds_bucket{job="etcd"}[2m]))) * 1000'
   # etcd WAL fsync average per member
   record etcd_fsync_avg_ms '(sum by (instance) (rate(etcd_disk_wal_fsync_duration_seconds_sum{job="etcd"}[2m])) / sum by (instance) (rate(etcd_disk_wal_fsync_duration_seconds_count{job="etcd"}[2m]))) * 1000'
+  # kube-apiserver Go heap (the GOMEMLIMIT arm's headline metric: the heap
+  # should plateau at/below the configured limit instead of growing unbounded)
+  record kas_heap_bytes 'go_memstats_heap_inuse_bytes{job="kube-apiserver"}'
+  # Go runtime soft memory limit: present only when GOMEMLIMIT is set - its
+  # presence across the run proves no operator revert dropped the env var
+  record kas_memlimit_bytes 'go_memstats_limit{job="kube-apiserver"}'
+  # fraction of CPU spent in GC: the cost of bounding the heap
+  record kas_gc_cpu_fraction 'go_gc_cpu_fraction{job="kube-apiserver"}'
+  # apiserver working set per pod, for comparison with the heap
+  record kas_wset_bytes 'container_memory_working_set_bytes{namespace="openshift-kube-apiserver",pod=~"kube-apiserver-.*",container="kube-apiserver"}'
   sleep "${INTERVAL}"
 done
