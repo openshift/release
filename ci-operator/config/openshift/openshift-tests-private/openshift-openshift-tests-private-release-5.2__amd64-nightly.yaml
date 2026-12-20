@@ -4406,32 +4406,6 @@ tests:
       architecture: amd64
       masters: "3"
       workers: "2"
-    pre:
-    - chain: baremetal-lab-ipi-conf-virtual-media
-    - as: baremetal-lab-apiserver-modern-strict
-      cli: latest
-      commands: |
-        # Day-0 APIServer manifest. The built-in Modern profile includes
-        # X25519 groups; StrictAllComponents makes CBO copy that profile.
-        # TLSGroupPreferences stays at its default, disabled.
-        awk 'NR==1 { match($0, /^[ ]*/); n=RLENGTH } { print substr($0, n+1) }' <<'EOF' > "${SHARED_DIR}/manifest_99-apiserver-tls.yaml"
-        apiVersion: config.openshift.io/v1
-        kind: APIServer
-        metadata:
-          name: cluster
-        spec:
-          tlsSecurityProfile:
-            type: Modern
-          tlsAdherence: StrictAllComponents
-        EOF
-        echo "Wrote ${SHARED_DIR}/manifest_99-apiserver-tls.yaml"
-        cat "${SHARED_DIR}/manifest_99-apiserver-tls.yaml"
-      from: cli
-      resources:
-        requests:
-          cpu: 100m
-          memory: 100Mi
-    - chain: baremetal-lab-ipi-install
     test:
     - as: baremetal-lab-verify-tls-groups-gate-off
       cli: latest
