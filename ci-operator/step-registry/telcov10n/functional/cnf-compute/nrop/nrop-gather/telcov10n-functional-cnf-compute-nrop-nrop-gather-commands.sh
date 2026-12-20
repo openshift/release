@@ -11,6 +11,11 @@ if [ -f "${SHARED_DIR}/skip.txt" ]; then
   exit 0
 fi
 
+if [[ "${SCOPE}" == "Reboot" && "${TEST_ENV:-}" == "prod" ]]; then
+  echo "Skipping reboot must-gather for production"
+  exit 0
+fi
+
 echo "Copy inventory files"
 mkdir -pv ${ECO_CI_CD_INVENTORY_PATH}/group_vars
 mkdir -pv ${ECO_CI_CD_INVENTORY_PATH}/host_vars
@@ -53,5 +58,3 @@ echo "Copy must gather to artifacts directory"
 
 scp -r -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i /tmp/temp_ssh_key \
   "${BASTION_USER}@${BASTION_IP}":/tmp/wip/artifacts/*.gz "${ARTIFACT_DIR}"
-
-
