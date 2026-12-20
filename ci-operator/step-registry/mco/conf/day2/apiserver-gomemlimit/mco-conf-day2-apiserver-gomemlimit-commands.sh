@@ -70,23 +70,34 @@ function patch_master() {
 
   oc -n openshift-kube-apiserver get pod "$POD" -o json > /tmp/kas-live.json
 
+  # The live (mirror) pod name is <base>-<nodeName>; kubelet generates that
+  # suffix itself from the manifest name, so the manifest must carry the
+  # BASE name. Rehearsal 2134405604872032256 showed that keeping the live
+  # name in the manifest makes kubelet create a mirror pod named
+  # <base>-<node>-<node>: a different pod identity, so kubelet kills the old
+  # pod and tries to admit a new one while the old one is still gracefully
+  # draining and holding its host ports - the admission fails and kubelet
+  # never retries until the manifest file changes again.
   cat > /tmp/kas-patch.py <<'PYEOF'
 import json
 import sys
 
-memlimit, live_path = sys.argv[1], sys.argv[2]
+memlimit, live_path, node_name = sys.argv[1], sys.argv[2], sys.argv[3]
 with open(live_path) as f:
     pod = json.load(f)
 
-# Strip runtime-only fields. CRITICAL: keep namespace (and the operator's
-# own annotations/labels) — rehearsal 2134373162584903680 showed that
-# dropping metadata.namespace makes kubelet treat the rewritten manifest
-# as a brand-new static pod (identity: name+namespace) instead of an
-# update of the existing one, killing the old pod and starting nothing.
+# Strip runtime-only fields but keep namespace and the operator's
+# annotations/labels - dropping them made kubelet treat the manifest as a
+# foreign static pod in earlier rehearsals. Strip the node-name suffix from
+# the name: kubelet appends it to the mirror pod name itself.
 pod.pop("status", None)
 meta = pod.get("metadata", {})
+name = meta.get("name", "")
+suffix = "-" + node_name
+if name.endswith(suffix):
+    name = name[: -len(suffix)]
 new_meta = {
-    "name": meta.get("name"),
+    "name": name,
     "namespace": meta.get("namespace"),
     "labels": meta.get("labels", {}),
 }
@@ -110,7 +121,7 @@ json.dump(pod, sys.stdout)
 sys.stdout.write("\n")
 PYEOF
 
-  python3 /tmp/kas-patch.py "$GOMEMLIMIT" /tmp/kas-live.json > /tmp/kas-manifest.json
+  python3 /tmp/kas-patch.py "$GOMEMLIMIT" /tmp/kas-live.json "$SHORT" > /tmp/kas-manifest.json
 
   # Do NOT pipe the manifest into `oc debug` via stdin: streaming large stdin
   # through the debug pod is unreliable and a truncated manifest makes kubelet
