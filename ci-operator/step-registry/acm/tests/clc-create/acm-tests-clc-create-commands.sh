@@ -66,7 +66,11 @@ if [[ "${MAP_TESTS:-false}" == "true" ]]; then
 </testsuite>
 EOF2
                     if (( \$? == 0 )); then
-                        cp -f \"\${_clc_merged}\" \"\${_clc_shared}\" 2>/dev/null || true
+                        if _clc_tmp=\$(mktemp \"\${SHARED_DIR}/.junit-XXXXXX\") && cp -f \"\${_clc_merged}\" \"\${_clc_tmp}\" 2>/dev/null && mv -f \"\${_clc_tmp}\" \"\${_clc_shared}\" 2>/dev/null; then
+                            :
+                        else
+                            rm -f \"\${_clc_tmp}\" \"\${_clc_shared}\" 2>/dev/null || true
+                        fi
                     else
                         rm -f \"\${_clc_merged}\" \"\${_clc_shared}\" 2>/dev/null || true
                     fi
@@ -75,7 +79,11 @@ EOF2
                 fi
             else
                 rm -f \"\${_clc_shared}\" 2>/dev/null || true
-                cp -f \"\${_clc_merged}\" \"\${_clc_shared}\" 2>/dev/null || true
+                if _clc_tmp=\$(mktemp \"\${SHARED_DIR}/.junit-XXXXXX\") && cp -f \"\${_clc_merged}\" \"\${_clc_tmp}\" 2>/dev/null && mv -f \"\${_clc_tmp}\" \"\${_clc_shared}\" 2>/dev/null; then
+                    :
+                else
+                    rm -f \"\${_clc_tmp}\" \"\${_clc_shared}\" 2>/dev/null || true
+                fi
             fi
             if (( _clc_create_helper_rc != 0 )); then
                 if (( _clc_create_trap_rc == 0 )); then
