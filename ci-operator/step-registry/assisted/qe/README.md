@@ -82,6 +82,11 @@ releases the workspace. Its annual cron exists only so Prow can generate a
 rehearsable periodic; remove this temporary job after the rehearsal and before
 merging the POC.
 
+The `saas-api-sanity` periodic is a temporary full-workflow rehearsal. It uses
+the API workflow with the `sanity` pytest marker and explicit master/worker
+vCPU values; remove it after the rehearsal if the recurring sanity schedule is
+not wanted. It does not replace the regression0 periodic.
+
 ## Repository checkouts and commands
 
 The API prepare step clones `OCP_EDGE_REPO` into the private host workspace and
