@@ -11,7 +11,7 @@ if [ -f "${SHARED_DIR}/skip.txt" ]; then
   exit 0
 fi
 
-if [[ "${SCOPE}" == "Reboot" && "${TEST_ENV:-}" == "prod" ]]; then
+if [[ "${TEST_PHASE}" == "reboot" && "${TEST_ENV:-}" == "prod" ]]; then
   echo "Skipping reboot must-gather for production"
   exit 0
 fi
@@ -40,7 +40,7 @@ echo "Running must Gather"
 
 cd /eco-ci-cd/
 EXTRA_VARS="kubeconfig=/home/telcov10n/project/generated/${CLUSTER_NAME}/auth/kubeconfig"
-EXTRA_VARS="${EXTRA_VARS} scope=${SCOPE}"
+EXTRA_VARS="${EXTRA_VARS} test_phase=${TEST_PHASE}"
 EXTRA_VARS="${EXTRA_VARS} test_env=${TEST_ENV}"
 
 ansible-playbook ./playbooks/compute/nrop_must_gather.yml -i ./inventories/ocp-deployment/build-inventory.py \
