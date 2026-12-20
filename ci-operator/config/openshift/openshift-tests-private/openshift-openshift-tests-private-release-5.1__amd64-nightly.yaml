@@ -4197,6 +4197,136 @@ tests:
     test:
     - chain: openshift-e2e-test-qe
     workflow: baremetal-lab-ipi-virtual-media
+- as: metal-ipi-ovn-vmedia-fips-modern-strict-ocpbugs-158427
+  capabilities:
+  - intranet
+  cron: 0 0 31 2 *
+  steps:
+    cluster_profile: equinix-ocp-metal-qe
+    dependency_overrides:
+      MULTI_RELEASE_IMAGE: registry.ci.openshift.org/ocp/release-5:5.1.0-0.nightly-2026-12-17-122353
+      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: registry.ci.openshift.org/ocp/release-5:5.1.0-0.nightly-2026-12-17-122353
+      RELEASE_IMAGE_LATEST: registry.ci.openshift.org/ocp/release-5:5.1.0-0.nightly-2026-12-17-122353
+    env:
+      AUX_HOST: openshift-qe-metal-ci.ocp.eng.rdu2.dc.redhat.com
+      FIPS_ENABLED: "true"
+      RESERVE_BOOTSTRAP: "false"
+      architecture: amd64
+      masters: "3"
+      workers: "2"
+    pre:
+    - chain: baremetal-lab-ipi-conf-virtual-media
+    - as: baremetal-lab-apiserver-modern-strict
+      cli: latest
+      commands: |
+        awk 'NR==1 { match($0, /^[ ]*/); n=RLENGTH } { print substr($0, n+1) }' <<'EOF' > "${SHARED_DIR}/manifest_99-apiserver-tls.yaml"
+        apiVersion: config.openshift.io/v1
+        kind: APIServer
+        metadata:
+          name: cluster
+        spec:
+          tlsSecurityProfile:
+            type: Modern
+          tlsAdherence: StrictAllComponents
+        EOF
+        echo "Wrote ${SHARED_DIR}/manifest_99-apiserver-tls.yaml"
+        cat "${SHARED_DIR}/manifest_99-apiserver-tls.yaml"
+      from: cli
+      resources:
+        requests:
+          cpu: 100m
+          memory: 100Mi
+    - chain: baremetal-lab-ipi-install
+    test:
+    - as: baremetal-lab-verify-tls-groups-gate-off
+      cli: latest
+      commands: |
+        set -o nounset
+        set -o errexit
+        set -o pipefail
+        ns=openshift-machine-api
+        fail=0
+        bad() { echo "FAIL: $*"; fail=1; }
+        ok() { echo "OK: $*"; }
+        version="$(oc get clusterversion version -o jsonpath='{.status.desired.version}')"
+        echo "Cluster version: ${version}"
+        [[ "${version}" == "5.1.0-0.nightly-2026-12-17-122353" ]] || bad "installed ${version}, want the pinned 5.1.0-0.nightly-2026-12-17-122353 payload"
+        fips_line="$(oc get cm cluster-config-v1 -n kube-system -o jsonpath='{.data.install-config}' | awk '/^fips:/ { print; exit }')"
+        echo "install-config ${fips_line}"
+        [[ "${fips_line}" == "fips: true" ]] || bad "cluster is not installed with fips: true"
+        profile="$(oc get apiserver cluster -o jsonpath='{.spec.tlsSecurityProfile.type}')"
+        adherence="$(oc get apiserver cluster -o jsonpath='{.spec.tlsAdherence}')"
+        echo "APIServer profile=${profile} tlsAdherence=${adherence}"
+        [[ "${profile}" == "Modern" ]] || bad "tlsSecurityProfile.type is '${profile}', want Modern"
+        [[ "${adherence}" == "StrictAllComponents" ]] || bad "tlsAdherence is '${adherence}', want StrictAllComponents"
+        disabled="$(oc get featuregate cluster -o jsonpath='{range .status.featureGates[*].disabled[*]}{.name}{"\n"}{end}')"
+        enabled="$(oc get featuregate cluster -o jsonpath='{range .status.featureGates[*].enabled[*]}{.name}{"\n"}{end}')"
+        if grep -qx TLSGroupPreferences <<<"${enabled}"; then
+          bad "TLSGroupPreferences is enabled"
+        elif grep -qx TLSGroupPreferences <<<"${disabled}"; then
+          ok "TLSGroupPreferences is disabled"
+        else
+          bad "TLSGroupPreferences is not in the FeatureGate status"
+        fi
+        avail="$(oc get co baremetal -o jsonpath='{.status.conditions[?(@.type=="Available")].status}')"
+        prog="$(oc get co baremetal -o jsonpath='{.status.conditions[?(@.type=="Progressing")].status}')"
+        deg="$(oc get co baremetal -o jsonpath='{.status.conditions[?(@.type=="Degraded")].status}')"
+        echo "baremetal Available=${avail} Progressing=${prog} Degraded=${deg}"
+        [[ "${avail}" == "True" && "${prog}" == "False" && "${deg}" == "False" ]] || bad "baremetal ClusterOperator is not Available and stable"
+        env_of() {
+          oc -n "${ns}" get "$1" "$2" -o jsonpath="{range .spec.template.spec.containers[?(@.name==\"$3\")].env[*]}{.name}={.value}{\"\\n\"}{end}"
+        }
+        check_httpd() {
+          local kind="$1" name="$2" container="$3" env
+          env="$(env_of "${kind}" "${name}" "${container}")"
+          echo "--- ${kind}/${name} container ${container} ---"
+          echo "${env}" | grep -E '^(IRONIC_SSL_PROTOCOL|IRONIC_VMEDIA_SSL_PROTOCOL|IRONIC_TLS_13_CIPHERS|IRONIC_VMEDIA_TLS_13_CIPHERS|IRONIC_TLS_CURVES|IRONIC_VMEDIA_CURVES)=' || true
+          if grep -q '^IRONIC_TLS_CURVES=' <<<"${env}"; then
+            bad "${container} has IRONIC_TLS_CURVES"
+          else
+            ok "${container} does not set IRONIC_TLS_CURVES"
+          fi
+          if grep -q '^IRONIC_VMEDIA_CURVES=' <<<"${env}"; then
+            bad "${container} has IRONIC_VMEDIA_CURVES"
+          else
+            ok "${container} does not set IRONIC_VMEDIA_CURVES"
+          fi
+          grep -q '^IRONIC_SSL_PROTOCOL=' <<<"${env}" || bad "${container} is missing IRONIC_SSL_PROTOCOL"
+          grep -q '^IRONIC_TLS_13_CIPHERS=' <<<"${env}" || bad "${container} is missing IRONIC_TLS_13_CIPHERS"
+        }
+        check_httpd ds ironic-proxy ironic-proxy
+        check_httpd deploy metal3 metal3-httpd
+        bmo_args="$(oc -n "${ns}" get deploy metal3-baremetal-operator -o jsonpath='{range .spec.template.spec.containers[?(@.name=="metal3-baremetal-operator")].args[*]}{@}{"\n"}{end}')"
+        echo "--- metal3-baremetal-operator args ---"
+        echo "${bmo_args}"
+        if [[ -z "${bmo_args}" ]]; then
+          bad "could not read metal3-baremetal-operator args"
+        elif grep -q -- '--tls-curve-preferences' <<<"${bmo_args}"; then
+          bad "metal3-baremetal-operator has --tls-curve-preferences"
+        else
+          ok "metal3-baremetal-operator has no --tls-curve-preferences"
+        fi
+        oc -n "${ns}" rollout status ds/ironic-proxy --timeout=180s || bad "ironic-proxy is not ready"
+        oc -n "${ns}" rollout status deploy/metal3 --timeout=180s || bad "metal3 is not ready"
+        oc -n "${ns}" rollout status deploy/metal3-baremetal-operator --timeout=180s || bad "metal3-baremetal-operator is not ready"
+        proxy_logs="$(oc -n "${ns}" logs ds/ironic-proxy -c ironic-proxy --tail=200 || true)"
+        if grep -E 'AH02407|AH00016' <<<"${proxy_logs}"; then
+          bad "ironic-proxy log contains an Apache Curves failure"
+        else
+          ok "ironic-proxy log has no AH02407 or AH00016"
+        fi
+        if [[ "${fail}" -ne 0 ]]; then
+          exit 1
+        fi
+        echo "OCPBUGS-158427 verification passed"
+      from: cli
+      resources:
+        requests:
+          cpu: 100m
+          memory: 100Mi
+      timeout: 30m0s
+    workflow: baremetal-lab-ipi-virtual-media
+  timeout: 12h0m0s
 - as: ibmcloud-short-cert-rotation-f28
   cron: 0 0 31 2 *
   steps:
