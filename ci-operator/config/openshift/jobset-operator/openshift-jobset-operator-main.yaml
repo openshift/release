@@ -1,14 +1,11 @@
-base_images:
-  kubernetes-sigs-jobset:
-    name: "5.2"
-    namespace: ocp
-    tag: kubernetes-sigs-jobset
 build_root:
   from_repository: true
 images:
   items:
   - dockerfile_path: Dockerfile.ci
     to: jobset-operator
+  - dockerfile_path: Dockerfile.ci.jobset
+    to: jobset-operand
 promotion:
   to:
   - name: "5.2"
@@ -64,7 +61,7 @@ tests:
       commands: make test-e2e-operand
       dependencies:
       - env: RELATED_IMAGE_OPERAND_IMAGE
-        name: pipeline:kubernetes-sigs-jobset
+        name: jobset-operand
       - env: OPERATOR_IMAGE
         name: jobset-operator
       from: src
@@ -86,7 +83,7 @@ tests:
       commands: make test-e2e-operand-scheduling
       dependencies:
       - env: RELATED_IMAGE_OPERAND_IMAGE
-        name: pipeline:kubernetes-sigs-jobset
+        name: jobset-operand
       - env: OPERATOR_IMAGE
         name: jobset-operator
       from: src
@@ -116,7 +113,7 @@ tests:
         echo "$RELATED_IMAGE_OPERAND_IMAGE" > "${SHARED_DIR}/operand-image"
       dependencies:
       - env: RELATED_IMAGE_OPERAND_IMAGE
-        name: pipeline:kubernetes-sigs-jobset
+        name: jobset-operand
       from: src
       resources:
         requests:
