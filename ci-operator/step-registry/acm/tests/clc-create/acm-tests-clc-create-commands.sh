@@ -65,7 +65,11 @@ if [[ "${MAP_TESTS:-false}" == "true" ]]; then
   </testcase>
 </testsuite>
 EOF2
-                    cp -f \"\${_clc_merged}\" \"\${_clc_shared}\" 2>/dev/null || true
+                    if (( \$? == 0 )); then
+                        cp -f \"\${_clc_merged}\" \"\${_clc_shared}\" 2>/dev/null || true
+                    else
+                        rm -f \"\${_clc_merged}\" \"\${_clc_shared}\" 2>/dev/null || true
+                    fi
                 else
                     rm -f \"\${_clc_merged}\" \"\${_clc_shared}\" 2>/dev/null || true
                 fi
