@@ -1106,6 +1106,11 @@ print(items[0]['metadata']['name'] if items else '')
                                         _hasEmptyVector=true
                                     fi
                                 fi
+                                if [[ "${_execForbidden}" == "true" ]]; then
+                                    _thanos_add "fail" "Thanos query exec auth failed (Forbidden); no data flow verified" "1"
+                                    _restore_trace
+                                    return
+                                fi
                                 if [[ "${_hasEmptyVector}" == "true" ]]; then
                                     echo ">>> Thanos query budget exhausted, retaining empty-vector result"
                                     _restore_trace
