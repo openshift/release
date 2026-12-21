@@ -90,7 +90,6 @@ echo "### Copying OpenPERouter E2E source to remote host, directory ${REPO_DIR}"
 ls -al .
 tar -czf - . | ssh "${SSHOPTS[@]}" "root@${IP}" \
 "mkdir -p ${REPO_DIR} && tar -C ${REPO_DIR} -xzf -"
-ssh "${SSHOPTS[@]}" "root@${IP}" ls -al "${REPO_DIR}"
 
 echo "### Generating remote setup script with substituted variables"
 remote_setup_script="$(mktemp /tmp/openperouter-caas-setup.XXXXXX.sh)"
@@ -98,81 +97,113 @@ remote_wait_script="$(mktemp /tmp/openperouter-caas-wait.XXXXXX.sh)"
 cat << REMOTE_SETUP > "${remote_setup_script}"
 set -euo pipefail
 
-echo "  ===> Installing required packages"
-yum install -y \
-  butane \
-  coreos-installer \
-  podman \
-  pip \
-  go \
-  ansible-core \
-  jq \
-  git \
-  nmstate \
-  dnsmasq \
-  libvirt-client \
-  qemu-img \
-  libvirt \
-  qemu-kvm
-python3 -m pip install yq
+install_required_packages() {
+  echo "  ===> Installing required packages"
+  yum install -y \
+    butane \
+    coreos-installer \
+    podman \
+    pip \
+    go \
+    ansible-core \
+    jq \
+    git \
+    nmstate \
+    dnsmasq \
+    libvirt-client \
+    qemu-img \
+    libvirt \
+    qemu-kvm
+  python3 -m pip install yq
+}
 
-echo "  ===> Installing oc and kubectl clients"
-tmp_dir=\$(mktemp -d)
-[[ -z "\${tmp_dir}" ]] && echo "Issue creating temp_dir: '\${tmp_dir}'" && exit 1
-pushd "\${tmp_dir}"
-curl -f -L -O https://mirror.openshift.com/pub/openshift-v4/clients/ocp/stable/openshift-client-linux.tar.gz
-tar -zxvf openshift-client-linux.tar.gz
-mv oc /usr/local/bin/
-mv kubectl /usr/local/bin/
-popd
-rm -Rf "\${tmp_dir}"
+install_kubernetes_clients() {
+  echo "  ===> Installing oc and kubectl clients"
+  tmp_dir=\$(mktemp -d)
+  [[ -z "\${tmp_dir}" ]] && echo "Issue creating temp_dir: '\${tmp_dir}'" && exit 1
+  pushd "\${tmp_dir}"
+  curl -f -L -O https://mirror.openshift.com/pub/openshift-v4/clients/ocp/stable/openshift-client-linux.tar.gz
+  tar -zxvf openshift-client-linux.tar.gz
+  mv oc /usr/local/bin/
+  mv kubectl /usr/local/bin/
+  popd
+  rm -Rf "\${tmp_dir}"
+}
 
-echo "  ===> Starting libvirtd"
-systemctl enable --now libvirtd
+start_libvirt() {
+  echo "  ===> Starting libvirtd"
+  systemctl enable --now libvirtd
+}
 
-# Not needed any more:
-# echo "  ===> Cloning ${OPENPEROUTER_DAY0_REPO} (branch: ${OPENPEROUTER_DAY0_BRANCH}) to ${REPO_DIR}"
-# git clone --depth 1 --branch "${OPENPEROUTER_DAY0_BRANCH}" "${OPENPEROUTER_DAY0_REPO}" "${REPO_DIR}"
+ensure_ssh_keypair() {
+  echo "  ===> Ensuring an SSH keypair exists for appliance generation"
+  if [[ ! -f /root/.ssh/id_rsa ]]; then
+    ssh-keygen -t rsa -b 2048 -f /root/.ssh/id_rsa -N ''
+  fi
+}
 
-echo "  ===> Ensuring an SSH keypair exists for appliance generation"
-if [[ ! -f /root/.ssh/id_rsa ]]; then
-  ssh-keygen -t rsa -b 2048 -f /root/.ssh/id_rsa -N ''
-fi
+print_available_system_resources() {
+  echo "  ===> Capturing system CPU count, memory, disk state, kernel  and OS version"
+  cat /sys/devices/system/cpu/online
+  free -m
+  df -h /var/lib/
+  uname -a
+  cat /etc/redhat-release
+}
 
-echo "  ===> Building appliance and config image"
-export SSH_PUB_KEY="\$(cat /root/.ssh/id_rsa.pub)"
-# TODO: Use default 5.0.3 release image until deployment issues with newer versions are fixed.
-# export OPENSHIFT_RELEASE_IMAGE="${RELEASE_IMAGE_LATEST}"
-export OPENSHIFT_RELEASE_IMAGE="quay.io/openshift-release-dev/ocp-release:5.1.0-rc.1-x86_64"
-export IMAGE_OPENPEROUTER_OPERATOR="${IMAGE_OPENPEROUTER_OPERATOR}"
-export OCP_RELEASE_VERSION=\$(
-  oc adm release info --registry-config ${PULL_SECRET} \${OPENSHIFT_RELEASE_IMAGE} -ojsonpath='{.metadata.version}' |
-    cut -d. -f1,2
-)
-echo "OPENSHIFT_RELEASE_IMAGE=\${OPENSHIFT_RELEASE_IMAGE}"
-echo "IMAGE_OPENPEROUTER_OPERATOR=\${IMAGE_OPENPEROUTER_OPERATOR}"
-echo "OCP_RELEASE_VERSION=\${OCP_RELEASE_VERSION}"
-"${REPO_DIR}/openshift/ci/isobuilders/${REPO_DEPLOYMENT}/generate_isos.sh" "${WORKDIR}" "${PULL_SECRET}"
+# TODO: For development / testing purposes - remove once done.
+checkout_development_repository() {
+  echo "  ===> Cloning ${OPENPEROUTER_DAY0_REPO} (branch: ${OPENPEROUTER_DAY0_BRANCH}) to ${REPO_DIR}"
+  rm -Rf "${REPO_DIR}"
+  git clone --depth 1 --branch "${OPENPEROUTER_DAY0_BRANCH}" "${OPENPEROUTER_DAY0_REPO}" "${REPO_DIR}"
+}
 
-echo "  ===> Capturing system CPU count, memory and disk state"
-cat /sys/devices/system/cpu/online
-free -m
-df -h /var/lib/libvirt/
+deploy_cluster() {
+  echo "  ===> Building appliance and config image"
+  export SSH_PUB_KEY="\$(cat /root/.ssh/id_rsa.pub)"
+  # export OPENSHIFT_RELEASE_IMAGE="${RELEASE_IMAGE_LATEST}"
+  export OPENSHIFT_RELEASE_IMAGE="quay.io/openshift-release-dev/ocp-release:5.1.0-rc.1-x86_64"
+  export IMAGE_OPENPEROUTER_OPERATOR="${IMAGE_OPENPEROUTER_OPERATOR}"
+  export OCP_RELEASE_VERSION=\$(
+    oc adm release info --registry-config ${PULL_SECRET} \${OPENSHIFT_RELEASE_IMAGE} -ojsonpath='{.metadata.version}' |
+      cut -d. -f1,2
+  )
+  echo "OPENSHIFT_RELEASE_IMAGE=\${OPENSHIFT_RELEASE_IMAGE}"
+  echo "IMAGE_OPENPEROUTER_OPERATOR=\${IMAGE_OPENPEROUTER_OPERATOR}"
+  echo "OCP_RELEASE_VERSION=\${OCP_RELEASE_VERSION}"
+  "${REPO_DIR}/openshift/ci/isobuilders/${REPO_DEPLOYMENT}/generate_isos.sh" "${WORKDIR}" "${PULL_SECRET}"
+  
+  echo "  ===> Deploying the virtual environment"
+  export MASTER_MEMORY="${MASTER_MEMORY}"
+  export MASTER_DISK="${MASTER_DISK}"
+  export MASTER_VCPU="${MASTER_VCPU}"
+  export WORKER_MEMORY="${WORKER_MEMORY}"
+  export WORKER_DISK="${WORKER_DISK}"
+  export WORKER_VCPU="${WORKER_VCPU}"
+  bash "${REPO_DIR}/openshift/ci/vmlab/lab-up.sh" \
+    "${WORKDIR}/appliance/appliance.iso" \
+    "${WORKDIR}/configimage/agentconfig.noarch.iso"
+}
 
-echo "  ===> Deploying the virtual environment"
-export MASTER_MEMORY="${MASTER_MEMORY}"
-export MASTER_DISK="${MASTER_DISK}"
-export MASTER_VCPU="${MASTER_VCPU}"
-export WORKER_MEMORY="${WORKER_MEMORY}"
-export WORKER_DISK="${WORKER_DISK}"
-export WORKER_VCPU="${WORKER_VCPU}"
-bash -x "${REPO_DIR}/openshift/ci/vmlab/lab-up.sh" \
-  "${WORKDIR}/appliance/appliance.iso" \
-  "${WORKDIR}/configimage/agentconfig.noarch.iso"
+copy_kubeconfig() {
+  echo "  ===> Copying kubeconfig to /root/kubeconfig"
+  KUBECONFIG="${WORKDIR}/configimage/auth/kubeconfig"
+  cp "\${KUBECONFIG}" /root/kubeconfig
+}
 
-echo "  ===> Copying kubeconfig to /root/kubeconfig"
-KUBECONFIG="${WORKDIR}/configimage/auth/kubeconfig"
-cp "\${KUBECONFIG}" /root/kubeconfig
+print_available_system_resources
+install_required_packages
+  if [[ "${REPO_DIR}" == "" ]]; then
+    echo "REPO_DIR cannot be empty"
+    exit 1
+  fi
+install_kubernetes_clients
+start_libvirt
+ensure_ssh_keypair
+# TODO: For development / testing purposes - remove once done.
+checkout_development_repository
+deploy_cluster
+copy_kubeconfig
 REMOTE_SETUP
 
 echo "### Generating remote wait script with substituted variables"
