@@ -49,8 +49,8 @@ cd /tmp/tempo-tests
 git checkout "${MULTISTAGE_PARAM_OVERRIDE_TEMPO_TESTS_BRANCH}"
 make build
 
-#Enable user workload monitoring.
-oc apply -f tests/e2e-openshift/monitoring/01-workload-monitoring.yaml
+# Enable user workload monitoring.
+oc apply -f tests/e2e-openshift/_common/user-workload-monitoring.yaml
 
 # Remove test cases to be skipped from the test run
 IFS=' ' read -ra SKIP_TEST_ARRAY <<< "$SKIP_TESTS"
