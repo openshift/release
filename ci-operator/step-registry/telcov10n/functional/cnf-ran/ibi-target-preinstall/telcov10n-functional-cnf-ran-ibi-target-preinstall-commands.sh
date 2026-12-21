@@ -9,6 +9,18 @@ cleanup() {
 
 validate_inputs() {
   : "${TARGET_CLUSTER_NAME:?TARGET_CLUSTER_NAME is required}"
+  if [[ "${ARM_IBX:-false}" == "true" ]]; then
+    : "${ZTP_GIT_BRANCH:?ZTP_GIT_BRANCH is required}"
+    : "${ZTP_TARGET_CLUSTERS_PATH:?ZTP_TARGET_CLUSTERS_PATH is required}"
+    SEED_IMAGE=$(<"${SHARED_DIR}/arm-ibx-seed-image")
+    : "${SEED_IMAGE:?Recorded ARM IBX seed image is required}"
+    SEED_VERSION=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["seed"]["version"])' \
+      < "${SHARED_DIR}/arm-ibx-releases.json")
+    [[ "${SEED_VERSION}" == "${VERSION}."* ]]
+    SITE_CONFIG_PATH="${ZTP_GIT_BRANCH}/${ZTP_TARGET_CLUSTERS_PATH}"
+    return
+  fi
+
   # Consume the seed version and pinned inputs recorded by earlier steps.
   SEED_VERSION=$(<"${SHARED_DIR}/ibi-seed-version")
   SEED_DIGEST=$(<"${SHARED_DIR}/ibi-seed-digest")
@@ -25,16 +37,20 @@ validate_inputs() {
   SEED_IMAGE="${MIRROR_REGISTRY}/ibu/seed@${SEED_DIGEST}"
   TARGET_SPOKE_NAME=$(printf '%s' "${TARGET_SPOKE_CLUSTER}" | tr -d "[]'\" ")
   [[ "${TARGET_SPOKE_NAME}" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]]
+  SITE_CONFIG_PATH="${GIT_REVISION}/${VERSION}/${TARGET_SPOKE_NAME}/clusterinstance"
 }
 
 restore_target_inventory() {
-  local name
+  local name prefix=target-
+  if [[ "${ARM_IBX:-false}" == "true" ]]; then
+    prefix=""
+  fi
   INVENTORY_PATH=/eco-ci-cd/inventories/ocp-deployment
   mkdir -p "${INVENTORY_PATH}/group_vars" "${INVENTORY_PATH}/host_vars"
   for name in all bastions; do
-    cp "${SHARED_DIR}/target-${name}" "${INVENTORY_PATH}/group_vars/${name}"
+    cp "${SHARED_DIR}/${prefix}${name}" "${INVENTORY_PATH}/group_vars/${name}"
   done
-  cp "${SHARED_DIR}/target-bastion" "${INVENTORY_PATH}/host_vars/bastion"
+  cp "${SHARED_DIR}/${prefix}bastion" "${INVENTORY_PATH}/host_vars/bastion"
 }
 
 create_work_directories() {
@@ -76,12 +92,28 @@ redact_bastion() {
 }
 
 prepare_launcher() {
-  local site_config_url="${ZTP_GIT_REPO%.git}/-/raw/${GIT_REVISION}/${VERSION}/${TARGET_SPOKE_NAME}/clusterinstance"
+  local site_config_url="${ZTP_GIT_REPO%.git}/-/raw/${SITE_CONFIG_PATH}"
+  local -a extra_vars=()
+  if [[ "${ARM_IBX:-false}" == "true" ]]; then
+    python3 - "/var/host_variables/${TARGET_CLUSTER_NAME}/spoke-master0" > "${TEMP_DIR}/bmc.json" <<'PYTHON'
+import json
+from pathlib import Path
+import sys
+
+directory = Path(sys.argv[1])
+json.dump({
+    field: (directory / field).read_text().rstrip("\n")
+    for field in ("bmc_user", "bmc_password")
+}, sys.stdout)
+PYTHON
+    extra_vars=(--extra-vars "@${TEMP_DIR}/bmc.json")
+  fi
   cd /eco-ci-cd
   ansible-playbook ./playbooks/ran/ibi-preinstall-stage.yml \
     -i "${INVENTORY_PATH}/build-inventory.py" \
     --limit bastion \
     --extra-vars ibi_preinstall_phase=prepare \
+    "${extra_vars[@]}" \
     --extra-vars "ibi_hub_kubeconfig=/home/telcov10n/project/generated/${TARGET_CLUSTER_NAME}/auth/kubeconfig" \
     --extra-vars "ibi_seed_image=${SEED_IMAGE}" \
     --extra-vars "ibi_seed_version=${SEED_VERSION}" \

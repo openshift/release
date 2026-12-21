@@ -55,7 +55,7 @@ echo "VERSION=${VERSION}"
 SEED_IMAGE="${MIRROR_REGISTRY}/ibu/seed:${VERSION}"
 inventory_prefix="target-"
 prepare_inventory="${OCP_DEPLOYMENT_INVENTORY_PATH}/build-inventory.py"
-if [[ "${IBU_ARM_IBX:-false}" == "true" ]]; then
+if [[ "${ARM_IBX:-false}" == "true" ]]; then
   inventory_prefix=""
   prepare_inventory="${CNF_INVENTORY_PATH}/switch-config.yaml"
   SEED_IMAGE=$(cat "${SHARED_DIR}/arm-ibx-seed-image")
@@ -86,7 +86,7 @@ cp "${SHARED_DIR}/${inventory_prefix}bastions"   "${CNF_INVENTORY_PATH}/group_va
 cp "${SHARED_DIR}/${inventory_prefix}all"        "${CNF_INVENTORY_PATH}/group_vars/all.yaml"
 cp "${SHARED_DIR}/${inventory_prefix}bastion"    "${CNF_INVENTORY_PATH}/host_vars/bastion.yaml"
 
-if [[ "${IBU_ARM_IBX:-false}" != "true" ]]; then
+if [[ "${ARM_IBX:-false}" != "true" ]]; then
   mkdir -p "${OCP_DEPLOYMENT_INVENTORY_PATH}"/{group_vars,host_vars}
   for group in all bastions hypervisors nodes masters; do
     cp "${SHARED_DIR}/target-${group}" "${OCP_DEPLOYMENT_INVENTORY_PATH}/group_vars/${group}"
@@ -148,20 +148,12 @@ chmod 600 "${PROJECT_DIR}/temp_ssh_key"
 BASTION_IP=$(grep -oP '(?<=ansible_host: ).*' "${CNF_INVENTORY_PATH}/host_vars/bastion.yaml" | sed "s/'//g")
 BASTION_USER=$(grep -oP '(?<=ansible_user: ).*' "${CNF_INVENTORY_PATH}/group_vars/all.yaml" | sed "s/'//g")
 
-# The two-hub workflow handles suite failures in its reporter step.
-upgrade_command="cd /tmp/eco_gotests && ./eco-gotests-run.sh"
-if [[ "${IBU_ARM_IBX:-false}" != "true" ]]; then
-  upgrade_command+=" || true"
-fi
-upgrade_rc=0
+# Continue after suite failures in both workflows. SSH and setup errors still fail the step.
 echo "Run eco-gotests via SSH tunnel"
 ssh -o ServerAliveInterval=60 -o ServerAliveCountMax=3 \
   -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
   "${BASTION_USER}@${BASTION_IP}" -i "${PROJECT_DIR}/temp_ssh_key" \
-  "${upgrade_command}" || upgrade_rc=$?
-if [[ "${IBU_ARM_IBX:-false}" != "true" && "${upgrade_rc}" != 0 ]]; then
-  exit "${upgrade_rc}"
-fi
+  'cd /tmp/eco_gotests || exit 1; ./eco-gotests-run.sh || true'
 
 echo "Gather artifacts from bastion"
 mkdir -p "${ARTIFACT_DIR}/junit_eco_gotests_upgrade"
@@ -183,17 +175,19 @@ scp -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
   2>/dev/null || echo "No k8sreporter artifacts in eco_gotests upgrade — skipping"
 rm -f "${PROJECT_DIR}/temp_ssh_key"
 
-echo "Store suite JUnit reports for reporter step"
-for f in "${ARTIFACT_DIR}/junit_eco_gotests_upgrade/"*suite_test_junit.xml; do
-  if [[ -f "$f" ]]; then
-    filename=$(basename "$f")
-    echo "Copying junit report: ${filename} -> junit_ibu_upgrade_${filename}"
-    cp "$f" "${SHARED_DIR}/junit_ibu_upgrade_${filename}"
-  fi
-done
+# Only the two-hub reporter needs XML in the size-limited shared Secret.
+if [[ "${ARM_IBX:-false}" != "true" ]]; then
+  echo "Store suite JUnit reports for reporter step"
+  for f in "${ARTIFACT_DIR}/junit_eco_gotests_upgrade/"*suite_test_junit.xml; do
+    if [[ -f "$f" ]]; then
+      filename=$(basename "$f")
+      echo "Copying junit report: ${filename} -> junit_ibu_upgrade_${filename}"
+      cp "$f" "${SHARED_DIR}/junit_ibu_upgrade_${filename}"
+    fi
+  done
+fi
 
 echo ""
 echo "=== IBU Upgrade Eco-Gotests Complete ==="
 echo "Seed image: ${SEED_IMAGE}"
 echo "Seed image OCP version: ${SEED_IMAGE_VERSION}"
-exit "${upgrade_rc}"

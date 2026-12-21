@@ -11,41 +11,47 @@ fi
 
 INVENTORY_PATH="/eco-ci-cd/inventories/ocp-deployment"
 
-echo "Create group_vars directory"
-mkdir -p ${INVENTORY_PATH}/group_vars
-
-echo "Copy target hub group inventory files from SHARED_DIR (target- prefixed)"
-cp ${SHARED_DIR}/target-all ${INVENTORY_PATH}/group_vars/all
-cp ${SHARED_DIR}/target-bastions ${INVENTORY_PATH}/group_vars/bastions
-cp ${SHARED_DIR}/target-hypervisors ${INVENTORY_PATH}/group_vars/hypervisors
-cp ${SHARED_DIR}/target-nodes ${INVENTORY_PATH}/group_vars/nodes
-cp ${SHARED_DIR}/target-masters ${INVENTORY_PATH}/group_vars/masters
-
-echo "Create host_vars directory"
-mkdir -p ${INVENTORY_PATH}/host_vars
-
-echo "Copy target hub host inventory files from SHARED_DIR (target- prefixed)"
-cp ${SHARED_DIR}/target-bastion ${INVENTORY_PATH}/host_vars/bastion
-cp ${SHARED_DIR}/target-hypervisor ${INVENTORY_PATH}/host_vars/hypervisor
-cp ${SHARED_DIR}/target-master0 ${INVENTORY_PATH}/host_vars/master0
-
-# Kubeconfig lives on the target hub bastion, under the target cluster name
+mkdir -p "${INVENTORY_PATH}/group_vars" "${INVENTORY_PATH}/host_vars"
 KUBECONFIG_PATH="/home/telcov10n/project/generated/${TARGET_CLUSTER_NAME}/auth/kubeconfig"
-
 cd /eco-ci-cd
 
-# IBU Git paths use ibu-target even when the spoke is named after its hardware.
-ZTP_TARGET_NAME="ibu-target"
-if [[ "$(echo "${TARGET_SPOKE_CLUSTER}" | tr -d "[]'\" ")" == "ibi-target" ]]; then
-    ZTP_TARGET_NAME="ibi-target"
-fi
+extra_vars=()
+if [[ "${ARM_IBX:-false}" == "true" ]]; then
+    ZTP_CLUSTERS_PATH="${VERSION}/arm-ibx-ibi/clusterinstance"
+    ZTP_POLICIES_PATH="${ZTP_TARGET_POLICIES_PATH:?ARM IBX target policies path is required}"
+    for group in all bastions; do
+        cp "${SHARED_DIR}/${group}" "${INVENTORY_PATH}/group_vars/${group}"
+    done
+    cp "${SHARED_DIR}/bastion" "${INVENTORY_PATH}/host_vars/bastion"
 
-ZTP_CLUSTERS_PATH="${VERSION}/${ZTP_TARGET_NAME}/clusterinstance"
-ZTP_POLICIES_PATH="${VERSION}/${ZTP_TARGET_NAME}/policygentemplate"
+    # The SNO playbook creates the BMC Secret on the hub from bastion variables.
+    # Read the spoke credentials on the controller without exposing them in argv.
+    bmc_dir="/var/host_variables/${TARGET_CLUSTER_NAME}/spoke-master0"
+    extra_vars=(
+        --extra-vars "bmc_user={{ lookup('file', '${bmc_dir}/bmc_user') }}"
+        --extra-vars "bmc_password={{ lookup('file', '${bmc_dir}/bmc_password') }}"
+    )
+else
+    for group in all bastions hypervisors nodes masters; do
+        cp "${SHARED_DIR}/target-${group}" "${INVENTORY_PATH}/group_vars/${group}"
+    done
+    for host in bastion hypervisor master0; do
+        cp "${SHARED_DIR}/target-${host}" "${INVENTORY_PATH}/host_vars/${host}"
+    done
 
-# 4.16 predates the siteconfig operator: the clusters dir holds a SiteConfig CR
-if [[ ${VERSION} == "4.16" ]]; then
-    ZTP_CLUSTERS_PATH="${VERSION}/${ZTP_TARGET_NAME}/siteconfig"
+    # IBU Git paths use ibu-target even when the spoke is named after its hardware.
+    ZTP_TARGET_NAME="ibu-target"
+    if [[ "$(echo "${TARGET_SPOKE_CLUSTER}" | tr -d "[]'\" ")" == "ibi-target" ]]; then
+        ZTP_TARGET_NAME="ibi-target"
+    fi
+
+    ZTP_CLUSTERS_PATH="${VERSION}/${ZTP_TARGET_NAME}/clusterinstance"
+    ZTP_POLICIES_PATH="${VERSION}/${ZTP_TARGET_NAME}/policygentemplate"
+
+    # 4.16 predates the siteconfig operator: the clusters dir holds a SiteConfig CR
+    if [[ ${VERSION} == "4.16" ]]; then
+        ZTP_CLUSTERS_PATH="${VERSION}/${ZTP_TARGET_NAME}/siteconfig"
+    fi
 fi
 
 echo "Running ZTP deployment for target SNO spoke cluster: ${TARGET_SPOKE_CLUSTER}"
@@ -53,6 +59,7 @@ echo "ZTP clusters path: ${ZTP_CLUSTERS_PATH}"
 echo "ZTP policies path: ${ZTP_POLICIES_PATH}"
 ansible-playbook ./playbooks/ran/deploy-spoke-sno.yaml \
     -i ./inventories/ocp-deployment/build-inventory.py \
+    "${extra_vars[@]}" \
     --extra-vars "kubeconfig=${KUBECONFIG_PATH} \
         spoke_clusters='[\"${TARGET_SPOKE_CLUSTER}\"]' \
         ztp_git_repo_url=${ZTP_GIT_REPO} \

@@ -4,7 +4,10 @@ workflow:
     Deploy the ARM seed SNO and generate its seed image in the disconnected
     registry. Resolve and mirror the target release, then reinstall the same
     spoke at that version using the target ZTP configuration and upgrade it
-    in place with the generated seed image.
+    in place with the generated seed image. Clean up the spoke, prepare the hub for IBI, then run the
+    IBI preinstall suite with the ARM seed image and target site config.
+    Deploy the preinstalled spoke through the IBI ClusterInstance overlay,
+    run deploymenttypes, and verify the test results.
   steps:
     pre:
     # Hub setup — kni-qe-133 deployed at VERSION.
@@ -19,7 +22,17 @@ workflow:
     - ref: telcov10n-functional-cnf-ran-arm-ibx-seedgeneration
     # Resolve and mirror the target using the seed's installed version.
     - ref: telcov10n-functional-cnf-ran-arm-ibx-prepare-releases
+    # Install the target with Assisted Installer for the in-place IBU tests.
     - ref: telcov10n-functional-cnf-ran-arm-ibx-deploy-spoke-sno-target
     test:
     - ref: telcov10n-functional-cnf-ran-ibu-eco-gotests-upgrade
+    # Clean up the IBU deployment before reusing the same spoke for IBI.
     - ref: telcov10n-functional-cnf-ran-arm-ibx-cleanup
+    # Enable the image-based install operator on the shared hub.
+    - ref: telcov10n-functional-cnf-ran-ibi-hub-prepare
+    # Phase 9: Run preinstall-e2e with the ARM seed image generated in phase 5.
+    - ref: telcov10n-functional-cnf-ran-ibi-target-preinstall
+    # Phase 10: Deploy the preinstalled spoke using IBI. With ARM_IBX=true,
+    - ref: telcov10n-functional-cnf-ran-ibu-target-deploy-spoke-sno
+    # Phase 11: Run deploymenttypes against the newly installed IBI spoke.
+    - ref: telcov10n-functional-cnf-ran-ibi-deploymenttypes

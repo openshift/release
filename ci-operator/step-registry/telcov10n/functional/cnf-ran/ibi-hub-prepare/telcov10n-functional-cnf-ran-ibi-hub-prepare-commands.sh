@@ -20,15 +20,24 @@ cd /eco-ci-cd
 INVENTORY_PATH=./inventories/ocp-deployment
 mkdir -p "${INVENTORY_PATH}/group_vars" "${INVENTORY_PATH}/host_vars"
 
-for hub in seed target; do
+hubs=(seed target)
+if [[ "${ARM_IBX:-false}" == "true" ]]; then
+  hubs=(target)
+fi
+
+for hub in "${hubs[@]}"; do
+  prefix="${hub}-"
+  if [[ "${ARM_IBX:-false}" == "true" ]]; then
+    prefix=""
+  fi
   cluster="${CLUSTER_NAME}"
   if [[ "${hub}" == target ]]; then
     cluster="${TARGET_CLUSTER_NAME}"
   fi
   for group in all bastions; do
-    cp "${SHARED_DIR}/${hub}-${group}" "${INVENTORY_PATH}/group_vars/${group}"
+    cp "${SHARED_DIR}/${prefix}${group}" "${INVENTORY_PATH}/group_vars/${group}"
   done
-  cp "${SHARED_DIR}/${hub}-bastion" "${INVENTORY_PATH}/host_vars/bastion"
+  cp "${SHARED_DIR}/${prefix}bastion" "${INVENTORY_PATH}/host_vars/bastion"
 
   echo "Preparing ${hub} hub prerequisites"
   ansible-playbook ./playbooks/ran/ibi-hub-prepare.yml \
