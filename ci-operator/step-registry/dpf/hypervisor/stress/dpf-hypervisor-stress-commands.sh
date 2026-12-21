@@ -41,8 +41,8 @@ fi
 
 echo "=== Running DPF Stress Test on hypervisor ==="
 
-stress_flags="STRESS_DURATION=${STRESS_DURATION}"
-[[ -n "${OPENSEARCH_URL}" ]] && stress_flags+=" OPENSEARCH_URL=${OPENSEARCH_URL}"
+stress_flags="STRESS_DURATION=$(printf '%q' "${STRESS_DURATION}")"
+[[ -n "${OPENSEARCH_URL}" ]] && stress_flags+=" OPENSEARCH_URL=$(printf '%q' "${OPENSEARCH_URL}")"
 
 if ssh ${SSH_OPTS} root@${REMOTE_HOST} "cd ${LAST_OPENSHIFT_DPF} && make stress ${stress_flags}" 2>&1; then
   echo "Stress Test Passed"
