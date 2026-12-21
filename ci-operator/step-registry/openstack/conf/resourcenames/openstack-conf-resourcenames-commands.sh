@@ -48,6 +48,11 @@ declare -A compute_volume_type=(
 	['openstack-rackspace']=''
 )
 
+# Optional share networks for Manila DHSS=true environments.
+declare -A manila_share_network_id=(
+	['openstack-vexxhost']='b4b69cfe-b06e-4b01-ac34-4faa4bf94503'
+)
+
 declare -A bastion_flavor=(
 	['openstack-vexxhost']='shiftstack-ci.bastion'
 	['openstack-operators-vexxhost']='ci.m1.small'
@@ -112,6 +117,7 @@ fi
 
 OPENSTACK_CONTROLPLANE_VOLUME_TYPE="${OPENSTACK_CONTROLPLANE_VOLUME_TYPE:-${controlplane_volume_type[${CLUSTER_TYPE}]:-}}"
 OPENSTACK_COMPUTE_VOLUME_TYPE="${OPENSTACK_COMPUTE_VOLUME_TYPE:-${compute_volume_type[${CLUSTER_TYPE}]:-}}"
+OPENSTACK_SHARE_NETWORK_ID="${OPENSTACK_SHARE_NETWORK_ID:-${manila_share_network_id[${CLUSTER_TYPE}]:-}}"
 
 if [[ -z "${BASTION_FLAVOR:-}" ]]; then
 	if [[ -z "${CLUSTER_TYPE:-}" ]]; then
@@ -133,6 +139,7 @@ cat <<< "$OPENSTACK_CONTROLPLANE_FLAVOR_ALTERNATE" > "${SHARED_DIR}/OPENSTACK_CO
 cat <<< "$OPENSTACK_COMPUTE_FLAVOR"                > "${SHARED_DIR}/OPENSTACK_COMPUTE_FLAVOR"
 cat <<< "$OPENSTACK_CONTROLPLANE_VOLUME_TYPE"      > "${SHARED_DIR}/OPENSTACK_CONTROLPLANE_VOLUME_TYPE"
 cat <<< "$OPENSTACK_COMPUTE_VOLUME_TYPE"           > "${SHARED_DIR}/OPENSTACK_COMPUTE_VOLUME_TYPE"
+cat <<< "$OPENSTACK_SHARE_NETWORK_ID"              > "${SHARED_DIR}/OPENSTACK_SHARE_NETWORK_ID"
 cat <<< "$BASTION_FLAVOR"                          > "${SHARED_DIR}/BASTION_FLAVOR"
 
 
