@@ -816,6 +816,24 @@ tests:
     env:
       TEST_SUITE: openshift/etcd/certrotation
     workflow: baremetalds-two-node-fencing
+- as: e2e-metal-ovn-two-node-fencing-etcd-certrotation-ra-pr2234
+  capabilities:
+  - intranet
+  - nested-podman
+  cron: '@yearly'
+  steps:
+    cluster_profile: equinix-edge-enablement
+    env:
+      CUSTOM_OS_IMAGE_REPO: rh-edge-enablement/tnf-custom-rhcos
+      CUSTOM_OS_MIRROR_REGISTRY: quay.io
+      RESOURCE_AGENT_SOURCE: REPO
+      RESOURCE_AGENTS_REF: 290f631ac39e7f2e86e8258bb5be891defb28620
+      RESOURCE_AGENTS_REPO: https://github.com/omsre/resource-agents
+      TEST_SUITE: openshift/etcd/certrotation
+    test:
+    - ref: baremetalds-two-node-fencing-resource-agents-update-rhcos
+    - chain: baremetalds-ipi-test
+    workflow: baremetalds-two-node-fencing
 - as: e2e-metal-two-node-fencing-ipv6-certrotation
   capabilities:
   - intranet
@@ -991,6 +1009,21 @@ tests:
       CUSTOM_OS_IMAGE_REPO: rh-edge-enablement/tnf-custom-rhcos
       CUSTOM_OS_MIRROR_REGISTRY: quay.io
       RESOURCE_AGENT_SOURCE: REPO
+    workflow: baremetalds-two-node-fencing-recovery
+- as: e2e-metal-ovn-two-node-fencing-recovery-repo-ra-pr2234
+  capabilities:
+  - intranet
+  - nested-podman
+  cron: '@yearly'
+  shard_count: 2
+  steps:
+    cluster_profile: equinix-edge-enablement
+    env:
+      CUSTOM_OS_IMAGE_REPO: rh-edge-enablement/tnf-custom-rhcos
+      CUSTOM_OS_MIRROR_REGISTRY: quay.io
+      RESOURCE_AGENT_SOURCE: REPO
+      RESOURCE_AGENTS_REF: 290f631ac39e7f2e86e8258bb5be891defb28620
+      RESOURCE_AGENTS_REPO: https://github.com/omsre/resource-agents
     workflow: baremetalds-two-node-fencing-recovery
 - as: e2e-metal-ovn-two-node-fencing-ipv6-recovery
   capabilities:
