@@ -3788,3 +3788,162 @@ periodics:
     - name: token
       secret:
         secretName: github-credentials-openshift-ci-robot
+- agent: kubernetes
+  annotations:
+    ci.openshift.io/description: This job runs the branching-orchestrator pre-branching
+      phase for a release. It is manual-only, launched on demand with make branching,
+      and never scheduled (the cron expression never matches).
+    ci.openshift.io/generator: branching-orchestrator
+  cluster: core-ci
+  cron: 0 23 31 2 *
+  decorate: true
+  extra_refs:
+  - base_ref: main
+    org: openshift
+    repo: release
+  labels:
+    ci.openshift.io/role: infra
+  max_concurrency: 1
+  name: periodic-ocp-branching-pre
+  spec:
+    containers:
+    - args:
+      - pre
+      - --release-repo=.
+      - --state-dir=/tmp/branching-state
+      - --allow-detached
+      - --github-app-id=$(GITHUB_APP_ID)
+      - --github-app-private-key-path=/etc/github/cert
+      - --github-endpoint=http://ghproxy
+      - --github-endpoint=https://api.github.com
+      - --github-graphql-endpoint=http://ghproxy/graphql
+      - --assign=openshift/test-platform
+      command:
+      - /usr/bin/branching-orchestrator
+      env:
+      - name: GITHUB_APP_ID
+        valueFrom:
+          secretKeyRef:
+            key: appid
+            name: openshift-merge-bot
+      image: quay.io/openshift/ci-public:ci_branching-orchestrator_latest
+      imagePullPolicy: Always
+      name: branching-orchestrator
+      resources:
+        requests:
+          cpu: 500m
+          memory: 1Gi
+      volumeMounts:
+      - mountPath: /etc/github
+        name: github-app-credentials
+        readOnly: true
+    volumes:
+    - name: github-app-credentials
+      secret:
+        secretName: openshift-merge-bot
+- agent: kubernetes
+  annotations:
+    ci.openshift.io/description: This job runs the branching-orchestrator branch-cutting
+      phase for a release. It is manual-only, launched on demand with make branching,
+      and never scheduled (the cron expression never matches).
+    ci.openshift.io/generator: branching-orchestrator
+  cluster: core-ci
+  cron: 0 23 31 2 *
+  decorate: true
+  extra_refs:
+  - base_ref: main
+    org: openshift
+    repo: release
+  labels:
+    ci.openshift.io/role: infra
+  max_concurrency: 1
+  name: periodic-ocp-branching-cut
+  spec:
+    containers:
+    - args:
+      - cut
+      - --release-repo=.
+      - --state-dir=/tmp/branching-state
+      - --allow-detached
+      - --github-app-id=$(GITHUB_APP_ID)
+      - --github-app-private-key-path=/etc/github/cert
+      - --github-endpoint=http://ghproxy
+      - --github-endpoint=https://api.github.com
+      - --github-graphql-endpoint=http://ghproxy/graphql
+      - --assign=openshift/test-platform
+      command:
+      - /usr/bin/branching-orchestrator
+      env:
+      - name: GITHUB_APP_ID
+        valueFrom:
+          secretKeyRef:
+            key: appid
+            name: openshift-merge-bot
+      image: quay.io/openshift/ci-public:ci_branching-orchestrator_latest
+      imagePullPolicy: Always
+      name: branching-orchestrator
+      resources:
+        requests:
+          cpu: 500m
+          memory: 1Gi
+      volumeMounts:
+      - mountPath: /etc/github
+        name: github-app-credentials
+        readOnly: true
+    volumes:
+    - name: github-app-credentials
+      secret:
+        secretName: openshift-merge-bot
+- agent: kubernetes
+  annotations:
+    ci.openshift.io/description: This job runs the branching-orchestrator post-branching
+      phase for a release. It is manual-only, launched on demand with make branching,
+      and never scheduled (the cron expression never matches).
+    ci.openshift.io/generator: branching-orchestrator
+  cluster: core-ci
+  cron: 0 23 31 2 *
+  decorate: true
+  extra_refs:
+  - base_ref: main
+    org: openshift
+    repo: release
+  labels:
+    ci.openshift.io/role: infra
+  max_concurrency: 1
+  name: periodic-ocp-branching-post
+  spec:
+    containers:
+    - args:
+      - post
+      - --release-repo=.
+      - --state-dir=/tmp/branching-state
+      - --allow-detached
+      - --github-app-id=$(GITHUB_APP_ID)
+      - --github-app-private-key-path=/etc/github/cert
+      - --github-endpoint=http://ghproxy
+      - --github-endpoint=https://api.github.com
+      - --github-graphql-endpoint=http://ghproxy/graphql
+      - --assign=openshift/test-platform
+      command:
+      - /usr/bin/branching-orchestrator
+      env:
+      - name: GITHUB_APP_ID
+        valueFrom:
+          secretKeyRef:
+            key: appid
+            name: openshift-merge-bot
+      image: quay.io/openshift/ci-public:ci_branching-orchestrator_latest
+      imagePullPolicy: Always
+      name: branching-orchestrator
+      resources:
+        requests:
+          cpu: 500m
+          memory: 1Gi
+      volumeMounts:
+      - mountPath: /etc/github
+        name: github-app-credentials
+        readOnly: true
+    volumes:
+    - name: github-app-credentials
+      secret:
+        secretName: openshift-merge-bot

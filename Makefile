@@ -305,6 +305,28 @@ job:
 	CONTAINER_ENGINE="$(CONTAINER_ENGINE)" VOLUME_MOUNT_FLAGS="$(VOLUME_MOUNT_FLAGS)" hack/job.sh "$(JOB)"
 .PHONY: job
 
+# Trigger an on-demand branching-orchestrator run, e.g.:
+#   make branching PHASE=cut VERSION=5.2 CONFIRM=true
+# Optional: MARK_DONE=step1,step2 MARK_EXTERNAL_DONE=step=url,...
+#           INCLUDE_SCOS=true CLUSTER=core-ci
+#           STATE=triggered RENDER_ONLY=true
+# See hack/trigger-branching.sh for the full operator procedure.
+# Pass literal input through the environment, without expanding Make or shell syntax.
+branching: private override export PHASE := $(value PHASE)
+branching: private override export VERSION := $(value VERSION)
+branching: private override export CONFIRM := $(value CONFIRM)
+branching: private override export MARK_DONE := $(value MARK_DONE)
+branching: private override export MARK_EXTERNAL_DONE := $(value MARK_EXTERNAL_DONE)
+branching: private override export INCLUDE_SCOS := $(value INCLUDE_SCOS)
+# Use the launcher's default, not the app.ci default for targets below.
+branching: private override export CLUSTER := $(value CLUSTER)
+branching: private override export STATE := $(value STATE)
+branching: private override export RENDER_ONLY := $(value RENDER_ONLY)
+branching: private override export VOLUME_MOUNT_FLAGS := $(value VOLUME_MOUNT_FLAGS)
+branching:
+	@./hack/trigger-branching.sh
+.PHONY: branching
+
 kerberos_id ?= dptp
 export dry_run ?= true
 export force ?= false
