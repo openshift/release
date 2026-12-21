@@ -7,7 +7,15 @@ set -o pipefail
 echo "************ ofcir packet teardown command ************"
 
 CIRFILE=$SHARED_DIR/cir
-NAME=$(jq -r .name < "$CIRFILE")
+if [[ ! -s $CIRFILE ]]; then
+    echo 'Missing OFCIR lease response; cannot verify whether a resource needs release.' >&2
+    exit 1
+fi
+if grep -Eq '^No available pool found of type \[[a-zA-Z0-9_-]+\][[:space:]]*$' "$CIRFILE"; then
+    echo 'OFCIR refused the lease request; no resource was allocated.'
+    exit 0
+fi
+NAME=$(jq -er '.name | strings | select(test("^[a-zA-Z0-9][a-zA-Z0-9._-]*$"))' < "$CIRFILE")
 echo "Releasing CIR $NAME"
 
 if [ -e "$CIRFILE" ] ; then
