@@ -7,9 +7,11 @@ source "${SHARED_DIR}/dpf-sim-ssh-user.sh"
 # shellcheck disable=SC1091
 source "${SHARED_DIR}/dpf-sim-hypervisors.env"
 ssh_key=$(dpf_sim_ssh_key)
+payload=''
+trap 'rm -f -- "$ssh_key" ${payload:+"$payload"}' EXIT
 SSH_OPTS=(-i "$ssh_key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
   -o LogLevel=ERROR -o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o BatchMode=yes)
-arm() { ssh "${SSH_OPTS[@]}" "root@${ARM_PUBLIC_IP}" "$@"; }
+arm() { ssh "${SSH_OPTS[@]}" -p "${ARM_SSH_PORT:-22}" "root@${ARM_PUBLIC_IP}" "$@"; }
 x86() { ssh "${SSH_OPTS[@]}" "root@${X86_PUBLIC_IP}" "$@"; }
 
 echo 'Setting up simulator deploy SSH access'
@@ -36,7 +38,6 @@ printf -v remote_env '%q ' \
 
 # Nested SSH and make must not read from the script's stdin.
 payload=$(mktemp)
-trap 'rm -f -- "$payload"' EXIT
 cat > "$payload" <<'REMOTE'
 set -euo pipefail
 echo "== Build tools"

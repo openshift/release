@@ -1,4 +1,8 @@
 base_images:
+  dev-scripts:
+    name: test
+    namespace: ocp-kni
+    tag: dev-scripts
   dpf-ci:
     name: openshift-dpf
     namespace: ci
@@ -157,6 +161,20 @@ tests:
     - ref: dpf-sim-aws-dpusimaas
     workflow: dpf-sim-aws
   timeout: 4h0m0s
+- always_run: false
+  as: sim-ofcir-zero-trust-smoke
+  steps:
+    cluster_profile: packet-assisted
+    env:
+      CLUSTERTYPE: virt-arm64
+    post:
+    - ref: ofcir-release
+    pre:
+    - ref: ofcir-acquire
+    - ref: dpf-sim-aws-ofcir
+    test:
+    - ref: dpf-sim-aws-dpusimaas
+  timeout: 3h0m0s
 zz_generated_metadata:
   branch: main
   org: rh-ecosystem-edge
