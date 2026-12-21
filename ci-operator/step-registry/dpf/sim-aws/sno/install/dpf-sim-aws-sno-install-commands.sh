@@ -16,6 +16,15 @@ assets=$work/assets
 mkdir -p "$assets"
 profile_secret="${CLUSTER_PROFILE_DIR}/pull-secret"
 release=${OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE:?release payload required}
+# Prow mirrors the configured stable payload by digest. Fetch that exact
+# digest from the public release repository so both the Agent builder and
+# EC2 can use the normal pull secret without a build-farm registry token.
+if [[ $release == registry.build*.ci.openshift.org/* ]]; then
+  digest=${release##*@}
+  [[ $digest =~ ^sha256:[a-f0-9]{64}$ ]] || { echo 'Expected a digest-pinned stable release mirror' >&2; exit 1; }
+  release="quay.io/openshift-release-dev/ocp-release@$digest"
+fi
+export OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE=$release
 oc adm release extract -a "$profile_secret" "$release" --command=openshift-install --to="$work"
 installer=$work/openshift-install
 
