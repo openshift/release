@@ -71,14 +71,17 @@ tests:
       commands: |
         set -euo pipefail
         NODE=$(oc get nodes -o jsonpath='{.items[0].metadata.name}')
-        OUTPUT=$(oc debug "node/$NODE" -- chroot /host rpm -q tree 2>&1) && {
+        echo "Checking that tree is NOT installed on node $NODE (standard RHCOS)"
+        OUTPUT=$(oc debug -n default "node/$NODE" -- chroot /host rpm -q tree 2>&1) && {
           echo "FAIL: tree is installed on standard RHCOS, this is unexpected"
+          echo "rpm -q output: $OUTPUT"
           exit 1
         }
-        if [[ "$OUTPUT" == *"package tree is not installed"* ]]; then
+        if echo "$OUTPUT" | grep -q "package tree is not installed"; then
           echo "PASS: tree is not installed on standard RHCOS, as expected"
         else
-          echo "FAIL: unexpected error while checking standard RHCOS"
+          echo "FAIL: unexpected error from oc debug or rpm -q"
+          echo "Output: $OUTPUT"
           exit 1
         fi
       from: cli
@@ -105,13 +108,9 @@ tests:
       commands: |
         set -euo pipefail
         NODE=$(oc get nodes -o jsonpath='{.items[0].metadata.name}')
-        OUTPUT=$(oc debug "node/$NODE" -- chroot /host rpm -q tree 2>&1)
-        if [[ "$OUTPUT" == *"tree-"* ]]; then
-          echo "PASS: tree is installed on layered RHCOS, as expected"
-        else
-          echo "FAIL: tree was not found on layered RHCOS"
-          exit 1
-        fi
+        echo "Checking that tree IS installed on node $NODE (custom layered RHCOS)"
+        oc debug -n default "node/$NODE" -- chroot /host rpm -q tree 2>/dev/null
+        echo "PASS: tree is installed on layered RHCOS, as expected"
       from: cli
       resources:
         requests:
