@@ -85,6 +85,13 @@ aws s3api put-bucket-lifecycle-configuration --bucket "$bucket" --lifecycle-conf
 aws s3 cp --only-show-errors --sse AES256 "${initrds[0]}" "s3://$bucket/initrd.img"
 initrd_url=$(aws s3 presign "s3://$bucket/initrd.img" --expires-in 1800)
 initrd_sha=$(sha256sum "${initrds[0]}" | cut -d' ' -f1)
+# Verify the signed URL before launching EC2, without printing the URL or
+# spending time downloading a second copy of the whole initramfs.
+if ! curl --silent --fail --location --proto '=https' --proto-redir '=https' \
+    --range 0-0 --max-filesize 1 --max-time 15 --output /dev/null "$initrd_url"; then
+  echo 'The private Agent initramfs is not readable through its signed S3 URL' >&2
+  exit 1
+fi
 
 # EC2 cannot boot an ISO as a CD-ROM. Start CentOS on its root EBS volume,
 # then kexec into the Agent live system in RAM; the Agent installs to that EBS.
@@ -95,13 +102,32 @@ user_data=$work/user-data
   printf 'kernel_url=%q\ninitrd_url=%q\nkernel_sha=%q\ninitrd_sha=%q\nargs=%q\n' \
     "$kernel_url" "$initrd_url" "$kernel_sha" "$initrd_sha" "$args"
   cat <<'BOOT'
+stage=install-kexec-tools
+mark() { printf 'DPF SNO boot: %s\n' "$*" > /dev/console; }
+trap 'rc=$?; if ((rc)); then mark "failed stage=$stage status=$rc"; fi' EXIT
+mark "starting stage=$stage"
 dnf -q -y install kexec-tools
 cd "$(mktemp -d)"
-curl -fsS --retry 3 --max-time 240 -o vmlinuz "$kernel_url"
-curl -fsS --retry 3 --max-time 240 -o initrd.img "$initrd_url"
+fetch() {
+  # Do not send the signed initramfs URL or curl diagnostics to the console.
+  curl --silent --fail --location --proto '=https' --proto-redir '=https' \
+    --retry 3 --max-time 240 --output "$1" "$2"
+}
+stage=download-kernel
+mark "starting stage=$stage"
+fetch vmlinuz "$kernel_url"
+stage=download-initramfs
+mark "starting stage=$stage"
+fetch initrd.img "$initrd_url"
+stage=verify-boot-files
+mark "starting stage=$stage"
 printf '%s  vmlinuz\n%s  initrd.img\n' "$kernel_sha" "$initrd_sha" | sha256sum --check --status
+stage=load-live-kernel
+mark "starting stage=$stage"
 kexec -l vmlinuz --initrd=initrd.img --command-line="$args"
 sync
+stage=switch-to-live-kernel
+mark "starting stage=$stage"
 systemctl --no-block kexec
 BOOT
 } > "$user_data"
@@ -237,8 +263,24 @@ export KUBECONFIG="${SHARED_DIR}/kubeconfig"
 # CI is outside this VPC; wait through the authenticated OpenShift API instead
 # of exposing Assisted Service or requiring a separate bastion.
 echo 'Waiting for External SNO to complete installation through the OpenShift API'
+node_id=$(aws cloudformation describe-stack-resource --stack-name "$stack" --logical-resource-id Node \
+  --query 'StackResourceDetail.PhysicalResourceId' --output text)
+[[ $node_id =~ ^i-[a-f0-9]+$ ]]
 deadline=$((SECONDS + 80 * 60))
+next_console_check=$SECONDS
 while ((SECONDS < deadline)); do
+  if ((SECONDS >= next_console_check)); then
+    next_console_check=$((SECONDS + 60))
+    # Do not retain the guest console: report only our explicit stage marker.
+    if boot_error=$(aws --cli-connect-timeout 5 --cli-read-timeout 8 ec2 get-console-output \
+      --latest --instance-id "$node_id" --query Output --output text 2>/dev/null \
+      | grep -aoE 'DPF SNO boot: failed stage=[a-z-]+ status=[0-9]+' | tail -1); then
+      if [[ -n $boot_error ]]; then
+        printf '%s\n' "$boot_error" >&2
+        exit 1
+      fi
+    fi
+  fi
   if oc --request-timeout=15s get clusterversion version -o json 2>/dev/null | jq -e '
     any(.status.conditions[]?; .type == "Available" and .status == "True") and
     any(.status.conditions[]?; .type == "Progressing" and .status == "False") and
