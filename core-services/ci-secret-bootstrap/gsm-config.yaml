@@ -12680,6 +12680,30 @@ bundles:
       - cluster: app.ci
         namespace: ci
 
+  # quay-proxy auth rotates with build_farm core-ci image-puller token; key stays auth.json.
+  - name: release-controller-oc-pull-secret
+    dockerconfig:
+      as: auth.json
+      registries:
+        - auth_field: token_image-puller_core-ci_reg_auth_value--dot--txt
+          group: build_farm
+          registry_url: quay-proxy.ci.openshift.org
+        - auth_field: quay--dot--io_auth
+          email_field: quay--dot--io_email
+          group: release-controller-oc-pull-registries
+          registry_url: quay.io
+        - auth_field: cloud--dot--openshift--dot--com_auth
+          email_field: cloud--dot--openshift--dot--com_email
+          group: release-controller-oc-pull-registries
+          registry_url: cloud.openshift.com
+        - auth_field: quay--dot--io-openshift-cnv-dev_auth
+          group: release-controller-oc-pull-registries
+          registry_url: quay.io/openshift-cnv-dev
+    sync_to_cluster: true
+    targets:
+      - cluster: app.ci
+        namespace: ci
+
   - name: files-cache-session-secret
     gsm_secrets:
       - collection: crt
