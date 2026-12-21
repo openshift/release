@@ -52,11 +52,31 @@ function wait_mcp_ready () {
     set -e   
 
 }
+
+# With QUAY_STAGE_MIRROR=true, also mirror each registry.redhat.io/quay/<repo> to
+# registry.stage.redhat.io/quay/<repo>, where ART publishes unreleased Quay builds.
+# The stage mirror goes last in each entry's mirror list, so the Konflux mirrors are
+# still tried first. The cluster pull secret must already hold stage credentials
+# (run merge-stage-registry-credentials first). Otherwise the ICSP passes through unchanged.
+function add_stage_mirrors () {
+  if [[ "${QUAY_STAGE_MIRROR:-false}" != "true" ]]; then
+    cat
+    return
+  fi
+  local line
+  while IFS= read -r line; do
+    if [[ "${line}" =~ ^([[:space:]]*)source:\ registry\.redhat\.io/quay/(.+)$ ]]; then
+      printf '%s- registry.stage.redhat.io/quay/%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+    fi
+    printf '%s\n' "${line}"
+  done
+}
+
 #create image content source policy
 #https://docs.redhat.com/en/documentation/openshift_container_platform/4.12/html/images/image-configuration
 #ImageContentSourcePolicy is deprecated, will replace with ImageDigestMirrorSet with OCP 4.12 EOL(January 17, 2027)
 function create_icsp () {
-  cat <<EOF | oc apply -f -
+  cat <<EOF | add_stage_mirrors | oc apply -f -
 apiVersion: operator.openshift.io/v1alpha1
 kind: ImageContentSourcePolicy
 metadata:

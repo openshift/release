@@ -95,8 +95,12 @@ JOB_KEYS = {
     "sts",
     "database",
     "variant",
+    "operators",
 }
 ALLOWED_ARCHES = {"amd64", "arm64", "s390x", "ppc64le"}
+# Operator suites a periodic install row can add after its Quay tests, in run order.
+OPERATOR_SUITES = ("qbo", "cso")
+OPERATOR_SUITE_TESTS = ("e2e-install", "e2e-legacy")
 TRIGGER_FIELDS = (
     "always_run",
     "optional",
@@ -439,6 +443,14 @@ def expand_cells(matrix: YamlMap) -> list[Cell]:
             dualstack = _job_bool_field(job, "dualstack", where) or False
             if dualstack and clouds != ["aws"]:
                 raise ValueError(f"{where}.dualstack is only valid for clouds: [aws]")
+            operators = job.get("operators") or []
+            if not isinstance(operators, list) or len(set(operators)) != len(operators) \
+                    or not set(operators) <= set(OPERATOR_SUITES):
+                raise ValueError(f"{where}.operators must be unique values from {list(OPERATOR_SUITES)}")
+            if operators and (kind != "periodic" or test not in OPERATOR_SUITE_TESTS):
+                raise ValueError(
+                    f"{where}.operators is only valid for periodic {' or '.join(OPERATOR_SUITE_TESTS)}"
+                )
             cron_raw = job.get("cron")
             source_raw = job.get("source")
             if kind == "periodic":
@@ -567,6 +579,7 @@ def expand_cells(matrix: YamlMap) -> list[Cell]:
                         database=database,
                         ocp_channel=ocp_channel or "stable",
                         variant_override=variant,
+                        operators=tuple(o for o in OPERATOR_SUITES if o in operators),
                     )
                 )
     return cells
