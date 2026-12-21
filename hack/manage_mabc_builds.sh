@@ -3,9 +3,10 @@
 set -o errexit
 set -o nounset
 set -o pipefail
+shopt -s nullglob
 
-for mabc_path in clusters/build-clusters/build-shared/supplemental-ci-images/*; do
-	mabc_name=$(basename $mabc_path | sed -s 's,_mabc.yaml,,')
+for mabc_path in clusters/build-clusters/build-shared/supplemental-ci-images/*_mabc.yaml; do
+	mabc_name=$(basename "$mabc_path" _mabc.yaml)
 
 	multiarch_build="$(oc -n ci get "mabc/$mabc_name" -o json)"
 
