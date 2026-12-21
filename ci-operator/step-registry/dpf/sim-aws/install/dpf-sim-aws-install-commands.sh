@@ -6,8 +6,18 @@ source "${SHARED_DIR}/dpf-sim-ssh-user.sh"
 
 # shellcheck disable=SC1091
 source "${SHARED_DIR}/dpf-sim-hypervisors.env"
-# shellcheck disable=SC1091
-source "${SHARED_DIR}/dpf-sim-workers.env"
+mode=${DPF_DEPLOYMENT_MODE:-host-trusted}
+case "$mode" in
+  host-trusted)
+    # shellcheck disable=SC1091
+    source "${SHARED_DIR}/dpf-sim-workers.env"
+    ;;
+  zero-trust)
+    # shellcheck disable=SC1091
+    source "${SHARED_DIR}/dpf-sim-zero-trust.env"
+    ;;
+  *) echo 'Invalid DPF deployment mode' >&2; exit 1 ;;
+esac
 export KUBECONFIG="${SHARED_DIR}/kubeconfig"
 ssh_key=$(dpf_sim_ssh_key)
 SSH_OPTS=(-i "$ssh_key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
@@ -72,9 +82,15 @@ chmod 600 "${overrides}"
   echo "SSH_KEY=/root/.ssh/id_ed25519.pub"
   echo "CLUSTER_NAME=${CLUSTER_NAME}"
   echo "BASE_DOMAIN=${BASE_DOMAIN}"
-  echo "DPF_DEPLOYMENT_MODE=host-trusted"
-  echo "NODES_MTU=1500"
-  echo "OVN_MTU=1400"
+  echo "DPF_DEPLOYMENT_MODE=$mode"
+  if [[ $mode == host-trusted ]]; then
+    echo 'NODES_MTU=1500'
+    echo 'OVN_MTU=1400'
+  else
+    echo 'NODES_MTU=9000'
+    echo 'ZT_CONTROL_PLANE_MTU=1500'
+    echo 'ZT_BFB_REGISTRY_PORT=30806'
+  fi
   # Clear of the VPC (10.0.0.0/16) and the simulators' LAN.
   echo "VTEP_CIDR=${VTEP_CIDR:-10.250.120.0/22}"
   echo "DPU_HOST_CIDR=10.250.110.0/24"
@@ -82,7 +98,9 @@ chmod 600 "${overrides}"
   echo "HOSTED_CLUSTER_VIP="
   echo "ETCD_STORAGE_CLASS=lvms-vg1"
   echo "HOSTED_PLACE_ON_LVMS_WORKERS=true"
-  echo "WORKER_PROVISIONING=virtual-media"
+  if [[ $mode == host-trusted ]]; then
+    echo 'WORKER_PROVISIONING=virtual-media'
+  fi
   # Match openshift-dpf/main's ci/env.defaults and DPFOperatorConfig.
   echo "DPF_HELM_REPO=oci://quay.io/itsoiref"
   echo "DPF_VERSION=v30.0.0-main.7af627cc6c30.ocp-workarounds.6"
@@ -94,21 +112,38 @@ chmod 600 "${overrides}"
   echo "SIMULATED_DPU_CNI_INSTALLER_IMAGE=quay.io/otuchfel/sim-dpu@sha256:9d574ed48c0e970cf1213b2999c20f727efc5914fdcda508d8ea26ba7a5e6724"
   # Keep the configured starting CSV for this test instead of upgrading mid-install.
   echo "GITOPS_OPERATOR_APPROVAL=Manual"
-  echo "SIMULATED_DPUS_ONLY=true"
+  if [[ $mode == host-trusted ]]; then
+    echo 'SIMULATED_DPUS_ONLY=true'
+  else
+    echo 'SIMULATED_DPUS_ONLY=false'
+  fi
   echo "SIMULATED_DPU_HOST_LAN_CIDR=${PRIVATE_LAN_CIDR}"
   echo "DPUSIMAAS_URL=${DPUSIMAAS_URL}"
   echo "DPUSIMAAS_CLUSTER=ci"
   if [[ -n "${HOSTED_OPENSHIFT_VERSION}" ]]; then
     echo "HOSTED_OPENSHIFT_VERSION=${HOSTED_OPENSHIFT_VERSION}"
   fi
-  printf '%s\n' \
-    'WORKER_COUNT=1' \
-    "WORKER_NAME=${SIM_WORKER_1_NAME}" \
-    "BMC_IP=${SIM_WORKER_1_BMC_IP}" \
-    "BMC_USER=${SIM_WORKER_1_BMC_USER}" \
-    "BMC_PASSWORD=${SIM_WORKER_1_BMC_PASSWORD}" \
-    "ROOT_DEVICE=${SIM_WORKER_1_ROOT_DEVICE}" \
-    "WORKER_SYSTEM_UUID=${SIM_WORKER_1_SYSTEM_UUID}"
+  echo 'WORKER_COUNT=1'
+  if [[ $mode == host-trusted ]]; then
+    printf '%s\n' \
+      "WORKER_NAME=${SIM_WORKER_1_NAME}" \
+      "BMC_IP=${SIM_WORKER_1_BMC_IP}" \
+      "BMC_USER=${SIM_WORKER_1_BMC_USER}" \
+      "BMC_PASSWORD=${SIM_WORKER_1_BMC_PASSWORD}" \
+      "ROOT_DEVICE=${SIM_WORKER_1_ROOT_DEVICE}" \
+      "WORKER_SYSTEM_UUID=${SIM_WORKER_1_SYSTEM_UUID}"
+  else
+    printf '%s\n' \
+      'WORKER_NAME=sim-chassis' \
+      "BMC_IP=${SIM_DPU_REDFISH_ADDRESS}" \
+      "BMC_USER=${SIM_CHASSIS_IPMI_USER}" \
+      "BMC_PASSWORD=${SIM_CHASSIS_IPMI_PASSWORD}" \
+      "DPU1_SERIAL=${SIM_DPU_SERIAL}" \
+      "DPU1_BMC_IP=${SIM_DPU_REDFISH_ADDRESS}" \
+      "ZT_DPU_BMC_ROOT_PASSWORD=${SIM_DPU_REDFISH_PASSWORD}" \
+      'ZT_DPU_DISCOVERY_MODE=static' \
+      'ZT_AUTO_POWER_CYCLE=true'
+  fi
   if [[ -n "$image" ]]; then
     echo "DPF_HCP_PROVISIONER_IMAGE_REPO=${image%:*}"
     echo "DPF_HCP_PROVISIONER_IMAGE_TAG=${image##*:}"

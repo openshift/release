@@ -157,6 +157,60 @@ tests:
     - ref: dpf-sim-aws-dpusimaas
     workflow: dpf-sim-aws
   timeout: 4h0m0s
+- always_run: false
+  as: e2e-sim-aws-zero-trust-provision
+  steps:
+    cluster_profile: aws-edge-infra
+    dependencies:
+      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:openshift-dpf-default
+    env:
+      BASE_DOMAIN: edge-sro.rhecoeng.com
+      DPF_DEPLOYMENT_MODE: zero-trust
+      DPF_INSTALLER_REF: simulated-dpus-zero-trust-ci
+      DPF_SIM_STRICT_BFB_REGISTRY: "true"
+      DPUSIMAAS_REF: sim-bfb-ca-verification
+      HOSTED_OPENSHIFT_VERSION: 4.22.12
+    test:
+    - as: set-operator-override
+      commands: |
+        printf '%s\n' "${IMAGE_DPF_HCP_PROVISIONER_OPERATOR}" > "${SHARED_DIR}/dpf-hcp-provisioner-operator-override"
+      dependencies:
+      - env: IMAGE_DPF_HCP_PROVISIONER_OPERATOR
+        name: dpf-hcp-provisioner-operator
+      from: cli
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
+    - ref: dpf-sim-aws-lease
+    - ref: dpf-sim-aws-install
+    - as: check-zero-trust-dpu
+      commands: |
+        set -euo pipefail
+        export KUBECONFIG="${SHARED_DIR}/kubeconfig"
+        namespace=dpf-operator-system
+        deadline=$((SECONDS + 35 * 60))
+        while ((SECONDS < deadline)); do
+          if oc --request-timeout=10s -n "$namespace" get dpus -o json | jq -e '
+            .items | length == 1 and all(.[]; .status.conditions as $c |
+              any($c[]?; .type == "OSInstalled" and .status == "True") and
+              any($c[]?; .type == "Ready" and .status == "True"))
+          ' >/dev/null; then
+            echo 'The zero-trust DPU OS is installed and Ready.'
+            exit 0
+          fi
+          sleep 30
+        done
+        oc -n "$namespace" get dpus -o json | jq -c '.items[] | {name:.metadata.name,phase:.status.phase,conditions:[.status.conditions[]?|{type,status,reason}]}'
+        exit 1
+      from: cli
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
+      timeout: 40m0s
+    workflow: dpf-sim-aws
+  timeout: 7h0m0s
 zz_generated_metadata:
   branch: main
   org: rh-ecosystem-edge

@@ -32,7 +32,8 @@ fi
 printf -v remote_env '%q ' \
   DPUSIMAAS_REPO="${DPUSIMAAS_REPO}" DPUSIMAAS_REF="${DPUSIMAAS_REF}" \
   DPUSIM_REPO="${DPUSIM_REPO}" DPUSIM_REF="${DPUSIM_REF}" \
-  X86_PRIVATE_IP="${X86_PRIVATE_IP:-}" VPC_CIDR="${VPC_CIDR}" PRIVATE_LAN_CIDR="${PRIVATE_LAN_CIDR}"
+  X86_PRIVATE_IP="${X86_PRIVATE_IP:-}" VPC_CIDR="${VPC_CIDR}" PRIVATE_LAN_CIDR="${PRIVATE_LAN_CIDR}" \
+  DPF_SIM_STRICT_BFB_REGISTRY="${DPF_SIM_STRICT_BFB_REGISTRY:-false}"
 
 # Nested SSH and make must not read from the script's stdin.
 payload=$(mktemp)
@@ -85,6 +86,15 @@ make_dpusimaas private-lan
 if [[ -n $X86_PRIVATE_IP ]]; then
   # Keep lease IPs visible to cluster nodes, but SNAT namespace-to-libvirt SSH on AWS.
   nft insert rule ip dpusimaas postrouting ip saddr "$PRIVATE_LAN_CIDR" ip daddr "$X86_PRIVATE_IP" tcp dport 22 counter masquerade
+fi
+if [[ $DPF_SIM_STRICT_BFB_REGISTRY == true ]]; then
+  install -d /etc/systemd/system/dpusimaas.service.d
+  cat > /etc/systemd/system/dpusimaas.service.d/bfb-registry.conf <<'SYSTEMD'
+[Service]
+Environment=DPUSIMAAS_BFB_REGISTRY_ORIGIN=bfb-registry:30806
+Environment=DPUSIMAAS_BFB_REGISTRY_CA_FILE=/etc/dpusimaas/bfb-registry-ca.pem
+SYSTEMD
+  systemctl daemon-reload
 fi
 echo "== make deploy"
 make_dpusimaas deploy
