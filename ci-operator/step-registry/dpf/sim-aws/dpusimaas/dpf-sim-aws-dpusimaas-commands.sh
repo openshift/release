@@ -10,21 +10,28 @@ ssh_key=$(dpf_sim_ssh_key)
 payload=''
 trap 'rm -f -- "$ssh_key" ${payload:+"$payload"}' EXIT
 SSH_OPTS=(-i "$ssh_key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
-  -o LogLevel=ERROR -o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o BatchMode=yes)
+  -o LogLevel=ERROR -o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=10
+  -o BatchMode=yes -o IdentitiesOnly=yes)
 arm() { ssh "${SSH_OPTS[@]}" -p "${ARM_SSH_PORT:-22}" "root@${ARM_PUBLIC_IP}" "$@"; }
 x86() { ssh "${SSH_OPTS[@]}" "root@${X86_PUBLIC_IP}" "$@"; }
 
+echo 'Checking SSH from CI to the Arm simulator'
+arm true || { echo 'CI could not SSH to the Arm simulator' >&2; exit 1; }
 echo 'Setting up simulator deploy SSH access'
 arm_key=$(arm 'set -e
   [ -f /root/.ssh/id_ed25519 ] || ssh-keygen -q -t ed25519 -N "" -f /root/.ssh/id_ed25519
   key=$(cat /root/.ssh/id_ed25519.pub)
   grep -qxF "$key" /root/.ssh/authorized_keys ||
     printf "\n%s\n" "$key" >> /root/.ssh/authorized_keys
-  printf "Host *\n    StrictHostKeyChecking accept-new\n" > /root/.ssh/config
+  printf "Host 127.0.0.1\n    IdentityFile /root/.ssh/id_ed25519\n    IdentitiesOnly yes\nHost *\n    StrictHostKeyChecking accept-new\n" > /root/.ssh/config
   chmod 600 /root/.ssh/config
-  cat /root/.ssh/id_ed25519.pub')
+  cat /root/.ssh/id_ed25519.pub') || { echo 'Could not set up the Arm simulator deploy identity' >&2; exit 1; }
 # Exercise the exact SSH hops the deploy scripts use before building anything.
-arm 'ssh -o BatchMode=yes -o ConnectTimeout=10 root@127.0.0.1 true'
+echo 'Checking SSH from the Arm simulator to its local deploy target'
+arm 'ssh -o BatchMode=yes -o ConnectTimeout=10 root@127.0.0.1 true' || {
+  echo 'Arm simulator could not SSH to its local deploy target' >&2
+  exit 1
+}
 if [[ -n ${X86_PRIVATE_IP:-} ]]; then
   printf -v quoted_key '%q' "${arm_key}"
   x86 "grep -qxF ${quoted_key} /root/.ssh/authorized_keys || printf '\\n%s\\n' ${quoted_key} >> /root/.ssh/authorized_keys"
