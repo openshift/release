@@ -35,10 +35,13 @@ tests:
       BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
       OCP_VERSION: "420"
       OO_CHANNEL: stable
-      OPERATORS: fence-agents-remediation
       OPERATOR_NAMESPACE: openshift-workload-availability
+      OPERATORS: fence-agents-remediation
       TEST_NAME: e2e-far-daily-aws
       TEST_STEPS: test-command
+    post:
+    - ref: medik8s-analyze-e2e-failure
+    - chain: ipi-aws-post
     test:
     - chain: medik8s-setup
     - as: test-command
@@ -52,9 +55,6 @@ tests:
         requests:
           cpu: 100m
           memory: 200Mi
-    post:
-    - ref: medik8s-analyze-e2e-failure
-    - chain: ipi-aws-post
     workflow: ipi-aws
 zz_generated_metadata:
   branch: release-0.6

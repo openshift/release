@@ -33,16 +33,16 @@ tests:
     cluster_profile: openshift-org-aws
     env:
       BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
-      # SNR per-operator e2e tests expect the operator in the 'self-node-remediation'
-      # namespace. Unlike FAR/NHC/NMO which work with the default
-      # openshift-workload-availability, SNR tests have hardcoded namespace expectations.
       INSTALL_NAMESPACE: self-node-remediation
       OCP_VERSION: "420"
       OO_CHANNEL: stable
-      OPERATORS: self-node-remediation,node-healthcheck-operator
       OPERATOR_NAMESPACE: openshift-workload-availability
+      OPERATORS: self-node-remediation,node-healthcheck-operator
       TEST_NAME: e2e-snr-daily-aws
       TEST_STEPS: test-command
+    post:
+    - ref: medik8s-analyze-e2e-failure
+    - chain: ipi-aws-post
     test:
     - chain: medik8s-setup
     - as: test-command
@@ -56,9 +56,6 @@ tests:
         requests:
           cpu: 100m
           memory: 200Mi
-    post:
-    - ref: medik8s-analyze-e2e-failure
-    - chain: ipi-aws-post
     workflow: ipi-aws
 zz_generated_metadata:
   branch: release-0.11
