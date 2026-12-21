@@ -17,6 +17,13 @@ ocp_base_domain_name=$(oc get dns/cluster -o jsonpath="{.spec.baseDomain}")
 # the complete route names belong in SANs.
 quay_cn_wildcard_name="apps."$ocp_base_domain_name
 quay_tls_common_name="quay"
+# The root CA's CN must stay a constant short name: with cluster-claim pool
+# clusters the base domain embeds the Hive pool name (e.g. apps.quay-qe-ocp-
+# 5-0-amd64-azure-westus2-mm27j.quayqe.azure.devcluster.openshift.com), which
+# exceeds OpenSSL's 64-character CN limit. The CA CN is cosmetic - trust comes
+# from the CA being in the bundle and hostname verification uses the leaf
+# SANs below - so it never needs to match anything.
+quay_tls_root_ca_name="quay-qe-root-ca"
 quay_route_name="quay.${quay_cn_wildcard_name}"
 quay_builder_route="${QUAYREGISTRY}-quay-builder-${QUAYNAMESPACE}.${quay_cn_wildcard_name}"
 quay_name="${QUAYREGISTRY}-quay-${QUAYNAMESPACE}.${quay_cn_wildcard_name}"
@@ -45,7 +52,7 @@ EOF
 #Create custom tls/ssl file
 function create_cert() {
     openssl genrsa -out "$temp_dir"/rootCA.key 2048
-    openssl req -x509 -new -nodes -key "$temp_dir"/rootCA.key -sha256 -days 1024 -out "$temp_dir"/rootCA.pem -subj "/C=US/ST=North Carolina/L=Raleigh/O=Quay team/OU=Quay QE Team/CN=${quay_cn_wildcard_name}"
+    openssl req -x509 -new -nodes -key "$temp_dir"/rootCA.key -sha256 -days 1024 -out "$temp_dir"/rootCA.pem -subj "/C=US/ST=North Carolina/L=Raleigh/O=Quay team/OU=Quay QE Team/CN=${quay_tls_root_ca_name}"
     openssl genrsa -out "$temp_dir"/ssl.key 2048
     openssl req -new -key "$temp_dir"/ssl.key -out "$temp_dir"/ssl.csr -subj "/C=US/ST=North Carolina/L=Raleigh/O=Quay team/OU=Quay QE Team/CN=${quay_tls_common_name}"
     openssl x509 -req -in "$temp_dir"/ssl.csr -CA "$temp_dir"/rootCA.pem -CAkey "$temp_dir"/rootCA.key -CAcreateserial -out "$temp_dir"/ssl.cert -days 356 -extensions v3_req -extfile "$temp_dir"/openssl.cnf
