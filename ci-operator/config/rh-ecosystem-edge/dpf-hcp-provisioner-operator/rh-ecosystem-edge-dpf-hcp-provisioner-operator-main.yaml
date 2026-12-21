@@ -1,4 +1,8 @@
 base_images:
+  dev-scripts:
+    name: test
+    namespace: ocp-kni
+    tag: dev-scripts
   dpf-ci:
     name: openshift-dpf
     namespace: ci
@@ -141,6 +145,61 @@ tests:
     - ref: dpf-sim-aws-traffic
     workflow: dpf-sim-aws
   timeout: 7h0m0s
+- always_run: false
+  as: sim-ofcir-sno-preflight
+  capabilities:
+  - intranet
+  steps:
+    cluster_profile: equinix-edge-enablement
+    dependencies:
+      OPENSHIFT_INSTALL_RELEASE_IMAGE: release:openshift-dpf-default
+      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:openshift-dpf-default
+    env:
+      DEVSCRIPTS_CONFIG: |
+        BOOTSTRAP_IN_PLACE=true
+        NUM_MASTERS=1
+        NUM_WORKERS=0
+        IP_STACK=v4
+        NETWORK_TYPE=OVNKubernetes
+        MASTER_MEMORY=32768
+        MASTER_DISK=120
+        MASTER_VCPU=16
+        VM_EXTRADISKS=true
+        VM_EXTRADISKS_LIST=vda
+        VM_EXTRADISKS_SIZE=100G
+    pre:
+    - chain: baremetalds-ofcir-pre
+    test:
+    - as: check-dpf-sno-prereqs
+      commands: |
+        set -euo pipefail
+        export KUBECONFIG="${SHARED_DIR}/kubeconfig"
+        oc get infrastructure cluster -o json | jq -e '
+          .status.controlPlaneTopology == "SingleReplica" and
+          (.status.platformStatus.type == "None" or .status.platformStatus.type == "BareMetal")
+        ' >/dev/null
+        oc get clusterversion version -o json | jq -e '
+          .status.history[0].version == "4.22.12" and .status.history[0].state == "Completed"
+        ' >/dev/null
+        node=$(oc get nodes -o json | jq -er '
+          .items | select(length == 1) | .[0] |
+          select(.spec.unschedulable != true and any(.status.conditions[]?; .type == "Ready" and .status == "True")) |
+          .metadata.name
+        ')
+        oc debug --quiet "node/$node" -- chroot /host \
+          lsblk --bytes --json --output NAME,TYPE,SIZE,FSTYPE,MOUNTPOINT /dev/vda | jq -e '
+            .blockdevices | length == 1 and all(.[];
+              .type == "disk" and .size >= 100000000000 and
+              .fstype == null and .mountpoint == null and ((.children // []) | length == 0))
+          ' >/dev/null
+        echo 'One ready OpenShift 4.22.12 node without AWS integration and a blank LVMS disk.'
+      from: cli
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
+    workflow: baremetalds-sno
+  timeout: 4h0m0s
 zz_generated_metadata:
   branch: main
   org: rh-ecosystem-edge
