@@ -150,7 +150,7 @@ tests:
     workflow: dpf-sim-aws
   timeout: 7h0m0s
 - always_run: false
-  as: sim-ofcir-sno-preflight
+  as: sim-ofcir-sno-lvms
   capabilities:
   - intranet
   steps:
@@ -171,6 +171,9 @@ tests:
         VM_EXTRADISKS=true
         VM_EXTRADISKS_LIST=vda
         VM_EXTRADISKS_SIZE=100G
+      LVM_CLUSTER_DEVICE_PATH: /dev/vda
+      LVM_CLUSTER_TOLERATE_MASTER: "true"
+      LVM_CLUSTER_WIPE_DEVICE: "false"
     pre:
     - chain: baremetalds-ofcir-pre
     test:
@@ -203,6 +206,7 @@ tests:
         requests:
           cpu: 100m
           memory: 200Mi
+    - chain: storage-conf-csi-optional-topolvm
     workflow: baremetalds-sno
   timeout: 4h0m0s
 zz_generated_metadata:
