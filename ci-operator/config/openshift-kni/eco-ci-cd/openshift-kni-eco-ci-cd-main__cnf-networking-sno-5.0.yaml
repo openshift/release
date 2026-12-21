@@ -1,0 +1,55 @@
+build_root:
+  image_stream_tag:
+    name: eco-ci-cd
+    namespace: telcov10n-ci
+    tag: eco-ci-cd
+prowgen:
+  enable_secrets_store_csi_driver: false
+resources:
+  '*':
+    limits:
+      memory: 4Gi
+    requests:
+      cpu: 200m
+      memory: 300Mi
+tests:
+- as: cnf-networking-sno
+  capabilities:
+  - intranet
+  cron: 0 0 31 2 *
+  restrict_network_access: false
+  steps:
+    env:
+      CLUSTER_NAME: kni-qe-136
+      CNF_INTERFACES: ens7f0np0,ens7f3np3
+      CNF_TEST_GIT_REF: 67c49231f2f91f65a02442c4dd583b514ccad89b
+      CNF_TESTS_FEATURES: sctp|sriov|dpdk|vrf|ovs_qos|metallb|multinetworkpolicy
+      CNF_TESTS_SKIP: reconcile|switch|switchdev
+      DISCONNECTED: "true"
+      MULTISTAGE_PARAM_OVERRIDE_RELEASE_AGE_MAX_DAYS: "7"
+      OPERATORS: |
+        [
+          {"name":"sriov-fec","catalog":"certified-operators","catalog_version_override":"4.22","nsname":"vran-acceleration-operators","channel":"stable"},
+          {"name":"ptp-operator","catalog":"redhat-operators-ptp-art","fbc_iib_repo":"ose-ptp-rhel9-operator","nsname":"openshift-ptp","channel":"stable","ns_labels":{"workload.openshift.io/allowed":"management","name":"openshift-ptp"}},
+          {"name":"sriov-network-operator","catalog":"redhat-operators-sriov-art","fbc_iib_repo":"ose-sriov-network-rhel9-operator","nsname":"openshift-sriov-network-operator","channel":"stable","og_name":"sriov-network-operators","subscription_name":"sriov-network-operator-subscription"},
+          {"name":"cluster-logging","catalog":"redhat-operators","nsname":"openshift-logging","channel":"stable-6.7","og_name":"cluster-logging","subscription_name":"cluster-logging","og_spec":{"targetNamespaces":[]}},
+          {"name":"local-storage-operator","fbc_iib_repo":"ose-local-storage-rhel9-operator","catalog":"redhat-operators-storage-art","nsname":"openshift-local-storage","channel":"stable","og_name":"local-operator-group","subscription_name":"local-storage-operator","deploy_default_config":false,"ns_labels":{"workload.openshift.io/allowed":"management"}},
+          {"name":"metallb-operator","catalog":"redhat-operators-metallb-art","fbc_iib_repo":"metallb-rhel9-operator","nsname":"metallb-system","channel":"stable","og_spec":{},"deploy_default_config":false}
+        ]
+      VERSION: "5.0"
+    post:
+    - ref: telcov10n-functional-cnf-network-sno-artifacts
+    pre:
+    - ref: telcov10n-functional-cnf-network-sno-deploy
+    - ref: telcov10n-functional-cnf-network-sno-operators
+    - ref: telcov10n-functional-cnf-network-sno-profile
+    - ref: telcov10n-functional-cnf-network-sno-configure
+    - ref: telcov10n-functional-cnf-network-sno-mirror-metrics
+    test:
+    - ref: telcov10n-functional-cnf-network-sno-metrics
+    - ref: telcov10n-functional-cnf-network-sno-tests
+zz_generated_metadata:
+  branch: main
+  org: openshift-kni
+  repo: eco-ci-cd
+  variant: cnf-networking-sno-5.0
