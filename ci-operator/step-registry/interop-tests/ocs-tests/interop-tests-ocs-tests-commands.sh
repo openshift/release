@@ -203,7 +203,7 @@ if [[ "${DISABLE_ENVIRONMENT_CHECKER}" == "true" ]]; then
     EXTRA_ARGS="--disable-environment-checker"
 fi
 
-# --- INTEROP-9829: mirror ocs-ci#16653 — filter non-ODF PVs in environment_check ---
+# --- INTEROP-9829: mirror ocs-ci#16653 - filter non-ODF PVs in environment_check ---
 # Idempotent: skips if helper already present. Uses python import to locate files
 # inside the ocs-ci-tests image (workdir varies by image build).
 python3 <<'PY_9829' 2> >(tee "${ARTIFACT_DIR:-/tmp}/interop-9829-patch.log" >&2) || _rc_9829=$?
@@ -218,7 +218,7 @@ def _find_env_check():
         for p in pathlib.Path(".").rglob("ocs_ci/utility/environment_check.py"):
             return p
         for p in pathlib.Path("/").rglob("ocs_ci/utility/environment_check.py"):
-            # bounded fallback: only search under plausible roots
+            # fallback: rglob walks from the filesystem root; the skip below filters results, not the walk
             if "/.local/" in str(p) or "/tmp/" in str(p):
                 continue
             return p
