@@ -67,9 +67,11 @@ the dedicated vertex-kubevirt chain (CNV deploy). The `core` suite retains
 its previous storage setup; its resize-PVC task needs the `csi-hostpath-sc`
 StorageClass to run successfully.
 
-The `kiali` suite runs `make setup-kiali-openshift` (OSSM/Sail, Istio, Bookinfo),
-port-forwards the Kiali console to `localhost:20001` for the MCP toolset config,
-and runs `make clean-kiali-openshift` on exit.
+The `kiali` suite installs OSSM/Sail operators, patches the Kiali operator
+`Subscription` so `KIALI_CR_ALLOWED_NAMESPACES=**` (the Kiali CR lives in
+`istio-system`), then runs `ossm-install-istio`, Bookinfo, and health checks.
+It port-forwards the Kiali console to `localhost:20001` for the MCP toolset
+config and runs `make clean-kiali-openshift` on exit.
 
 ## Usage
 

@@ -31,6 +31,35 @@ netobserv_mock=false
 netobserv_port_forward=false
 kiali_port_forward=false
 kiali_suite=false
+
+# RH Kiali operator rejects Kiali CRs outside openshift-operators unless
+# KIALI_CR_ALLOWED_NAMESPACES is set. OSSM installs the CR in istio-system.
+# install_kiali_operator in openshift-mcp-server does not set this yet (see
+# hack/kiali/func-kiali.sh); patch after install-operators, before install-istio.
+ossm_allow_kiali_cr_in_control_plane() {
+    local op_ns="${OSSM_OPERATORS_NAMESPACE:-openshift-operators}"
+    if ! oc get subscription my-kiali -n "${op_ns}" >/dev/null 2>&1; then
+        echo "WARNING: subscription my-kiali not found in ${op_ns}; skipping KIALI_CR_ALLOWED_NAMESPACES patch" >&2
+        return 0
+    fi
+    echo "Patching Kiali operator subscription to allow Kiali CR in control-plane namespace"
+    oc patch subscription my-kiali -n "${op_ns}" --type=merge -p '{
+        "spec": {
+            "config": {
+                "env": [
+                    {"name": "KIALI_CR_ALLOWED_NAMESPACES", "value": "**"},
+                    {"name": "ALLOW_ALL_ACCESSIBLE_NAMESPACES", "value": "true"},
+                    {"name": "ACCESSIBLE_NAMESPACES_LABEL", "value": ""}
+                ]
+            }
+        }
+    }'
+    if ! oc rollout status deployment/kiali-operator -n "${op_ns}" --timeout=300s; then
+        echo "ERROR: kiali-operator deployment did not roll out after KIALI_CR_ALLOWED_NAMESPACES patch" >&2
+        exit 1
+    fi
+}
+
 cleanup() {
     make stop-server || true
     if [[ "${netobserv_port_forward}" == true ]]; then
@@ -129,28 +158,20 @@ case "${EVAL_SUITE:-}" in
         if ! oc -n "${kiali_cp_namespace}" get deployment/kiali >/dev/null 2>&1; then
             # Mark before setup so partial failures still run clean-kiali-openshift.
             kiali_suite=true
-            # Sail rejects version "latest"; resolve the CRD default with oc
-            # (no jq — src image is non-root and cannot dnf install).
-            # install-ossm-release.sh honors ISTIO_VERSION when set.
+            # Cannot use setup-kiali-openshift in one shot: it re-applies the Kiali
+            # Subscription without KIALI_CR_ALLOWED_NAMESPACES, then creates the CR in
+            # istio-system and the operator never deploys Kiali.
             make ossm-install-operators KUBERNETES_CLI=oc \
                 BOOKINFO_CP_NAMESPACE="${kiali_cp_namespace}"
-            ISTIO_VERSION="$(oc get crd istios.sailoperator.io -o jsonpath='{.spec.versions[?(@.storage==true)].schema.openAPIV3Schema.properties.spec.properties.version.default}' 2>/dev/null || true)"
-            if [[ -z "${ISTIO_VERSION}" || "${ISTIO_VERSION}" == "null" ]]; then
-                for api_ver in $(oc get crd istios.sailoperator.io -o jsonpath='{range .spec.versions[*]}{.name}{"\t"}{.served}{"\n"}{end}' 2>/dev/null \
-                    | awk -F'\t' '$2=="true" && $1 ~ /^v[0-9]+$/ {print $1}' | sort -V); do
-                    cand="$(oc get crd istios.sailoperator.io -o jsonpath="{.spec.versions[?(@.name==\"${api_ver}\")].schema.openAPIV3Schema.properties.spec.properties.version.default}" 2>/dev/null || true)"
-                    if [[ -n "${cand}" && "${cand}" != "null" ]]; then
-                        ISTIO_VERSION="${cand}"
-                    fi
-                done
-            fi
-            if [[ -z "${ISTIO_VERSION}" || "${ISTIO_VERSION}" == "null" ]]; then
-                echo "ERROR: could not resolve Sail Istio default version from CRD istios.sailoperator.io" >&2
-                exit 1
-            fi
-            echo "Using Sail Istio version ${ISTIO_VERSION}"
-            export ISTIO_VERSION
-            make setup-kiali-openshift KUBERNETES_CLI=oc \
+            ossm_allow_kiali_cr_in_control_plane
+            make ossm-install-istio KUBERNETES_CLI=oc \
+                BOOKINFO_CP_NAMESPACE="${kiali_cp_namespace}"
+            bash hack/kiali/install-ossm-release.sh -c oc -cpn "${kiali_cp_namespace}" \
+                install-kiali-support
+            make install-bookinfo-openshift KUBERNETES_CLI=oc \
+                BOOKINFO_CP_NAMESPACE="${kiali_cp_namespace}" \
+                BOOKINFO_NAMESPACE="${bookinfo_namespace}"
+            make validate-bookinfo-kiali-health KUBERNETES_CLI=oc \
                 BOOKINFO_CP_NAMESPACE="${kiali_cp_namespace}" \
                 BOOKINFO_NAMESPACE="${bookinfo_namespace}"
         elif ! oc -n "${bookinfo_namespace}" get deployment/productpage-v1 >/dev/null 2>&1; then
