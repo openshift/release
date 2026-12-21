@@ -1,0 +1,35 @@
+ref:
+  as: lvms-resolve-release-images
+  from_image:
+    namespace: ocp
+    name: "4.22"
+    tag: upi-installer
+  cli: latest
+  commands: lvms-resolve-release-images-commands.sh
+  timeout: 5m
+  grace_period: 30s
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  credentials:
+  - collection: lvms
+    group: konflux-snapshot-reader
+    field: kubeconfig
+    mount_path: /var/run/konflux
+  env:
+  - name: ZSTREAM_VERSION
+    default: ""
+    documentation: >-
+      Release stream to test, for example 4.22. When empty, validate every
+      changed Release and its Snapshot image without writing image files.
+      When set, resolve at most one catalog and one RHBA bundle for that
+      stream. An RHBA-only change validates the bundle Snapshot, then reports
+      that catalog E2E needs a catalog Release in the PR.
+  documentation: >-
+    Read the changed LVMS Release manifests at the Prow presubmit SHAs without
+    checking out the PR. Resolve their immutable image references from Konflux
+    Snapshots using a dedicated read-only kubeconfig. For a selected stream,
+    verify that any accompanying bundle matches the head of the catalog's
+    stable channel, then write lvms-catalog-image and, if present,
+    lvms-bundle-image to SHARED_DIR.

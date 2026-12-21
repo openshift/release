@@ -31,8 +31,8 @@ ref:
   - name: TARGET_LVM_INDEX_IMAGE
     default: ""
     documentation: |-
-      Target LVMS index image for the upgrade. If empty, auto-detects based on
-      target channel version using Konflux catalog (e.g., stable-5.0 -> v5.0).
+      Target LVMS index image when ZSTREAM_VERSION is empty. If unset, uses the
+      production Konflux catalog for the target channel (e.g., stable-5.0 -> v5.0).
   - name: IDMS_NAME
     default: "lvm-operator-idms"
     documentation: |-
@@ -40,11 +40,10 @@ ref:
   - name: ZSTREAM_VERSION
     default: ""
     documentation: |-
-      When set (e.g. "4.14"), this step skips creating the target CatalogSource
-      and assumes it was already configured by a preceding lvms-catalogsource
-      step (run earlier in the workflow's pre phase), which resolves the release
-      PR's catalog snapshot for this version. Used by Y- and Z-upgrade presubmits
-      to validate the PR's catalog image.
+      When set (e.g. "4.14"), creates or updates the target CatalogSource with
+      the digest-pinned LVMS catalog image written to SHARED_DIR/lvms-catalog-image
+      by lvms-resolve-release-images. Y- and Z-upgrade presubmits require this
+      image and do not fall back to the production catalog.
   documentation: |-
     This ref upgrades the LVMS operator to a new version.
     It patches the existing CatalogSource with the target index image,
