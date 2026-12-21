@@ -222,13 +222,34 @@ printf '%s\n' "$name" > "${SHARED_DIR}/CLUSTER_NAME"
 jq -n --arg name "$name" '{infraID:$name}' > "${SHARED_DIR}/metadata.json"
 
 install -m 0600 "$assets/auth/kubeconfig" "${SHARED_DIR}/kubeconfig"
-"$installer" agent wait-for install-complete --dir "$assets" > "$work/install.log" 2>&1 || {
-  echo 'External SNO install did not complete' >&2
-  exit 1
-}
 export KUBECONFIG="${SHARED_DIR}/kubeconfig"
+
+# Agent wait-for contacts the rendezvous node's private IP on port 8090.
+# CI is outside this VPC; wait through the authenticated OpenShift API instead
+# of exposing Assisted Service or requiring a separate bastion.
+echo 'Waiting for External SNO to complete installation through the OpenShift API'
+deadline=$((SECONDS + 80 * 60))
+while ((SECONDS < deadline)); do
+  if oc --request-timeout=15s get clusterversion version -o json 2>/dev/null | jq -e '
+    any(.status.conditions[]?; .type == "Available" and .status == "True") and
+    any(.status.conditions[]?; .type == "Progressing" and .status == "False") and
+    .status.history[0].state == "Completed"
+  ' >/dev/null; then
+    break
+  fi
+  sleep 25
+done
+if ((SECONDS >= deadline)); then
+  echo 'External SNO did not finish its initial rollout before the deadline' >&2
+  oc --request-timeout=15s get clusterversion,clusteroperators,nodes || true
+  exit 1
+fi
 oc --request-timeout=15s get infrastructure cluster -o json | jq -e '
   .status.controlPlaneTopology == "SingleReplica" and .status.platformStatus.type == "External"
 ' >/dev/null
-oc wait node --all --for=condition=Ready --timeout=10m
+oc --request-timeout=15s get nodes -o json | jq -e '
+  (.items | length) == 1 and
+  (.items[0] | .spec.unschedulable != true and
+    any(.status.conditions[]?; .type == "Ready" and .status == "True"))
+' >/dev/null
 oc get nodes
