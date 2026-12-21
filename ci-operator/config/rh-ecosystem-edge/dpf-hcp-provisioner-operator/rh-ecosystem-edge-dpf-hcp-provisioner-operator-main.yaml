@@ -114,14 +114,33 @@ tests:
     - ref: dpf-hypervisor-sanity
   timeout: 3h0m0s
 - always_run: false
-  as: e2e-sim-aws
+  as: e2e-sim-aws-sno
   steps:
     cluster_profile: aws-edge-infra
     dependencies:
       OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:openshift-dpf-default
     env:
       BASE_DOMAIN: edge-sro.rhecoeng.com
+      DPF_INSTALLER_REF: simulated-dpus-known-good-sno
       HOSTED_OPENSHIFT_VERSION: 4.22.12
+    post:
+    - ref: dpf-sim-aws-gather
+    - ref: gather-must-gather
+    - ref: gather-extra
+    - ref: dpf-sim-aws-hypervisors-deprovision
+    - ref: dpf-sim-aws-sno-cleanup
+    - chain: platform-external-cluster-aws-post
+    pre:
+    - ref: platform-external-pre-init
+    - ref: ipi-conf
+    - ref: dpf-sim-aws-sno-install
+    - ref: platform-external-cluster-task-image-registry-emptydir
+    - ref: dpf-sim-aws-hypervisors-provision
+    - ref: dpf-sim-aws-dpusimaas
+    - ref: dpf-sim-aws-cluster-mtu
+    - ref: install-operators
+    - ref: hypershift-mce-install
+    - ref: dpf-sim-aws-storage
     test:
     - as: set-operator-override
       commands: |

@@ -13,9 +13,16 @@ VPC_ID=$(cat "${SHARED_DIR}/vpc_id")
 INFRA_ID=$(jq -r .infraID "${SHARED_DIR}/metadata.json")
 DEVICE=/dev/sdf
 
-# Without a cloud controller the nodes have no provider IDs: find each worker's instance by its
-# address. Only the AWS workers exist yet; the simulated hosts join later.
-for node in $(oc get nodes -l node-role.kubernetes.io/worker -o name); do
+# Without a cloud controller the nodes have no provider IDs: find each
+# management storage node's instance by IP, before the simulated host joins.
+nodes=$(oc get nodes -l node-role.kubernetes.io/worker -o name)
+if [[ -z $nodes ]]; then
+  infra=$(oc get infrastructure cluster -o json)
+  jq -e '.status.controlPlaneTopology == "SingleReplica" and .status.platformStatus.type == "External"' <<< "$infra" >/dev/null
+  nodes=$(oc get nodes -l node-role.kubernetes.io/master -o name)
+  [[ $nodes == node/* && $nodes != *$'\n'* ]] || { echo 'Expected one External SNO storage node'; exit 1; }
+fi
+for node in $nodes; do
   ip=$(oc get "${node}" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}')
   read -r instance zone < <(aws ec2 describe-instances \
     --filters "Name=vpc-id,Values=${VPC_ID}" "Name=private-ip-address,Values=${ip}" \

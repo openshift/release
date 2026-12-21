@@ -38,11 +38,25 @@ dpu=$("${k[@]}" get --raw /apis/provisioning.dpu.nvidia.com/v1alpha1/namespaces/
   [.items[] | select(.status.phase=="Ready")] | select(length==1) | .[0]')
 worker=$(jq -er '.spec.dpuNodeName | select(length>0)' <<< "$dpu")
 dpu_node=$(jq -er '.metadata.name | select(length>0)' <<< "$dpu")
-peer=$("${k[@]}" get nodes -o json | jq -er --arg worker "$worker" '
-  [.items[] | select(.metadata.name != $worker and .metadata.labels["node-role.kubernetes.io/worker"] != null
-    and .metadata.labels["node-role.kubernetes.io/master"] == null and (.metadata.labels | has("k8s.ovn.org/dpu-host") | not)
-    and .spec.unschedulable != true and any(.status.conditions[]; .type=="Ready" and .status=="True")) | .metadata.name] | first')
-echo "Checking simulator worker $worker against ordinary worker $peer"
+nodes=$("${k[@]}" get nodes -o json)
+peers=$(jq -c --arg worker "$worker" '
+  [.items[] | select(.metadata.name != $worker
+    and (.metadata.labels | has("k8s.ovn.org/dpu-host") | not)
+    and .spec.unschedulable != true
+    and all(.spec.taints[]?; .effect != "NoSchedule" and .effect != "NoExecute")
+    and any(.status.conditions[]; .type=="Ready" and .status=="True"))]' <<< "$nodes")
+peer=$(jq -r '[.[] | select(.metadata.labels["node-role.kubernetes.io/worker"] != null
+  and .metadata.labels["node-role.kubernetes.io/master"] == null
+  and .metadata.labels["node-role.kubernetes.io/control-plane"] == null) | .metadata.name] | first // empty' <<< "$peers")
+if [[ -z $peer ]]; then
+  # In the SNO topology, the schedulable control-plane node is the peer;
+  # the simulated DPU worker must still be a distinct node.
+  infra=$("${k[@]}" get infrastructure cluster -o json)
+  jq -e '.status.controlPlaneTopology == "SingleReplica" and .status.platformStatus.type == "External"' <<< "$infra" >/dev/null
+  peer=$(jq -er '[.[] | select(.metadata.labels | has("node-role.kubernetes.io/control-plane") or has("node-role.kubernetes.io/master"))
+    | .metadata.name] | select(length==1) | .[0]' <<< "$peers")
+fi
+echo "Checking simulator worker $worker against peer node $peer"
 "${k[@]}" create namespace "$ns"
 created=true
 

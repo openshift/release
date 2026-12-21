@@ -1,0 +1,234 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+
+# shellcheck disable=SC1091
+source "${SHARED_DIR}/init-fn.sh"
+install_awscli
+install_jq
+install_yq4
+export AWS_DEFAULT_REGION="${LEASED_RESOURCE:?AWS region lease required}"
+export AWS_SHARED_CREDENTIALS_FILE="${CLUSTER_PROFILE_DIR}/.awscred"
+
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+assets=$work/assets
+mkdir -p "$assets"
+profile_secret="${CLUSTER_PROFILE_DIR}/pull-secret"
+release=${OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE:?release payload required}
+oc adm release extract -a "$profile_secret" "$release" --command=openshift-install --to="$work"
+installer=$work/openshift-install
+
+config=$assets/install-config.yaml
+cp "${SHARED_DIR}/install-config.yaml" "$config"
+export SNO_IP=10.0.0.20 SNO_NETWORK=10.0.0.0/16
+export SNO_DOMAIN=${BASE_DOMAIN:?AWS base domain required}
+if [[ -r ${CLUSTER_PROFILE_DIR}/baseDomain ]]; then
+  SNO_DOMAIN=$(<"${CLUSTER_PROFILE_DIR}/baseDomain")
+fi
+name=$(yq4 eval -e '.metadata.name' "$config")
+[[ $name =~ ^[a-z0-9][a-z0-9-]{0,31}$ && $SNO_DOMAIN =~ ^[a-z0-9][a-z0-9.-]+[a-z0-9]$ ]]
+yq4 eval -i '
+  .baseDomain = strenv(SNO_DOMAIN) |
+  .platform = {"external":{"platformName":"aws","cloudControllerManager":""}} |
+  .compute = [{"name":"worker","architecture":"amd64","replicas":0}] |
+  .controlPlane = {"name":"master","architecture":"amd64","replicas":1} |
+  .networking.networkType = "OVNKubernetes" |
+  .networking.machineNetwork = [{"cidr":strenv(SNO_NETWORK)}]
+' "$config"
+printf 'apiVersion: v1alpha1\nkind: AgentConfig\nmetadata:\n  name: %s\nrendezvousIP: %s\n' "$name" "$SNO_IP" > "$assets/agent-config.yaml"
+
+# The Agent PXE initramfs contains the pull secret and must remain private.
+# Use the installer-generated kernel arguments, not a hand-written live command line.
+"$installer" agent create pxe-files --dir "$assets" > "$work/pxe.log" 2>&1 || {
+  echo 'OpenShift Agent PXE generation failed; safe stage summaries only:' >&2
+  grep -E 'Downloading base ISO|cannot generate PXE assets|unauthorized: access' "$work/pxe.log" \
+    | grep -Eiv 'pull.secret|password|token|authorization|credential' | cut -c1-200 >&2 || true
+  exit 1
+}
+mapfile -t kernels < <(find "$assets" -type f -name '*x86_64-vmlinuz')
+mapfile -t initrds < <(find "$assets" -type f -name '*x86_64-initrd.img')
+mapfile -t rootfs < <(find "$assets" -type f -name '*x86_64-rootfs.img')
+[[ ${#kernels[@]} == 1 && ${#initrds[@]} == 1 && ${#rootfs[@]} == 1 ]]
+args=$(awk -F 'Kernel parameters for PXE boot: ' 'NF==2 {sub(/"$/, "", $2); print $2}' "$work/pxe.log")
+[[ -n $args && $args != *$'\n'* ]]
+[[ $args == *'rd.neednet='* ]] || args+=' rd.neednet=1'
+[[ $args == *'ip='* ]] || args+=' ip=dhcp'
+
+# Never put the signed initrd URL in the kernel command line. Only the public
+# RHCOS root filesystem URL is needed after switching to the live kernel.
+stream=$("$installer" coreos print-stream-json | jq -ec '.architectures.x86_64.artifacts.metal.formats.pxe')
+rootfs_url=$(jq -er '.rootfs.location | select(startswith("https://"))' <<< "$stream")
+rootfs_sha=$(jq -er '.rootfs.sha256 | select(test("^[a-f0-9]{64}$"))' <<< "$stream")
+kernel_url=$(jq -er '.kernel.location | select(startswith("https://"))' <<< "$stream")
+kernel_sha=$(jq -er '.kernel.sha256 | select(test("^[a-f0-9]{64}$"))' <<< "$stream")
+printf '%s  %s\n%s  %s\n' "$rootfs_sha" "${rootfs[0]}" "$kernel_sha" "${kernels[0]}" | sha256sum --check --status
+args+=" coreos.live.rootfs_url=$rootfs_url console=ttyS0"
+
+bucket="${name}-agent-boot-${AWS_DEFAULT_REGION}"
+[[ ${#bucket} -le 63 ]]
+aws s3 mb "s3://$bucket" >/dev/null
+printf '%s\n' "$bucket" > "${SHARED_DIR}/dpf-sno-boot-bucket"
+aws s3api put-public-access-block --bucket "$bucket" --public-access-block-configuration \
+  BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+aws s3api put-bucket-lifecycle-configuration --bucket "$bucket" --lifecycle-configuration \
+  '{"Rules":[{"ID":"ExpireBootArtifacts","Status":"Enabled","Filter":{"Prefix":""},"Expiration":{"Days":1},"AbortIncompleteMultipartUpload":{"DaysAfterInitiation":1}}]}'
+aws s3 cp --only-show-errors --sse AES256 "${initrds[0]}" "s3://$bucket/initrd.img"
+initrd_url=$(aws s3 presign "s3://$bucket/initrd.img" --expires-in 1800)
+initrd_sha=$(sha256sum "${initrds[0]}" | cut -d' ' -f1)
+
+# EC2 cannot boot an ISO as a CD-ROM. Start CentOS on its root EBS volume,
+# then kexec into the Agent live system in RAM; the Agent installs to that EBS.
+user_data=$work/user-data
+{
+  echo '#!/bin/bash'
+  printf '%s\n' 'set -euo pipefail' 'umask 077'
+  printf 'kernel_url=%q\ninitrd_url=%q\nkernel_sha=%q\ninitrd_sha=%q\nargs=%q\n' \
+    "$kernel_url" "$initrd_url" "$kernel_sha" "$initrd_sha" "$args"
+  cat <<'BOOT'
+dnf -q -y install kexec-tools
+cd "$(mktemp -d)"
+curl -fsS --retry 3 --max-time 240 -o vmlinuz "$kernel_url"
+curl -fsS --retry 3 --max-time 240 -o initrd.img "$initrd_url"
+printf '%s  vmlinuz\n%s  initrd.img\n' "$kernel_sha" "$initrd_sha" | sha256sum --check --status
+kexec -l vmlinuz --initrd=initrd.img --command-line="$args"
+sync
+systemctl --no-block kexec
+BOOT
+} > "$user_data"
+unset initrd_url
+[[ $(wc -c < "$user_data") -le 4096 ]] || { echo 'EC2 boot parameters exceed the CloudFormation size limit' >&2; exit 1; }
+
+zone=$(aws route53 list-hosted-zones-by-name --dns-name "$SNO_DOMAIN" --output json | jq -er --arg domain "$SNO_DOMAIN." '
+  [.HostedZones[] | select(.Config.PrivateZone == false and .Name == $domain) | .Id | split("/")[-1]]
+  | select(length == 1) | .[0]')
+ami=$(aws ec2 describe-images --owners 125523088429 \
+  --filters 'Name=name,Values=CentOS Stream 10 *' 'Name=architecture,Values=x86_64' 'Name=state,Values=available' \
+  --query 'sort_by(Images, &CreationDate)[-1].ImageId' --output text)
+[[ $ami == ami-* ]]
+root_device=$(aws ec2 describe-images --image-ids "$ami" --query 'Images[0].RootDeviceName' --output text)
+[[ $root_device == /dev/* ]]
+
+# Do not print stack input parameters: UserData contains short-lived S3 URLs.
+cat > "$work/stack.yaml" <<'YAML'
+AWSTemplateFormatVersion: '2010-09-09'
+Parameters:
+  ClusterDNS: {Type: String}
+  PublicZone: {Type: String}
+  Ami: {Type: 'AWS::EC2::Image::Id'}
+  RootDevice: {Type: String}
+  InstanceType: {Type: String}
+  UserData: {Type: String, NoEcho: true}
+Resources:
+  VPC:
+    Type: AWS::EC2::VPC
+    Properties: {CidrBlock: 10.0.0.0/16, EnableDnsSupport: true, EnableDnsHostnames: true}
+  Gateway:
+    Type: AWS::EC2::InternetGateway
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties: {VpcId: !Ref VPC, InternetGatewayId: !Ref Gateway}
+  Subnet0:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: 10.0.0.0/24
+      AvailabilityZone: !Select [0, !GetAZs '']
+      MapPublicIpOnLaunch: true
+  Subnet1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: 10.0.1.0/24
+      AvailabilityZone: !Select [1, !GetAZs '']
+      MapPublicIpOnLaunch: true
+  RouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties: {VpcId: !Ref VPC}
+  DefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment
+    Properties: {RouteTableId: !Ref RouteTable, DestinationCidrBlock: 0.0.0.0/0, GatewayId: !Ref Gateway}
+  Subnet0RouteTable:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: {SubnetId: !Ref Subnet0, RouteTableId: !Ref RouteTable}
+  Subnet1RouteTable:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: {SubnetId: !Ref Subnet1, RouteTableId: !Ref RouteTable}
+  SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Cluster Master Security Group
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - {IpProtocol: '-1', CidrIp: 10.0.0.0/16}
+        - {IpProtocol: tcp, FromPort: 6443, ToPort: 6443, CidrIp: 0.0.0.0/0}
+        - {IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0}
+  Node:
+    Type: AWS::EC2::Instance
+    DependsOn: [DefaultRoute, Subnet0RouteTable]
+    Properties:
+      ImageId: !Ref Ami
+      InstanceType: !Ref InstanceType
+      SubnetId: !Ref Subnet0
+      SecurityGroupIds: [!Ref SecurityGroup]
+      PrivateIpAddress: 10.0.0.20
+      MetadataOptions: {HttpTokens: required}
+      BlockDeviceMappings:
+        - DeviceName: !Ref RootDevice
+          Ebs: {VolumeSize: 120, VolumeType: gp3, DeleteOnTermination: true, Encrypted: true}
+      UserData: !Base64 {Ref: UserData}
+  PrivateZone:
+    Type: AWS::Route53::HostedZone
+    Properties:
+      Name: !Ref ClusterDNS
+      VPCs: [{VPCId: !Ref VPC, VPCRegion: !Ref 'AWS::Region'}]
+  PrivateDNS:
+    Type: AWS::Route53::RecordSetGroup
+    Properties:
+      HostedZoneId: !Ref PrivateZone
+      RecordSets:
+        - {Name: !Sub 'api.${ClusterDNS}', Type: A, TTL: '30', ResourceRecords: ['10.0.0.20']}
+        - {Name: !Sub 'api-int.${ClusterDNS}', Type: A, TTL: '30', ResourceRecords: ['10.0.0.20']}
+        - {Name: !Sub '*.apps.${ClusterDNS}', Type: A, TTL: '30', ResourceRecords: ['10.0.0.20']}
+  PublicDNS:
+    Type: AWS::Route53::RecordSetGroup
+    Properties:
+      HostedZoneId: !Ref PublicZone
+      RecordSets:
+        - {Name: !Sub 'api.${ClusterDNS}', Type: A, TTL: '30', ResourceRecords: [!GetAtt Node.PublicIp]}
+        - {Name: !Sub '*.apps.${ClusterDNS}', Type: A, TTL: '30', ResourceRecords: [!GetAtt Node.PublicIp]}
+Outputs:
+  VpcId: {Value: !Ref VPC}
+  PublicSubnets: {Value: !Join [',', [!Ref Subnet0, !Ref Subnet1]]}
+YAML
+params=$work/params.json
+jq -n --arg dns "$name.$SNO_DOMAIN" --arg zone "$zone" --arg ami "$ami" \
+  --arg instance "$DPF_SIM_SNO_INSTANCE_TYPE" --arg root "$root_device" --rawfile data "$user_data" '
+  {ClusterDNS:$dns,PublicZone:$zone,Ami:$ami,RootDevice:$root,InstanceType:$instance,UserData:$data}
+  | to_entries | map({ParameterKey:.key,ParameterValue:.value})' > "$params"
+stack="$name-sno"
+printf '%s\n' "$stack" >> "${SHARED_DIR}/aws_cfn_stacks"
+aws cloudformation create-stack --stack-name "$stack" --template-body "file://$work/stack.yaml" --parameters "file://$params" \
+  --tags "Key=expirationDate,Value=$(date -u -d '5 hours' +%FT%R%z)" >/dev/null
+aws cloudformation wait stack-create-complete --stack-name "$stack"
+outputs=$(aws cloudformation describe-stacks --stack-name "$stack" --query 'Stacks[0].Outputs' --output json)
+jq -er '.[] | select(.OutputKey=="VpcId") | .OutputValue' <<< "$outputs" > "${SHARED_DIR}/vpc_id"
+jq -cer '.[] | select(.OutputKey=="PublicSubnets") | .OutputValue | split(",")' <<< "$outputs" \
+  | tr '"' "'" > "${SHARED_DIR}/public_subnet_ids"
+printf '%s\n' "$AWS_DEFAULT_REGION" > "${SHARED_DIR}/AWS_REGION"
+printf '%s\n' "$name" > "${SHARED_DIR}/CLUSTER_NAME"
+# The simulator uses infraID only to scope resource names and cleanup tags.
+jq -n --arg name "$name" '{infraID:$name}' > "${SHARED_DIR}/metadata.json"
+
+install -m 0600 "$assets/auth/kubeconfig" "${SHARED_DIR}/kubeconfig"
+"$installer" agent wait-for install-complete --dir "$assets" > "$work/install.log" 2>&1 || {
+  echo 'External SNO install did not complete' >&2
+  exit 1
+}
+export KUBECONFIG="${SHARED_DIR}/kubeconfig"
+oc --request-timeout=15s get infrastructure cluster -o json | jq -e '
+  .status.controlPlaneTopology == "SingleReplica" and .status.platformStatus.type == "External"
+' >/dev/null
+oc wait node --all --for=condition=Ready --timeout=10m
+oc get nodes
