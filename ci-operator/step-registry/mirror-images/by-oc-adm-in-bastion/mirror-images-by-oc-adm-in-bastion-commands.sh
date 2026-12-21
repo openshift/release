@@ -184,5 +184,38 @@ upgrade_start_line_num=$(expr ${line_num} + 2) &&
 sed -n "/^${regex_keyword_1}/,${install_end_line_num}p" "${mirror_output}" > "${install_config_mirror_patch}"
 sed -n "${upgrade_start_line_num},\$p" "${mirror_output}" > "${cluster_mirror_conf_file}"
 
+# Pre-register the upgrade target's component repositories in the install
+# config so every node is born knowing where the target images will be
+# mirrored. Pools that are paused after install (e.g. the OPCT dedicated
+# pool) never receive post-install registry updates, so without this the
+# target's images are unresolvable on their nodes once the upgrade runs —
+# typically surfacing when the upgrade crosses a major version, which moves
+# the component images to a new repository. The target payload is mirrored
+# after installation by cucushift-upgrade-mirror-images-by-oc-adm; nothing
+# pulls it before the upgrade starts, so registering the repositories early
+# is sufficient. No-op when no upgrade target is configured.
+if [[ -n "${OPENSHIFT_UPGRADE_RELEASE_IMAGE_OVERRIDE:-}" ]]; then
+    target_mirror_repo="${MIRROR_REGISTRY_HOST}/${OPENSHIFT_UPGRADE_RELEASE_IMAGE_OVERRIDE#*/}"
+    target_mirror_repo="${target_mirror_repo%:*}"
+    target_mirror_repo="${target_mirror_repo%@sha256*}"
+    # The step pod is connected: read the target payload's image-references
+    # directly from the build farm registry.
+    target_repos=$(oc adm release info "${OPENSHIFT_UPGRADE_RELEASE_IMAGE_OVERRIDE}" -o json \
+        | jq -r '.references.spec.tags[].from.name' | sed 's|/[^/]*$||' | sort -u)
+    echo "Pre-registering upgrade target repositories: ${target_repos}"
+    while IFS= read -r repo; do
+        [[ -n "${repo}" ]] || continue
+        # skip repositories already covered by the initial mirror instructions
+        if grep -q "source: ${repo}$" "${install_config_mirror_patch}"; then
+            continue
+        fi
+        cat <<EOF >> "${install_config_mirror_patch}"
+- mirrors:
+  - ${target_mirror_repo}
+  source: ${repo}
+EOF
+    done <<< "${target_repos}"
+fi
+
 run_command "cat '${install_config_mirror_patch}'"
 rm -f "${new_pull_secret}"
