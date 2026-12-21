@@ -2910,6 +2910,7 @@ tests:
       masters: "3"
       workers: "2"
     test:
+    - ref: baremetal-lab-upi-platform-check
     - chain: openshift-e2e-test-qe
     workflow: baremetal-lab-upi
 - as: metal-upi-ovn-ipv4-day2-scale-f14
@@ -2928,6 +2929,7 @@ tests:
       masters: "3"
       workers: "1"
     test:
+    - ref: baremetal-lab-upi-platform-check
     - chain: openshift-e2e-test-qe
     workflow: baremetal-lab-upi
 - as: metal-upi-ovn-ipv4-external-platform-day2-scale-f14
@@ -2948,7 +2950,30 @@ tests:
       masters: "3"
       workers: "1"
     test:
+    - ref: baremetal-lab-upi-platform-check
     - chain: openshift-e2e-test-qe
+    workflow: baremetal-lab-upi
+- as: metal-upi-ovn-ipv4-none-upgrade-f14
+  capabilities:
+  - intranet
+  cron: 15 6 6,20 * *
+  steps:
+    cluster_profile: equinix-ocp-metal-qe
+    dependencies:
+      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:n1minor
+      OPENSHIFT_UPGRADE_RELEASE_IMAGE_OVERRIDE: release:latest
+    env:
+      ADDITIONAL_WORKER_ARCHITECTURE: x86_64
+      ADDITIONAL_WORKERS: "1"
+      ADDITIONAL_WORKERS_DAY2: "true"
+      AUX_HOST: openshift-qe-metal-ci.ocp.eng.rdu2.dc.redhat.com
+      SCALE_UPI: "true"
+      architecture: amd64
+      masters: "3"
+      workers: "1"
+    test:
+    - ref: cucushift-upgrade-toimage
+    - ref: baremetal-lab-upi-platform-check
     workflow: baremetal-lab-upi
 - as: metal-ds-ipi-ovn-dualstack-primaryv6-f28-destructive
   capabilities:
