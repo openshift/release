@@ -488,10 +488,6 @@ CONFIG = {
     'openstack-vh-mecha-central-quota-slice': {
         'default': 3,
     },
-    'openstack-vh-bm-rhos-quota-slice': {
-        'openstack-vh-mecha-central': 3,
-        'openstack-hwoffload': 3,
-    },
     'openstack-ppc64le-quota-slice': {},
     'openstack-rackspace-quota-slice': {
         'default': 1,
