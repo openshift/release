@@ -1685,7 +1685,10 @@ run_agent_with_timeout() {
     test "${TRT_PRIVATE_CONTEXT}" = true
     grep -Fq '{"key":"SYN-41","summary":"Implementation","description":"Scope"}' "${SYSTEM_PROMPT}"
     grep -Fq '{"key":"SYN-42","summary":"Planning","description":"Deliverable"}' "${SYSTEM_PROMPT}"
-    ! grep -Fq 'Synthetic comment outside allowed fields' "${SYSTEM_PROMPT}"
+    if grep -Fq 'Synthetic comment outside allowed fields' "${SYSTEM_PROMPT}"; then
+        echo 'Unexpected synthetic comment in planner prompt' >&2
+        return 1
+    fi
     git remote add fork https://github.com/example-fork/project.git
     git fetch fork refs/heads/plan-review
     git checkout -b plan-review FETCH_HEAD
