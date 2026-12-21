@@ -185,6 +185,35 @@ tests:
     cluster_profile: openshift-org-aws
     workflow: openshift-upgrade-aws
 - always_run: false
+  as: e2e-aws-ovn-upgrade-gatewayapi-unmanaged
+  optional: true
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      TEST_TYPE: upgrade
+      TEST_UPGRADE_SUITE: none
+    test:
+    - as: gatewayapi-unmanaged-upgrade-setup
+      commands: make gatewayapi-unmanaged-upgrade-setup
+      dependencies:
+      - env: OPENSHIFT_UPGRADE_RELEASE_IMAGE_OVERRIDE
+        name: release:latest
+      from: src
+      resources:
+        requests:
+          cpu: 100m
+    - ref: openshift-e2e-test
+    - as: gatewayapi-unmanaged-upgrade-verify
+      commands: make gatewayapi-unmanaged-upgrade-verify
+      dependencies:
+      - env: OPENSHIFT_UPGRADE_RELEASE_IMAGE_OVERRIDE
+        name: release:latest
+      from: src
+      resources:
+        requests:
+          cpu: 100m
+    workflow: openshift-upgrade-aws
+- always_run: false
   as: e2e-aws-ovn-serial
   pipeline_skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|OWNERS_ALIASES|PROJECT|LICENSE)$
   shard_count: 2
