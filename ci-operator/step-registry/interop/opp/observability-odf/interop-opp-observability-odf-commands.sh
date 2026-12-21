@@ -213,13 +213,13 @@ function WriteJunit () {
 # shellcheck disable=SC2317,SC2329
 function CollectExitArtifacts () {
     : "Collecting observability + ODF diagnostics..."
-    oc get multiclusterobservabilities.observability.open-cluster-management.io --all-namespaces --ignore-not-found -o yaml > "${ARTIFACT_DIR}/mco.yaml" || true
-    oc get pods -n "${obsNamespace}" --ignore-not-found -o yaml > "${ARTIFACT_DIR}/obs-pods.yaml" || true
-    oc get obc -n "${obsNamespace}" --ignore-not-found -o yaml > "${ARTIFACT_DIR}/obs-obc.yaml" || true
-    oc get secret -n "${obsNamespace}" --ignore-not-found -o name > "${ARTIFACT_DIR}/obs-secrets-list.txt" || true
-    oc get cephobjectstore -n "${odfNamespace}" --ignore-not-found -o yaml > "${ARTIFACT_DIR}/cephobjectstore.yaml" || true
-    oc get pods -n "${odfNamespace}" -l app=rook-ceph-rgw --ignore-not-found -o yaml > "${ARTIFACT_DIR}/rgw-pods.yaml" || true
-    oc get noobaa -n "${odfNamespace}" --ignore-not-found -o yaml > "${ARTIFACT_DIR}/noobaa.yaml" || true
+    oc get --request-timeout=15s multiclusterobservabilities.observability.open-cluster-management.io --all-namespaces --ignore-not-found -o yaml > "${ARTIFACT_DIR}/mco.yaml" || true
+    oc get --request-timeout=15s pods -n "${obsNamespace}" --ignore-not-found -o yaml > "${ARTIFACT_DIR}/obs-pods.yaml" || true
+    oc get --request-timeout=15s obc -n "${obsNamespace}" --ignore-not-found -o yaml > "${ARTIFACT_DIR}/obs-obc.yaml" || true
+    oc get --request-timeout=15s secret -n "${obsNamespace}" --ignore-not-found -o name > "${ARTIFACT_DIR}/obs-secrets-list.txt" || true
+    oc get --request-timeout=15s cephobjectstore -n "${odfNamespace}" --ignore-not-found -o yaml > "${ARTIFACT_DIR}/cephobjectstore.yaml" || true
+    oc get --request-timeout=15s pods -n "${odfNamespace}" -l app=rook-ceph-rgw --ignore-not-found -o yaml > "${ARTIFACT_DIR}/rgw-pods.yaml" || true
+    oc get --request-timeout=15s noobaa -n "${odfNamespace}" --ignore-not-found -o yaml > "${ARTIFACT_DIR}/noobaa.yaml" || true
     true
 }
 
@@ -234,7 +234,7 @@ _propagate_junit () {
 # Propagate the real exit code: Main exits 1 on a genuine check failure, so
 # forcing exit 0 here masked it (the step went green while its JUnit reported
 # failures). Known-issue skips and the all-pass path still exit 0.
-trap '_jrc=$?; set +e; WriteJunit || true; _opp_cleanup; CollectExitArtifacts; _propagate_junit; exit ${_jrc}' EXIT
+trap '_jrc=$?; set +e; WriteJunit || true; _propagate_junit; _opp_cleanup; CollectExitArtifacts; exit ${_jrc}' EXIT
 
 # _oc_capture: single-run capture helper, stdout in _oc_out, stderr in _oc_err, exit code in _oc_rc
 function _oc_capture () {
@@ -258,10 +258,24 @@ function WaitForOdfConvergence () {
     typeset -i elapsed=0
     # Fast detection: if neither CephObjectStore nor NooBaa exists, ODF is not deployed; no wait needed
     typeset _probeRgw="" _probeRgwRc=0 _probeRgwErr=""
-    _oc_capture oc get --request-timeout=30s cephobjectstore -n "${odfNamespace}" -o name --ignore-not-found
+    typeset -i _rem=$(( deadline - SECONDS ))
+    typeset -i _reqTimeout=30
+    if (( _rem <= 0 )); then
+        echo ">>> ODF convergence wait timed out after ${timeout}s; proceeding with checks (may still fail and be recorded)"
+        return 1
+    fi
+    if (( _reqTimeout > _rem )); then _reqTimeout=_rem; fi
+    _oc_capture oc get --request-timeout="${_reqTimeout}s" cephobjectstore -n "${odfNamespace}" -o name --ignore-not-found
     _probeRgw="${_oc_out}"; _probeRgwRc=${_oc_rc}; _probeRgwErr="${_oc_err}"
+    _rem=$(( deadline - SECONDS ))
+    if (( _rem <= 0 )); then
+        echo ">>> ODF convergence wait timed out after ${timeout}s; proceeding with checks (may still fail and be recorded)"
+        return 1
+    fi
+    _reqTimeout=30
+    if (( _reqTimeout > _rem )); then _reqTimeout=_rem; fi
     typeset _probeNb="" _probeNbRc=0 _probeNbErr=""
-    _oc_capture oc get --request-timeout=30s noobaa -n "${odfNamespace}" -o name --ignore-not-found
+    _oc_capture oc get --request-timeout="${_reqTimeout}s" noobaa -n "${odfNamespace}" -o name --ignore-not-found
     _probeNb="${_oc_out}"; _probeNbRc=${_oc_rc}; _probeNbErr="${_oc_err}"
     typeset _probeRgwOk=0 _probeNbOk=0
     if (( _probeRgwRc == 0 )) || [[ "${_probeRgwErr}" == *"the server doesn"*"have a resource type"* || "${_probeRgwErr}" == *"NotFound"* ]]; then _probeRgwOk=1; fi
@@ -273,7 +287,11 @@ function WaitForOdfConvergence () {
     while (( SECONDS < deadline )); do
         elapsed=$(( SECONDS - (deadline - timeout) ))
         typeset rgwJson="" rgwPhase="" noobaaPhase=""
-        _oc_capture oc get --request-timeout=30s cephobjectstore -n "${odfNamespace}" -o json
+        _rem=$(( deadline - SECONDS ))
+        if (( _rem <= 0 )); then break; fi
+        _reqTimeout=30
+        if (( _reqTimeout > _rem )); then _reqTimeout=_rem; fi
+        _oc_capture oc get --request-timeout="${_reqTimeout}s" cephobjectstore -n "${odfNamespace}" -o json
         if (( _oc_rc == 0 )); then
             rgwJson="${_oc_out}"
             rgwPhase="$(printf '%s' "${rgwJson}" | python3 -c "
@@ -298,8 +316,12 @@ else:
             echo ">>> ODF convergence: CephObjectStore Ready after ${elapsed}s"
             return 0
         fi
+        _rem=$(( deadline - SECONDS ))
+        if (( _rem <= 0 )); then break; fi
+        _reqTimeout=30
+        if (( _reqTimeout > _rem )); then _reqTimeout=_rem; fi
         typeset noobaaJson="" _noobaaRc=0 _noobaaErr="" noobaaCount=0 noobaaPhase=""
-        _oc_capture oc get --request-timeout=30s noobaa -n "${odfNamespace}" -o json
+        _oc_capture oc get --request-timeout="${_reqTimeout}s" noobaa -n "${odfNamespace}" -o json
         noobaaJson="${_oc_out}"; _noobaaRc=${_oc_rc}; _noobaaErr="${_oc_err}"
         if (( _noobaaRc == 0 )); then
             noobaaCount="$(printf '%s' "${noobaaJson}" | python3 -c "
@@ -337,7 +359,11 @@ print(items[0].get('status',{}).get('phase','') if items else '')
             fi
         fi
         echo ">>> ODF not yet converged (CephObjectStore=${rgwPhase:-unknown} NooBaa=${noobaaPhase:-unknown}) ${elapsed}/${timeout}s — waiting ${poll}s"
-        sleep "${poll}"
+        _rem=$(( deadline - SECONDS ))
+        if (( _rem <= 0 )); then break; fi
+        typeset -i _sleepFor="${poll}"
+        if (( _sleepFor > _rem )); then _sleepFor=_rem; fi
+        sleep "${_sleepFor}"
     done
     echo ">>> ODF convergence wait timed out after ${timeout}s; proceeding with checks (may still fail and be recorded)"
     return 1
@@ -532,7 +558,12 @@ print(ready[0].get('status','Unknown') if ready else 'NoCondition')
                 AddResult "mco-ready" "fail" "Failed to query MultiClusterObservability CR after ${elapsed}s" "1"
                 return 1
             fi
-            sleep "${sleepSeconds}"
+            typeset -i _mcoRem=$(( _mcoDeadline - $(date +%s) ))
+            if (( _mcoRem > 0 )); then
+                typeset -i _mcoSleep="${sleepSeconds}"
+                if (( _mcoSleep > _mcoRem )); then _mcoSleep=_mcoRem; fi
+                sleep "${_mcoSleep}"
+            fi
             continue
         fi
 
@@ -546,7 +577,12 @@ print(ready[0].get('status','Unknown') if ready else 'NoCondition')
 
         # Not ready yet — sleep and retry
         if (( attempt < maxAttempts )); then
-            sleep "${sleepSeconds}"
+            typeset -i _mcoRem=$(( _mcoDeadline - $(date +%s) ))
+            if (( _mcoRem > 0 )); then
+                typeset -i _mcoSleep="${sleepSeconds}"
+                if (( _mcoSleep > _mcoRem )); then _mcoSleep=_mcoRem; fi
+                sleep "${_mcoSleep}"
+            fi
         fi
     done
     if (( $(date +%s) >= _mcoDeadline )) && (( attempt < maxAttempts )); then
@@ -1285,7 +1321,12 @@ function Main () {
     echo ">>> CHECK 2: ${tcNamesArr[-1]} — ${tcResultsArr[-1]} ${tcMessagesArr[-1]:+(${tcMessagesArr[-1]})}"
     if [[ "${tcResultsArr[-1]}" == "pass" ]]; then
         echo ">>> Waiting 45s for Thanos metrics ingestion after MCO Ready..."
-        sleep 45
+        typeset -i _postMcoRem=$(( _stepTimeout - 60 - SECONDS - _thanosBudget ))
+        if (( _postMcoRem > 0 )); then
+            typeset -i _postMcoSleep=45
+            if (( _postMcoSleep > _postMcoRem )); then _postMcoSleep=_postMcoRem; fi
+            if (( _postMcoSleep > 0 )); then sleep "${_postMcoSleep}"; fi
+        fi
     fi
     CheckStorageEndpoint   || true
     echo ">>> CHECK 3: ${tcNamesArr[-1]} — ${tcResultsArr[-1]} ${tcMessagesArr[-1]:+(${tcMessagesArr[-1]})}"
