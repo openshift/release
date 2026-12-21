@@ -6,7 +6,7 @@ set -o pipefail
 
 # Set cluster variables
 CLUSTER_NAME=$(cat "${SHARED_DIR}/CLUSTER_NAME")
-CLUSTER_DOMAIN="${CLUSTER_DOMAIN:-release-ci.cnv-qe.rhood.us}"
+CLUSTER_DOMAIN="${CLUSTER_DOMAIN:-release-ci.vmedo.io}"
 COLLECTOR_CONF_FILE="${ARTIFACT_DIR}/containerized-data-collector.yaml"
 OC_URL="https://openshift-mirror-list.ci-systems.workers.dev/pub/openshift-v4/amd64/clients/ocp/4.13.0/openshift-client-linux.tar.gz"
 # OC_URL="https://downloads-openshift-console.apps.${CLUSTER_NAME}.${CLUSTER_DOMAIN}/amd64/linux/oc.tar"

@@ -19,7 +19,7 @@ fi
 
 # Set cluster variables
 # CLUSTER_NAME=$(cat "${SHARED_DIR}/CLUSTER_NAME")
-# CLUSTER_DOMAIN="${CLUSTER_DOMAIN:-release-ci.cnv-qe.rhood.us}"
+# CLUSTER_DOMAIN="${CLUSTER_DOMAIN:-release-ci.vmedo.io}"
 typeset binFolder=''
 typeset exit_code=0
 binFolder="$(mktemp -d /tmp/bin.XXXX)"
