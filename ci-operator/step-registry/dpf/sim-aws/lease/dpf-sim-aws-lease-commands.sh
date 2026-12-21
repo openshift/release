@@ -31,16 +31,21 @@ jq -e --arg mode "$mode" '.mode == $mode' <<< "$lease" >/dev/null
 if [[ $mode == zero-trust ]]; then
   # A zero-trust lease has no x86 host VM, but its emulated chassis IPMI
   # and DPU Redfish endpoints share the allocated management address.
-  jq -er '
+  # Preserve the uppercase BlueField serial as reported by Redfish.
+  if ! jq -er '
     select(.host == null and (.ip | test("^[0-9]+(\\.[0-9]+){3}$")) and
-      (.serial | test("^[a-z0-9-]+$")) and
+      (.serial | test("^[A-Za-z0-9-]+$")) and
       all(.bmc_password,.ipmi_user,.ipmi_password; type == "string" and length > 0)) |
     "SIM_DPU_SERIAL=\(.serial|@sh)",
     "SIM_DPU_REDFISH_ADDRESS=\(.ip|@sh)",
     "SIM_DPU_REDFISH_PASSWORD=\(.bmc_password|@sh)",
     "SIM_CHASSIS_IPMI_USER=\(.ipmi_user|@sh)",
     "SIM_CHASSIS_IPMI_PASSWORD=\(.ipmi_password|@sh)"
-  ' <<< "$lease" > "${SHARED_DIR}/dpf-sim-zero-trust.env"
+  ' <<< "$lease" > "${SHARED_DIR}/dpf-sim-zero-trust.env"; then
+    rm -f -- "${SHARED_DIR}/dpf-sim-zero-trust.env"
+    echo 'Zero-trust lease inventory is missing fields or has an unexpected format' >&2
+    exit 1
+  fi
   echo 'Zero-trust lease inventory is ready; no x86 VM or worker UUID was requested.'
 else
 # DHCP can supply a different node name. Match the Node by SMBIOS UUID.

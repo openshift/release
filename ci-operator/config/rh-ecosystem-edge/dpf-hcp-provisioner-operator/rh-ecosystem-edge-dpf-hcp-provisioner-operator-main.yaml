@@ -1,4 +1,8 @@
 base_images:
+  cli-jq:
+    name: cli-jq
+    namespace: ocp
+    tag: latest
   dpf-ci:
     name: openshift-dpf
     namespace: ci
@@ -201,9 +205,9 @@ tests:
           fi
           sleep 30
         done
-        oc -n "$namespace" get dpus -o json | jq -c '.items[] | {name:.metadata.name,phase:.status.phase,conditions:[.status.conditions[]?|{type,status,reason}]}'
+        oc --request-timeout=10s -n "$namespace" get dpus -o json | jq -c '.items[] | {name:.metadata.name,phase:.status.phase,conditions:[.status.conditions[]?|{type,status,reason}]}'
         exit 1
-      from: cli
+      from: cli-jq
       resources:
         requests:
           cpu: 100m
