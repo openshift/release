@@ -10,7 +10,6 @@ CLUSTER_NAME="$(<"${SHARED_DIR}/CLUSTER_NAME")"
 OPENSTACK_EXTERNAL_NETWORK="${OPENSTACK_EXTERNAL_NETWORK:-$(<"${SHARED_DIR}/OPENSTACK_EXTERNAL_NETWORK")}"
 OPENSTACK_CONTROLPLANE_FLAVOR="${OPENSTACK_CONTROLPLANE_FLAVOR:-$(<"${SHARED_DIR}/OPENSTACK_CONTROLPLANE_FLAVOR")}"
 OPENSTACK_COMPUTE_FLAVOR="${OPENSTACK_COMPUTE_FLAVOR:-$(<"${SHARED_DIR}/OPENSTACK_COMPUTE_FLAVOR")}"
-ZONES="${ZONES:-$(<"${SHARED_DIR}/ZONES")}"
 WORKER_REPLICAS="${WORKER_REPLICAS:-3}"
 
 API_IP=$(<"${SHARED_DIR}/API_IP")
@@ -18,11 +17,6 @@ INGRESS_IP=$(<"${SHARED_DIR}/INGRESS_IP")
 
 PULL_SECRET=$(<"${CLUSTER_PROFILE_DIR}/pull-secret")
 SSH_PUB_KEY=$(<"${CLUSTER_PROFILE_DIR}/ssh-publickey")
-
-IFS=' ' read -ra ZONES <<< "$ZONES"
-ZONES_COUNT=${#ZONES[@]}
-ZONES_JSON="$(echo -n "${ZONES[@]:0:${ZONES_COUNT}}" | jq -cRs '(. / " ")')"
-echo "OpenStack Availability Zones: '${ZONES_JSON}'"
 
 INSTALL_CONFIG="${SHARED_DIR}/install-config.yaml"
 
@@ -142,19 +136,6 @@ case "$CONFIG_TYPE" in
 		exit 1
 		;;
 esac
-
-if [[ "${ZONES_COUNT}" -gt '0' ]]; then
-	yq --yaml-output --in-place ".
-		| .controlPlane.platform.openstack.zones = ${ZONES_JSON}
-		| .controlPlane.platform.openstack.rootVolume.type = \"tripleo\"
-		| .controlPlane.platform.openstack.rootVolume.size = 30
-		| .controlPlane.platform.openstack.rootVolume.zones = ${ZONES_JSON}
-		| .compute[0].platform.openstack.zones = ${ZONES_JSON}
-		| .compute[0].platform.openstack.rootVolume.type = \"tripleo\"
-		| .compute[0].platform.openstack.rootVolume.size = 30
-		| .compute[0].platform.openstack.rootVolume.zones = ${ZONES_JSON}
-	" "$INSTALL_CONFIG"
-fi
 
 if [[ ${ADDITIONAL_WORKERS_NETWORKS:-} != "" ]]; then
 	declare -a networks

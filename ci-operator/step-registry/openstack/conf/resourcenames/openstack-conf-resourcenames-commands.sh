@@ -39,15 +39,6 @@ declare -A compute_flavor=(
 	['openstack-rackspace']='gp.0.4.16'
 )
 
-declare -A compute_azs=(
-	['openstack-vexxhost']=''
-	['openstack-operators-vexxhost']=''
-	['openstack-vh-mecha-central']=''
-	['openstack-nfv']=''
-	['openstack-hwoffload']=''
-	['openstack-rackspace']=''
-)
-
 declare -A bastion_flavor=(
 	['openstack-vexxhost']='shiftstack-ci.bastion'
 	['openstack-operators-vexxhost']='ci.m1.small'
@@ -110,20 +101,6 @@ if [[ -z "${OPENSTACK_COMPUTE_FLAVOR:-}" ]]; then
 	OPENSTACK_COMPUTE_FLAVOR="${compute_flavor["$CLUSTER_TYPE"]}"
 fi
 
-if [[ -z "${ZONES:-}" ]]; then
-	if [[ -z "${CLUSTER_TYPE:-}" ]]; then
-		echo 'Set CLUSTER_TYPE or ZONES'
-		exit 1
-	fi
-
-	if ! [[ -v compute_azs["$CLUSTER_TYPE"] ]]; then
-		echo "ZONES value for CLUSTER_TYPE '$CLUSTER_TYPE' not known."
-		exit 1
-	fi
-
-	ZONES="${compute_azs["$CLUSTER_TYPE"]}"
-fi
-
 if [[ -z "${BASTION_FLAVOR:-}" ]]; then
 	if [[ -z "${CLUSTER_TYPE:-}" ]]; then
 		echo 'Set CLUSTER_TYPE or BASTION_FLAVOR'
@@ -142,7 +119,6 @@ cat <<< "$OPENSTACK_EXTERNAL_NETWORK"              > "${SHARED_DIR}/OPENSTACK_EX
 cat <<< "$OPENSTACK_CONTROLPLANE_FLAVOR"           > "${SHARED_DIR}/OPENSTACK_CONTROLPLANE_FLAVOR"
 cat <<< "$OPENSTACK_CONTROLPLANE_FLAVOR_ALTERNATE" > "${SHARED_DIR}/OPENSTACK_CONTROLPLANE_FLAVOR_ALTERNATE"
 cat <<< "$OPENSTACK_COMPUTE_FLAVOR"                > "${SHARED_DIR}/OPENSTACK_COMPUTE_FLAVOR"
-cat <<< "$ZONES"                                   > "${SHARED_DIR}/ZONES"
 cat <<< "$BASTION_FLAVOR"                          > "${SHARED_DIR}/BASTION_FLAVOR"
 
 
@@ -159,7 +135,6 @@ OPENSTACK_CONTROLPLANE_FLAVOR: $OPENSTACK_CONTROLPLANE_FLAVOR
 OPENSTACK_CONTROLPLANE_FLAVOR_ALTERNATE: $OPENSTACK_CONTROLPLANE_FLAVOR_ALTERNATE
 OPENSTACK_COMPUTE_FLAVOR: $OPENSTACK_COMPUTE_FLAVOR
 CLUSTER_NAME: $(cat "${SHARED_DIR}/CLUSTER_NAME")
-ZONES: $ZONES
 BASTION_FLAVOR: $BASTION_FLAVOR
 PROW_JOB_ID: $PROW_JOB_ID
 EOF
