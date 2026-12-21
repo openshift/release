@@ -140,11 +140,14 @@ while true; do
   # In OCP the kube-apiserver scrape target is job="apiserver" with the
   # apiserver="kube-apiserver" label (NOT job="kube-apiserver").
   record kas_heap_bytes 'go_memstats_heap_inuse_bytes{apiserver="kube-apiserver"}'
-  # Go runtime soft memory limit: present only when GOMEMLIMIT is set - its
-  # presence across the run proves no operator revert dropped the env var
-  record kas_memlimit_bytes 'go_memstats_limit{apiserver="kube-apiserver"}'
+  # Go runtime soft memory limit (go_gc_gomemlimit_bytes): equals the
+  # GOMEMLIMIT value (4GiB) when set and MaxInt64 when unset, so its value
+  # across the run proves whether the env var survived operator re-renders.
+  # (go_memstats_limit is not exposed by this payload's Go collector.)
+  record kas_memlimit_bytes 'go_gc_gomemlimit_bytes{apiserver="kube-apiserver"}'
   # fraction of CPU spent in GC: the cost of bounding the heap
-  record kas_gc_cpu_fraction 'go_gc_cpu_fraction{apiserver="kube-apiserver"}'
+  # (go_gc_cpu_fraction is not exposed by this payload's Go collector)
+  record kas_gc_cpu_fraction '(sum by (instance) (rate(go_cpu_classes_gc_total_cpu_seconds_total{apiserver="kube-apiserver"}[2m]))) / (sum by (instance) (rate(go_cpu_classes_total_cpu_seconds_total{apiserver="kube-apiserver"}[2m])))'
   # apiserver working set per pod, for comparison with the heap
   record kas_wset_bytes 'container_memory_working_set_bytes{namespace="openshift-kube-apiserver",pod=~"kube-apiserver-.*",container="kube-apiserver"}'
   sleep "${INTERVAL}"
