@@ -190,7 +190,8 @@ tests:
           select(.spec.unschedulable != true and any(.status.conditions[]?; .type == "Ready" and .status == "True")) |
           .metadata.name
         ')
-        oc debug --quiet "node/$node" -- chroot /host \
+        echo 'Verified one schedulable, Ready OpenShift 4.22.12 node without AWS integration.'
+        oc debug --quiet --namespace=default --to-namespace=default "node/$node" -- chroot /host \
           lsblk --bytes --json --output NAME,TYPE,SIZE,FSTYPE,MOUNTPOINT /dev/vda | jq -e '
             .blockdevices | length == 1 and all(.[];
               .type == "disk" and .size >= 100000000000 and
