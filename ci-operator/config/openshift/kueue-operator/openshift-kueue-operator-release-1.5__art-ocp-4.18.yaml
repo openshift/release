@@ -38,10 +38,20 @@ releases:
     release:
       channel: stable
       version: "4.18"
+  initial:
+    candidate:
+      product: ocp
+      stream: nightly
+      version: "4.18"
   latest:
     release:
       channel: stable
       version: "4.18"
+  target:
+    candidate:
+      product: ocp
+      stream: nightly
+      version: "4.19"
 resources:
   '*':
     requests:
@@ -96,6 +106,52 @@ tests:
     - ref: kueue-operator-test-upgrade-operator-art-install-previous
     test:
     - chain: kueue-operator-test-operator-upgrade-art
+- always_run: false
+  as: e2e-ocp-upgrade
+  cron: 0 22 * * 2,5
+  optional: true
+  presubmit: true
+  reporter_config:
+    channel: '#forum-node-jira'
+    job_states_to_report:
+    - failure
+    - error
+    report_template: ':failed: Job *{{.Spec.Job}}* ended with *{{.Status.State}}*.
+      <{{.Status.URL}}|View logs>'
+  steps:
+    allow_best_effort_post_steps: true
+    cluster_profile: openshift-org-aws
+    dependencies:
+      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:initial
+      OPENSHIFT_UPGRADE_RELEASE_IMAGE_OVERRIDE: release:target
+    env:
+      KUEUE_INDEX_IMAGE_REPO: quay.io/redhat-user-workloads/ocp-art-tenant/art-fbc
+      KUEUE_INDEX_IMAGE_TAG: kueue-1.5__v4.18__kueue-rhel9-operator
+      KUEUE_OPERATOR_CHANNEL: stable-v1.5
+      KUEUE_OPERATOR_SOURCE: fbc-operator-catalog
+    post:
+    - as: kueue-must-gather
+      best_effort: true
+      cli: latest
+      commands: |
+        source "${SHARED_DIR}/env"
+        make run-must
+      from: kueue-operator-src
+      resources:
+        requests:
+          cpu: 300m
+          memory: 500Mi
+      timeout: 20m0s
+    - chain: ipi-aws-post
+    pre:
+    - chain: ipi-aws-pre-stableinitial
+    - ref: cert-manager-install-operator
+    - ref: merge-stage-registry-credentials
+    - ref: kueue-operator-enable-catalogsource-art
+    - ref: kueue-operator-subscription-install
+    - ref: kueue-operator-test-upgrade-setup-cr
+    test:
+    - chain: kueue-operator-test-ocp-upgrade
 zz_generated_metadata:
   branch: release-1.5
   org: openshift
