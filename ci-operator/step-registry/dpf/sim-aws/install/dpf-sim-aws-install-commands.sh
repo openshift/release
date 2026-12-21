@@ -86,14 +86,10 @@ chmod 600 "${overrides}"
   # Match openshift-dpf/main's ci/env.defaults and DPFOperatorConfig.
   echo "DPF_HELM_REPO=oci://quay.io/itsoiref"
   echo "DPF_VERSION=v30.0.0-main.7af627cc6c30.ocp-workarounds.6"
-  echo "DPF_DPU_AGENT_BOOTSTRAP_CREDENTIAL=ServiceAccountToken"
+  echo "DPU_AGENT_BOOTSTRAP_CREDENTIAL=ServiceAccountToken"
   echo "SIMULATED_DPU_HOSTDRIVER_SOURCE_REPO=quay.io/itsoiref/hostdriver"
-  # Expose the registry on the simulator management network without changing TLS identity.
-  echo "DPF_SIM_BFB_STABLE_DNS=true"
   # DPF 30's CNI installer with the simulator-compatible OVS plugin.
   echo "SIMULATED_DPU_CNI_INSTALLER_IMAGE=quay.io/otuchfel/sim-dpu@sha256:9d574ed48c0e970cf1213b2999c20f727efc5914fdcda508d8ea26ba7a5e6724"
-  # Keep the configured starting CSV for this test instead of upgrading mid-install.
-  echo "GITOPS_OPERATOR_APPROVAL=Manual"
   echo "SIMULATED_DPUS_ONLY=true"
   echo "SIMULATED_DPU_HOST_LAN_CIDR=${PRIVATE_LAN_CIDR}"
   echo "DPUSIMAAS_URL=${DPUSIMAAS_URL}"
