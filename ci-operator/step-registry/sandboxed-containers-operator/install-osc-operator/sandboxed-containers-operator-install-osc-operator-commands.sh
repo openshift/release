@@ -413,9 +413,16 @@ function render_osc_operator_chart() {
   # set with a narrower copy that covers neither the per-release osc-*-vN-M
   # repositories nor every component, breaking digest pulls for the bundle and
   # operands. Keep the mirrors already on the cluster.
-  if [[ -f "${KONFLUX_MIRRORS_MARKER}" ]]; then
+  #
+  # Disconnected runs need the same treatment for a different reason: their
+  # redirects to the mirror registry come from the mirror step (konflux-pre-ga),
+  # and the chart's set points at quay.io instead. Where both cover the same
+  # source the chart's narrower entry wins and the pull never reaches the mirror
+  # registry, which is how the operator image ended up in ImagePullBackOff while
+  # the bundle (absent from the chart's set) pulled fine.
+  if [[ -f "${KONFLUX_MIRRORS_MARKER}" ]] || [[ -n "${MIRROR_CATALOG_SOURCE}" ]]; then
     helm_args+=("--set" "dev.createMirrorSets=false")
-    echo ">>> Helm: dev.createMirrorSets=false (konflux mirror sets already applied)" >&2
+    echo ">>> Helm: dev.createMirrorSets=false (cluster already carries authoritative mirror sets)" >&2
   fi
 
   if [[ "${CATALOG_SOURCE_NAME}" == "redhat-operators" ]]; then
