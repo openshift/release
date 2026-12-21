@@ -31,44 +31,41 @@ echo "GitHub tokens validated."
 # --- Persist issue key ---
 echo "${JIRA_ISSUE_KEY}" > "${SHARED_DIR}/jira-issue-key"
 
-# --- Fetch Jira issue ---
-echo "Fetching issue details from Jira..."
-jira_fields=summary,description,status,labels,comment,attachment,issuetype,priority
-jira_options=()
-if [[ -n "${PLANNING_ISSUE_KEY:-}" ]]; then
+# --- Fetch Jira context ---
+if [[ -z "${PLANNING_ISSUE_KEY:-}" ]]; then
+    # Keep the ordinary solver's issue payload and logging unchanged.
+    echo "Fetching issue details from Jira..."
+    curl -sf --connect-timeout 10 --max-time 30 --retry 3 --retry-delay 5 \
+        "https://redhat.atlassian.net/rest/api/2/issue/${JIRA_ISSUE_KEY}?fields=summary,description,status,labels,comment,attachment,issuetype,priority" \
+        > "${SHARED_DIR}/jira-issue.json" || {
+        echo "ERROR: Failed to fetch issue ${JIRA_ISSUE_KEY} from Jira."; exit 1;
+    }
+    echo "Summary: $(jq -r '.fields.summary // "No summary"' "${SHARED_DIR}/jira-issue.json")"
+else
     if [[ ! "${JIRA_ISSUE_KEY}" =~ ^[A-Z][A-Z0-9]*-[1-9][0-9]*$ ||
           ! "${PLANNING_ISSUE_KEY}" =~ ^[A-Z][A-Z0-9]*-[1-9][0-9]*$ ||
           "${JIRA_ISSUE_KEY}" == "${PLANNING_ISSUE_KEY}" ]]; then
         echo "ERROR: Planning follow-up requires distinct Jira issue keys." >&2
         exit 1
     fi
-    # Ignore curl startup configuration so the planning contexts are fetched anonymously.
-    jira_options=(-q)
-    jira_fields+=,security
-fi
-curl "${jira_options[@]}" -sf --connect-timeout 10 --max-time 30 --retry 3 --retry-delay 5 \
-    "https://redhat.atlassian.net/rest/api/2/issue/${JIRA_ISSUE_KEY}?fields=${jira_fields}" \
-    > "${SHARED_DIR}/jira-issue.json" || {
-    echo "ERROR: Failed to fetch issue ${JIRA_ISSUE_KEY} from Jira."; exit 1;
-}
 
-if [[ -z "${PLANNING_ISSUE_KEY:-}" ]]; then
-    echo "Summary: $(jq -r '.fields.summary // "No summary"' "${SHARED_DIR}/jira-issue.json")"
-fi
-
-# --- Optionally fetch planning subtask ---
-if [[ -n "${PLANNING_ISSUE_KEY:-}" ]]; then
-    echo "Planning subtask: ${PLANNING_ISSUE_KEY}"
-
-    echo "Fetching planning subtask details from Jira..."
+    echo "Fetching public implementation and planning context for ${JIRA_ISSUE_KEY} and ${PLANNING_ISSUE_KEY}..."
+    jira_tmp=$(mktemp -d)
+    trap 'rm -rf -- "${jira_tmp}"' EXIT
+    # Ignore curl startup configuration so both requests are anonymous.
     curl -q -sf --connect-timeout 10 --max-time 30 --retry 3 --retry-delay 5 \
-        "https://redhat.atlassian.net/rest/api/2/issue/${PLANNING_ISSUE_KEY}?fields=${jira_fields},parent" \
-        > "${SHARED_DIR}/planning-issue.json" || {
+        "https://redhat.atlassian.net/rest/api/2/issue/${JIRA_ISSUE_KEY}?fields=summary,description,security" \
+        > "${jira_tmp}/implementation.json" || {
+        echo "ERROR: Failed to fetch issue ${JIRA_ISSUE_KEY} from Jira."; exit 1;
+    }
+    curl -q -sf --connect-timeout 10 --max-time 30 --retry 3 --retry-delay 5 \
+        "https://redhat.atlassian.net/rest/api/2/issue/${PLANNING_ISSUE_KEY}?fields=summary,description,security,issuetype,parent" \
+        > "${jira_tmp}/planning.json" || {
         echo "ERROR: Failed to fetch planning subtask ${PLANNING_ISSUE_KEY} from Jira."; exit 1;
     }
 
     if ! (umask 077; jq -en --arg parent "${JIRA_ISSUE_KEY}" --arg plan "${PLANNING_ISSUE_KEY}" \
-        --slurpfile issue "${SHARED_DIR}/jira-issue.json" --slurpfile subtask "${SHARED_DIR}/planning-issue.json" '
+        --slurpfile issue "${jira_tmp}/implementation.json" --slurpfile subtask "${jira_tmp}/planning.json" '
         def public_context: {key, summary: .fields.summary, description: .fields.description};
         def public_issue: .fields.security == null and (.fields.summary | type == "string")
             and (.fields.description | type == "string" or type == "null");

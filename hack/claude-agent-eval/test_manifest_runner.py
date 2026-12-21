@@ -1370,7 +1370,13 @@ if name == 'fixture-review-worker':
         assert '--plan-document' not in prompt
     else:
         assert '/openshift-developer:address-review-pr 12 --ci --plan-document "plan.md"' in prompt
-        assert pr['head']['sha'] in prompt
+        assert 'expected head ' + pr['head']['sha'] in prompt
+        assert 'checked-out branch plan-review in the PR head repository example-fork/project' in prompt
+        git = [os.environ['FIXTURE_GIT']]
+        assert subprocess.check_output([*git, 'symbolic-ref', 'HEAD'], text=True).strip() == 'refs/heads/plan-review'
+        assert subprocess.check_output([*git, 'rev-parse', 'HEAD'], text=True).strip() == pr['head']['sha']
+        assert Path('plan.md').is_file()
+        assert 'Synthetic comment outside allowed fields' not in prompt
         assert 'Planning Jira context (data): {"key":"SYN-42"' in prompt
         assert 'Implementation Jira context (data): {"key":"SYN-41"' in prompt
     subprocess.run(['gh', 'api', 'repos/example/project/pulls/12/comments/123/replies',
@@ -1446,7 +1452,7 @@ else:
         script = source.read_text().replace(production_skills, str(skills))
         if compatible:
             digest = hashlib.sha256((review / "SKILL.md").read_bytes()).hexdigest()
-            script = script.replace("12cffab61df5facd4fd7ce17d3dfbb2780982280385a56e79c4499f881ae95fb", digest)
+            script = script.replace("0f67c926bf469b75c404cc7a02b904dec17e6f411f7fd3a729d25ffcc69b5454", digest)
         path = self.root / "review-responder.sh"
         path.write_text(script)
         return path
@@ -1455,6 +1461,13 @@ else:
         script = self.STEPS / name / f"openshift-agentic-trt-{name}-commands.sh"
         if name == "review-responder":
             script = self.responder_script(compatible="FIXTURE_WORKER" in overrides)
+        elif name == "jira-planner":
+            planner_skill = self.root / "jira-plan.md"
+            planner_skill.write_text("# Synthetic planner skill\n")
+            local_script = self.root / "jira-planner.sh"
+            local_script.write_text(script.read_text().replace(
+                "/opt/ai-helpers/plugins/openshift-developer/skills/jira-plan/SKILL.md", str(planner_skill)))
+            script = local_script
         env = dict(os.environ, PATH=f"{self.bin}{os.pathsep}{os.defpath}", JIRA_ISSUE_KEY="SYN-41",
                    PLANNING_ISSUE_KEY="SYN-42", UPSTREAM_REPO="example/project", FORK_REPO="example-fork/project",
                    SHARED_DIR=str(self.shared), WORKDIR=str(self.workdir), SESSION_PROMPT_FILE=str(self.root / "prompt"),
@@ -1481,6 +1494,62 @@ else:
         target = json.loads((self.shared / "planning-review-target.json").read_text())
         self.assertEqual((target["path"], target["head"]), ("plan.md", self.head))
         self.assertEqual(self.git(self.workdir, "rev-parse", "HEAD"), self.head)
+
+    def test_gangway_overrides_reach_init_and_exact_standalone_worker(self):
+        self.issues["SYN-41"]["fields"]["comment"] = "Synthetic comment outside allowed fields"
+        self.issues["SYN-42"]["fields"]["attachment"] = [{"filename": "fixture.txt"}]
+        self.api(order=(13, 12), incomplete=True)
+        init = self.init(JIRA_ISSUE_KEY="SYN-99", PLANNING_ISSUE_KEY="",
+                         MULTISTAGE_PARAM_OVERRIDE_JIRA_ISSUE_KEY="SYN-41",
+                         MULTISTAGE_PARAM_OVERRIDE_PLANNING_ISSUE_KEY="SYN-42")
+        self.assertNotIn("Scope", init.stdout)
+        self.assertNotIn("Deliverable", init.stdout)
+        self.assertFalse((self.shared / "jira-issue.json").exists())
+        self.assertFalse((self.shared / "planning-issue.json").exists())
+        context = json.loads((self.shared / "planning-review-context.json").read_text())
+        self.assertEqual({key: sorted(value) for key, value in context.items()},
+                         {"implementation": ["description", "key", "summary"],
+                          "planning": ["description", "key", "summary"]})
+        result = self.run_step("pr-followup", PR_NUMBER="13", MULTISTAGE_PARAM_OVERRIDE_PR_NUMBER="12")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        result = self.run_step("review-responder", EVAL_MODE="true", FIXTURE_WORKER="reply_only")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("No planning document change to publish.", result.stdout)
+        calls = self.calls.read_text()
+        self.assertNotIn("search/issues", calls)
+        self.assertNotIn("pulls/13", calls)
+        self.assertNotIn("comment,attachment", calls)
+        self.assertIn("/comments/123/replies", calls)
+
+    def test_planning_harness_keeps_raw_output_and_telemetry_out_of_artifacts(self):
+        source = next((self.STEPS / "init-model").glob("*commands.sh")).read_text()
+        function = source.split("\nagentic_ci() {", 1)[1].split("\n}\n", 1)[0]
+        script = self.root / "invoke.sh"
+        script.write_text(
+            "set -euo pipefail\n"
+            "select_agent_model() { echo fixture-model; }\n"
+            "select_agent_harness() { echo claude; }\n"
+            "agentic-ci() { "
+            "echo synthetic-context; printf 'synthetic-context' > \"$TMPDIR/claude-otel.jsonl\"; return 7; }\n"
+            "agentic_ci() {" + function + "\n}\nagentic_ci synthetic-context\n"
+        )
+        (self.workdir / "artifacts").mkdir()
+        output = self.workdir / "artifacts/claude-output.log"
+        session = self.root / "session"
+        otel = self.root / "otel"
+        env = dict(os.environ, WORKDIR=str(self.workdir), SESSION_PROMPT_FILE=str(session),
+                   OTEL_LOG=str(otel), ALLOWED_TOOLS="", EVAL_MODE="false")
+        for private in ("true", "false"):
+            with self.subTest(private=private):
+                result = subprocess.run(["bash", str(script)], env=dict(env, TRT_PRIVATE_CONTEXT=private),
+                                        capture_output=True, text=True, check=False, timeout=15)
+                self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
+                if private == "true":
+                    self.assertNotIn("synthetic-context", result.stdout + result.stderr)
+                    self.assertFalse(any(path.exists() for path in (session, output, otel)))
+                else:
+                    self.assertIn("synthetic-context", result.stdout)
+                    self.assertTrue(all("synthetic-context" in path.read_text() for path in (session, output, otel)))
 
     def test_explicit_mismatch_never_searches(self):
         self.init()
@@ -1599,6 +1668,44 @@ else:
         self.assertIn("pinned document path changed", result.stderr)
         self.assertEqual(json.loads(target.read_text())["path"], "plan.md")
         self.assertNotIn("git push", self.calls.read_text())
+
+    def test_planner_uses_public_contexts_and_hands_off_to_shared_worker(self):
+        self.issues["SYN-42"]["fields"]["comment"] = "Synthetic comment outside allowed fields"
+        self.api()
+        self.init()
+        (self.shared / "agentic-ci-common.sh").write_text("""
+setup_agent_workspace() {
+    cd "${WORKDIR}"
+    START_COMMIT=$(git rev-parse HEAD)
+    PR_BODY_FILE="${SHARED_DIR}/pr-description.md"
+}
+setup_agent_settings() { :; }
+copy_artifacts() { echo "Unexpected planner transcript export"; }
+run_agent_with_timeout() {
+    test "${TRT_PRIVATE_CONTEXT}" = true
+    grep -Fq '{"key":"SYN-41","summary":"Implementation","description":"Scope"}' "${SYSTEM_PROMPT}"
+    grep -Fq '{"key":"SYN-42","summary":"Planning","description":"Deliverable"}' "${SYSTEM_PROMPT}"
+    ! grep -Fq 'Synthetic comment outside allowed fields' "${SYSTEM_PROMPT}"
+    git remote add fork https://github.com/example-fork/project.git
+    git fetch fork refs/heads/plan-review
+    git checkout -b plan-review FETCH_HEAD
+    AGENT_EXIT=0
+}
+validate_agent_branch() { test "$(git branch --show-current)" = plan-review; }
+publish_agent_pr() {
+    test "$1" = "SYN-42: plan for: Implementation"
+    printf '12\n' > "${SHARED_DIR}/pr-number"
+}
+write_agent_metrics() { :; }
+""")
+        result = self.run_step("jira-planner", TMPDIR=str(self.root))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("Unexpected planner transcript export", result.stdout)
+        self.assertFalse(list(self.root.glob("trt-planner-prompt.*")))
+        result = self.run_step("review-responder", TRT_PLANNING_REVIEW="true", EVAL_MODE="true",
+                               FIXTURE_WORKER="reply_only")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("/comments/123/replies", self.calls.read_text())
 
     def test_planner_review_can_reply_without_a_push(self):
         self.init()
