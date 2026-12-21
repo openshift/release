@@ -92,7 +92,6 @@ function getCIR(){
         echo "<==== OFCIR ERROR RESPONSE BODY ====="
         echo "$BODY"
         echo ">===================================="
-        set -x
         exit_with_failure "Could not acquire CI resource: $BODY"
     fi
 
@@ -117,7 +116,6 @@ function getCIR(){
         echo "<==== OFCIR ACQUIRE ERROR ====="
         echo "Timeout waiting for CI resource provisioning"
         echo ">=============================="
-        set -x
         exit_with_failure "Timeout waiting for CI resource provisioning"
     fi
 }
@@ -130,6 +128,7 @@ CIRTYPE=host_el9
 [ "$CLUSTERTYPE" == "host_384gb_el9" ] && CIRTYPE=host_384gb_el9
 [ "$CLUSTERTYPE" == "assisted_large_el9" ] && CIRTYPE=assisted_large_el9
 [ "$CLUSTERTYPE" == "assisted_medium_el9" ] && CIRTYPE=assisted_medium_el9
+[ "$CLUSTERTYPE" == "assisted_arm64_el9" ] && CIRTYPE=assisted_arm64_el9
 [ "$CLUSTERTYPE" == "assisted_small_el9" ] && CIRTYPE=assisted_small_el9
 [ "$CLUSTERTYPE" == "osac" ] && CIRTYPE=osac
 [ "$CLUSTERTYPE" == "osac-aws" ] && CIRTYPE=osac-aws
