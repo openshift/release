@@ -357,6 +357,7 @@ recover_fenced_node() {
 
   run_on_node "${SURVIVE_NODE}" \
     "pcs stonith update ${FENCE_NODE}_redfish action=reboot --force" || true
+  run_on_node "${SURVIVE_NODE}" "pcs property set stonith-action=reboot" || true
 
   oc wait "node/${FENCE_NODE}" --for=condition=Ready --timeout=10m || true
 
@@ -377,6 +378,15 @@ run_on_node "${SURVIVE_NODE}" "pcs status" || true
 echo "Setting STONITH action to off for ${FENCE_NODE}..."
 run_on_node "${SURVIVE_NODE}" \
   "pcs stonith update ${FENCE_NODE}_redfish action=off --force"
+
+# Force power-off fencing cluster-wide. pacemaker's stonith-action property
+# defaults to reboot: when corosync marks the fenced node lost, the cluster
+# fences it again with a reboot operation, and pcmk_reboot_action (default
+# reboot) overrides the device's action=off parameter above. The node then
+# powers back on within minutes and the scheduler places the replacement VM
+# back onto it, defeating the failover scenario. stonith-action=off keeps the
+# node powered off until recover_fenced_node restores the default.
+run_on_node "${SURVIVE_NODE}" "pcs property set stonith-action=off"
 RECOVERY_NEEDED=true
 
 echo "Fencing ${FENCE_NODE}..."
@@ -406,6 +416,16 @@ if [[ "${FENCE_CONFIRMED}" != "true" ]]; then
   exit 1
 fi
 
+echo "Verifying ${FENCE_NODE} stays powered off..."
+FENCE_VM="ostest_${FENCE_NODE//-/_}"
+FENCE_STATE=$(ssh "${SSHOPTS[@]}" "root@${IP}" "virsh -c qemu:///system domstate ${FENCE_VM}" 2>/dev/null || true)
+echo "Fenced node domain state: ${FENCE_STATE:-unreachable}"
+if [[ "${FENCE_STATE}" != "shut off" ]]; then
+  echo "ERROR: ${FENCE_NODE} did not stay powered off after fencing (state: ${FENCE_STATE:-unknown}). The failover scenario is invalid: a node that comes back lets the scheduler place the replacement VM onto it."
+  collect_rbd_diagnostics "fence-did-not-hold"
+  exit 1
+fi
+
 echo "Waiting for ${FENCE_NODE} to become NotReady..."
 oc wait "node/${FENCE_NODE}" --for=condition=Ready=False --timeout=5m || \
   oc wait "node/${FENCE_NODE}" --for=condition=Ready=Unknown --timeout=5m || true
@@ -422,8 +442,11 @@ collect_rbd_diagnostics "post-fencing"
 # Verify VM migrated to the surviving node
 # -------------------------------------------------------------------------
 echo "--- Verifying VM migration ---"
-echo "Waiting up to 600s for VM to be Running on ${SURVIVE_NODE}..."
-VM_MIGRATE_DEADLINE=$((SECONDS + 600))
+# The surviving node must force a new etcd cluster after the fence (~6-9 min
+# observed) before the API server, scheduler, and ceph-csi stabilize enough
+# to place the replacement VM; 600s was too tight for that window.
+echo "Waiting up to 1200s for VM to be Running on ${SURVIVE_NODE}..."
+VM_MIGRATE_DEADLINE=$((SECONDS + 1200))
 while [[ ${SECONDS} -lt ${VM_MIGRATE_DEADLINE} ]]; do
   VMI_STATUS=$(oc get vmi test-vm-ha -n default -o jsonpath='{.status.phase}' 2>/dev/null || true)
   VMI_CURRENT_NODE=$(oc get vmi test-vm-ha -n default -o jsonpath='{.status.nodeName}' 2>/dev/null || true)
