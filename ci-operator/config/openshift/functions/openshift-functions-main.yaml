@@ -123,6 +123,10 @@ tests:
           [[ -S "${SOCKET_PATH}" ]] && break
           sleep 1
         done
+        if [[ ! -S "${SOCKET_PATH}" ]]; then
+          echo "ERROR: Podman socket not found after 30 attempts"
+          exit 1
+        fi
         export DOCKER_HOST="unix://${SOCKET_PATH}"
 
         hack/openshift/cluster-prepare.sh
