@@ -12,7 +12,7 @@ ci-operator/config/openshift/assisted-test-infra/
 ci-operator/step-registry/assisted/qe/
   assisted-qe-workflow.yaml                     # common host lifecycle
   setup/                                       # SSH, workspace, secrets, helpers
-  gather/                                      # sanitized JUnit artifacts
+  gather/                                      # sanitized Prow JUnit + internal Datahub upload/link
   release/                                     # stop processes, archive, remove credentials
   ssh-smoke/                                   # short host-connection check for rehearsal
   saas/api/
@@ -104,9 +104,18 @@ after the test; the release step removes only the temporary run workspace.
 
 Results must contain executed, passing JUnit cases. A failure marker, failed
 tests, malformed XML or missing/empty/all-skipped results fail the API step.
-Gathering uploads only numbered case statuses. Original XML, logs and checkout
-revision information stay under `~/prow-assisted-qe/artifacts/run.*` on the host.
-Datahub, Report Portal and Polarion publication are outside this POC.
+The gather post-step publishes only numbered case statuses and a Datahub link to
+Prow artifacts. It sends the original JUnit, phase logs and files already under
+`$HOME/test_artifacts` to the existing internal Datahub uploader in the pinned
+`ocp-edge` checkout. The link is
+`https://minio-s3-ecosystem-qe-ai--pipeline.apps.gpc.ocp-hub.prod.psi.redhat.com/eco-bucket/<JOB_NAME>/<BUILD_ID>/index.html`;
+`datahub-link.txt` in the Prow artifacts contains the run-specific URL. Upload
+failures are best-effort: Prow records a generic status file, and the release
+post-step still archives logs/results on the leased host and removes temporary
+credentials. Datahub's uploader reads its encrypted credentials from the
+existing `ocp-edge` vault file using the OCM vault password already placed on
+the host for the API run. Report Portal and Polarion publication remain outside
+this POC.
 
 ## Reuse for UI or ACM
 
@@ -182,7 +191,9 @@ require different permissions.
 
 Hosts require corporate network/CA access, Git, Python, noninteractive sudo and
 the relevant KVM/test prerequisites. The API environment uses the RHEL-specific
-Python/Ansible setup in the prepare script. No live end-to-end run is claimed.
+Python/Ansible setup in the prepare script. A prior live sanity rehearsal
+exercised setup, provisioning, test, gather and release; the test assertion
+failed. The Datahub upload and link added here still need a Prow rehearsal.
 
 The next check is the short SSH smoke rehearsal. The separate Boskos
 prerequisite change registers four opaque aliases under `assisted-qe-host`; it
