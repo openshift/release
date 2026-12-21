@@ -97,7 +97,48 @@ components:
           duration: "5m"
           step: "30s"
           severity: "Down"
-        - query: "(sum(increase(merges_sum{clusterName=\"core-ci\",namespace=\"ci\",job=\"tide\"}[1h])) >= 0.25 * avg_over_time((sum(increase(merges_sum{clusterName=\"core-ci\",namespace=\"ci\",job=\"tide\"}[1h])))[7d:1d])) or on() (day_of_week() < 1 or day_of_week() > 5) or on() (hour() <= 7 or hour() >= 22)"
+        # Average same-time hourly increases from weekdays in the previous seven days.
+        # Give each offset a distinct label so the union keeps every available day.
+        - query: >-
+            (sum(increase(merges_sum{clusterName="core-ci",namespace="ci",job="tide"}[1h])) >= 0.25 * avg(
+              label_replace(
+                sum(increase(merges_sum{clusterName="core-ci",namespace="ci",job="tide"}[1h] offset 1d))
+                  and on() (day_of_week(vector(time() - 1 * 86400)) >= 1 <= 5),
+                "baseline_day", "1d", "__name__", ".*"
+              ) or
+              label_replace(
+                sum(increase(merges_sum{clusterName="core-ci",namespace="ci",job="tide"}[1h] offset 2d))
+                  and on() (day_of_week(vector(time() - 2 * 86400)) >= 1 <= 5),
+                "baseline_day", "2d", "__name__", ".*"
+              ) or
+              label_replace(
+                sum(increase(merges_sum{clusterName="core-ci",namespace="ci",job="tide"}[1h] offset 3d))
+                  and on() (day_of_week(vector(time() - 3 * 86400)) >= 1 <= 5),
+                "baseline_day", "3d", "__name__", ".*"
+              ) or
+              label_replace(
+                sum(increase(merges_sum{clusterName="core-ci",namespace="ci",job="tide"}[1h] offset 4d))
+                  and on() (day_of_week(vector(time() - 4 * 86400)) >= 1 <= 5),
+                "baseline_day", "4d", "__name__", ".*"
+              ) or
+              label_replace(
+                sum(increase(merges_sum{clusterName="core-ci",namespace="ci",job="tide"}[1h] offset 5d))
+                  and on() (day_of_week(vector(time() - 5 * 86400)) >= 1 <= 5),
+                "baseline_day", "5d", "__name__", ".*"
+              ) or
+              label_replace(
+                sum(increase(merges_sum{clusterName="core-ci",namespace="ci",job="tide"}[1h] offset 6d))
+                  and on() (day_of_week(vector(time() - 6 * 86400)) >= 1 <= 5),
+                "baseline_day", "6d", "__name__", ".*"
+              ) or
+              label_replace(
+                sum(increase(merges_sum{clusterName="core-ci",namespace="ci",job="tide"}[1h] offset 7d))
+                  and on() (day_of_week(vector(time() - 7 * 86400)) >= 1 <= 5),
+                "baseline_day", "7d", "__name__", ".*"
+              )
+            ))
+            or on() (day_of_week() < 1 or day_of_week() > 5)
+            or on() (hour() <= 7 or hour() >= 22)
           failure_query: "sum(increase(merges_sum{clusterName=\"core-ci\",namespace=\"ci\",job=\"tide\"}[1h]))"
           duration: "30m"
           step: "5m"
