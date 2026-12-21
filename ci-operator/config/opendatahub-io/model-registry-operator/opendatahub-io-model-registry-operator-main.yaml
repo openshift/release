@@ -43,7 +43,6 @@ tests:
       PQC_CHECK: "true"
       PQC_REPORT_ONLY: "true"
       SCAN_NAMESPACE: mr-tls-scan,model-registry-operator-system
-      SCANNER_POD_MODE: "true"
       STARTTLS_PORTS: postgres=5432
       TLS_SCANNER_EXPORT_CSV: "true"
     pre:
@@ -102,23 +101,6 @@ tests:
         oc -n "${NS}" wait --for=create --timeout=10m deployment/"${CR_NAME}" deployment/model-registry-db
         oc -n "${NS}" wait --for=condition=Available --timeout=20m deployment/"${CR_NAME}"
         oc -n "${NS}" wait --for=condition=Available --timeout=10m deployment/model-registry-db
-
-        # The operand ingress NetworkPolicy admits only the router and
-        # automl-ui; open 8443 to the scanner namespace. The operator
-        # reconciles the policy with full updates while the deployment
-        # settles, which can overwrite an in-flight patch; re-apply after
-        # settling and verify the rule is present before scanning.
-        np_patch='[{"op":"add","path":"/spec/ingress/-","value":{"from":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"tls-scanner"}}}],"ports":[{"protocol":"TCP","port":8443}]}}]'
-        np_has_rule() {
-          grep -q tls-scanner < <(oc -n "${NS}" get networkpolicy "${CR_NAME}"-https-route -o json)
-        }
-        oc -n "${NS}" patch networkpolicy/"${CR_NAME}"-https-route --type=json -p="${np_patch}"
-        sleep 15
-        np_has_rule || oc -n "${NS}" patch networkpolicy/"${CR_NAME}"-https-route --type=json -p="${np_patch}"
-        np_has_rule || {
-          echo "Scanner ingress rule missing from ${CR_NAME}-https-route after re-apply"
-          exit 1
-        }
       dependencies:
       - env: MODEL_REGISTRY_OPERATOR_IMAGE
         name: model-registry-operator
