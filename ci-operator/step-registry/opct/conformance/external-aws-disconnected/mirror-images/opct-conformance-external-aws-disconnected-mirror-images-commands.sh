@@ -54,9 +54,21 @@ OPCT_IMAGES=(
 for img in "${OPCT_IMAGES[@]}"; do
   target="${MIRROR_REGISTRY_HOST}/e2e/tests/${img##*/}"
   echo "Mirroring ${img} -> ${target}"
-  oc image mirror "${img}" "${target}" \
-    --registry-config="${new_pull_secret}" \
-    --insecure=true || echo "WARN: failed to mirror ${img}"
+  # Required tool image: a missing mirror entry breaks every later pull,
+  # so retry a bounded number of times and fail the step when exhausted
+  # instead of continuing with an incomplete mirror.
+  try=1
+  until oc image mirror "${img}" "${target}" \
+      --registry-config="${new_pull_secret}" \
+      --insecure=true; do
+    (( try += 1 ))
+    if (( try > 3 )); then
+      echo "ERROR: failed to mirror required tool image ${img} after 3 attempts"
+      exit 1
+    fi
+    echo "WARN: attempt ${try} to mirror ${img}"
+    sleep 30
+  done
 done
 
 # Mirror the plugin image.

@@ -39,9 +39,12 @@ opct_disconnected_env() {
       mkdir -p "${ARTIFACT_DIR}/opct-namespace-logs"
       timeout 300 oc adm inspect ns/opct --dest-dir=/tmp/opct-inspect || true
       tar cfz "${ARTIFACT_DIR}/oc-inspect-opct.tar.gz" /tmp/opct-inspect || true
-      for p in $(oc get pods -n opct -o name 2>/dev/null); do
-        for c in $(oc get -n opct "$p" -o jsonpath='{.spec.containers[*].name}' 2>/dev/null); do
-          oc logs -n opct "$p" -c "$c" --tail=2000 > "${ARTIFACT_DIR}/opct-namespace-logs/${p##*/}-${c}.log" 2>/dev/null || true
+      # Bound every API call so a stalled API server cannot pin the exit
+      # trap until the step timeout: a request that times out leaves an
+      # empty log file and the loop moves on.
+      for p in $(timeout 60 oc get pods -n opct -o name 2>/dev/null); do
+        for c in $(timeout 60 oc get -n opct "$p" -o jsonpath='{.spec.containers[*].name}' 2>/dev/null); do
+          timeout 60 oc logs -n opct "$p" -c "$c" --tail=2000 > "${ARTIFACT_DIR}/opct-namespace-logs/${p##*/}-${c}.log" 2>/dev/null || true
         done
       done
       show_msg "Done with code=$rc"
