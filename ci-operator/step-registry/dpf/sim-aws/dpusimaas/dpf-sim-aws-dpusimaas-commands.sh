@@ -1,22 +1,72 @@
 #!/bin/bash
 set -euo pipefail
 
-# shellcheck disable=SC1091
-source "${SHARED_DIR}/dpf-sim-ssh-user.sh"
-
-# shellcheck disable=SC1091
-source "${SHARED_DIR}/dpf-sim-hypervisors.env"
-ssh_key=$(dpf_sim_ssh_key)
-payload=''
-trap 'rm -f -- "$ssh_key" ${payload:+"$payload"}' EXIT
+ssh_key='' payload='' control_dir=''
+cleanup() {
+  if [[ -n $control_dir ]]; then
+    ssh -S "$control_dir/arm" -O exit -p "$ARM_SSH_PORT" "root@$ARM_PUBLIC_IP" >/dev/null 2>&1 || true
+    rm -rf -- "$control_dir"
+  fi
+  [[ -z $ssh_key ]] || rm -f -- "$ssh_key"
+  [[ -z $payload ]] || rm -f -- "$payload"
+}
+trap cleanup EXIT
+if [[ ${DPF_SIM_OFCIR:-false} == true ]]; then
+  lease=${SHARED_DIR}/cir
+  ARM_PUBLIC_IP=$(jq -er 'select(.status == "in use") | .ip | select(type=="string" and test("^[0-9]+(\\.[0-9]+){3}$"))' "$lease")
+  ARM_SSH_PORT=$(<"${SHARED_DIR}/server-sshport")
+  [[ $ARM_SSH_PORT =~ ^[0-9]{1,5}$ ]] && ((10#$ARM_SSH_PORT >= 1 && 10#$ARM_SSH_PORT <= 65535))
+  jq -r '.pool // "unreported" | strings | select(test("^[a-zA-Z0-9._-]+$")) | "OFCIR Arm lease pool: \(.)"' "$lease"
+  PRIVATE_LAN_CIDR=192.168.200.0/24
+  VPC_CIDR=''
+  # Perform OFCIR root checkout, capability probe and deployment from this
+  # single pod. The prior separate capability pod reached the same machine,
+  # but SSH from a different deploy pod timed out.
+  # shellcheck disable=SC1091
+  source "${SHARED_DIR}/packet-conf.sh"
+  ssh_key=$(mktemp)
+  install -m 0600 "${CLUSTER_PROFILE_DIR}/packet-ssh-key" "$ssh_key"
+  control_dir=$(mktemp -d)
+  printf 'ARM_PUBLIC_IP=%q\nARM_SSH_PORT=%q\n' "$ARM_PUBLIC_IP" "$ARM_SSH_PORT" > "${SHARED_DIR}/dpf-sim-hypervisors.env"
+else
+  # shellcheck disable=SC1091
+  source "${SHARED_DIR}/dpf-sim-ssh-user.sh"
+  # shellcheck disable=SC1091
+  source "${SHARED_DIR}/dpf-sim-hypervisors.env"
+  ssh_key=$(dpf_sim_ssh_key)
+fi
 SSH_OPTS=(-i "$ssh_key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
   -o LogLevel=ERROR -o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=10
   -o BatchMode=yes -o IdentitiesOnly=yes)
-arm() { ssh "${SSH_OPTS[@]}" -p "${ARM_SSH_PORT:-22}" "root@${ARM_PUBLIC_IP}" "$@"; }
+arm_opts=()
+if [[ -n $control_dir ]]; then
+  arm_opts=(-o ControlMaster=auto -o ControlPersist=600 -o "ControlPath=$control_dir/arm")
+fi
+arm() { ssh "${SSH_OPTS[@]}" "${arm_opts[@]}" -p "${ARM_SSH_PORT:-22}" "root@${ARM_PUBLIC_IP}" "$@"; }
 x86() { ssh "${SSH_OPTS[@]}" "root@${X86_PUBLIC_IP}" "$@"; }
 
 echo 'Checking SSH from CI to the Arm simulator'
 arm true || { echo 'CI could not SSH to the Arm simulator' >&2; exit 1; }
+if [[ ${DPF_SIM_OFCIR:-false} == true ]]; then
+  arm 'bash -se' <<'REMOTE'
+set -euo pipefail
+[[ $(uname -m) == aarch64 && -c /dev/kvm && -r /dev/kvm && -w /dev/kvm ]]
+awk '/^MemTotal:/ { exit !($2 >= 24 * 1024 * 1024) }' /proc/meminfo
+df -Pk /root | awk 'NR == 2 { exit !($4 >= 40 * 1024 * 1024) }'
+python3 - <<'PY'
+import ipaddress, json, subprocess
+lan = ipaddress.ip_network('192.168.200.0/24')
+for route in json.loads(subprocess.check_output(['ip', '-j', '-4', 'route', 'show', 'table', 'all'])):
+    dst = route.get('dst', 'default')
+    if dst not in ('default', '0.0.0.0/0') and lan.overlaps(ipaddress.ip_network(dst, strict=False)):
+        raise SystemExit('Simulator LAN overlaps an existing lease route')
+PY
+if grep -qx 'Amazon EC2' /sys/class/dmi/id/sys_vendor 2>/dev/null; then
+  echo 'Lease host identifies as AWS EC2.'
+fi
+echo 'Arm capability check passed: hardware KVM, RAM, disk and private LAN.'
+REMOTE
+fi
 echo 'Setting up simulator deploy SSH access'
 arm_key=$(arm 'set -e
   [ -f /root/.ssh/id_ed25519 ] || ssh-keygen -q -t ed25519 -N "" -f /root/.ssh/id_ed25519
