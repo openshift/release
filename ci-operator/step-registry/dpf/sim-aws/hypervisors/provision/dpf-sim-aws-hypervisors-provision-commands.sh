@@ -93,15 +93,27 @@ newest_centos_ami() {
     --query 'sort_by(Images, &CreationDate)[-1].ImageId' --output text
 }
 ARM_AMI=${DPF_SIM_ARM_AMI:-$(newest_centos_ami arm64)}
-X86_AMI=${DPF_SIM_X86_AMI:-$(newest_centos_ami x86_64)}
-echo "AMIs: aarch64 ${ARM_AMI}, x86 ${X86_AMI}"
+X86_AMI=''
+need_x86=false
+case "${DPF_DEPLOYMENT_MODE:-host-trusted}" in
+  host-trusted) need_x86=true ;;
+  zero-trust) ;;
+  *) echo 'Invalid DPF deployment mode' >&2; exit 1 ;;
+esac
+types=("${DPF_SIM_ARM_INSTANCE_TYPE}")
+if [[ $need_x86 == true ]]; then
+  X86_AMI=${DPF_SIM_X86_AMI:-$(newest_centos_ami x86_64)}
+  types+=("${DPF_SIM_X86_INSTANCE_TYPE}")
+fi
+instance_types=$(IFS=,; echo "${types[*]}")
+echo "AMIs: aarch64 ${ARM_AMI}${X86_AMI:+, x86 ${X86_AMI}}"
 
-# A public subnet in a zone that offers both instance types.
+# Choose a public subnet offering every hypervisor required by this mode.
 mapfile -t zones < <(aws ec2 describe-instance-type-offerings --location-type availability-zone \
-  --filters "Name=instance-type,Values=${DPF_SIM_ARM_INSTANCE_TYPE},${DPF_SIM_X86_INSTANCE_TYPE}" \
+  --filters "Name=instance-type,Values=${instance_types}" \
   --query 'InstanceTypeOfferings[].[Location,InstanceType]' --output text |
-  awk '{n[$1]++} END {for (z in n) if (n[z] == 2) print z}')
-[[ ${#zones[@]} -gt 0 ]] || { echo "No zone in ${REGION} offers both ${DPF_SIM_ARM_INSTANCE_TYPE} and ${DPF_SIM_X86_INSTANCE_TYPE}"; exit 1; }
+  awk -v wanted="${#types[@]}" '{n[$1]++} END {for (z in n) if (n[z] == wanted) print z}')
+[[ ${#zones[@]} -gt 0 ]] || { echo "No zone in ${REGION} offers ${instance_types}"; exit 1; }
 mapfile -t subnets < <(tr -d "[]' " < "${SHARED_DIR}/public_subnet_ids" | tr , '\n')
 mapfile -t candidates < <(aws ec2 describe-subnets --subnet-ids "${subnets[@]}" \
   --query 'Subnets[].[SubnetId,AvailabilityZone]' --output text |
@@ -177,7 +189,7 @@ launch() {
     --query 'Instances[0].InstanceId' --output text
 }
 
-# Metal capacity runs out by zone: try each candidate subnet until both launch.
+# Metal capacity runs out by zone: try candidate subnets until all required hosts launch.
 ARM_ID=''
 X86_ID=''
 for subnet in "${candidates[@]}"; do
@@ -186,7 +198,8 @@ for subnet in "${candidates[@]}"; do
     ARM_ID=$(launch arm "${DPF_SIM_ARM_INSTANCE_TYPE}" "${ARM_AMI}" "${subnet}") || ARM_ID=
     [[ -n "${ARM_ID}" ]] && record ARM_INSTANCE_ID "${ARM_ID}"
   fi
-  if [[ -n "${ARM_ID}" && -z "${X86_ID}" ]]; then
+  [[ $need_x86 == false && -n ${ARM_ID} ]] && break
+  if [[ $need_x86 == true && -n "${ARM_ID}" && -z "${X86_ID}" ]]; then
     X86_ID=$(launch x86 "${DPF_SIM_X86_INSTANCE_TYPE}" "${X86_AMI}" "${subnet}") || X86_ID=
     [[ -n "${X86_ID}" ]] && record X86_INSTANCE_ID "${X86_ID}"
   fi
@@ -197,12 +210,14 @@ for subnet in "${candidates[@]}"; do
     ARM_ID=
   fi
 done
-[[ -n "${ARM_ID}" && -n "${X86_ID}" ]] || { echo "Couldn't launch both hypervisors in any of ${candidates[*]}"; exit 1; }
-echo "Instances: aarch64 ${ARM_ID}, x86 ${X86_ID}"
+[[ -n ${ARM_ID} && ( $need_x86 == false || -n ${X86_ID} ) ]] || { echo "Couldn't launch required hypervisors in any of ${candidates[*]}"; exit 1; }
+ids=("$ARM_ID")
+[[ -z $X86_ID ]] || ids+=("$X86_ID")
+echo "Instances: aarch64 ${ARM_ID}${X86_ID:+, x86 ${X86_ID}}"
 
-echo "Waiting for both to pass their status checks (bare metal boots slowly)"
-aws ec2 wait instance-running --instance-ids "${ARM_ID}" "${X86_ID}"
-aws ec2 wait instance-status-ok --instance-ids "${ARM_ID}" "${X86_ID}"
+echo 'Waiting for simulator hypervisor status checks (bare metal boots slowly)'
+aws ec2 wait instance-running --instance-ids "${ids[@]}"
+aws ec2 wait instance-status-ok --instance-ids "${ids[@]}"
 
 # The aarch64 one routes the private LAN and the routed simulator VTEPs.
 aws ec2 modify-instance-attribute --instance-id "${ARM_ID}" --no-source-dest-check
@@ -220,15 +235,19 @@ addresses() {
     --query 'Reservations[0].Instances[0].[PublicIpAddress,PrivateIpAddress]' --output text
 }
 read -r ARM_PUBLIC_IP ARM_PRIVATE_IP < <(addresses "${ARM_ID}")
-read -r X86_PUBLIC_IP X86_PRIVATE_IP < <(addresses "${X86_ID}")
 record ARM_PUBLIC_IP "${ARM_PUBLIC_IP}"
 record ARM_PRIVATE_IP "${ARM_PRIVATE_IP}"
-record X86_PUBLIC_IP "${X86_PUBLIC_IP}"
-record X86_PRIVATE_IP "${X86_PRIVATE_IP}"
+public_ips=("$ARM_PUBLIC_IP")
+if [[ -n $X86_ID ]]; then
+  read -r X86_PUBLIC_IP X86_PRIVATE_IP < <(addresses "${X86_ID}")
+  record X86_PUBLIC_IP "${X86_PUBLIC_IP}"
+  record X86_PRIVATE_IP "${X86_PRIVATE_IP}"
+  public_ips+=("$X86_PUBLIC_IP")
+fi
 
 SSH_OPTS=(-i "${SHARED_DIR}/dpf-sim-ssh-key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
   -o LogLevel=ERROR -o ConnectTimeout=10 -o BatchMode=yes)
-for ip in "${ARM_PUBLIC_IP}" "${X86_PUBLIC_IP}"; do
+for ip in "${public_ips[@]}"; do
   for _ in $(seq 60); do
     ssh "${SSH_OPTS[@]}" "root@${ip}" true && break
     sleep 10
