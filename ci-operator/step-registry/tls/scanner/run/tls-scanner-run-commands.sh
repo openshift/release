@@ -129,7 +129,8 @@ run_tls_scan() {
   fi
 
   if [[ -n "${STARTTLS_PORTS:-}" ]]; then
-      SCANNER_ARGS="${SCANNER_ARGS} --starttls-ports ${STARTTLS_PORTS}"
+      printf -v starttls_ports_arg '%q' "--starttls-ports=${STARTTLS_PORTS}"
+      SCANNER_ARGS="${SCANNER_ARGS} ${starttls_ports_arg}"
       echo "Using explicit STARTTLS port mapping: ${STARTTLS_PORTS}"
   fi
 
