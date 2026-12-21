@@ -11,6 +11,30 @@ Thanos Ruler uses HTTPS and trusts the injected service CA through
 under `rulerMode.stateful`, and its resource requests use `resourceRequirements`,
 as required by the installed Thanos Operator CRD.
 
+Thanos Receive keeps only four hours of local TSDB data and ships raw 30m
+blocks to the shared object-storage bucket. `ThanosStore` `ci-metrics` reads
+those blocks so `thanos-query-frontend-ci-query` can serve multi-day history
+(for example SHIP Status Tide merge-rate baselines). `ThanosCompact`
+`ci-metrics` compacts and expires bucket blocks (15d retention) so Store does
+not have to index unbounded uncompacted receive blocks. Store serves an 8d
+window (`minTime: -8d`) with a 500Gi index-header PVC and
+`fsGroupChangePolicy: OnRootMismatch` so restarts do not re-chown the header
+cache. Query discovers Store via headless DNS SRV
+(`_grpc._tcp.thanos-store-ci-metrics`); Store pods must stay Ready or
+multi-day queries fall back to Receive (~4h) only. Store and Compact use the
+same `thanos-object-storage` secret and IRSA `thanos-aws-credentials` role as
+Receive; the IAM trust policy for that role must allow ServiceAccounts
+`thanos-store-ci-metrics` and `thanos-compact-ci-metrics` in `ci-monitoring`.
+
+The `ci-monitoring` Argo Application syncs this directory from
+`openshift/release` `main` with automated sync and **selfHeal enabled**. Keep
+Store/Compact/Receive/Query config in git; manual live-only edits will be
+healed after merge. The Thanos Operator also reconciles Store StatefulSets
+(including a hard-coded five-minute startup probe), so large first-time
+bucket syncs may need a temporary probe patch while `spec.paused: true` on
+the Store CR. AppProject `core-ci` must whitelist `ThanosStore` and
+`ThanosCompact`.
+
 ## Rollout
 
 The Service and Ruler CA ConfigMap sync before their consumers. Confirm that
