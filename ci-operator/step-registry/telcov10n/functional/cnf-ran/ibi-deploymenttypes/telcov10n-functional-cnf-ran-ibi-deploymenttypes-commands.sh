@@ -28,13 +28,16 @@ validate_inputs() {
 }
 
 restore_target_inventory() {
-  local name
+  local name prefix=target-
+  if [[ "${ARM_IBX:-false}" == "true" ]]; then
+    prefix=""
+  fi
   INVENTORY_PATH=/eco-ci-cd/inventories/ocp-deployment
   mkdir -p "${INVENTORY_PATH}/group_vars" "${INVENTORY_PATH}/host_vars"
   for name in all bastions; do
-    cp "${SHARED_DIR}/target-${name}" "${INVENTORY_PATH}/group_vars/${name}"
+    cp "${SHARED_DIR}/${prefix}${name}" "${INVENTORY_PATH}/group_vars/${name}"
   done
-  cp "${SHARED_DIR}/target-bastion" "${INVENTORY_PATH}/host_vars/bastion"
+  cp "${SHARED_DIR}/${prefix}bastion" "${INVENTORY_PATH}/host_vars/bastion"
 }
 
 prepare_run() {
