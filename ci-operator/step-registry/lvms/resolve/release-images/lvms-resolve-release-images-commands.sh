@@ -18,6 +18,12 @@ fail() {
 
 base_sha=${PULL_BASE_SHA:-}
 head_sha=${PULL_PULL_SHA:-}
+# DO NOT MERGE: only the snapshot-check rehearsal should use lvm-operator PR 4762.
+if [[ "${JOB_NAME:-}" == rehearse-*-pull-ci-openshift-lvm-operator-release-management-snapshot-check-snapshot-check ]]; then
+    base_sha=a160b35dda30460aaffecf3177ebece5022dc7c3
+    head_sha=683718e56ef6227782d14fec1abb3e43c3056c8f
+    printf 'Rehearsal: resolving Snapshots for openshift/lvm-operator#4762 at %s\n' "$head_sha"
+fi
 stream=${ZSTREAM_VERSION:-}
 [[ "$base_sha" =~ ^[0-9a-f]{40}$ && "$head_sha" =~ ^[0-9a-f]{40}$ ]] \
     || fail 'PULL_BASE_SHA and PULL_PULL_SHA must be full presubmit commit SHAs'
