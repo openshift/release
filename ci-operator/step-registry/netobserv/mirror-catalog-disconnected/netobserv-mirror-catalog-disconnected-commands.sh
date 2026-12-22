@@ -91,13 +91,14 @@ IEOF
 echo "ImageSetConfiguration:"
 cat /tmp/netobserv-imageset-config.yaml
 
+export XDG_RUNTIME_DIR=/tmp/netobserv-mirror-workspace
 echo "Starting oc-mirror to ${LOCAL_REGISTRY}..."
+cd /tmp/netobserv-mirror-workspace
 oc-mirror --v1 \
     --config /tmp/netobserv-imageset-config.yaml \
     docker://${LOCAL_REGISTRY} \
     --dest-skip-tls \
     --source-skip-tls \
-    --workspace file:///tmp/netobserv-mirror-workspace \
     --registry-config "${PULL_SECRET}" \
     --continue-on-error \
     --skip-missing 2>&1 | tee /tmp/oc-mirror-netobserv.log
@@ -105,8 +106,13 @@ oc-mirror --v1 \
 echo "oc-mirror completed"
 
 echo "Workspace contents:"
-find /tmp/netobserv-mirror-workspace -type d | head -20
+find /tmp/netobserv-mirror-workspace -type d 2>/dev/null | head -20
+echo "Current directory contents:"
+ls -la /tmp/netobserv-mirror-workspace/
 RESULTS_DIR=$(find /tmp/netobserv-mirror-workspace -name "results-*" -type d 2>/dev/null | sort | tail -1)
+if [[ -z "${RESULTS_DIR}" ]]; then
+    RESULTS_DIR=$(find /tmp/netobserv-mirror-workspace -name "oc-mirror-workspace" -type d 2>/dev/null | sort | tail -1)
+fi
 if [[ -z "${RESULTS_DIR}" ]]; then
     echo "WARNING: No results-* directory found, checking for output manifests in workspace root..."
     ls -laR /tmp/netobserv-mirror-workspace/ || true
@@ -120,7 +126,11 @@ MIRROR_EOF
 # --- Step 3: Copy generated manifests back and apply from test pod ---
 
 echo "Copying oc-mirror results from provisioner..."
-REMOTE_RESULTS_DIR=$(ssh "${SSHOPTS[@]}" "root@${IP}" 'find /tmp/netobserv-mirror-workspace -name "results-*" -type d | sort | tail -1')
+REMOTE_RESULTS_DIR=$(ssh "${SSHOPTS[@]}" "root@${IP}" 'find /tmp/netobserv-mirror-workspace -name "results-*" -type d 2>/dev/null | sort | tail -1')
+if [[ -z "${REMOTE_RESULTS_DIR}" ]]; then
+    echo "No results-* dir, looking for oc-mirror-workspace output..."
+    REMOTE_RESULTS_DIR=$(ssh "${SSHOPTS[@]}" "root@${IP}" 'find /tmp/netobserv-mirror-workspace -type d -name "oc-mirror-workspace" 2>/dev/null | sort | tail -1')
+fi
 if [[ -z "${REMOTE_RESULTS_DIR}" ]]; then
     echo "ERROR: No results directory found on provisioner"
     exit 1
