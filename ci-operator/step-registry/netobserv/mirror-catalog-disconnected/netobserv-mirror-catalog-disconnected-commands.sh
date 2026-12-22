@@ -92,6 +92,8 @@ echo "ImageSetConfiguration:"
 cat /tmp/netobserv-imageset-config.yaml
 
 export XDG_RUNTIME_DIR=/tmp/netobserv-mirror-workspace
+mkdir -p /root/.docker
+cp "${PULL_SECRET}" /root/.docker/config.json
 echo "Starting oc-mirror to ${LOCAL_REGISTRY}..."
 cd /tmp/netobserv-mirror-workspace
 oc-mirror --v1 \
@@ -99,7 +101,6 @@ oc-mirror --v1 \
     docker://${LOCAL_REGISTRY} \
     --dest-skip-tls \
     --source-skip-tls \
-    --registry-config "${PULL_SECRET}" \
     --continue-on-error \
     --skip-missing 2>&1 | tee /tmp/oc-mirror-netobserv.log
 
