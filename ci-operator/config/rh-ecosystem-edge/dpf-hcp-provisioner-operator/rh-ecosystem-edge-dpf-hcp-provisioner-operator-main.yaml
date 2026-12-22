@@ -195,25 +195,48 @@ tests:
         export KUBECONFIG="${SHARED_DIR}/kubeconfig"
         namespace=dpf-operator-system
         deadline=$((SECONDS + 35 * 60))
+        removal_seen=false
+        previous=
         while ((SECONDS < deadline)); do
-          if oc --request-timeout=10s -n "$namespace" get dpus -o json | jq -e '
+          state=$(oc --request-timeout=10s -n "$namespace" get dpus -o json) || { sleep 30; continue; }
+          milestone=$(jq -c '[.items[] | {phase:.status.phase,conditions:[.status.conditions[]?|{type,status,reason}]}]' <<< "$state")
+          if [[ $milestone != "$previous" ]]; then printf '%s\n' "$milestone"; previous=$milestone; fi
+          if jq -e '
             .items | length == 1 and all(.[]; .status.conditions as $c |
               any($c[]?; .type == "OSInstalled" and .status == "True") and
               any($c[]?; .type == "Ready" and .status == "True"))
-          ' >/dev/null; then
+          ' <<< "$state" >/dev/null; then
             echo 'The zero-trust DPU OS is installed and Ready.'
             exit 0
           fi
+          if [[ $removal_seen == false ]] && jq -e '
+            .items | length == 1 and all(.[]; .status.phase == "Node Effect Removal" and
+              any(.status.conditions[]?; .type == "DPUClusterReady" and .status == "True"))
+          ' <<< "$state" >/dev/null; then
+            removal_seen=true
+            # The previous run ended in this phase. Grant a separate bounded
+            # cleanup window only after verified DPU-cluster enrollment.
+            removal_deadline=$((SECONDS + 15 * 60))
+            if ((removal_deadline > deadline)); then deadline=$removal_deadline; fi
+          fi
           sleep 30
         done
-        oc --request-timeout=10s -n "$namespace" get dpus -o json | jq -c '.items[] | {name:.metadata.name,phase:.status.phase,conditions:[.status.conditions[]?|{type,status,reason}]}'
+        oc --request-timeout=10s -n "$namespace" get dpus -o json | jq -c '.items[] | {phase:.status.phase,conditions:[.status.conditions[]?|{type,status,reason}]}' || true
+        oc --request-timeout=10s -n "$namespace" get dpunodemaintenances -o json | jq -c '
+          {maintenance:[.items[] | {deleting:(.metadata.deletionTimestamp!=null),
+            finalizerCount:(.metadata.finalizers // [] | length),
+            requestorCount:(.spec.requestor // [] | length),
+            noEffect:(.spec.nodeEffect.noEffect // false),
+            conditions:[.status.conditions[]?|{type,status,reason}]}]}' || true
+        oc --request-timeout=10s -n "$namespace" get dpuservicechains -o json | jq -c '
+          {serviceChains:[.items[] | {conditions:[.status.conditions[]?|{type,status,reason}]}]}' || true
         exit 1
       from: cli-jq
       resources:
         requests:
           cpu: 100m
           memory: 200Mi
-      timeout: 40m0s
+      timeout: 55m0s
     workflow: dpf-sim-aws
   timeout: 7h0m0s
 zz_generated_metadata:
