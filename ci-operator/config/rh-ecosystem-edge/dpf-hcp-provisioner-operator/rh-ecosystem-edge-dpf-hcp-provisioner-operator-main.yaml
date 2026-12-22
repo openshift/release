@@ -150,7 +150,7 @@ tests:
     workflow: dpf-sim-aws
   timeout: 7h0m0s
 - always_run: false
-  as: sim-ofcir-sno-lvms
+  as: sim-ofcir-sno-host-trusted
   capabilities:
   - intranet
   steps:
@@ -171,9 +171,18 @@ tests:
         VM_EXTRADISKS=true
         VM_EXTRADISKS_LIST=vda
         VM_EXTRADISKS_SIZE=100G
+      DPF_INSTALLER_REF: simulated-dpus-known-good-sno
+      DPUSIMAAS_REF: ci-ofcir-host-trusted-helpers-v1
+      HOSTED_OPENSHIFT_VERSION: 4.22.12
       LVM_CLUSTER_DEVICE_PATH: /dev/vda
       LVM_CLUSTER_TOLERATE_MASTER: "true"
       LVM_CLUSTER_WIPE_DEVICE: "false"
+      MCE_VERSION: "2.17"
+      OPERATORS: |
+        [{"name":"nfd","source":"redhat-operators","channel":"stable","install_namespace":"openshift-nfd","target_namespaces":"openshift-nfd","operator_group":"openshift-nfd"}]
+    post:
+    - ref: dpf-sim-ofcir-arm-release
+    - chain: baremetalds-ofcir-post
     pre:
     - chain: baremetalds-ofcir-pre
     test:
@@ -207,8 +216,27 @@ tests:
           cpu: 100m
           memory: 200Mi
     - chain: storage-conf-csi-optional-topolvm
+    - ref: install-operators
+    - ref: hypershift-mce-install
+    - as: set-operator-override
+      commands: |
+        printf '%s\n' "${IMAGE_DPF_HCP_PROVISIONER_OPERATOR}" > "${SHARED_DIR}/dpf-hcp-provisioner-operator-override"
+      dependencies:
+      - env: IMAGE_DPF_HCP_PROVISIONER_OPERATOR
+        name: dpf-hcp-provisioner-operator
+      from: cli
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
+    - ref: dpf-sim-ofcir-arm-prepare
+    - ref: dpf-sim-aws-dpusimaas
+    - ref: dpf-sim-aws-lease
+    - ref: dpf-sim-aws-install
+    - ref: dpf-sim-aws-sanity
+    - ref: dpf-sim-aws-traffic
     workflow: baremetalds-sno
-  timeout: 4h0m0s
+  timeout: 7h0m0s
 zz_generated_metadata:
   branch: main
   org: rh-ecosystem-edge
