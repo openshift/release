@@ -5,7 +5,7 @@ set +x
 umask 077
 
 readonly namespace=logical-volume-manag-tenant
-readonly kubeconfig=/var/run/konflux/kubeconfig
+readonly konflux_credentials=/var/run/konflux
 readonly upstream=https://github.com/openshift/lvm-operator.git
 readonly quay_path="quay.io/redhat-user-workloads/${namespace}"
 # Same trusted binary as deploy-konflux-operator.
@@ -22,11 +22,26 @@ stream=${ZSTREAM_VERSION:-}
 [[ "$base_sha" =~ ^[0-9a-f]{40}$ && "$head_sha" =~ ^[0-9a-f]{40}$ ]] \
     || fail 'PULL_BASE_SHA and PULL_PULL_SHA must be full presubmit commit SHAs'
 [[ -z "$stream" || "$stream" =~ ^[0-9]+\.[0-9]+$ ]] || fail 'ZSTREAM_VERSION must be a major.minor version'
-[[ -f "$kubeconfig" && -r "$kubeconfig" && -s "$kubeconfig" ]] \
-    || fail "Missing or unreadable Konflux Snapshot reader kubeconfig at ${kubeconfig}"
+for field in sa-token server; do
+    file="${konflux_credentials}/${field}"
+    [[ -f "$file" && -r "$file" && -s "$file" ]] \
+        || fail "Missing or unreadable konflux-bot credential file: ${field}"
+done
 
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
+readonly kubeconfig="$scratch/kubeconfig"
+# Reference the mounted token without copying it or passing it on the command line.
+jq -n --arg server "$(<"${konflux_credentials}/server")" \
+    --arg token_file "${konflux_credentials}/sa-token" '{
+        apiVersion: "v1",
+        kind: "Config",
+        clusters: [{name: "konflux", cluster: {server: $server}}],
+        contexts: [{name: "konflux", context: {cluster: "konflux", user: "konflux-bot"}}],
+        "current-context": "konflux",
+        users: [{name: "konflux-bot", user: {tokenFile: $token_file}}]
+    }' > "$kubeconfig"
+
 repo="$scratch/lvm-operator.git"
 git init --bare --quiet --template= "$repo"
 git -C "$repo" remote add origin "$upstream"
@@ -123,7 +138,7 @@ resolve_image() {
     if ! oc --kubeconfig="$kubeconfig" --cache-dir="$scratch/oc-cache" --namespace="$namespace" \
         --request-timeout=20s get snapshots.appstudio.redhat.com "$snapshot" -o json \
         > "$scratch/snapshot.json" 2>/dev/null; then
-        fail "Could not read Konflux Snapshot ${snapshot}; verify it exists and the mounted reader is authorized"
+        fail "Could not read Konflux Snapshot ${snapshot}; verify it exists and konflux-bot is authorized to get Snapshots"
     fi
     jq -ers --arg repo "$image_repo" --arg namespace "$namespace" --arg snapshot "$snapshot" '
         select(length == 1) | .[0]
