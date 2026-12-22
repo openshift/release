@@ -48,7 +48,9 @@ process_inventory() {
 main() {
 
     echo "Set CLUSTER_NAME env var"
-    if [[ -f "${SHARED_DIR}/cluster_name" ]]; then
+    if [[ -n "${MULTISTAGE_PARAM_OVERRIDE_CLUSTER_NAME:-}" ]]; then
+        CLUSTER_NAME="${MULTISTAGE_PARAM_OVERRIDE_CLUSTER_NAME}"
+    elif [[ -f "${SHARED_DIR}/cluster_name" ]]; then
         CLUSTER_NAME=$(cat "${SHARED_DIR}/cluster_name")
     fi
     export CLUSTER_NAME=${CLUSTER_NAME}
