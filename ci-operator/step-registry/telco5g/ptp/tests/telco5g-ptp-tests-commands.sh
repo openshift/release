@@ -428,7 +428,7 @@ RELAY
   # with a stack trace instead of being killed by ci-operator.
   export GINKGO_TIMEOUT="${GINKGO_TIMEOUT:-2h30m}"
   {
-    for var in T5CI_VERSION T5CI_JOB_TYPE T5CI_DEPLOY_UPSTREAM E2E_TESTS_CONFIG L2_DISCOVERY_IMAGE PTP_OPERATOR_IMAGE LINUXPTP_DAEMON_IMAGE KUBE_RBAC_PROXY_IMAGE SIDECAR_EVENT_IMAGE TEST_REPO TEST_BRANCH PTP_REPO PTP_UNDER_TEST_BRANCH DAEMON_REPO DAEMON_BRANCH CEP_REPO CEP_BRANCH SKIP_INTERFACES COLLECT_POD_LOGS PTP_LOG_LEVEL PTP_TEST_MODES PTP_TEST_KIND GINKGO_TIMEOUT NAMESPACE JOB_NAME JOB_SPEC BUILD_ID PROW_JOB_ID; do
+    for var in T5CI_VERSION T5CI_JOB_TYPE T5CI_DEPLOY_UPSTREAM E2E_TESTS_CONFIG L2_DISCOVERY_IMAGE PTP_OPERATOR_IMAGE LINUXPTP_DAEMON_IMAGE KUBE_RBAC_PROXY_IMAGE SIDECAR_EVENT_IMAGE ENABLE_EVENT_AUTH CONSUMER_IMG EVENT_CONSUMER_REPO EVENT_CONSUMER_BRANCH TEST_REPO TEST_BRANCH PTP_REPO PTP_UNDER_TEST_BRANCH DAEMON_REPO DAEMON_BRANCH CEP_REPO CEP_BRANCH SKIP_INTERFACES COLLECT_POD_LOGS PTP_LOG_LEVEL PTP_TEST_MODES PTP_TEST_KIND GINKGO_TIMEOUT NAMESPACE JOB_NAME JOB_SPEC BUILD_ID PROW_JOB_ID; do
       if [[ -n "${!var:-}" ]]; then
         printf 'export %s=%q\n' "$var" "${!var}"
       fi
@@ -503,6 +503,21 @@ else
 fi
 export DAEMON_BRANCH="${DAEMON_BRANCH:-${PTP_UNDER_TEST_BRANCH}}"
 export CEP_BRANCH="${CEP_BRANCH:-${PTP_UNDER_TEST_BRANCH}}"
+
+# --- Secured event auth ---
+# Normalise ENABLE_EVENT_AUTH to true/false.
+export ENABLE_EVENT_AUTH="${ENABLE_EVENT_AUTH:-false}"
+case "${ENABLE_EVENT_AUTH}" in
+  true|TRUE|True|1|yes|YES) ENABLE_EVENT_AUTH=true ;;
+  *) ENABLE_EVENT_AUTH=false ;;
+esac
+export EVENT_CONSUMER_REPO="${EVENT_CONSUMER_REPO:-https://github.com/redhat-cne/event-consumer.git}"
+export EVENT_CONSUMER_BRANCH="${EVENT_CONSUMER_BRANCH:-main}"
+
+# Record whether CONSUMER_IMG was explicitly provided by the job, before
+# version-dependent defaults are applied.  This lets the secured-event
+# code path override defaults without clobbering an explicit override.
+CONSUMER_IMG_EXPLICIT="${CONSUMER_IMG:-}"
 
 # --- Test settings ---
 export PTP_LOG_LEVEL="${PTP_LOG_LEVEL:-debug}"
@@ -656,6 +671,187 @@ else
   podman push "${SIDECAR_IMG}" --tls-verify=false
 fi
 SIDECAR
+}
+
+build_consumer_script() {
+  cat <<'CONSUMER_BUILD'
+set -xe
+yum install -y jq git podman-docker
+
+# set +x to hide credentials from log
+set +xe
+
+echo "podman login with serviceaccount"
+pass=$( jq '.["image-registry.openshift-image-registry.svc:5000"].auth' /var/run/secrets/openshift.io/push/.dockercfg )
+pass=`echo ${pass:1:-1} | base64 -d`
+podman login -u serviceaccount -p ${pass:8} image-registry.openshift-image-registry.svc:5000 --tls-verify=false
+if ! podman login --get-login image-registry.openshift-image-registry.svc:5000 &> /dev/null; then
+  pass=$( jq '.["image-registry.openshift-image-registry.svc:5000"].password' /var/run/secrets/openshift.io/push/.dockercfg )
+  podman login -u serviceaccount -p ${pass:1:-1} image-registry.openshift-image-registry.svc:5000 --tls-verify=false
+fi
+set -x
+
+export CONSUMER_IMG_TAG="CONSUMER_IMAGE_TAG"
+
+echo "Building event-consumer from EVENT_CONSUMER_REPO_URL branch EVENT_CONSUMER_BRANCH_VAL"
+git clone --single-branch --branch EVENT_CONSUMER_BRANCH_VAL EVENT_CONSUMER_REPO_URL event-consumer
+cd event-consumer
+podman build -t "${CONSUMER_IMG_TAG}" .
+podman push "${CONSUMER_IMG_TAG}" --tls-verify=false
+CONSUMER_BUILD
+}
+
+# ---------------------------------------------------------------------------
+# Build the event-consumer image for secured events.
+# Uses the same mechanism as the main builder pod (privileged podman-in-podman).
+# Called only when ENABLE_EVENT_AUTH=true and no explicit CONSUMER_IMG was
+# provided by the job.
+# ---------------------------------------------------------------------------
+build_consumer_image() {
+  if [[ "${ENABLE_EVENT_AUTH}" != "true" ]] || [[ -n "${CONSUMER_IMG_EXPLICIT}" ]]; then
+    return 0
+  fi
+
+  step_marker "Build the event-consumer image for secured events"
+
+  retry_with_timeout 400 5 oc -n openshift-ptp get sa builder
+
+  # Wait for builder-dockercfg secret
+  local dockercgf=""
+  for i in $(seq 1 80); do
+    dockercgf=$(oc --request-timeout=10s -n openshift-ptp get secret \
+      -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' \
+      | grep '^builder-dockercfg-' | head -1 || true)
+    if [[ -n "${dockercgf}" ]]; then
+      break
+    fi
+    echo "Waiting for builder-dockercfg secret (attempt ${i}/80)..."
+    sleep 5
+  done
+  if [[ -z "${dockercgf}" ]]; then
+    echo "[ERROR] builder-dockercfg secret not found after 400s"
+    exit 1
+  fi
+
+  local consumer_script
+  consumer_script=$(build_consumer_script | sed 's/^/          /')
+
+  local poddefinition
+  poddefinition=$(cat <<EOF
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: privileged-rights
+  namespace: openshift-ptp
+rules:
+- apiGroups:
+  - security.openshift.io
+  resourceNames:
+  - privileged
+  resources:
+  - securitycontextconstraints
+  verbs:
+  - use
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: privileged-rights
+  namespace: openshift-ptp
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: privileged-rights
+subjects:
+- kind: ServiceAccount
+  name: builder
+  namespace: openshift-ptp
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: consumer-builder
+  namespace: openshift-ptp
+spec:
+  restartPolicy: Never
+  serviceAccountName: builder
+  containers:
+    - name: consumer
+      image: quay.io/podman/stable:v4.9.4
+      command: ["/bin/bash", "-c"]
+      args:
+        - |
+${consumer_script}
+      securityContext:
+        privileged: true
+      resources:
+        requests: {cpu: "2", memory: 4Gi}
+        limits: {cpu: "4", memory: 8Gi}
+      volumeMounts:
+        - mountPath: /var/run/secrets/openshift.io/push
+          name: dockercfg
+          readOnly: true
+        - name: secret-volume
+          mountPath: /root/.docker
+  volumes:
+    - name: secret-volume
+      secret:
+        secretName: pull-secret
+        items:
+        - key: .dockerconfigjson
+          path: config.json
+    - name: dockercfg
+      secret:
+        secretName: ${dockercgf}
+        defaultMode: 384
+EOF
+  )
+
+  # Apply the same token substitutions used by the main builder pod
+  poddefinition=$(sed "s#CONSUMER_IMAGE_TAG#${CONSUMER_IMG_TAG}#" <<<"$poddefinition")
+  poddefinition=$(sed "s#EVENT_CONSUMER_REPO_URL#${EVENT_CONSUMER_REPO}#" <<<"$poddefinition")
+  poddefinition=$(sed "s#EVENT_CONSUMER_BRANCH_VAL#${EVENT_CONSUMER_BRANCH}#" <<<"$poddefinition")
+
+  echo "$poddefinition"
+
+  # Remove any leftover consumer-builder pod from a previous run on the same
+  # cluster — pods are immutable, so oc apply would fail on a Succeeded/Failed pod.
+  oc delete pod/consumer-builder -n openshift-ptp --ignore-not-found 2>/dev/null || true
+
+  echo "$poddefinition" | oc apply -f -
+
+  # Wait for consumer builder pod to complete
+  local wait_timeout=600
+  oc wait --for=jsonpath='{.status.phase}'=Succeeded pod/consumer-builder -n openshift-ptp --timeout="${wait_timeout}s" >/dev/null 2>&1 &
+  local success_pid=$!
+  oc wait --for=jsonpath='{.status.phase}'=Failed pod/consumer-builder -n openshift-ptp --timeout="${wait_timeout}s" >/dev/null 2>&1 &
+  local failed_pid=$!
+  wait -n "${success_pid}" "${failed_pid}" || true
+  kill "${success_pid}" "${failed_pid}" 2>/dev/null || true
+  wait "${success_pid}" "${failed_pid}" 2>/dev/null || true
+  local run_status
+  run_status=$(oc -n openshift-ptp get pod consumer-builder -o jsonpath='{.status.phase}' 2>/dev/null || echo Unknown)
+
+  echo "[INFO] --- consumer builder pod logs ---"
+  oc -n openshift-ptp logs consumer-builder -c consumer || true
+  echo "[INFO] --- end consumer builder pod logs ---"
+
+  if [[ "${run_status}" == "Succeeded" ]]; then
+    echo "[INFO] event-consumer build succeeded"
+  else
+    echo "[ERROR] event-consumer build failed (status: ${run_status})"
+    exit 1
+  fi
+
+  # The conformance suite creates the consumer pod in a different namespace
+  # (ptp-event-framework-test by default). Grant that namespace permission
+  # to pull the image we just pushed to the openshift-ptp image stream.
+  # The group binding works even before the target namespace exists.
+  local consumer_ns="${CONSUMER_NAMESPACE:-ptp-event-framework-test}"
+  oc policy add-role-to-group system:image-puller \
+    "system:serviceaccounts:${consumer_ns}" -n openshift-ptp
+  echo "[INFO] Granted image-puller to ${consumer_ns} serviceaccounts in openshift-ptp"
 }
 
 # ---------------------------------------------------------------------------
@@ -968,7 +1164,7 @@ echo "***************************************************"
 # ---------------------------------------------------------------------------
 step_marker "Build and deploy PTP operator"
 echo "[INFO] T5CI_VERSION=${T5CI_VERSION} PTP_REPO=${PTP_REPO} PTP_UNDER_TEST_BRANCH=${PTP_UNDER_TEST_BRANCH}"
-echo "[INFO] DEPLOY_UPSTREAM=${T5CI_DEPLOY_UPSTREAM:-false} EVENT_API=${EVENT_API_VERSION} TEST_MODES=${TEST_MODES[*]}"
+echo "[INFO] DEPLOY_UPSTREAM=${T5CI_DEPLOY_UPSTREAM:-false} EVENT_API=${EVENT_API_VERSION} ENABLE_EVENT_AUTH=${ENABLE_EVENT_AUTH} TEST_MODES=${TEST_MODES[*]}"
 
 if [[ "$T5CI_VERSION" =~ 4.1[2-5]+ ]]; then
   source "$HOME"/golang-1.20
@@ -996,6 +1192,7 @@ export REGISTRY="image-registry.openshift-image-registry.svc:5000"
 export IMG="${REGISTRY}/openshift-ptp/ptp-operator:${T5CI_VERSION}"
 export DAEMON_IMG="${REGISTRY}/openshift-ptp/linuxptp-daemon:${T5CI_VERSION}"
 export SIDECAR_IMG="${REGISTRY}/openshift-ptp/cloud-event-proxy:${T5CI_VERSION}"
+export CONSUMER_IMG_TAG="${REGISTRY}/openshift-ptp/cloud-event-consumer:${T5CI_VERSION}"
 # Downstream runs can point the operator at an externally built image (e.g. the
 # promoted payload image in the ocp namespace) via PTP_OPERATOR_IMAGE. In that
 # case there is nothing to build in the lab (the daemon/sidecar builds already
@@ -1024,6 +1221,32 @@ git clone "${PTP_REPO}" -b "${PTP_UNDER_TEST_BRANCH}" ptp-operator-under-test
 
 cd ptp-operator-under-test
 
+# Verify that the operator under test supports ENABLE_EVENT_AUTH when requested.
+# This check runs before the consumer image build so an unsupported branch
+# (e.g. release-5.1) fails fast without wasting time on the builder pod.
+if [[ "${ENABLE_EVENT_AUTH}" == "true" ]]; then
+  if ! grep -q 'name: ENABLE_EVENT_AUTH' config/manager/env.yaml 2>/dev/null; then
+    echo "[ERROR] ENABLE_EVENT_AUTH=true was requested but the operator at"
+    echo "[ERROR]   ${PTP_REPO} branch ${PTP_UNDER_TEST_BRANCH}"
+    echo "[ERROR] does not support it (config/manager/env.yaml has no ENABLE_EVENT_AUTH entry)."
+    echo "[ERROR] Release branches older than release-5.2 do not support secured events."
+    exit 1
+  fi
+  echo "[INFO] Operator at ${PTP_REPO}@${PTP_UNDER_TEST_BRANCH} supports ENABLE_EVENT_AUTH"
+fi
+
+# Build the event-consumer image when secured events are enabled and no
+# explicit CONSUMER_IMG was provided by the job. This uses the same
+# privileged pod mechanism as the main builder pod. Runs after the
+# operator support check so an unsupported branch fails fast.
+build_consumer_image
+
+# When the consumer was built from source, point CONSUMER_IMG at it.
+if [[ "${ENABLE_EVENT_AUTH}" == "true" && -z "${CONSUMER_IMG_EXPLICIT}" ]]; then
+  export CONSUMER_IMG="${CONSUMER_IMG_TAG}"
+  echo "[INFO] CONSUMER_IMG set to ${CONSUMER_IMG} (built from ${EVENT_CONSUMER_REPO}@${EVENT_CONSUMER_BRANCH})"
+fi
+
 # `make deploy` installs kustomize through hack/install_kustomize.sh on current
 # branches, which resolves the release via the unauthenticated GitHub API.
 # Shared CI egress IPs can exhaust that quota and fail the phase with "Github
@@ -1050,11 +1273,17 @@ fi
 grep -r "imagePullPolicy: IfNotPresent" --files-with-matches | awk '{print  "sed -i -e \"s@imagePullPolicy: IfNotPresent@imagePullPolicy: Always@g\" " $1 }' | bash
 
 # deploy ptp-operator
+# Pass ENABLE_EVENT_AUTH=true to `make deploy` when requested; never pass
+# SECURED (upstream rejects it after the rename to ENABLE_EVENT_AUTH).
 if [[ "${T5CI_DEPLOY_UPSTREAM:-false}" == "true" ]]; then
-  make deploy NAMESPACE=openshift-ptp \
-    IMG=${IMG} \
-    LINUXPTP_DAEMON_IMAGE=${DAEMON_IMG} \
-    SIDECAR_EVENT_IMAGE=${SIDECAR_IMG}
+  deploy_args=(
+    "NAMESPACE=openshift-ptp"
+    "IMG=${IMG}"
+    "LINUXPTP_DAEMON_IMAGE=${DAEMON_IMG}"
+    "SIDECAR_EVENT_IMAGE=${SIDECAR_IMG}"
+  )
+  [[ "${ENABLE_EVENT_AUTH}" == "true" ]] && deploy_args+=("ENABLE_EVENT_AUTH=true")
+  make deploy "${deploy_args[@]}"
 else
   # Downstream: forward any image overrides provided by the job config. Each
   # override replaces the operator's packaged quay.io/openshift origin default
@@ -1064,12 +1293,42 @@ else
   [[ -n "${LINUXPTP_DAEMON_IMAGE:-}" ]] && deploy_args+=("LINUXPTP_DAEMON_IMAGE=${LINUXPTP_DAEMON_IMAGE}")
   [[ -n "${KUBE_RBAC_PROXY_IMAGE:-}" ]] && deploy_args+=("KUBE_RBAC_PROXY_IMAGE=${KUBE_RBAC_PROXY_IMAGE}")
   [[ -n "${SIDECAR_EVENT_IMAGE:-}" ]] && deploy_args+=("SIDECAR_EVENT_IMAGE=${SIDECAR_EVENT_IMAGE}")
+  [[ "${ENABLE_EVENT_AUTH}" == "true" ]] && deploy_args+=("ENABLE_EVENT_AUTH=true")
   make deploy NAMESPACE=openshift-ptp "${deploy_args[@]}"
 fi
 
 step_marker "Wait for the linuxptp-daemon rollout"
 # wait until the linuxptp-daemon pods are ready
 retry_with_timeout 400 5 kubectl rollout status daemonset linuxptp-daemon -nopenshift-ptp --timeout=300s
+
+# When ENABLE_EVENT_AUTH=true, verify that the operator's reconciliation
+# updated the DaemonSet with the event-auth pod label before proceeding.
+# Without this check, kubectl rollout status may pass against the stale
+# (pre-event-auth) template, and the operator's later reconciliation
+# triggers an un-waited second rollout that races with cert provisioning.
+if [[ "${ENABLE_EVENT_AUTH}" == "true" ]]; then
+  step_marker "Wait for event-auth label on linuxptp-daemon DaemonSet"
+  event_auth_deadline=$((SECONDS + 300))
+  while true; do
+    label_val=$(kubectl get ds linuxptp-daemon -n openshift-ptp \
+      -o 'jsonpath={.spec.template.metadata.labels.ptp\.openshift\.io/event-auth}' 2>/dev/null || true)
+    if [[ "${label_val}" == "true" ]]; then
+      echo "[INFO] DaemonSet linuxptp-daemon has ptp.openshift.io/event-auth=true"
+      break
+    fi
+    if (( SECONDS > event_auth_deadline )); then
+      echo "[ERROR] DaemonSet linuxptp-daemon did not receive the"
+      echo "[ERROR] ptp.openshift.io/event-auth=true label within 300s."
+      echo "[ERROR] The operator may not have reconciled the ENABLE_EVENT_AUTH flag."
+      kubectl get ds linuxptp-daemon -n openshift-ptp -o yaml || true
+      exit 1
+    fi
+    echo "Waiting for ptp.openshift.io/event-auth=true label on the DaemonSet template..."
+    sleep 10
+  done
+  # The label update implies a new DaemonSet template; wait for the rollout.
+  retry_with_timeout 400 5 kubectl rollout status daemonset linuxptp-daemon -nopenshift-ptp --timeout=300s
+fi
 
 # ---------------------------------------------------------------------------
 # Enable PTP events on the cluster
