@@ -8,10 +8,24 @@ set -o pipefail
 # openshift/distributed-tracing-qe). The step fails when a test fails. The JUnit files, the Playwright
 # report, traces and screenshots are written to ARTIFACT_DIR.
 
-# Write a flat context file and the JUnit XMLs to SHARED_DIR so the qe-agent post-step can triage failures.
+# Copies a file to SHARED_DIR. SHARED_DIR is limited to 1 MiB in total, for all steps of the job, and going over it
+# loses everything this step shares: a file is copied only if the total stays below 700 KiB.
+function share_file() {
+    local size shared_size
+    size=$(wc -c < "$1") || return 1
+    shared_size=$(find -L "${SHARED_DIR}" -type f -exec cat {} + 2>/dev/null | wc -c) || true
+    # 700 KiB, less 16 KiB for qe-agent-context.json, which is written last.
+    if (( size + shared_size >= 700416 )); then
+        echo "Not shared with the qe-agent: $1 (${size} bytes, SHARED_DIR already holds ${shared_size} bytes)."
+        return 1
+    fi
+    cp "$1" "${SHARED_DIR}/$2" 2>/dev/null
+}
+
+# Write a flat context file and the JUnit XMLs with a failure to SHARED_DIR so the qe-agent post-step can triage failures.
 # SHARED_DIR only supports flat files (no subdirectories), is limited to 1 MiB in total, and must not get
-# screenshots, traces or videos: only the JUnit XMLs are copied. The Playwright traces and reports stay in
-# the artifacts of this step.
+# screenshots, traces or videos: only those JUnit XMLs and the Chainsaw output are copied. The Playwright traces
+# and reports stay in the artifacts of this step.
 function notify_qe_agent() {
     # The exit status of the step, before anything else runs: the step can fail before any JUnit file exists
     # (a failed clone, a missing password file, the time limit killing Chainsaw).
@@ -20,26 +34,29 @@ function notify_qe_agent() {
     grep -rqE --include='*.xml' '<(failure|error)[ >]' "${ARTIFACT_DIR}" 2>/dev/null && has_failures=true
     [[ "${rc}" -ne 0 ]] && has_failures=true
 
-    local i=0
-    while IFS= read -r xml; do
-        if [[ "$(wc -c < "${xml}")" -gt 307200 ]]; then
-            echo "Not copying ${xml} to SHARED_DIR: larger than 300 KiB."
-            continue
-        fi
-        cp "${xml}" "${SHARED_DIR}/qe-agent-junit-${i}.xml" 2>/dev/null || true
-        i=$((i + 1))
-    done < <(find "${ARTIFACT_DIR}" -name "*.xml" 2>/dev/null)
+    local i=0 junit_truncated=false xml
+    if [[ "${has_failures}" == "true" ]]; then
+        while IFS= read -r xml; do
+            if share_file "${xml}" "qe-agent-junit-${i}.xml"; then i=$((i + 1)); else junit_truncated=true; fi
+        done < <(grep -rlE --include='*.xml' '<(failure|error)[ >]' "${ARTIFACT_DIR}" 2>/dev/null)
 
-    # The Chainsaw JUnit file only says "exit status 1" for a failed step. The console output of Chainsaw names
-    # the step and has what the step printed and the catch operations collected (collector status, pod logs, events).
-    if [[ -s "${ARTIFACT_DIR}/chainsaw-output.log" ]]; then
-        tail -c 102400 "${ARTIFACT_DIR}/chainsaw-output.log" > "${SHARED_DIR}/qe-agent-ui-chainsaw-output.log" 2>/dev/null || true
+        # The Chainsaw JUnit file only says "exit status 1" for a failed step. The console output of Chainsaw names
+        # the step and has what the step printed and the catch operations collected (collector status, pod logs, events).
+        # Only the end of a long log is kept, and less of it when SHARED_DIR has no room.
+        local test_output="/tmp/qe-agent-test-output.log.gz" bytes
+        for bytes in 2097152 262144; do
+            [[ -s "${ARTIFACT_DIR}/chainsaw-output.log" ]] && tail -c "${bytes}" "${ARTIFACT_DIR}/chainsaw-output.log" | gzip > "${test_output}" &&
+                share_file "${test_output}" "qe-agent-test-output.log.gz" &&
+                echo "Shared up to the last ${bytes} bytes of the test output with the qe-agent." && break
+        done
     fi
 
     cat > "${SHARED_DIR}/qe-agent-context.json" <<EOF
 {
   "step_script_ref": "distributed-tracing/tests/opentelemetry-ui/upstream/distributed-tracing-tests-opentelemetry-ui-upstream-commands.sh",
   "has_test_failures": ${has_failures},
+  "junit_truncated": ${junit_truncated},
+  "junit_full_report": "${ARTIFACT_DIR}",
   "env": {}
 }
 EOF

@@ -29,10 +29,6 @@ Read `${SHARED_DIR}/qe-agent-context.json`. The test step writes it at exit time
 
 Fetch `https://raw.githubusercontent.com/openshift/release/main/ci-operator/step-registry/<step_script_ref>` for reference — this script is short (proxy setup, `HOME` export, `unset NAMESPACE`, then `run-suite`) and needs no adaptation; there is no repo clone or build to replay.
 
-## Step 0a — Verify Cluster Stability
-
-Mandatory, before Step 0b. Read `/tmp/qe-agent-modules/cluster-stability.md` and follow it. If missing: poll `oc get machineconfigpools.machineconfiguration.openshift.io` every 60s for up to 20 minutes until every pool is `UPDATED=True`, `UPDATING=False`, `DEGRADED=False`; if pools are listed but never become ready, classify `CLUSTER_INSTABILITY` (Step 5d) and skip to Step 6; if the query itself keeps failing, record the MCP status as unavailable, recommend a rerun and skip to Step 6.
-
 ## Step 0b — Re-establish the Test Environment
 
 The extension binary `openshift-logging-e2e-tests-tests-ext` is already on `PATH` in this pod's image (same base image as the test step). There is no repo to clone and no build step. Required adaptation from the fetched script:
@@ -47,7 +43,7 @@ No further setup is needed; proceed directly to Steps 1–6.
 
 ## Step 1 — Parse JUnit XMLs and Identify Failures
 
-Mandatory. Read `/tmp/qe-agent-modules/junit-triage.md` and follow it. Typical shared root causes here: operator crash, missing CRD, cluster resource contention, install failure. If missing: read `${QE_JUNIT_DIR}/qe-agent-junit-*.xml`, extract each suite name and failed `<testcase>` (`<failure>`/`<error>` message and full text), group by suite, and exit with a clear message if there are no files. If more than 5 tests fail, look for one shared root cause and diagnose the simplest failing test as the representative (Steps 2–5); with no pattern, diagnose individually, capped at 3. Write any pattern conclusion near the top of `${ARTIFACT_DIR}/qe-agent-analysis.md`.
+Mandatory. Read `/tmp/qe-agent-modules/junit-triage.md` and follow it. Typical shared root causes here: operator crash, missing CRD, cluster resource contention, install failure. If missing: read `${QE_JUNIT_DIR}/qe-agent-junit-*.xml`, extract each suite name and failed `<testcase>` (`<failure>`/`<error>` message and full text), group by suite, and take the failures that the XML files do not show from `${QE_JUNIT_DIR}/qe-agent-test-output.log`. Exit with a clear message only if no XML file has a failure and that log does not exist. If more than 5 tests fail, look for one shared root cause and diagnose the simplest failing test as the representative (Steps 2–5); with no pattern, diagnose individually, capped at 3. Write any pattern conclusion near the top of `${ARTIFACT_DIR}/qe-agent-analysis.md`.
 
 Failure messages include the `file:line` they cite. Test names follow the pattern `[sig-openshift-logging] Logging ... Author:<user>-<Importance>-<case-id>-<description>[PRGate][CLO]...` — the case ID is the numeric segment after `Author:<user>-<Importance>-`.
 
@@ -175,11 +171,11 @@ oc logs -n openshift-logging deploy/cluster-logging-operator --tail=500 \
   | head -100
 ```
 
-**Indicators of ordinary resource contention (not a bug):** a DaemonSet/StatefulSet pod stuck `ContainerCreating` or `Pending` while `oc describe pod` shows normal image-pull-in-progress or scheduling events, with no `CrashLoopBackOff`; a `service-ca.crt` key that appears in the relevant `*-gateway-ca-bundle` ConfigMap shortly after the failure. These are consistent with a resource-constrained or freshly-provisioned cluster taking longer than the test's fixed wait window, not a defect.
+**Indicators of ordinary resource contention (not a bug):** a DaemonSet/StatefulSet pod stuck `ContainerCreating` or `Pending` while `oc describe pod` shows normal image-pull-in-progress or scheduling events, with no `CrashLoopBackOff`; a `service-ca.crt` key that appears in the relevant `*-gateway-ca-bundle` ConfigMap shortly after the failure. These are consistent with a resource-constrained or freshly-provisioned cluster taking longer than the test's fixed wait window, not a product defect. On their own they are not `CLUSTER_INSTABILITY` either: use the routing below.
 
-Mandatory. Read `/tmp/qe-agent-modules/cluster-instability.md` (loop indicators and the four conditions for `CLUSTER_INSTABILITY`) and follow it. If missing: classify `CLUSTER_INSTABILITY` only when the MCPs were updating (or operator restarts correlate with the rollout) at the original run, all reruns pass cleanly and faster, and neither a test defect nor a reconciliation loop explains the failure; a loop is a `PRODUCT_BUG` (Step 5b); otherwise it takes precedence over `FLAKY` (Step 5d).
+Mandatory. Read `/tmp/qe-agent-modules/cluster-instability.md` (the evidence `CLUSTER_INSTABILITY` needs, and the loop indicators) and follow it. If missing: classify `CLUSTER_INSTABILITY` (Step 5d) only when a cluster disruption (node drained or NotReady, pod evicted, API server unavailable) hit the failing step at the time it failed, shown by the output or events of the original run, and neither the failing test itself, a test defect nor a reconciliation loop (a `PRODUCT_BUG`, Step 5b) explains it. MachineConfigPools that are updating now, or reruns that pass, are not evidence.
 
-Diagnostics identifying `TEST_ISSUE` go to Step 5a; `PRODUCT_BUG` goes to Step 5b. Otherwise: `CLUSTER_INSTABILITY` (per `cluster-instability.md`) takes precedence over `FLAKY` — proceed to Step 5d. If all 4 Step 3 reruns passed, classify `NOT_REPRODUCED` and go to Step 6 (pass/fail pattern as evidence, Outcome = rerun recommendation, no code change). Otherwise classify `FLAKY` and proceed to Step 5c.
+Diagnostics identifying `TEST_ISSUE` go to Step 5a; `PRODUCT_BUG` goes to Step 5b. Otherwise: `CLUSTER_INSTABILITY` (per `cluster-instability.md`) goes first — proceed to Step 5d. If all 4 Step 3 reruns passed, classify `NOT_REPRODUCED` and go to Step 6 (pass/fail pattern as evidence, Outcome = rerun recommendation, no code change). If the reruns were mixed, classify `FLAKY` and proceed to Step 5c. Otherwise (no rerun, an incomplete loop without a failure, or every rerun failed) classify `UNDETERMINED` and go to Step 6, no code change.
 
 ---
 
@@ -207,7 +203,7 @@ Mandatory. Read `/tmp/qe-agent-modules/test-fix-export.md` and follow "Fix a fla
 
 ## Step 5d — If CLUSTER_INSTABILITY: Write Incident Note
 
-Mandatory. Follow "Incident note" in `/tmp/qe-agent-modules/analysis-summary.md`. If missing: write `${ARTIFACT_DIR}/cluster-instability-report.md` with the AI-Generated Content banner, a one-sentence summary, an affected-tests table (suite / test case / original vs rerun duration), the root cause (include the Step 0a MCP snapshot), evidence, and a recommendation to rerun the CI job.
+Mandatory. Follow "Incident note" in `/tmp/qe-agent-modules/analysis-summary.md`. If missing: write `${ARTIFACT_DIR}/cluster-instability-report.md` with the AI-Generated Content banner, a one-sentence summary, an affected-tests table (suite / test case / original vs rerun duration), the root cause (the disruption, with its time next to the time of the failure), evidence, and a recommendation to rerun the CI job.
 
 ---
 

@@ -90,4 +90,4 @@ jq -n \
   > "${ARTIFACT_DIR}/jira-payload.json"
 ```
 
-Neither the bug report(s) nor the Jira description may contain raw credentials, tokens, passwords, or SHA-256 digests. Redact them as `[REDACTED]` in every evidence excerpt (operator logs, cluster events, JUnit failure text) before writing any of these files.
+Neither the bug report(s) nor the Jira description may contain raw credentials, tokens, passwords, or SHA-256 digests. Redact them as `[REDACTED]` in every evidence excerpt (operator logs, cluster events, JUnit failure text, test output) before writing any of these files.

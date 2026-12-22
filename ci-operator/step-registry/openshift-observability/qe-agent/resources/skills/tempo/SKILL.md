@@ -40,10 +40,6 @@ Read the script carefully. It is divided into two logical sections:
 1. **Setup** — everything before the `chainsaw test` commands: cloning repos, `oc apply`, `kubectl create`, CSV patches, `make build`, env variable setup
 2. **Test execution** — the `chainsaw test` invocations themselves
 
-## Step 0a — Verify Cluster Stability
-
-Mandatory, before Step 0b. Read `/tmp/qe-agent-modules/cluster-stability.md` and follow it. If missing: poll `oc get machineconfigpools.machineconfiguration.openshift.io` every 60s for up to 20 minutes until every pool is `UPDATED=True`, `UPDATING=False`, `DEGRADED=False`; if pools are listed but never become ready, classify `CLUSTER_INSTABILITY` (Step 5d) and skip to Step 6; if the query itself keeps failing, record the MCP status as unavailable, recommend a rerun and skip to Step 6.
-
 ## Step 0b — Re-establish the Test Environment
 
 Export any env vars from the `env` field, then **run the setup section of the fetched script** — the commands up to (but not including) the first `chainsaw test` invocation.
@@ -52,6 +48,7 @@ Required adaptations:
 
 | Script pattern | Adaptation |
 |---|---|
+| `notify_qe_agent` and its `trap` | Skip — it writes to `SHARED_DIR` |
 | `cp -R /tmp/<name>` (image mount) | Replace with `git clone <repo> <dest>` — find the repo URL from `oc get csv -o yaml \| grep github.com` |
 | `kubectl create -f <url>` (CRDs) | Use `kubectl apply -f <url>` — `create` fails if the CRD exists from the prior run |
 | `oc patch csv ...` | Skip — the operator is already patched; verify with `oc get csv -n openshift-tempo-operator` |
@@ -65,7 +62,7 @@ If `qe-agent-context.json` does not exist, infer the suite from the JUnit file n
 
 ## Step 1 — Parse JUnit XMLs and Identify Failures
 
-Mandatory. Read `/tmp/qe-agent-modules/junit-triage.md` and follow it. Typical shared root causes here: operator crash, missing CRD, network partition, install failure, MinIO/storage not ready. If missing: read `${QE_JUNIT_DIR}/qe-agent-junit-*.xml`, extract each suite name and failed `<testcase>` (`<failure>`/`<error>` message and full text), group by suite, and exit with a clear message if there are no files. If more than 5 tests fail, look for one shared root cause and diagnose the simplest failing test as the representative (Steps 2–5); with no pattern, diagnose individually, capped at 3. Write any pattern conclusion near the top of `${ARTIFACT_DIR}/qe-agent-analysis.md`.
+Mandatory. Read `/tmp/qe-agent-modules/junit-triage.md` and follow it. Typical shared root causes here: operator crash, missing CRD, network partition, install failure, MinIO/storage not ready. If missing: read `${QE_JUNIT_DIR}/qe-agent-junit-*.xml`, extract each suite name and failed `<testcase>` (`<failure>`/`<error>` message and full text), group by suite, and take the failures that the XML files do not show from `${QE_JUNIT_DIR}/qe-agent-test-output.log`. Exit with a clear message only if no XML file has a failure and that log does not exist. When `junit_truncated` is `true` in `${SHARED_DIR}/qe-agent-context.json`, some reports were not copied: say so and name the path in `junit_full_report`. Rerun a test that changes cluster-wide settings, such as the TLS profile, last and once only. If more than 5 tests fail, look for one shared root cause and diagnose the simplest failing test as the representative (Steps 2–5); with no pattern, diagnose individually, capped at 3. Write any pattern conclusion near the top of `${ARTIFACT_DIR}/qe-agent-analysis.md`.
 
 ---
 
@@ -182,7 +179,7 @@ After all 4 runs, count how many passed vs failed. Record the pass/fail pattern 
 - Look for very short `timeout` values in chainsaw steps (e.g., `timeout: 30s` where the operator may take longer to reconcile a TempoStack)
 - Look for assertions that depend on ordering of concurrent resources
 
-If the failure is reproducible even 1 out of 4 runs, classify as `FLAKY` and proceed to Step 5c to fix it.
+If even 1 of 4 runs fails, go to Step 4: `FLAKY` (Step 5c) only if it finds no other cause.
 
 ---
 
@@ -247,7 +244,7 @@ Classify as `TEST_ISSUE` when the test itself is wrong or stale:
 
 ### Cluster Instability indicators
 
-Before classifying as `CLUSTER_INSTABILITY`, rule out a tight operator reconciliation loop (which causes identical-looking API server pressure). Enable debug logging first:
+Before classifying as `CLUSTER_INSTABILITY`, rule out a tight operator reconciliation loop (which causes identical-looking API server pressure). Unless `settled=false`, enable debug logging first:
 
 ```bash
 CSV_NAME=$(oc get csv -n openshift-tempo-operator --no-headers \
@@ -273,7 +270,7 @@ oc logs -n openshift-tempo-operator deploy/tempo-operator-controller --tail=500 
   | head -100
 ```
 
-Mandatory. Read `/tmp/qe-agent-modules/cluster-instability.md` (loop indicators and the four conditions for `CLUSTER_INSTABILITY`) and follow it. If missing: classify `CLUSTER_INSTABILITY` only when the MCPs were updating (or operator restarts correlate with the rollout) at the original run, all reruns pass cleanly and faster, and neither a test defect nor a reconciliation loop explains the failure; a loop is a `PRODUCT_BUG` (Step 5b); otherwise it takes precedence over `FLAKY` (Step 5d).
+Mandatory. Read `/tmp/qe-agent-modules/cluster-instability.md` (the evidence `CLUSTER_INSTABILITY` needs, and the loop indicators) and follow it. If missing: classify `CLUSTER_INSTABILITY` (Step 5d) only when a cluster disruption (node drained or NotReady, pod evicted, API server unavailable) hit the failing step at the time it failed, shown by the output or events of the original run, and neither the failing test itself, a test defect nor a reconciliation loop (a `PRODUCT_BUG`, Step 5b) explains it. MachineConfigPools that are updating now, or reruns that pass, are not evidence. No cause found and no mixed reruns: `UNDETERMINED`, no fix.
 
 ---
 
@@ -295,7 +292,7 @@ Mandatory. Read `/tmp/qe-agent-modules/product-bug-report.md` and follow it. Aff
 
 ## Step 5c — If FLAKY: Fix and Export
 
-Mandatory. Read `/tmp/qe-agent-modules/test-fix-export.md` and follow "Fix a flaky test" and "Export the fix". If missing: make the minimal change that removes the race (no blanket retries), export as in Step 5a, and put the pass/fail pattern from the 4 reruns in `CHANGES.md`.
+Mandatory. Read `/tmp/qe-agent-modules/test-fix-export.md` and follow "Fix a flaky test" and "Export the fix". If missing: only if you can name the race, make the minimal change that removes it (no blanket retries), export as in Step 5a, and put the pass/fail pattern from the 4 reruns in `CHANGES.md`.
 
 If a step asserts state immediately after a resource is applied, add an explicit `wait` step before the assertion. Example:
 
@@ -318,7 +315,7 @@ Other common fixes: increase a `timeout: 30s` → `5m` to give the operator time
 
 ## Step 5d — If CLUSTER_INSTABILITY: Write Incident Note
 
-Mandatory. Follow "Incident note" in `/tmp/qe-agent-modules/analysis-summary.md`. If missing: write `${ARTIFACT_DIR}/cluster-instability-report.md` with the AI-Generated Content banner, a one-sentence summary, an affected-tests table (suite / test case / original vs rerun duration), the root cause (include the Step 0a MCP snapshot), evidence, and a recommendation to rerun the CI job.
+Mandatory. Follow "Incident note" in `/tmp/qe-agent-modules/analysis-summary.md`. If missing: write `${ARTIFACT_DIR}/cluster-instability-report.md` with the AI-Generated Content banner, a one-sentence summary, an affected-tests table (suite / test case / original vs rerun duration), the root cause (the disruption, with its time next to the time of the failure), evidence, and a recommendation to rerun the CI job.
 
 ---
 
@@ -331,7 +328,7 @@ Mandatory. Follow "Analysis summary" in `/tmp/qe-agent-modules/analysis-summary.
 ## Notes for CI context
 
 - The cluster is already provisioned and the Tempo operator is already installed — do not reinstall the operator
-- The test repo is set up by Step 0b using commands from the fetched step script — the repo path is the destination shown in the script (e.g., `/tmp/tempo-tests`). The qe-agent runs in a fresh pod so `/tmp/` is always empty at start; Step 0b populates it
+- The test repo is set up by Step 0b using commands from the fetched step script — the repo path is the destination shown in the script (e.g., `/tmp/tempo-tests`).
 - **GOPATH**: For Tempo stage and downstream tests, `GOPATH=/tmp/go`, `GOBIN=/tmp/go/bin`, `GOCACHE=/tmp/.cache/go-build` are set and `make build` is run during setup. Because each bash invocation starts a fresh shell, you must re-export `GOPATH`, `GOBIN`, `GOCACHE`, and `PATH` (with `GOBIN` prepended) at the start of any bash call in Steps 3–6 — without `PATH` updated, helper binaries compiled into `/tmp/go/bin` cannot be found by name
 - `$KUBECONFIG` is set and points to the test cluster; `oc`, `kubectl`, and `chainsaw` are available in PATH
 - All output files must go to `$ARTIFACT_DIR` (uploaded to GCS by the sidecar). Never write into `$SHARED_DIR`: it is a 1 MiB Kubernetes Secret synced when this pod exits, and files written there can fail the step.
