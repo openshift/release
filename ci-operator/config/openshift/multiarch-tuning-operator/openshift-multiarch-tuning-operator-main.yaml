@@ -1,7 +1,8 @@
-binary_build_commands: NO_DOCKER=1 make build
 build_root:
   project_image:
-    dockerfile_path: Dockerfile.ci
+    dockerfile_literal: |
+      FROM registry.access.redhat.com/ubi9/ubi
+      RUN dnf install -y git findutils && dnf clean all -y
 images:
   items:
   - additional_architectures:
@@ -14,11 +15,15 @@ images:
     to: multiarch-tuning-op-bundle
   - additional_architectures:
     - arm64
+    dockerfile_path: Dockerfile.ci
+    to: ci-test
+  - additional_architectures:
+    - arm64
     dockerfile_literal: |
       FROM quay.io/operator-framework/operator-sdk:v1.33.0 as osdk
-      FROM src
+      FROM ci-test
       COPY --from=osdk /usr/local/bin/operator-sdk /usr/local/bin/
-    from: src
+    from: ci-test
     to: operator-sdk-mto
 operator:
   bundles:
@@ -32,7 +37,9 @@ operator:
     with: pipeline:multiarch-tuning-operator
 promotion:
   to:
-  - namespace: ocp
+  - excluded_images:
+    - ci-test
+    namespace: ocp
     tag: main
 releases:
   initial:
@@ -81,63 +88,63 @@ tests:
   - arm64
   commands: NO_DOCKER=1 make fmt && make verify-diff
   container:
-    from: src
+    from: ci-test
   skip_if_only_changed: (^docs/)|((^|/)OWNERS(_ALIASES)?$)|((^|/)[A-Za-z]+\.md$)|((^|/)\.github/)|((^|/)\.tekton/)|((^|/)bundle\.Dockerfile$)|((^|/)rpms\.lock\.yaml$)
 - as: vet
   capabilities:
   - arm64
   commands: NO_DOCKER=1 make vet && make verify-diff
   container:
-    from: src
+    from: ci-test
   skip_if_only_changed: (^docs/)|((^|/)OWNERS(_ALIASES)?$)|((^|/)[A-Za-z]+\.md$)|((^|/)\.github/)|((^|/)\.tekton/)|((^|/)bundle\.Dockerfile$)|((^|/)rpms\.lock\.yaml$)
 - as: vendor
   capabilities:
   - arm64
   commands: NO_DOCKER=1 make vendor && make verify-diff
   container:
-    from: src
+    from: ci-test
   skip_if_only_changed: (^docs/)|((^|/)OWNERS(_ALIASES)?$)|((^|/)[A-Za-z]+\.md$)|((^|/)\.github/)|((^|/)\.tekton/)|((^|/)bundle\.Dockerfile$)|((^|/)rpms\.lock\.yaml$)
 - as: goimports
   capabilities:
   - arm64
   commands: NO_DOCKER=1 make goimports && make verify-diff
   container:
-    from: src
+    from: ci-test
   skip_if_only_changed: (^docs/)|((^|/)OWNERS(_ALIASES)?$)|((^|/)[A-Za-z]+\.md$)|((^|/)\.github/)|((^|/)\.tekton/)|((^|/)bundle\.Dockerfile$)|((^|/)rpms\.lock\.yaml$)
 - as: lint
   capabilities:
   - arm64
   commands: NO_DOCKER=1 make lint && make verify-diff
   container:
-    from: src
+    from: ci-test
   skip_if_only_changed: (^docs/)|((^|/)OWNERS(_ALIASES)?$)|((^|/)[A-Za-z]+\.md$)|((^|/)\.github/)|((^|/)\.tekton/)|((^|/)bundle\.Dockerfile$)|((^|/)rpms\.lock\.yaml$)
 - as: sast
   capabilities:
   - arm64
   commands: NO_DOCKER=1 make gosec && make verify-diff
   container:
-    from: src
+    from: ci-test
   skip_if_only_changed: (^docs/)|((^|/)OWNERS(_ALIASES)?$)|((^|/)[A-Za-z]+\.md$)|((^|/)\.github/)|((^|/)\.tekton/)|((^|/)bundle\.Dockerfile$)|((^|/)rpms\.lock\.yaml$)
 - as: manifests
   capabilities:
   - arm64
   commands: NO_DOCKER=1 make manifests && make verify-diff
   container:
-    from: src
+    from: ci-test
   skip_if_only_changed: (^docs/)|((^|/)OWNERS(_ALIASES)?$)|((^|/)[A-Za-z]+\.md$)|((^|/)\.github/)|((^|/)\.tekton/)|((^|/)bundle\.Dockerfile$)|((^|/)rpms\.lock\.yaml$)
 - as: generate
   capabilities:
   - arm64
   commands: NO_DOCKER=1 make generate && make verify-diff
   container:
-    from: src
+    from: ci-test
   skip_if_only_changed: (^docs/)|((^|/)OWNERS(_ALIASES)?$)|((^|/)[A-Za-z]+\.md$)|((^|/)\.github/)|((^|/)\.tekton/)|((^|/)bundle\.Dockerfile$)|((^|/)rpms\.lock\.yaml$)
 - as: unit
   capabilities:
   - arm64
   commands: NO_DOCKER=1 make unit
   container:
-    from: src
+    from: ci-test
   skip_if_only_changed: (^docs/)|((^|/)OWNERS(_ALIASES)?$)|((^|/)[A-Za-z]+\.md$)|((^|/)\.github/)|((^|/)\.tekton/)|((^|/)bundle\.Dockerfile$)|((^|/)rpms\.lock\.yaml$)
 - as: security
   capabilities:
