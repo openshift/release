@@ -355,8 +355,6 @@ recover_fenced_node() {
 
   sleep 30
 
-  run_on_node "${SURVIVE_NODE}" \
-    "pcs stonith update ${FENCE_NODE}_redfish action=reboot --force" || true
   run_on_node "${SURVIVE_NODE}" "pcs property set stonith-action=reboot" || true
 
   oc wait "node/${FENCE_NODE}" --for=condition=Ready --timeout=10m || true
@@ -375,23 +373,17 @@ echo "--- Fencing ${FENCE_NODE} ---"
 echo "Pre-fence pcs status:"
 run_on_node "${SURVIVE_NODE}" "pcs status" || true
 
-echo "Setting STONITH action to off for ${FENCE_NODE}..."
-run_on_node "${SURVIVE_NODE}" \
-  "pcs stonith update ${FENCE_NODE}_redfish action=off --force"
-
 # Force power-off fencing cluster-wide. pacemaker's stonith-action property
-# defaults to reboot: when corosync marks the fenced node lost, the cluster
-# fences it again with a reboot operation, and pcmk_reboot_action (default
-# reboot) overrides the device's action=off parameter above. The node then
-# powers back on within minutes and the scheduler places the replacement VM
-# back onto it, defeating the failover scenario. stonith-action=off keeps the
-# node powered off until recover_fenced_node restores the default.
+# defaults to reboot: if the cluster triggers fencing during the test, the
+# node would be powered off and straight back on. With stonith-action=off
+# the fenced node stays powered off until recover_fenced_node restores the
+# default.
 run_on_node "${SURVIVE_NODE}" "pcs property set stonith-action=off"
 RECOVERY_NEEDED=true
 
-echo "Fencing ${FENCE_NODE}..."
+echo "Fencing ${FENCE_NODE} (power-off)..."
 run_on_node "${SURVIVE_NODE}" \
-  "pcs stonith fence ${FENCE_NODE}"
+  "pcs stonith fence ${FENCE_NODE} --off"
 
 echo "Waiting for pcs to confirm etcd running on ${SURVIVE_NODE} and stopped on ${FENCE_NODE}..."
 FENCE_CONFIRMED=false
