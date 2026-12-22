@@ -274,18 +274,6 @@ if grep -q 'non-rotational' /tmp/drbd-setup; then
   echo "Patched ROTA check in drbd-setup"
 fi
 
-# Enable spatch-as-a-service (SPAAS): the DRBD build image ships without
-# coccinelle (spatch), so the module build cannot generate compat.patch for
-# RHCOS 10 kernels (6.12 el10, 5.0/5.1 nightlies) locally and the KMM build
-# fails in Makefile.spatch. SPAAS=false is only needed for offline/
-# disconnected installs; CI clusters have egress. Per ODF team guidance.
-if grep -q 'SPAAS' /tmp/drbd-setup; then
-  sed -i 's/SPAAS=no/SPAAS=true/g; s/SPAAS=false/SPAAS=true/g; s/SPAAS:-no/SPAAS:-true/g; s/SPAAS:-false/SPAAS:-true/g' /tmp/drbd-setup
-  echo "Enabled spatch-as-a-service in drbd-setup"
-else
-  echo "WARNING: no SPAAS setting found in drbd-setup; module build may fail on RHCOS 10"
-fi
-
 echo "Copying drbd-setup script and kubeconfig to hypervisor..."
 scp "${SSHOPTS[@]}" /tmp/drbd-setup "root@${IP}:/tmp/drbd-setup"
 scp "${SSHOPTS[@]}" "${KUBECONFIG}" "root@${IP}:/tmp/kubeconfig"
