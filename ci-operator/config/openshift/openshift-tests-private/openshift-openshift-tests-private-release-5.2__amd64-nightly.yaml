@@ -4293,12 +4293,11 @@ tests:
     pre:
     - chain: baremetal-lab-ipi-conf-virtual-media
     - as: write-legacy-tls-adherence-manifest
-      from: cli
       commands: |
         set -o nounset
         set -o errexit
         set -o pipefail
-        cat > "${SHARED_DIR}/manifest_apiserver.yaml" <<'EOF'
+        cat > "${SHARED_DIR}/manifest_cluster-apiserver-02-config.yml" <<'EOF'
         apiVersion: config.openshift.io/v1
         kind: APIServer
         metadata:
@@ -4309,6 +4308,7 @@ tests:
             modern: {}
           tlsAdherence: LegacyAdheringComponentsOnly
         EOF
+      from: cli
       resources:
         requests:
           cpu: 10m
@@ -4316,7 +4316,6 @@ tests:
     - chain: baremetal-lab-ipi-install
     test:
     - as: enable-strict-tls-adherence
-      from: cli
       commands: |
         set -o nounset
         set -o errexit
@@ -4325,6 +4324,7 @@ tests:
         oc wait co baremetal --for=condition=Available=True --timeout=15m
         oc wait co baremetal --for=condition=Progressing=False --timeout=15m
         oc wait co baremetal --for=condition=Degraded=False --timeout=15m
+      from: cli
       resources:
         requests:
           cpu: 100m
