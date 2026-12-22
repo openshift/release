@@ -41,8 +41,8 @@ sed -i "s|\"auths\":{|\"auths\":{\"${MIRROR_REGISTRY_HOST}\":{\"auth\":\"${regis
 # of the tags it pins. Until v0.7.0-rc.2 (OPCT-520) the command does not
 # list the dedicated controller image, which is mirrored explicitly below.
 opct_bin_dir=$(mktemp -d)
-oc image extract "${OPCT_CLI_IMAGE}" --registry-config="${new_pull_secret}" \
-    --file=/usr/bin/opct --to="${opct_bin_dir}"
+(cd "${opct_bin_dir}" && oc image extract "${OPCT_CLI_IMAGE}" --registry-config="${new_pull_secret}" \
+    --file=/usr/bin/opct)
 OPCT_CLI="${opct_bin_dir}/opct"
 chmod u+x "${OPCT_CLI}"
 
