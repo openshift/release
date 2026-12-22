@@ -18,6 +18,13 @@ else
     cp test/e2e/manifest.yaml ${SHARED_DIR}/${TEST_CSI_DRIVER_MANIFEST}
 fi
 
+# Prefer the new job parameter, then the legacy alias while private configs sync.
+# Both explicit parameters take precedence over the provider default.
+MANILA_SHARE_NETWORK_ID="${OPENSTACK_SHARE_NETWORK_ID:-${MANILA_SHARE_NETWORK_ID:-}}"
+if [[ -z "${MANILA_SHARE_NETWORK_ID:-}" && -f "${SHARED_DIR}/OPENSTACK_SHARE_NETWORK_ID" ]]; then
+    MANILA_SHARE_NETWORK_ID="$(<"${SHARED_DIR}/OPENSTACK_SHARE_NETWORK_ID")"
+fi
+
 # For DHSS=true environments (driver_handles_share_servers=true), we need to create
 # a new StorageClass with the shareNetworkID parameter. StorageClass parameters are
 # immutable, so we can't patch the existing csi-manila-default StorageClass.
