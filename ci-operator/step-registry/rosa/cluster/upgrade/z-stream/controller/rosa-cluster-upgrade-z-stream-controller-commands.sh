@@ -30,15 +30,18 @@ record_result() {
     >>"${results_file}"
 }
 
-worker_name_for_target() {
-  local target="$1"
-  printf 'rosa-hcp-z-stream-upgrade-%s\n' "${target//./-}"
+worker_name_for_version() {
+  local version="$1"
+  printf '%s-%s\n' "${WORKER_TARGET_PREFIX}" "${version//./-}"
 }
 
 trigger_worker() {
   local stream="$1" source="$2" target="$3"
-  local worker_name start_time manifest
-  worker_name="$(worker_name_for_target "${target}")"
+  local worker_name worker_target worker_job upgrade_channel start_time manifest
+  worker_name="$(worker_name_for_version "${target}")"
+  worker_target="$(worker_name_for_version "${stream}")"
+  worker_job="periodic-ci-openshift-online-rosa-e2e-main-upgrade-${worker_target}"
+  upgrade_channel="${TARGET_CHANNEL_GROUP}-${stream}"
 
   if oc --kubeconfig="${PROW_KUBECONFIG}" -n "${PROW_NAMESPACE}" get prowjob "${worker_name}" >/dev/null 2>&1; then
     log "Worker ProwJob ${worker_name} already exists for ${source} -> ${target}"
@@ -51,10 +54,13 @@ trigger_worker() {
     jq \
       --arg name "${worker_name}" \
       --arg namespace "${PROW_NAMESPACE}" \
-      --arg worker_target "${WORKER_TARGET}" \
+      --arg worker_target "${worker_target}" \
+      --arg worker_job "${worker_job}" \
       --arg stream "${stream}" \
       --arg source "${source}" \
       --arg target "${target}" \
+      --arg source_channel_group "${CHANNEL_GROUP}" \
+      --arg upgrade_channel "${upgrade_channel}" \
       --arg start_time "${start_time}" '
         del(
           .metadata.creationTimestamp,
@@ -75,20 +81,24 @@ trigger_worker() {
         | .metadata.labels["rosa.openshift.io/z-stream"] = $stream
         | .metadata.labels["rosa.openshift.io/z-stream-source"] = $source
         | .metadata.labels["rosa.openshift.io/z-stream-target"] = $target
-        | .metadata.annotations["prow.k8s.io/job"] = $name
-        | .spec.job = $name
+        | .metadata.annotations["prow.k8s.io/job"] = $worker_job
+        | .spec.job = $worker_job
         | .spec.type = "periodic"
         | .spec.decoration_config.timeout = "8h0m0s"
         | .spec.pod_spec.containers[0].args = (
             [
               .spec.pod_spec.containers[0].args[]
+              | select(startswith("--multi-stage-param=CHANNEL_GROUP=") | not)
               | select(startswith("--multi-stage-param=OPENSHIFT_VERSION=") | not)
+              | select(startswith("--multi-stage-param=UPGRADE_CHANNEL=") | not)
               | select(startswith("--multi-stage-param=Z_STREAM_SOURCE_VERSION=") | not)
               | select(startswith("--multi-stage-param=Z_STREAM_TARGET_VERSION=") | not)
               | if startswith("--target=") then "--target=" + $worker_target else . end
             ]
             + [
+                "--multi-stage-param=CHANNEL_GROUP=" + $source_channel_group,
                 "--multi-stage-param=OPENSHIFT_VERSION=" + $stream,
+                "--multi-stage-param=UPGRADE_CHANNEL=" + $upgrade_channel,
                 "--multi-stage-param=Z_STREAM_SOURCE_VERSION=" + $source,
                 "--multi-stage-param=Z_STREAM_TARGET_VERSION=" + $target
               ]
@@ -98,7 +108,7 @@ trigger_worker() {
   )"
 
   if printf '%s\n' "${manifest}" | oc --kubeconfig="${PROW_KUBECONFIG}" create -f - >/dev/null; then
-    log "Triggered worker ProwJob ${worker_name} for ${source} -> ${target}"
+    log "Triggered worker ProwJob ${worker_name} for ${source} -> ${target} on ${upgrade_channel}"
     printf '%s\n' "${worker_name}"
     return 0
   fi
@@ -142,6 +152,7 @@ log "Looking up controller ProwJob ${PROW_JOB_ID} in namespace ${PROW_NAMESPACE}
 # Cloning it preserves the generated ci-operator arguments, cluster placement,
 # decoration, secrets and profile mounts without maintaining a second raw job spec.
 controller_prowjob="$(oc --kubeconfig="${PROW_KUBECONFIG}" -n "${PROW_NAMESPACE}" get prowjob "${PROW_JOB_ID}" -o json)"
+is_rehearsal="$(jq -r '.metadata.labels["ci.openshift.io/rehearse"] != null' <<<"${controller_prowjob}")"
 target_arg_count="$(jq '[.spec.pod_spec.containers[0].args[] | select(startswith("--target="))] | length' <<<"${controller_prowjob}")"
 if [[ "${target_arg_count}" != "1" ]]; then
   log "ERROR: controller ProwJob must contain exactly one ci-operator --target argument"
@@ -162,8 +173,12 @@ else
   exit 1
 fi
 
-if ! versions_json="$(rosa list versions --channel-group "${CHANNEL_GROUP}" --hosted-cp -o json)"; then
-  log "ERROR: failed to fetch ROSA HCP versions from ${CHANNEL_GROUP}"
+if ! source_versions_json="$(rosa list versions --channel-group "${CHANNEL_GROUP}" --hosted-cp -o json)"; then
+  log "ERROR: failed to fetch ROSA HCP source versions from ${CHANNEL_GROUP}"
+  exit 1
+fi
+if ! target_versions_json="$(rosa list versions --channel-group "${TARGET_CHANNEL_GROUP}" --hosted-cp -o json)"; then
+  log "ERROR: failed to fetch ROSA HCP target versions from ${TARGET_CHANNEL_GROUP}"
   exit 1
 fi
 
@@ -200,53 +215,44 @@ for stream in ${SUPPORTED_STREAMS}; do
     continue
   fi
 
-  readarray -t stream_versions < <(
-    jq -r --arg prefix "${stream}." '
-      .[]
-      | select(.enabled != false)
-      | select(.raw_id | startswith($prefix))
-      | select(.raw_id | test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))
-      | .raw_id
-    ' <<<"${versions_json}" | sort -Vu
-  )
-  target_index=-1
-  for i in "${!stream_versions[@]}"; do
-    if [[ "${stream_versions[$i]}" == "${target_version}" ]]; then
-      target_index="${i}"
-      break
-    fi
-  done
-  if (( target_index < 0 )); then
-    record_result "${stream}" wait "target is not in the ROSA HCP catalog" "" "${target_version}"
-    continue
-  fi
-  if (( target_index == 0 )); then
-    record_result "${stream}" wait "target has no preceding ROSA HCP patch" "" "${target_version}"
-    continue
-  fi
-  source_version="${stream_versions[$((target_index - 1))]}"
-
-  upgrade_available="$(
-    jq -r --arg source "${source_version}" --arg target "${target_version}" '
-      any(.[];
-        .raw_id == $source
-        and ((.available_upgrades // []) | index($target) != null)
-      )
-    ' <<<"${versions_json}"
+  target_available="$(
+    jq -r --arg target "${target_version}" '
+      any(.[]; .enabled != false and .raw_id == $target)
+    ' <<<"${target_versions_json}"
   )"
-  if [[ "${upgrade_available}" != "true" ]]; then
-    record_result "${stream}" wait "ROSA does not advertise the exact upgrade" "${source_version}" "${target_version}"
+  if [[ "${target_available}" != "true" ]]; then
+    record_result "${stream}" wait "target is not in the ROSA HCP ${TARGET_CHANNEL_GROUP} catalog" "" "${target_version}"
     continue
   fi
 
-  worker_prowjob="$(worker_name_for_target "${target_version}")"
+  source_version="$(
+    jq -r --arg prefix "${release_prefix}" --arg target "${target_version}" '
+      ($target | split(".")[2] | tonumber) as $target_patch
+      | [
+          .[]
+          | select(.enabled != false)
+          | .raw_id
+          | strings
+          | select(startswith($prefix) and test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))
+          | {version: ., patch: (split(".")[2] | tonumber)}
+          | select(.patch < $target_patch)
+        ]
+      | max_by(.patch).version // empty
+    ' <<<"${source_versions_json}"
+  )"
+  if [[ -z "${source_version}" ]]; then
+    record_result "${stream}" wait "no preceding ROSA HCP patch in the ${CHANNEL_GROUP} catalog" "" "${target_version}"
+    continue
+  fi
+
+  worker_prowjob="$(worker_name_for_version "${target_version}")"
   if oc --kubeconfig="${PROW_KUBECONFIG}" -n "${PROW_NAMESPACE}" get prowjob "${worker_prowjob}" >/dev/null 2>&1; then
     record_result "${stream}" already-triggered "worker ProwJob already exists" "${source_version}" "${target_version}" "" "0" "${worker_prowjob}"
     continue
   fi
 
   # The release detail endpoint generates a changelog, so query it only after
-  # the catalog, upgrade path, and idempotency checks have passed. The lighter
+  # the catalog and idempotency checks have passed. The lighter
   # latest and tags endpoints do not expose the release creation time.
   detail_url="${RELEASE_CONTROLLER_BASE_URL}/api/v1/releasestream/${release_stream}/release/${target_version}"
   if ! release_detail="$(curl -fsSL --connect-timeout 10 --max-time 60 --retry 2 --retry-delay 5 "${detail_url}")"; then
@@ -268,6 +274,14 @@ for stream in ${SUPPORTED_STREAMS}; do
   fi
   if (( age_seconds >= Z_STREAM_RELEASE_MAX_AGE_SECONDS )); then
     record_result "${stream}" ignore "release is outside the new-release window" "${source_version}" "${target_version}" "${created}" "${age_seconds}"
+    continue
+  fi
+
+  # Rehearsals include a resolved configuration for only the controller target.
+  # Rehearse the named worker directly to test its upgrade workflow.
+  if [[ "${is_rehearsal}" == "true" ]]; then
+    log "Rehearsal selected $(worker_name_for_version "${stream}") for ${source_version} -> ${target_version}"
+    record_result "${stream}" would-trigger "worker dispatch is skipped in controller rehearsals" "${source_version}" "${target_version}" "${created}" "${age_seconds}" "${worker_prowjob}"
     continue
   fi
 
