@@ -1,0 +1,32 @@
+ref:
+  as: dpf-sim-aws-dpusimaas
+  from: upi-installer
+  commands: dpf-sim-aws-dpusimaas-commands.sh
+  grace_period: 5m
+  timeout: 2h30m0s
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  env:
+  - name: DPUSIMAAS_REPO
+    default: "https://github.com/omertuc/dpusimaas.git"
+    documentation: dpusimaas, which leases the simulated DPUs.
+  - name: DPUSIMAAS_REF
+    default: "simulated-dpus"
+    documentation: The dpusimaas branch or tag to build.
+  - name: DPUSIM_REPO
+    default: "https://github.com/omertuc/openshift-dpf.git"
+    documentation: Where dpusim (sim/dpusim), the simulator dpusimaas drives, comes from.
+  - name: DPUSIM_REF
+    default: "simulated-dpus"
+    documentation: The branch or tag of DPUSIM_REPO to build dpusim from.
+  - name: DPF_SIM_MAX_DPUS
+    default: "2"
+    documentation: How many simulated DPUs (and hosts) dpusimaas may lease.
+  documentation: |-
+    Builds dpusimaas and dpusim on the aarch64 hypervisor and deploys them across both
+    hypervisors with LAN_MODE=private: their own LAN (dpusimaas make private-lan), routed by the
+    aarch64 hypervisor, which the VPC routes back to. Builds the patched QEMU on the x86 one, then
+    leases and releases a DPU (make smoke). The service answers on the private LAN's gateway
+    (http://<.1 of the LAN>), which the simulated hosts reach it at.
