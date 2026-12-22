@@ -20,28 +20,13 @@ if [ -n "${OPCT_DEV_EXTRA_CMD:-}" ]; then
 elif [ "${OPCT_RUN_MODE:-}" == "disconnected" ]; then
     echo "Running OPCT with disconnected mode"
 
-    # Shadow the shared dump_opct_namespace helper with a bounded version:
-    # on a disconnected cluster the API is reachable only through the
-    # bastion proxy, and an unbounded `oc adm inspect` can hang for hours
-    # after an early failure. The dump always runs (not only on failure):
-    # sonobuoy deletes the plugin pods before the post-step must-gather,
-    # so this is the only place the tests-container logs are captured.
-    dump_opct_namespace() {
-      rc=$?
-      rm -f "${SHARED_DIR}/opct-pull-secret" || true
-      show_msg "Dumping namespace (bounded to 5m)"
-      mkdir -p "${ARTIFACT_DIR}/opct-namespace-logs"
-      timeout 300 oc adm inspect ns/opct --dest-dir=/tmp/opct-inspect || true
-      tar cfz "${ARTIFACT_DIR}/oc-inspect-opct.tar.gz" /tmp/opct-inspect || true
-      for p in $(oc get pods -n opct -o name 2>/dev/null); do
-        for c in $(oc get -n opct "$p" -o jsonpath='{.spec.containers[*].name}' 2>/dev/null); do
-          oc logs -n opct "$p" -c "$c" --tail=2000 > "${ARTIFACT_DIR}/opct-namespace-logs/${p##*/}-${c}.log" 2>/dev/null || true
-        done
-      done
-      show_msg "Done with code=$rc"
-      exit $rc
-    }
-    trap dump_opct_namespace EXIT TERM INT
+    # Always dump the namespace on exit (not only on failure): sonobuoy
+    # deletes the plugin pods before the post-step must-gather, so this is
+    # the only place the tests-container logs are captured. The shared
+    # dump_opct_namespace helper runs the bounded dump; the local trap
+    # only removes the merged pull secret first.
+    export OPCT_DUMP_ALWAYS=1
+    trap 'rm -f "${SHARED_DIR}/opct-pull-secret"; dump_opct_namespace' EXIT TERM INT
 
     # Trust the bastion mirror registry's self-signed CA so preflight
     # image accessibility checks (oc image info) succeed. The step
