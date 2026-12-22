@@ -94,7 +94,6 @@ elif [ "${OPCT_RUN_MODE:-}" == "disconnected" ]; then
         --workflow=disconnected \
         --image-repository="${MIRROR_REPO}" \
         --extensions-payload-image="${EXTENSIONS_PAYLOAD_IMAGE}" \
-        --plugins-image="${MIRROR_REPO}/plugin-openshift-tests:${OPCT_PLUGIN_SRC##*:}" \
         --validation-timeout=900 \
         --validation-retry-interval=30
 elif [ "${OPCT_RUN_MODE:-}" == "upgrade" ]; then
