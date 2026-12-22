@@ -1,0 +1,36 @@
+ref:
+  as: mco-conf-day2-kubelet-memoryqos
+  from: cli
+  commands: mco-conf-day2-kubelet-memoryqos-commands.sh
+  resources:
+    requests:
+      cpu: 10m
+      memory: 100Mi
+  env:
+    - name: MCO_CONF_DAY2_MEMORYQOS_TIMEOUT
+      default: "45m"
+      documentation: |
+        Maximum time to wait for the master MachineConfigPool to roll out
+        the MemoryQoS drop-in MachineConfig.
+  documentation: |-
+    This step creates a MachineConfig that drops a KubeletConfiguration
+    fragment into /etc/openshift/kubelet.conf.d/80-memory-qos.conf on the
+    masters, setting memoryReservationPolicy: TieredReservation.
+
+    Since kubelet 1.37 the MemoryQoS feature gate is Beta and enabled by
+    default, but the default policy (None) writes nothing. TieredReservation
+    makes kubelet set memory.low on the Burstable QoS cgroup equal to the
+    sum of pod memory requests in that tier, and memory.min on Guaranteed
+    pods' cgroups. memoryThrottlingFactor stays null, so no memory.high is
+    written and pods without limits remain uncapped.
+
+    This protects the whole Burstable tier (etcd, kube-apiserver, and the
+    other control-plane pods) from node-level reclaim pressure. It is a
+    tier-level protection: memory pages inside the tier still compete with
+    each other, so it complements rather than replaces per-pod floors.
+
+    The step waits for the master pool to roll out (one rolling reboot per
+    master, as with any kubelet configuration change) and verifies both the
+    effective memoryReservationPolicy via each node's /configz and a
+    non-zero memory.low on the kubepods-burstable.slice cgroup of every
+    master.
