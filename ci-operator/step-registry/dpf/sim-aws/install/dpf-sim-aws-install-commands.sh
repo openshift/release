@@ -7,6 +7,8 @@ source "${SHARED_DIR}/dpf-sim-ssh-user.sh"
 # shellcheck disable=SC1091
 source "${SHARED_DIR}/dpf-sim-hypervisors.env"
 mode=${DPF_DEPLOYMENT_MODE:-host-trusted}
+count=${DPF_SIM_DPU_COUNT:-1}
+[[ $count == 1 || ( $count == 2 && $mode == zero-trust ) ]]
 case "$mode" in
   host-trusted)
     # shellcheck disable=SC1091
@@ -123,7 +125,7 @@ chmod 600 "${overrides}"
   if [[ -n "${HOSTED_OPENSHIFT_VERSION}" ]]; then
     echo "HOSTED_OPENSHIFT_VERSION=${HOSTED_OPENSHIFT_VERSION}"
   fi
-  echo 'WORKER_COUNT=1'
+  echo "WORKER_COUNT=$count"
   if [[ $mode == host-trusted ]]; then
     printf '%s\n' \
       "WORKER_NAME=${SIM_WORKER_1_NAME}" \
@@ -145,6 +147,18 @@ chmod 600 "${overrides}"
       "ZT_DPU_BMC_ROOT_PASSWORD=${SIM_DPU_REDFISH_PASSWORD}" \
       'ZT_DPU_DISCOVERY_MODE=static' \
       'ZT_AUTO_POWER_CYCLE=true'
+    if [[ $count == 2 ]]; then
+      # The inventory file is private. Only emit the validated second chassis
+      # into the installer's private overrides; never print it to CI logs.
+      jq -er '
+        .[1] | select(.host==null and .mode=="zero-trust"
+          and (.serial|test("^[A-Za-z0-9-]+$")) and (.ip|test("^[0-9]+(\\.[0-9]+){3}$"))
+          and all(.ipmi_user,.ipmi_password; type=="string" and length>0 and test("^[^\\r\\n]+$"))) |
+        "DPU2_SERIAL=\(.serial|ascii_downcase)", "DPU2_BMC_IP=\(.ip)",
+        "WORKER_2_NAME=sim-chassis-2", "WORKER_2_BMC_IP=\(.ip)",
+        "WORKER_2_BMC_USER=\(.ipmi_user)", "WORKER_2_BMC_PASSWORD=\(.ipmi_password)"
+      ' "${SHARED_DIR}/dpf-sim-leases.json"
+    fi
   fi
   if [[ -n "$image" ]]; then
     echo "DPF_HCP_PROVISIONER_IMAGE_REPO=${image%:*}"

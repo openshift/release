@@ -162,7 +162,7 @@ tests:
     workflow: dpf-sim-aws
   timeout: 4h0m0s
 - always_run: false
-  as: e2e-sim-aws-zero-trust-provision
+  as: e2e-sim-aws-zero-trust-hbn
   steps:
     cluster_profile: aws-edge-infra
     dependencies:
@@ -170,7 +170,8 @@ tests:
     env:
       BASE_DOMAIN: edge-sro.rhecoeng.com
       DPF_DEPLOYMENT_MODE: zero-trust
-      DPF_INSTALLER_REF: simulated-dpus-zero-trust-readiness-v1
+      DPF_INSTALLER_REF: simulated-dpus-zero-trust-readiness-v2
+      DPF_SIM_DPU_COUNT: "2"
       DPF_SIM_DPU_MEMORY_MIB: "24576"
       DPF_SIM_STRICT_BFB_REGISTRY: "true"
       DPUSIM_REF: simulated-dpus-zero-trust-nvconfig-v1
@@ -190,7 +191,7 @@ tests:
           memory: 200Mi
     - ref: dpf-sim-aws-lease
     - ref: dpf-sim-aws-install
-    - as: check-zero-trust-dpu
+    - as: check-zero-trust-dpus
       commands: |
         set -euo pipefail
         export KUBECONFIG="${SHARED_DIR}/kubeconfig"
@@ -203,15 +204,15 @@ tests:
           milestone=$(jq -c '[.items[] | {phase:.status.phase,conditions:[.status.conditions[]?|{type,status,reason}]}]' <<< "$state")
           if [[ $milestone != "$previous" ]]; then printf '%s\n' "$milestone"; previous=$milestone; fi
           if jq -e '
-            .items | length == 1 and all(.[]; .status.conditions as $c |
+            .items | length == 2 and all(.[]; .status.conditions as $c |
               any($c[]?; .type == "OSInstalled" and .status == "True") and
               any($c[]?; .type == "Ready" and .status == "True"))
           ' <<< "$state" >/dev/null; then
-            echo 'The zero-trust DPU OS is installed and Ready.'
+            echo 'Both zero-trust DPU operating systems are installed and Ready.'
             exit 0
           fi
           if [[ $removal_seen == false ]] && jq -e '
-            .items | length == 1 and all(.[]; .status.phase == "Node Effect Removal" and
+            .items | length == 2 and any(.[]; .status.phase == "Node Effect Removal" and
               any(.status.conditions[]?; .type == "DPUClusterReady" and .status == "True"))
           ' <<< "$state" >/dev/null; then
             removal_seen=true
@@ -238,6 +239,44 @@ tests:
           cpu: 100m
           memory: 200Mi
       timeout: 55m0s
+    - as: check-hbn-traffic
+      commands: |
+        set -euo pipefail
+        source "${SHARED_DIR}/dpf-sim-ssh-user.sh"
+        source "${SHARED_DIR}/dpf-sim-hypervisors.env"
+        key=$(dpf_sim_ssh_key)
+        opts=(-i "$key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o BatchMode=yes -o ConnectTimeout=15)
+        target="root@${ARM_PUBLIC_IP}"
+        stage=$(mktemp -d)
+        remote=
+        cleanup() {
+          if [[ $remote =~ ^/tmp/dpf-hbn\.[A-Za-z0-9]+$ ]]; then
+            timeout 15 ssh "${opts[@]}" "$target" "rm -rf -- '$remote'" || true
+          fi
+          rm -rf -- "$stage"
+          rm -f -- "$key"
+        }
+        trap cleanup EXIT
+        serials=$(jq -er 'select(length==2) | .[] | .serial | select(test("^[A-Za-z0-9-]+$")) | ascii_downcase' "${SHARED_DIR}/dpf-sim-leases.json")
+        mapfile -t endpoints <<< "$serials"
+        [[ ${#endpoints[@]} == 2 && ${endpoints[0]} != "${endpoints[1]}" ]]
+        pin=ced9c164ea06bfcfbadeb51091a1a2d11ed1b236
+        for probe in run-manual-hbn-traffic.sh check-hbn-traffic.sh; do
+          curl --disable --fail --silent --show-error --proto '=https' --max-time 30 \
+            "https://raw.githubusercontent.com/omertuc/dpusimaas/${pin}/deploy/hbn-ci/${probe}" -o "$stage/$probe"
+          chmod 0755 "$stage/$probe"
+        done
+        remote=$(ssh "${opts[@]}" "$target" 'umask 077; mktemp -d /tmp/dpf-hbn.XXXXXX')
+        [[ $remote =~ ^/tmp/dpf-hbn\.[A-Za-z0-9]+$ ]]
+        scp -q "${opts[@]}" "$stage/"*.sh "$target:$remote/"
+        ssh "${opts[@]}" "$target" "MANAGEMENT_KUBECONFIG=/root/dpf-installer-run/secrets/kubeconfig KUBECONFIG=/root/dpf-installer-run/dpf-installer/generated/dpf-hosted.kubeconfig '$remote/run-manual-hbn-traffic.sh' 'dpu-node-${endpoints[0]}' 'dpu-node-${endpoints[1]}'"
+      from: upi-installer
+      grace_period: 2m0s
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
+      timeout: 15m0s
     workflow: dpf-sim-aws
   timeout: 7h0m0s
 zz_generated_metadata:

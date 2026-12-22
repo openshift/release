@@ -20,13 +20,28 @@ case "$mode" in
   host-trusted|zero-trust) ;;
   *) echo 'Invalid DPF deployment mode' >&2; exit 1 ;;
 esac
+count=${DPF_SIM_DPU_COUNT:-1}
+[[ $count == 1 || ( $count == 2 && $mode == zero-trust ) ]]
 request=$(jq -cn --arg mode "$mode" '{owner:"openshift-ci",cluster:"ci",mode:$mode}')
-echo "Leasing one simulated DPU in ${mode} mode"
+echo "Leasing ${count} simulated DPU(s) in ${mode} mode"
 lease=$(api -X POST -H 'Content-Type: application/json' -d "${request}" localhost/v1/dpus)
 # Keep the existing array format for the manual launcher's lease recovery.
 jq '[.]' <<< "$lease" > "${SHARED_DIR}/dpf-sim-leases.json"
 jq '[del(.bmc_password, .ipmi_password)]' <<< "$lease" > "${ARTIFACT_DIR}/leases.json"
 jq -e --arg mode "$mode" '.mode == $mode' <<< "$lease" >/dev/null
+if [[ $count == 2 ]]; then
+  # Share the configured Redfish administrator password, not per-chassis IPMI
+  # credentials. Pass it over stdin rather than embedding it in a command.
+  second=$(jq -ce '{owner,cluster,mode,bmc_password}' <<< "$lease" |
+    ssh "${SSH_OPTS[@]}" "root@${ARM_PUBLIC_IP}" 'curl -sS --fail-with-body --max-time 120 -H "Content-Type: application/json" --data-binary @- http://localhost/v1/dpus')
+  tmp=$(mktemp "${SHARED_DIR}/.dpf-sim-leases.XXXXXX")
+  jq -c --slurpfile first "${SHARED_DIR}/dpf-sim-leases.json" '$first[0] + [.]' <<< "$second" > "$tmp"
+  mv -f "$tmp" "${SHARED_DIR}/dpf-sim-leases.json"
+  jq '[.[]|del(.bmc_password,.ipmi_password)]' "${SHARED_DIR}/dpf-sim-leases.json" > "${ARTIFACT_DIR}/leases.json"
+  jq -e 'length==2 and all(.[]; .mode=="zero-trust" and .host==null) and
+    ([.[].id]|unique|length)==2 and ([.[].serial]|unique|length)==2 and
+    ([.[].ip]|unique|length)==2 and ([.[].bmc_password]|unique|length)==1' "${SHARED_DIR}/dpf-sim-leases.json" >/dev/null
+fi
 
 if [[ $mode == zero-trust ]]; then
   # A zero-trust lease has no x86 host VM, but its emulated chassis IPMI
