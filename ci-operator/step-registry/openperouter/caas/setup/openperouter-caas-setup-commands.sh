@@ -143,12 +143,13 @@ ensure_ssh_keypair() {
 }
 
 print_available_system_resources() {
-  echo "  ===> Capturing system CPU count, memory, disk state, kernel  and OS version"
+  echo "  ===> Capturing system CPU count, memory, disk state, kernel and OS version, network info"
   cat /sys/devices/system/cpu/online
   free -m
   df -h /var/lib/
   uname -a
   cat /etc/redhat-release
+  ip a
 }
 
 # TODO: For development / testing purposes - remove once done.

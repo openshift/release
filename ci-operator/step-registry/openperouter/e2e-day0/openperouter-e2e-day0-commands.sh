@@ -49,6 +49,7 @@ echo "### Running remote test script"
 ssh "${SSHOPTS[@]}" "root@${IP}" bash /tmp/openperouter-caas-test.sh
 test_rc="$?"
 if [[ "${test_rc}" -ne 0 ]]; then
+  ssh "${SSHOPTS[@]}" "root@${IP}" journalctl --since "2 minutes ago" | cat
   echo "### openperouter day0 e2e FAILED"
 fi
 exit "${test_rc}"
