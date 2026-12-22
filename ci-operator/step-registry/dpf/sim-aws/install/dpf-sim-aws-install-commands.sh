@@ -133,12 +133,14 @@ chmod 600 "${overrides}"
       "ROOT_DEVICE=${SIM_WORKER_1_ROOT_DEVICE}" \
       "WORKER_SYSTEM_UUID=${SIM_WORKER_1_SYSTEM_UUID}"
   else
+    # The installer uses the lower-case serial as a Kubernetes name and
+    # renders the original upper-case serial in DPUDevice.spec.serialNumber.
     printf '%s\n' \
       'WORKER_NAME=sim-chassis' \
       "BMC_IP=${SIM_DPU_REDFISH_ADDRESS}" \
       "BMC_USER=${SIM_CHASSIS_IPMI_USER}" \
       "BMC_PASSWORD=${SIM_CHASSIS_IPMI_PASSWORD}" \
-      "DPU1_SERIAL=${SIM_DPU_SERIAL}" \
+      "DPU1_SERIAL=${SIM_DPU_SERIAL,,}" \
       "DPU1_BMC_IP=${SIM_DPU_REDFISH_ADDRESS}" \
       "ZT_DPU_BMC_ROOT_PASSWORD=${SIM_DPU_REDFISH_PASSWORD}" \
       'ZT_DPU_DISCOVERY_MODE=static' \
