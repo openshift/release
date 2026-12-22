@@ -187,19 +187,24 @@ planning_fetched_commit() {
     printf '%s\n' "${sha}"
 }
 
+planning_metadata_matches() {
+    # The API base tip can move without changing PR identity or its exact head.
+    jq -e --argjson expected "$2" 'del(.base) == ($expected | del(.base))' <<< "$1" >/dev/null 2>&1
+}
+
 planning_verify_document() (
     local object_store="$1" number="$2" expected="${3:-}"
-    local metadata current head base ref base_ref path pinned target identity
-    local fetched_head=unavailable fetched_base=unavailable failure=''
+    local metadata current head api_base ref base_ref merge_base path pinned target identity
+    local fetched_head=unavailable fetched_target=unavailable failure=''
     local upstream_url="https://github.com/${UPSTREAM_REPO}.git" fork_url="https://github.com/${FORK_REPO}.git"
     local -a changes=()
     metadata=$(planning_read_pr "${number}") || exit 1
-    if [[ -n "${expected}" && "${metadata}" != "${expected}" ]]; then
+    if [[ -n "${expected}" ]] && ! planning_metadata_matches "${metadata}" "${expected}"; then
         planning_error 'Planning PR changed after selection.'
         exit 1
     fi
     head=$(jq -er '.head' <<< "${metadata}") || exit 1
-    base=$(jq -er '.base' <<< "${metadata}") || exit 1
+    api_base=$(jq -er '.base' <<< "${metadata}") || exit 1
     ref=$(jq -er '.ref | strings' <<< "${metadata}") || exit 1
     base_ref=$(jq -er '.base_ref | strings' <<< "${metadata}") || exit 1
     if ! git check-ref-format "refs/heads/${ref}" || ! git check-ref-format "refs/heads/${base_ref}"; then
@@ -224,23 +229,24 @@ planning_verify_document() (
         fi
         fetched_head=$(planning_fetched_commit "${object_store}" review) || fetched_head=unavailable
         if [[ -z "${failure}" ]]; then
-            fetched_base=$(planning_fetched_commit "${object_store}" base) || fetched_base=unavailable
-            if [[ "${fetched_head}" == unavailable || "${fetched_base}" == unavailable ]]; then
+            fetched_target=$(planning_fetched_commit "${object_store}" base) || fetched_target=unavailable
+            if [[ "${fetched_head}" == unavailable || "${fetched_target}" == unavailable ]]; then
                 failure='Could not resolve the fetched planning PR head or base ref.'
-            elif [[ "${fetched_head}" != "${head}" || "${fetched_base}" != "${base}" ]]; then
-                failure='Fetched planning PR head or base does not match GitHub.'
+            elif [[ "${fetched_head}" != "${head}" ]]; then
+                failure='Fetched planning PR head does not match GitHub.'
+            elif ! merge_base=$(git -C "${object_store}" merge-base --all "${fetched_target}" "${head}" 2>/dev/null) ||
+                [[ ! "${merge_base}" =~ ^[a-f0-9]{40}$ ]]; then
+                failure='Could not determine a unique merge base for the planning PR.'
             fi
         fi
     fi
     if [[ -n "${failure}" ]]; then
-        planning_error "${failure} Expected GitHub head=${head} base=${base}. Fetched head=${fetched_head} base=${fetched_base}."
+        planning_error "${failure} GitHub API head=${head} base tip=${api_base}. Fetched head=${fetched_head} target tip=${fetched_target}."
         exit 1
     fi
-    base=$(git -C "${object_store}" merge-base --all "${base}" "${head}") || exit 1
-    if [[ ! "${base}" =~ ^[a-f0-9]{40}$ ]] ||
-        ! git -C "${object_store}" diff --raw -z --no-renames --no-relative --ignore-submodules=none \
-            "${base}" "${head}" -- > "${object_store}/diff"; then
-        planning_error 'Could not derive the full planning PR diff.'
+    if ! git -C "${object_store}" diff --raw -z --no-renames --no-relative --ignore-submodules=none \
+            "${merge_base}" "${head}" -- > "${object_store}/diff"; then
+        planning_error "Could not derive the full planning PR diff from merge base ${merge_base}."
         exit 1
     fi
     mapfile -d '' -t changes < "${object_store}/diff"
@@ -251,7 +257,7 @@ planning_verify_document() (
         exit 1
     fi
     current=$(planning_read_pr "${number}") || exit 1
-    if [[ "${current}" != "${metadata}" ]]; then
+    if ! planning_metadata_matches "${current}" "${metadata}"; then
         planning_error 'Planning PR changed while verifying the document.'
         exit 1
     fi

@@ -50,7 +50,7 @@ if [[ "${TRT_PLANNING_REVIEW:-false}" == true || -f "${SHARED_DIR}/planning-issu
         exit 1
     fi
     # Match the helper emitted by trt-init before sourcing shared shell code.
-    printf '%s  %s\n' 0bf15d4571fcabb56011fd561290482a4beb920ceb28e8e892dcd1b768304efc \
+    printf '%s  %s\n' 2dd3c1ae36ad7c165f633df50265f3438c5350622c308052bc4285fbbe122558 \
         "${SHARED_DIR}/planning-review.sh" | sha256sum --check --status || {
         echo "ERROR: Missing or changed planning review helper." >&2
         exit 1
@@ -75,6 +75,7 @@ if [[ "${TRT_PLANNING_REVIEW:-false}" == true || -f "${SHARED_DIR}/planning-issu
     PLANNING_TARGET="${SHARED_DIR}/planning-review-target.json"
     PLANNING_PATH=$(jq -er '.path' "${PLANNING_TARGET}")
     PLANNING_REF=$(jq -er '.ref' "${PLANNING_TARGET}")
+    PLANNING_BASE_REF=$(jq -er '.base_ref' "${PLANNING_TARGET}")
     PLANNING_CONTEXT=$(jq -ce . "${SHARED_DIR}/planning-review-context.json")
 fi
 
@@ -564,7 +565,7 @@ capture_expected_pr_head() {
             return 1
         fi
         plan_pr=$(planning_read_pr "${PR_NUM}") || return 1
-        planning_head_matches "${plan_pr}" "${PR_HEAD_SHA}" || return 1
+        planning_pr_matches "${plan_pr}" "${PR_HEAD_SHA}" || return 1
         planning_pin_document "${PR_NUM}" "${plan_pr}" >/dev/null || return 1
         if [[ "$(jq -er '.path' "${PLANNING_TARGET}")" != "${PLANNING_PATH}" ]]; then
             planning_error 'The planning document path changed before the review round.'
@@ -592,10 +593,10 @@ capture_expected_pr_head() {
     fi
 }
 
-planning_head_matches() {
-    if ! jq -e --arg head "$2" --arg ref "${PLANNING_REF}" \
-        '.head == $head and .ref == $ref' <<< "$1" >/dev/null; then
-        planning_error 'The planning PR head or branch changed during the review round.'
+planning_pr_matches() {
+    if ! jq -e --arg head "$2" --arg ref "${PLANNING_REF}" --arg base_ref "${PLANNING_BASE_REF}" \
+        '.head == $head and .ref == $ref and .base_ref == $base_ref' <<< "$1" >/dev/null; then
+        planning_error 'The planning PR head, head branch or target branch changed during the review round.'
     fi
 }
 
@@ -641,7 +642,7 @@ sys.exit(not text.strip() or "\0" in text)
     # Keep the ordinary pipeline push, with an exact live-head check even for a
     # fast-forward planning edit. No change is required for authorized replies.
     plan_pr=$(planning_read_pr "${PR_NUM}") || return 1
-    planning_head_matches "${plan_pr}" "${EXPECTED_REMOTE_HEAD}"
+    planning_pr_matches "${plan_pr}" "${EXPECTED_REMOTE_HEAD}"
 }
 
 note_push_failure() {

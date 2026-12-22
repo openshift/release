@@ -1311,8 +1311,14 @@ with open(os.environ['FIXTURE_CALLS'], 'a', encoding='utf-8') as log:
         print(name, file=log)
     else:
         print(name, *args, file=log)
-fixture = json.loads(Path(os.environ['FIXTURE_API']).read_text())
+api_file = Path(os.environ['FIXTURE_API'])
+fixture = json.loads(api_file.read_text())
 pr = fixture['pr']
+
+def update_base_tip(variable):
+    if variable in os.environ:
+        pr['base']['sha'] = os.environ[variable]
+        api_file.write_text(json.dumps(fixture))
 
 def pull(number):
     pr.update(number=number, html_url=f'https://github.com/example/project/pull/{number}')
@@ -1329,6 +1335,8 @@ if name == 'curl':
     print(json.dumps(fixture['issues'][urlparse(args[-1]).path.rsplit('/', 1)[-1]]))
     sys.exit(0)
 if name == 'git':
+    if args[-1] == 'refs/heads/main:refs/heads/base':
+        update_base_tip('FIXTURE_API_BASE_AFTER_FETCH')
     failure = os.environ.get('FIXTURE_PLANNING_GIT_FAILURE')
     if failure and args[0] == '-C':
         operations = {
@@ -1341,6 +1349,12 @@ if name == 'git':
         if operations.get((args[2], args[-1])) == failure:
             print('Synthetic raw Git stdout')
             sys.exit('Synthetic raw Git stderr')
+        if args[2:4] == ['merge-base', '--all']:
+            if failure == 'no_merge_base':
+                sys.exit(1)
+            if failure == 'ambiguous_merge_base':
+                print(pr['base']['sha'], pr['head']['sha'], sep='\\n')
+                sys.exit(0)
     if 'push' in args or 'send-pack' in args:
         ordinary = ['push', '--porcelain', 'fork']
         scoped = ['push', '--porcelain', '--no-follow-tags', '--recurse-submodules=no', 'fork']
@@ -1419,7 +1433,11 @@ if name == 'fixture-review-worker':
         Path('uncommitted.txt').write_text('Out of scope\\n')
     if case == 'stale':
         pr['head']['sha'] = 'f' * 40
-        Path(os.environ['FIXTURE_API']).write_text(json.dumps(fixture))
+        api_file.write_text(json.dumps(fixture))
+    if case == 'retarget':
+        pr['base']['ref'] = 'other-target'
+        api_file.write_text(json.dumps(fixture))
+    update_base_tip('FIXTURE_API_BASE_AFTER_WORKER')
     sys.exit(0)
 if args[:4] == ['api', '-X', 'GET', 'search/issues']:
     assert any('"SYN-42"' in word for word in args)
@@ -1432,6 +1450,7 @@ elif len(args) == 2 and args[0] == 'api' and args[1] in {
         print(json.dumps(pull(number)))
 elif args[:2] == ['pr', 'view'] and args[2] in ('12', '13'):
     pr = pull(int(args[2]))
+    update_base_tip('FIXTURE_API_BASE_AFTER_SELECTION')
     if '-q' in args:
         print({'.headRefOid': pr['head']['sha'], '.url': pr['html_url']}[args[-1]])
         sys.exit(0)
@@ -1506,7 +1525,7 @@ else:
         target = json.loads((self.shared / "planning-review-target.json").read_text())
         self.assertEqual((target["path"], target["head"], target["base"]), ("plan.md", self.head, self.base))
         self.assertEqual(self.git(self.workdir, "rev-parse", "HEAD"), self.head)
-        self.assertNotIn("Expected GitHub", result.stdout + result.stderr)
+        self.assertNotIn("GitHub API head=", result.stdout + result.stderr)
 
     def test_planning_git_failures_identify_the_stage_and_available_shas(self):
         self.init()
@@ -1517,29 +1536,45 @@ else:
             ("base_fetch", "Could not fetch the planning PR base", self.head, unavailable),
             ("head_ref", "Could not resolve the fetched planning PR", unavailable, self.base),
             ("base_ref", "Could not resolve the fetched planning PR", self.head, unavailable),
+            ("no_merge_base", "Could not determine a unique merge base", self.head, self.base),
+            ("ambiguous_merge_base", "Could not determine a unique merge base", self.head, self.base),
         ):
             with self.subTest(stage=stage):
                 result = self.run_step("pr-followup", PR_NUMBER="12", FIXTURE_PLANNING_GIT_FAILURE=stage)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(reason, result.stderr)
-                self.assertIn(f"Expected GitHub head={self.head} base={self.base}.", result.stderr)
-                self.assertIn(f"Fetched head={fetched_head} base={fetched_base}.", result.stderr)
+                self.assertIn(f"GitHub API head={self.head} base tip={self.base}.", result.stderr)
+                self.assertIn(f"Fetched head={fetched_head} target tip={fetched_base}.", result.stderr)
                 self.assertNotIn("Fetched head=", result.stdout)
                 self.assertNotIn("Synthetic raw Git", result.stdout + result.stderr)
                 self.assertFalse((self.shared / "planning-review-target.json").exists())
 
-    def test_planning_base_mismatch_reports_both_shas_with_matching_head(self):
-        self.init()
+    def advance_target(self, message):
         self.git(self.source, "switch", "main")
-        (self.source / "README").write_text("A synthetic upstream update\n")
-        fetched_base = self.commit(self.source, "Move the upstream base")
+        (self.source / "README").write_text(f"{message}\n")
+        return self.commit(self.source, message)
+
+    def test_planning_uses_fetched_target_tip_when_api_base_is_behind(self):
+        self.init()
+        fetched_base = self.advance_target("Move the upstream base")
         result = self.run_step("pr-followup", PR_NUMBER="12")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("does not match GitHub", result.stderr)
-        self.assertIn(f"Expected GitHub head={self.head} base={self.base}.", result.stderr)
-        self.assertIn(f"Fetched head={self.head} base={fetched_base}.", result.stderr)
-        self.assertNotIn("Fetched head=", result.stdout)
-        self.assertFalse((self.shared / "planning-review-target.json").exists())
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        target = json.loads((self.shared / "planning-review-target.json").read_text())
+        self.assertEqual((target["path"], target["head"]), ("plan.md", self.head))
+        calls = self.calls.read_text()
+        self.assertIn(f"merge-base --all {fetched_base} {self.head}", calls)
+        self.assertRegex(calls, rf"diff --raw -z [^\n]+ {self.base} {self.head} --")
+
+    def test_planning_selection_and_final_verification_allow_api_base_tip_drift(self):
+        self.init()
+        intermediate = self.advance_target("First upstream update")
+        fetched_base = self.advance_target("Second upstream update")
+        result = self.run_step("pr-followup", PR_NUMBER="12", FIXTURE_API_BASE_AFTER_SELECTION=intermediate,
+                               FIXTURE_API_BASE_AFTER_FETCH=fetched_base)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(json.loads(self.fixture.read_text())["pr"]["base"]["sha"], fetched_base)
+        target = json.loads((self.shared / "planning-review-target.json").read_text())
+        self.assertEqual((target["path"], target["head"], target["base"]), ("plan.md", self.head, intermediate))
 
     def test_gangway_overrides_reach_init_and_exact_standalone_worker(self):
         self.issues["SYN-41"]["fields"]["comment"] = "Synthetic comment outside allowed fields"
@@ -1751,10 +1786,13 @@ write_agent_metrics() { :; }
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("Unexpected planner transcript export", result.stdout)
         self.assertFalse(list(self.root.glob("trt-planner-prompt.*")))
+        fetched_base = self.advance_target("Update upstream after the planner handoff")
         result = self.run_step("review-responder", TRT_PLANNING_REVIEW="true", EVAL_MODE="true",
-                               FIXTURE_WORKER="reply_only")
+                               FIXTURE_WORKER="reply_only", FIXTURE_API_BASE_AFTER_FETCH=fetched_base)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("/comments/123/replies", self.calls.read_text())
+        calls = self.calls.read_text()
+        self.assertIn(f"merge-base --all {fetched_base} {self.head}", calls)
+        self.assertIn("/comments/123/replies", calls)
 
     def test_planner_review_can_reply_without_a_push(self):
         self.init()
@@ -1776,14 +1814,17 @@ write_agent_metrics() { :; }
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_standalone_review_uses_the_existing_pipeline_push(self):
+        fetched_base = self.advance_target("Move upstream before review")
         self.prepare_standalone_review()
-        result = self.run_step("review-responder", EVAL_MODE="true", FIXTURE_WORKER="document")
+        result = self.run_step("review-responder", EVAL_MODE="true", FIXTURE_WORKER="document",
+                               FIXTURE_API_BASE_AFTER_WORKER=fetched_base)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         commit = self.git(self.workdir, "rev-parse", "HEAD")
         self.assertEqual(self.git(self.workdir, "rev-parse", "HEAD^"), self.head)
         self.assertEqual(self.git(self.workdir, "diff", "--name-only", self.head, "HEAD"), "plan.md")
         calls = self.calls.read_text()
         push = f"git push --porcelain --no-follow-tags --recurse-submodules=no fork {commit}:refs/heads/plan-review"
+        self.assertEqual(json.loads(self.fixture.read_text())["pr"]["base"]["sha"], fetched_base)
         self.assertIn(push, calls)
         self.assertLess(calls.index("/comments/123/replies"), calls.index(push))
         self.assertNotIn("Triage CI failures", calls)
@@ -1796,7 +1837,8 @@ write_agent_metrics() { :; }
             ("mode", "only the pinned regular Markdown document"),
             ("whitespace", "failed whitespace or UTF-8 text validation"),
             ("dirty", "worktree has uncommitted changes"),
-            ("stale", "PR head or branch changed during the review round"),
+            ("stale", "PR head, head branch or target branch changed"),
+            ("retarget", "PR head, head branch or target branch changed"),
         ):
             with self.subTest(case=case):
                 self.git(self.workdir, "reset", "--hard", self.head)

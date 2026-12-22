@@ -28,7 +28,7 @@ PLANNING_SELECTION=""
 if [[ -f "${SHARED_DIR}/planning-issue-key" ||
       -n "${MULTISTAGE_PARAM_OVERRIDE_PLANNING_ISSUE_KEY:-${PLANNING_ISSUE_KEY:-}}" ]]; then
     # Match the helper emitted by trt-init before sourcing shared shell code.
-    printf '%s  %s\n' 0bf15d4571fcabb56011fd561290482a4beb920ceb28e8e892dcd1b768304efc \
+    printf '%s  %s\n' 2dd3c1ae36ad7c165f633df50265f3438c5350622c308052bc4285fbbe122558 \
         "${SHARED_DIR}/planning-review.sh" | sha256sum --check --status || {
         echo "ERROR: Missing or changed planning review helper." >&2
         exit 1
