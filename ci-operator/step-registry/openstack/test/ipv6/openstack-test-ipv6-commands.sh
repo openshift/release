@@ -36,6 +36,18 @@ function check_pod_status() {
     return 1
 }
 
+function get_additional_port_id() {
+    local worker_name="$1"
+    local port_ids
+    port_ids=$(openstack port list --network "${ADDITIONAL_NETWORK}" \
+        --name "${worker_name}-1" -c ID -f value) || return
+    if [[ -z "${port_ids}" || "${port_ids}" == *$'\n'* ]]; then
+        echo "Expected exactly one additional port for worker ${worker_name} on network ${ADDITIONAL_NETWORK}" >&2
+        return 1
+    fi
+    printf '%s\n' "${port_ids}"
+}
+
 # For disconnected or otherwise unreachable environments, we want to
 # have steps use an HTTP(S) proxy to reach the API server. This proxy
 # configuration file should export HTTP_PROXY, HTTPS_PROXY, and NO_PROXY
@@ -56,8 +68,8 @@ echo "Created ${IPV6_NAMESPACE} Namespace"
 WORKERS=$(oc get nodes --selector=node-role.kubernetes.io/worker -o custom-columns=NAME:.metadata.name --no-headers)
 # We just need access to one node to identify the interface name to use
 FIRST_WORKER_NODE=$(echo ${WORKERS}| cut -f 1 -d " ")
-FIRST_WORKER_ADDITIONAL_PORT="${FIRST_WORKER_NODE}-1"
-FIXED_IPS=$(openstack port show ${FIRST_WORKER_ADDITIONAL_PORT} -c fixed_ips -f json)
+FIRST_WORKER_ADDITIONAL_PORT=$(get_additional_port_id "${FIRST_WORKER_NODE}")
+FIXED_IPS=$(openstack port show "${FIRST_WORKER_ADDITIONAL_PORT}" -c fixed_ips -f json)
 IP_ADDRESS=$(echo -e ${FIXED_IPS} | jq  -rM .fixed_ips[0].ip_address)
 INTERFACE_NAME=$(oc debug node/${FIRST_WORKER_NODE} -- ip a |grep ${IP_ADDRESS} | awk '{print $9}')
 
@@ -73,13 +85,11 @@ EOF
 oc patch network.operator cluster --patch "$(cat "${SHARED_DIR}/additionalnetwork-ipv6.yaml")" --type=merge
 wait_for_network
 
-WORKER_IPV6_PORTS=$(openstack port list --network "${ADDITIONAL_NETWORK}" --tags cluster-api-provider-openstack -c Name -f value)
-
 for i in $(seq 1 2); do
-    PORT_NAME=$(echo $WORKER_IPV6_PORTS | cut -f $i -d " ")
-    openstack port set --no-security-group --disable-port-security $PORT_NAME
-
     WORKER_NAME=$(echo $WORKERS | cut -f $i -d " ")
+    PORT_ID=$(get_additional_port_id "${WORKER_NAME}")
+    openstack port set --no-security-group --disable-port-security "${PORT_ID}"
+
     echo $WORKER_NAME
     IPV6_POD=$(
     oc create -f - -o jsonpath='{.metadata.name}' <<EOF
