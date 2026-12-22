@@ -31,6 +31,35 @@ on "${ARM_PUBLIC_IP}" arm-network.txt 'ip -br addr; ip route; bridge link; nft l
 on "${ARM_PUBLIC_IP}" info.json curl -s localhost/v1/info
 ssh "${SSH_OPTS[@]}" "root@${ARM_PUBLIC_IP}" curl -s localhost/v1/dpus |
   jq 'map(del(.bmc_password, .ipmi_password))' > "${out}/leases.json" 2>/dev/null
+if [[ ${DPF_DEPLOYMENT_MODE:-host-trusted} == zero-trust ]]; then
+  # Console logs can contain ignition inputs. Only return fixed labels and
+  # counts from the last 256 KiB per guest; never export matching lines.
+  if ! ssh "${SSH_OPTS[@]}" "root@${ARM_PUBLIC_IP}" 'bash -s' > "${out}/dpu-console-summary.txt" 2>/dev/null <<'CONSOLE'
+shopt -s nullglob
+logs=(/var/log/libvirt/qemu/dpusimaas-*.console.log)
+printf 'consoles=%d\n' "${#logs[@]}"
+for i in "${!logs[@]}"; do
+  (( i < 4 )) || break
+  printf 'console_index=%d\n' "$i"
+  LC_ALL=C tail -c 262144 -- "${logs[i]}" | LC_ALL=C awk '
+    { line=tolower($0) }
+    line ~ /linux version|kernel command line/ {kernel++}
+    line ~ /login:|reached target .*multi-user/ {userspace++}
+    line ~ /ignition/ && line ~ /fail|error|timeout/ {ignition++}
+    line ~ /install-dpu-agent/ && line ~ /fail|error|exit-code/ {agent_install_fail++}
+    line ~ /dpu-agent/ && line !~ /install-dpu-agent/ && line ~ /starting|started/ {agent_start++}
+    line ~ /dpu-agent/ && line !~ /install-dpu-agent/ && line ~ /fail|error|exit-code/ {agent_fail++}
+    line ~ /kubelet/ && line ~ /fail|error/ {kubelet++}
+    line ~ /x509|certificate verify failed/ {tls++}
+    line ~ /no route to host|network is unreachable|connection refused|i\/o timeout/ {network++}
+    END {printf "kernel=%d userspace=%d ignition_error=%d agent_install_failure=%d agent_start=%d agent_failure=%d kubelet_error=%d tls_error=%d network_error=%d\n",kernel,userspace,ignition,agent_install_fail,agent_start,agent_fail,kubelet,tls,network}
+  '
+done
+CONSOLE
+  then
+    printf 'console_summary_unavailable\n' > "${out}/dpu-console-summary.txt"
+  fi
+fi
 if [[ -n "${X86_PUBLIC_IP:-}" ]]; then
   on "${X86_PUBLIC_IP}" x86-vms.txt virsh list --all
   on "${X86_PUBLIC_IP}" x86-network.txt 'ip -br addr; ip route; bridge link'
