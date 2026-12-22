@@ -17,9 +17,24 @@ images:
       USER root
       RUN dnf install -y git go make
       RUN dnf install -y https://dl.fedoraproject.org/pub/epel/epel-release-latest-9.noarch.rpm
-      RUN dnf install -y pass || true
-      RUN dnf install -y qrencode || true
-      RUN dnf install -y https://rpmfind.net/linux/centos-stream/9-stream/BaseOS/x86_64/os/Packages/tree-1.8.0-10.el9.x86_64.rpm https://dl.fedoraproject.org/pub/epel/9/Everything/x86_64/Packages/q/qrencode-4.1.1-1.el9.x86_64.rpm https://dl.fedoraproject.org/pub/epel/9/Everything/x86_64/Packages/q/qrencode-libs-4.1.1-1.el9.x86_64.rpm https://dl.fedoraproject.org/pub/epel/9/Everything/x86_64/Packages/p/pass-1.7.4-16.el9.noarch.rpm || true
+      # `pass` is packaged in EPEL 9 but requires tree >= 1.7.0, which the UBI 9
+      # repositories of the nested-podman base image do not provide. Take `tree`
+      # from the official CentOS Stream 9 BaseOS repository: mirrors are picked
+      # through metalink, packages are GPG verified against the CentOS Official
+      # key, the repository is limited to `tree` and removed again afterwards so
+      # it cannot affect any later transaction.
+      RUN printf '%s\n' \
+            '[centos9-baseos]' \
+            'name=CentOS Stream 9 - BaseOS' \
+            'metalink=https://mirrors.centos.org/metalink?repo=centos-baseos-9-stream&arch=$basearch&protocol=https' \
+            'gpgkey=https://www.centos.org/keys/RPM-GPG-KEY-CentOS-Official-SHA256' \
+            'gpgcheck=1' \
+            'includepkgs=tree' \
+            'enabled=0' \
+            > /etc/yum.repos.d/centos9-baseos.repo \
+          && dnf install -y --enablerepo=centos9-baseos tree \
+          && rm -f /etc/yum.repos.d/centos9-baseos.repo
+      RUN dnf install -y pass qrencode
       RUN dnf clean all
     from: nested-podman
     inputs:
