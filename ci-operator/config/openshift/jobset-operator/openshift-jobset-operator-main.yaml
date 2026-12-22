@@ -122,6 +122,41 @@ tests:
           cpu: 100m
     - ref: openshift-e2e-test
     workflow: ipi-aws
+- as: e2e-aws-operator-serial-ote-fips-monthly
+  cron: '@monthly'
+  reporter_config:
+    channel: '#forum-workloads-jira'
+    job_states_to_report:
+    - failure
+    - error
+    report_template: ':failed: Job *{{.Spec.Job}}* ended with *{{.Status.State}}*.
+      <{{.Status.URL}}|View logs>'
+  steps:
+    cluster_profile: openshift-org-aws
+    dependencies:
+      EXTENSION_IMAGE: jobset-operator
+    env:
+      EXTENSION_BINARY_PATH: /usr/bin/jobset-operator-tests-ext.gz
+      EXTENSION_COMPONENT_NAME: jobset-operator
+      FIPS_ENABLED: "true"
+      TEST_SUITE: openshift/jobset-operator/operator/serial
+    pre:
+    - chain: ipi-aws-pre
+    - ref: fips-check
+    test:
+    - ref: openshift-tests-extension-setup-out-of-payload
+    - as: resolve-images
+      commands: |
+        echo "$RELATED_IMAGE_OPERAND_IMAGE" > "${SHARED_DIR}/operand-image"
+      dependencies:
+      - env: RELATED_IMAGE_OPERAND_IMAGE
+        name: pipeline:kubernetes-sigs-jobset
+      from: src
+      resources:
+        requests:
+          cpu: 100m
+    - ref: openshift-e2e-test
+    workflow: ipi-aws
 zz_generated_metadata:
   branch: main
   org: openshift
