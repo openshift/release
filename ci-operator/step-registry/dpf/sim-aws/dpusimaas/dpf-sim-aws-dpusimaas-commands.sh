@@ -33,7 +33,8 @@ printf -v remote_env '%q ' \
   DPUSIMAAS_REPO="${DPUSIMAAS_REPO}" DPUSIMAAS_REF="${DPUSIMAAS_REF}" \
   DPUSIM_REPO="${DPUSIM_REPO}" DPUSIM_REF="${DPUSIM_REF}" \
   X86_PRIVATE_IP="${X86_PRIVATE_IP:-}" VPC_CIDR="${VPC_CIDR}" PRIVATE_LAN_CIDR="${PRIVATE_LAN_CIDR}" \
-  DPF_SIM_STRICT_BFB_REGISTRY="${DPF_SIM_STRICT_BFB_REGISTRY:-false}"
+  DPF_SIM_STRICT_BFB_REGISTRY="${DPF_SIM_STRICT_BFB_REGISTRY:-false}" \
+  DPF_SIM_DPU_MEMORY_MIB="${DPF_SIM_DPU_MEMORY_MIB:-}"
 
 # Nested SSH and make must not read from the script's stdin.
 payload=$(mktemp)
@@ -97,6 +98,13 @@ SYSTEMD
   systemctl daemon-reload
 fi
 echo "== make deploy"
+if [[ -n $DPF_SIM_DPU_MEMORY_MIB ]]; then
+  [[ $DPF_SIM_DPU_MEMORY_MIB =~ ^[1-9][0-9]{3,5}$ ]]
+  # Set the guest size before daemon start; never resize an active CI lease.
+  unit=deploy/dpusimaas.service
+  [[ $(grep -c '^ExecStart=.*@LAN_ARGS@$' "$unit") == 1 ]]
+  sed -i "/^ExecStart=/s/\$/ --vm-memory $DPF_SIM_DPU_MEMORY_MIB/" "$unit"
+fi
 make_dpusimaas deploy
 echo "== make smoke"
 if make_dpusimaas smoke; then
