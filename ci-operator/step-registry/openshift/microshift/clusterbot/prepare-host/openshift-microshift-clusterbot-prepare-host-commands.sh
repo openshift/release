@@ -213,6 +213,12 @@ fi
 scp "${files_to_copy[@]}" "${INSTANCE_PREFIX}:/tmp"
 
 ssh "${INSTANCE_PREFIX}" "/tmp/install.sh"
+
+# Boot into the installed kernel so it matches the installed kernel modules.
+boot_id=$(ssh "${INSTANCE_PREFIX}" 'cat /proc/sys/kernel/random/boot_id')
+ssh "${INSTANCE_PREFIX}" "sudo systemctl reboot" || true
+ci_wait_for_host_reboot "${boot_id}"
+
 ssh "${INSTANCE_PREFIX}" "sudo cp /var/lib/microshift/resources/kubeadmin/${IP_ADDRESS}/kubeconfig /tmp/kubeconfig && sudo chown \$(whoami). /tmp/kubeconfig"
 scp "${INSTANCE_PREFIX}:/tmp/kubeconfig" "${SHARED_DIR}/kubeconfig"
 export KUBECONFIG="${SHARED_DIR}/kubeconfig"
