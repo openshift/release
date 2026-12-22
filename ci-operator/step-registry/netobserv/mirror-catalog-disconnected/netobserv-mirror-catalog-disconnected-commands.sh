@@ -20,9 +20,11 @@ SSHOPTS=(-o 'ConnectTimeout=5'
 
 export KUBECONFIG="${SHARED_DIR}/kubeconfig"
 
-OCP_MAJOR_MINOR=$(oc get clusterversion version -o jsonpath='{.status.desired.version}' | cut -d '.' -f1,2)
+OCP_VERSION=$(oc get clusterversion version -o jsonpath='{.status.desired.version}')
+OCP_MAJOR_MINOR=$(echo "${OCP_VERSION}" | cut -d '.' -f1,2)
 CATALOG_INDEX="registry.redhat.io/redhat/redhat-operator-index:v${OCP_MAJOR_MINOR}"
-echo "OCP version: ${OCP_MAJOR_MINOR}, catalog index: ${CATALOG_INDEX}"
+echo "OCP version: ${OCP_VERSION} (${OCP_MAJOR_MINOR}), catalog index: ${CATALOG_INDEX}"
+echo "NOTE: If the catalog index tag v${OCP_MAJOR_MINOR} does not exist, oc-mirror will fail."
 
 # --- Step 1: Merge registry.redhat.io credentials into provisioner pull secret ---
 
@@ -93,17 +95,20 @@ echo "Starting oc-mirror to ${LOCAL_REGISTRY}..."
 oc-mirror --v1 \
     --config /tmp/netobserv-imageset-config.yaml \
     docker://${LOCAL_REGISTRY} \
-    --source-use-http=false \
-    --dest-use-http=true \
+    --dest-skip-tls \
+    --source-skip-tls \
     --workspace file:///tmp/netobserv-mirror-workspace \
     --registry-config "${PULL_SECRET}" \
-    --continue-on-error 2>&1 | tee /tmp/oc-mirror-netobserv.log
+    --continue-on-error \
+    --skip-missing 2>&1 | tee /tmp/oc-mirror-netobserv.log
 
 echo "oc-mirror completed"
 
-RESULTS_DIR=$(find /tmp/netobserv-mirror-workspace -name "results-*" -type d | sort | tail -1)
+echo "Workspace contents:"
+find /tmp/netobserv-mirror-workspace -type d | head -20
+RESULTS_DIR=$(find /tmp/netobserv-mirror-workspace -name "results-*" -type d 2>/dev/null | sort | tail -1)
 if [[ -z "${RESULTS_DIR}" ]]; then
-    echo "ERROR: No results directory found from oc-mirror"
+    echo "WARNING: No results-* directory found, checking for output manifests in workspace root..."
     ls -laR /tmp/netobserv-mirror-workspace/ || true
     exit 1
 fi
