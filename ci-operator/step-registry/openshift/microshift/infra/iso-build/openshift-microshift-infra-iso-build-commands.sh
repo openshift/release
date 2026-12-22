@@ -17,7 +17,7 @@ case "${MICROSHIFT_HOST_PCP_PROFILE}" in
 default)
     ;;
 ci)
-    PCP_CI_SETUP="$(mktemp /tmp/pcp-ci-setup.XXXXXXXX.sh)"
+    PCP_CI_SETUP="$(mktemp --tmpdir pcp-ci-setup.XXXXXXXX.sh)"
     PCP_CI_SETUP_REMOTE="/tmp/$(basename "${PCP_CI_SETUP}")"
     PCP_CI_SETUP_CMDS="
 bash ${PCP_CI_SETUP_REMOTE} || echo 'WARNING: Using the stock pmlogger configuration'
@@ -313,9 +313,19 @@ if [ -e /var/run/microshift-dev-access-keys/aws_access_key_id ] && \
         "${INSTANCE_PREFIX}:/tmp"
 fi
 
-if [ -n "${PCP_CI_SETUP}" ] && ! scp "${PCP_CI_SETUP}" "${INSTANCE_PREFIX}:${PCP_CI_SETUP_REMOTE}" ; then
-    # /tmp/iso.sh then fails to run the script and keeps the stock configuration
-    echo "WARNING: Failed to copy the pmlogger setup script to the host"
+if [ -n "${PCP_CI_SETUP}" ] ; then
+    # Upload the setup script under a staging name and rename it to the path that /tmp/iso.sh runs
+    # only once its content is verified, so that a partly copied script can never run. Without the
+    # script, /tmp/iso.sh fails to run it and keeps the stock pmlogger configuration.
+    pcp_ci_setup_staging="${PCP_CI_SETUP_REMOTE}.partial"
+    pcp_ci_setup_sha256="$(sha256sum "${PCP_CI_SETUP}" | cut -d' ' -f1)"
+    if ! scp "${PCP_CI_SETUP}" "${INSTANCE_PREFIX}:${pcp_ci_setup_staging}" || \
+       ! ssh "${INSTANCE_PREFIX}" "echo '${pcp_ci_setup_sha256}  ${pcp_ci_setup_staging}' | sha256sum --check --quiet && mv -f '${pcp_ci_setup_staging}' '${PCP_CI_SETUP_REMOTE}'" ; then
+        echo "WARNING: Failed to install the pmlogger setup script on the host"
+        if ! ssh "${INSTANCE_PREFIX}" "rm -f '${pcp_ci_setup_staging}'" ; then
+            echo "WARNING: Failed to remove '${pcp_ci_setup_staging}' from the host"
+        fi
+    fi
 fi
 
 if [ -e /var/run/microshift-dev-access-keys/registry.stage.redhat.io ] ; then
