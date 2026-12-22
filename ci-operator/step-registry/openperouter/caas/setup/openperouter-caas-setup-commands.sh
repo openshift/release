@@ -264,6 +264,7 @@ ssh "${SSHOPTS[@]}" "root@${IP}" bash /tmp/openperouter-caas-wait.sh 2>&1 | reda
 test_wait_rc="$?"
 if [[ "${test_wait_rc}" -ne 0 ]]; then
   echo "### openperouter caas wait FAILED"
+  sleep 3600
   exit "${test_wait_rc}"
 fi
 
