@@ -4290,7 +4290,46 @@ tests:
       architecture: amd64
       masters: "3"
       workers: "2"
+    pre:
+    - chain: baremetal-lab-ipi-conf-virtual-media
+    - as: write-legacy-tls-adherence-manifest
+      from: cli
+      commands: |
+        set -o nounset
+        set -o errexit
+        set -o pipefail
+        cat > "${SHARED_DIR}/manifest_apiserver.yaml" <<'EOF'
+        apiVersion: config.openshift.io/v1
+        kind: APIServer
+        metadata:
+          name: cluster
+        spec:
+          tlsSecurityProfile:
+            type: Modern
+            modern: {}
+          tlsAdherence: LegacyAdheringComponentsOnly
+        EOF
+      resources:
+        requests:
+          cpu: 10m
+          memory: 100Mi
+    - chain: baremetal-lab-ipi-install
     test:
+    - as: enable-strict-tls-adherence
+      from: cli
+      commands: |
+        set -o nounset
+        set -o errexit
+        set -o pipefail
+        oc patch apiserver cluster --type=merge -p '{"spec":{"tlsAdherence":"StrictAllComponents"}}'
+        oc wait co baremetal --for=condition=Available=True --timeout=15m
+        oc wait co baremetal --for=condition=Progressing=False --timeout=15m
+        oc wait co baremetal --for=condition=Degraded=False --timeout=15m
+      resources:
+        requests:
+          cpu: 100m
+          memory: 100Mi
+      timeout: 30m0s
     - as: baremetal-lab-verify-fips-tls-groups-gate-on
       cli: latest
       commands: |
