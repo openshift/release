@@ -46,11 +46,17 @@ opct_bin_dir=$(mktemp -d)
 OPCT_CLI="${opct_bin_dir}/opct"
 chmod u+x "${OPCT_CLI}"
 
+# The CLI initializes a file logger (opct.log) in the current directory,
+# which is not writable in the step pod: run it from its own temporary
+# directory so the log lines cannot leak into the parsed output.
 echo "Images declared by ${OPCT_CLI_IMAGE}:"
-"${OPCT_CLI}" get images --to-repository "${MIRROR_REGISTRY_HOST}/e2e/tests"
+(cd "${opct_bin_dir}" && "${OPCT_CLI}" get images --to-repository "${MIRROR_REGISTRY_HOST}/e2e/tests")
 
 while read -r src dst; do
   [[ -n "${src}" && -n "${dst}" ]] || continue
+  # only pullspec pairs: a source repository always contains a slash,
+  # guarding the loop against any CLI output that is not an image list
+  [[ "${src}" == */* ]] || continue
   echo "Mirroring ${src} -> ${dst}"
   # Required image: a missing mirror entry breaks every later pull, so
   # retry a bounded number of times and fail the step when exhausted
@@ -67,7 +73,7 @@ while read -r src dst; do
     echo "WARN: attempt ${try} to mirror ${src}"
     sleep 30
   done
-done < <("${OPCT_CLI}" get images --to-repository "${MIRROR_REGISTRY_HOST}/e2e/tests")
+done < <(cd "${opct_bin_dir}" && "${OPCT_CLI}" get images --to-repository "${MIRROR_REGISTRY_HOST}/e2e/tests")
 
 # Mirror the OPCT CLI image for the dedicated-e2e-controller deployment:
 # `opct run --image-repository` resolves the controller to
