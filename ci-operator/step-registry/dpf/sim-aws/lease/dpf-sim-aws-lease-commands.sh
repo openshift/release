@@ -16,14 +16,26 @@ api() {
 }
 
 request='{"owner": "openshift-ci", "cluster": "ci", "mode": "host-trusted"}'
-echo 'Leasing one DPU host'
-lease=$(api -X POST -H 'Content-Type: application/json' -d "${request}" localhost/v1/dpus)
-# Keep the existing array format for the manual launcher's lease recovery.
-jq '[.]' <<< "$lease" > "${SHARED_DIR}/dpf-sim-leases.json"
-jq '[del(.bmc_password, .ipmi_password)]' <<< "$lease" > "${ARTIFACT_DIR}/leases.json"
+count=${DPF_SIM_HOST_COUNT:-1}
+[[ $count == 1 || $count == 2 ]]
+leases=${SHARED_DIR}/dpf-sim-leases.json
+workers=${SHARED_DIR}/dpf-sim-workers.env
+printf '[]\n' > "$leases"
+: > "$workers"
+for ((i=1; i<=count; i++)); do
+  echo "Leasing DPU host $i/$count"
+  lease=$(api --max-time 120 -X POST -H 'Content-Type: application/json' -d "${request}" localhost/v1/dpus)
+  # Save each successful lease before probing it, so failure on a later host
+  # cannot erase teardown state for an earlier one.
+  tmp=$(mktemp "${SHARED_DIR}/.dpf-sim-leases.XXXXXX")
+  jq --slurpfile previous "$leases" '$previous[0] + [.]' <<< "$lease" > "$tmp"
+  mv -f "$tmp" "$leases"
+  jq '[.[] | del(.bmc_password, .ipmi_password)]' "$leases" > "${ARTIFACT_DIR}/leases.json"
+  jq -e --argjson count "$i" 'length==$count and ([.[].id]|unique|length)==$count and
+    ([.[].serial]|unique|length)==$count and all(.[]; .mode=="host-trusted" and .host!=null)' "$leases" >/dev/null
 
-# DHCP can supply a different node name. Match the Node by SMBIOS UUID.
-uuid=$(jq -c '{ip, user: .ipmi_user, password: .ipmi_password}' <<< "$lease" |
+  # Match the kubelet by SMBIOS UUID rather than its DHCP-selected name.
+  uuid=$(jq -c '{ip, user: .ipmi_user, password: .ipmi_password}' <<< "$lease" |
   ssh "${SSH_OPTS[@]}" "root@${ARM_PUBLIC_IP}" 'bash -c '\''
     set -euo pipefail
     read -r lease
@@ -34,15 +46,16 @@ uuid=$(jq -c '{ip, user: .ipmi_user, password: .ipmi_password}' <<< "$lease" |
     [[ $system == /redfish/v1/Systems/* ]]
     redfish "$system" | jq -er .UUID
   '\''')
-[[ $uuid =~ ^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$ ]]
-jq -r --arg uuid "$uuid" '
-  "SIM_WORKER_1_NAME=sim-\(.id)",
-  "SIM_WORKER_1_BMC_IP=\(.ip)",
-  "SIM_WORKER_1_BMC_USER=\(.ipmi_user)",
-  "SIM_WORKER_1_BMC_PASSWORD=\(.ipmi_password)",
-  "SIM_WORKER_1_SYSTEM_UUID=\($uuid)",
-  "SIM_WORKER_1_ROOT_DEVICE=\(.host.root_device)"' <<< "$lease" > "${SHARED_DIR}/dpf-sim-workers.env"
-jq -r '"  sim-\(.id): BMC \(.ip), DPU \(.serial), state \(.state)"' <<< "$lease"
+  [[ $uuid =~ ^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$ ]]
+  jq -r --arg uuid "$uuid" --arg i "$i" '
+    "SIM_WORKER_\($i)_NAME=\(("sim-" + .id)|@sh)",
+    "SIM_WORKER_\($i)_BMC_IP=\(.ip|@sh)",
+    "SIM_WORKER_\($i)_BMC_USER=\(.ipmi_user|@sh)",
+    "SIM_WORKER_\($i)_BMC_PASSWORD=\(.ipmi_password|@sh)",
+    "SIM_WORKER_\($i)_SYSTEM_UUID=\($uuid|@sh)",
+    "SIM_WORKER_\($i)_ROOT_DEVICE=\(.host.root_device|@sh)"' <<< "$lease" >> "$workers"
+  jq -r '"  sim-\(.id): DPU \(.serial), state \(.state)"' <<< "$lease"
+done
 fabric=$(api 'localhost/v1/fabric?cluster=ci')
 printf '%s\n' "$fabric"
 leaf=$(jq -er .gateway <<< "$fabric")

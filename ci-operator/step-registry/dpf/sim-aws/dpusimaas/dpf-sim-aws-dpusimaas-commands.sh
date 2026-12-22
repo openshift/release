@@ -28,7 +28,9 @@ x86 "grep -qxF ${quoted_key} /root/.ssh/authorized_keys || printf '\\n%s\\n' ${q
 arm 'ssh -o BatchMode=yes -o ConnectTimeout=10 root@127.0.0.1 true'
 arm "ssh -o BatchMode=yes -o ConnectTimeout=10 root@${X86_PRIVATE_IP} true"
 
-printf -v remote_env '%q ' \
+count=${DPF_SIM_HOST_COUNT:-1}
+[[ $count == 1 || ( $count == 2 && -n ${X86_PRIVATE_IP:-} ) ]]
+printf -v remote_env '%q ' DPF_SIM_HOST_COUNT="$count" \
   DPUSIMAAS_REPO="${DPUSIMAAS_REPO}" DPUSIMAAS_REF="${DPUSIMAAS_REF}" \
   DPUSIM_REPO="${DPUSIM_REPO}" DPUSIM_REF="${DPUSIM_REF}" \
   X86_PRIVATE_IP="${X86_PRIVATE_IP}" VPC_CIDR="${VPC_CIDR}" PRIVATE_LAN_CIDR="${PRIVATE_LAN_CIDR}"
@@ -61,8 +63,8 @@ printf '%s\n' \
   "X86_HV=root@$X86_PRIVATE_IP" \
   "X86_HV_ADDR=$X86_PRIVATE_IP" \
   "PREFIX=/opt/dpusimaas" \
-  "MAX_DPUS=1" \
-  "MAX_HOSTS=1" \
+  "MAX_DPUS=$DPF_SIM_HOST_COUNT" \
+  "MAX_HOSTS=$DPF_SIM_HOST_COUNT" \
   "LAN_MODE=private" \
   "PRIVATE_LAN_CIDR=$PRIVATE_LAN_CIDR" \
   "PRIVATE_LAN_NO_NAT=$VPC_CIDR" \

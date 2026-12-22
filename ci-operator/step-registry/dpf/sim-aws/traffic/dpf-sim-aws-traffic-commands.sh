@@ -34,24 +34,33 @@ hosted() {
     -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "root@$ARM_PUBLIC_IP" "$remote"
 }
 
-dpu=$("${k[@]}" get --raw /apis/provisioning.dpu.nvidia.com/v1alpha1/namespaces/dpf-operator-system/dpus | jq -ec '
-  [.items[] | select(.status.phase=="Ready")] | select(length==1) | .[0]')
-worker=$(jq -er '.spec.dpuNodeName | select(length>0)' <<< "$dpu")
-dpu_node=$(jq -er '.metadata.name | select(length>0)' <<< "$dpu")
-peer=$("${k[@]}" get nodes -o json | jq -er --arg worker "$worker" '
+count=${DPF_SIM_HOST_COUNT:-1}
+[[ $count == 1 || $count == 2 ]]
+dpus=$("${k[@]}" get --raw /apis/provisioning.dpu.nvidia.com/v1alpha1/namespaces/dpf-operator-system/dpus | jq -ec --argjson n "$count" '
+  .items | select(length==$n and ([.[].spec.dpuNodeName]|unique|length)==$n and
+    all(.[]; .status.phase=="Ready" and (.spec.dpuNodeName|length)>0)) | sort_by(.metadata.name)')
+worker=$(jq -er '.[0].spec.dpuNodeName' <<< "$dpus")
+dpu_node=$(jq -er '.[0].metadata.name' <<< "$dpus")
+if [[ $count == 2 ]]; then
+  peer=$(jq -er '.[1].spec.dpuNodeName' <<< "$dpus")
+  peer_dpu_node=$(jq -er '.[1].metadata.name' <<< "$dpus")
+  echo "Checking two DPU workers: $worker and $peer"
+else
+  peer=$("${k[@]}" get nodes -o json | jq -er --arg worker "$worker" '
   [.items[] | select(.metadata.name != $worker and .metadata.labels["node-role.kubernetes.io/worker"] != null
     and .metadata.labels["node-role.kubernetes.io/master"] == null and (.metadata.labels | has("k8s.ovn.org/dpu-host") | not)
     and .spec.unschedulable != true and any(.status.conditions[]; .type=="Ready" and .status=="True")) | .metadata.name] | first')
-echo "Checking simulator worker $worker against ordinary worker $peer"
+  echo "Checking simulator worker $worker against ordinary worker $peer"
+fi
 "${k[@]}" create namespace "$ns"
 created=true
 
 pod() {
   local name=$1 node=$2
   # Scheduling through nodeSelector lets the injector request the DPU VF.
-  jq -n --arg name "$name" --arg node "$node" --arg image "$image" --arg ns "$ns" '{
+  jq -n --arg name "$name" --arg node "$node" --arg image "$image" --arg ns "$ns" --argjson count "$count" '{
     apiVersion:"v1",kind:"Pod",metadata:{name:$name,namespace:$ns,labels:{"dpf-traffic":$name}},
-    spec:{nodeSelector:({"kubernetes.io/hostname":$node} + (if $name=="dpu-worker" then {"k8s.ovn.org/dpu-host":""} else {} end)),
+    spec:{nodeSelector:({"kubernetes.io/hostname":$node} + (if $name=="dpu-worker" or $count==2 then {"k8s.ovn.org/dpu-host":""} else {} end)),
       restartPolicy:"Never",automountServiceAccountToken:false,
       containers:[{name:"http",image:$image,command:["python3","-u","-c"],args:[
         "from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer\nimport socket\nclass Handler(BaseHTTPRequestHandler):\n def do_GET(self):\n  data=socket.gethostname().encode(); self.send_response(200); self.send_header(\"Content-Length\",str(len(data))); self.end_headers(); self.wfile.write(data)\nThreadingHTTPServer((\"0.0.0.0\",8080),Handler).serve_forever()"],
@@ -68,20 +77,26 @@ w=$("${k[@]}" -n "$ns" get pod dpu-worker -o json)
 p=$("${k[@]}" -n "$ns" get pod peer-worker -o json)
 worker_ip=$(jq -er --arg node "$worker" 'select(.spec.nodeName==$node) | .status.podIP | select(length>0)' <<< "$w")
 peer_ip=$(jq -er --arg node "$peer" 'select(.spec.nodeName==$node) | .status.podIP | select(length>0)' <<< "$p")
-rep=$(jq -er '
+representor() {
+  jq -er '
   .metadata.annotations["k8s.ovn.org/dpu.connection-details"] | fromjson | .default
-  | select((.pfId|tostring|test("^[0-9]+$")) and (.vfId|tostring|test("^[0-9]+$"))) | "rep\(.pfId)-\(.vfId)"' <<< "$w")
-ovn_pod=$(hosted get pods --field-selector "spec.nodeName=$dpu_node" -o json | jq -er '
+  | select((.pfId|tostring|test("^[0-9]+$")) and (.vfId|tostring|test("^[0-9]+$"))) | "rep\(.pfId)-\(.vfId)"' <<< "$1"
+}
+ovn_for() {
+  hosted get pods --field-selector "spec.nodeName=$1" -o json | jq -er '
   [.items[] | select(.metadata.deletionTimestamp == null and any(.status.containerStatuses[]?; .name == "doca-ovnkube-controller" and .ready)) | .metadata.name]
-  | select(length==1) | .[0]')
+  | select(length==1) | .[0]'
+}
+rep=$(representor "$w")
+ovn_pod=$(ovn_for "$dpu_node")
 counters() {
   # The representor path is evaluated inside the hosted OVN container.
   # shellcheck disable=SC2016
-  hosted exec "$ovn_pod" -c doca-ovnkube-controller -- sh -ec '
+  hosted exec "$1" -c doca-ovnkube-controller -- sh -ec '
     read -r rx < "/sys/class/net/$1/statistics/rx_packets"
     read -r tx < "/sys/class/net/$1/statistics/tx_packets"
     printf "%s %s\n" "$rx" "$tx"
-  ' sh "$rep"
+  ' sh "$2"
 }
 probe() {
   local pod=$1 target=$2 expect=$3
@@ -98,14 +113,27 @@ for _ in range(12):
 print(f"12/12 HTTP responses from {want} via {host} ({resolution})")
 ' "$target" "$expect"
 }
-before=$(counters)
-read -r rx_before tx_before <<< "$before"
+before=$(counters "$ovn_pod" "$rep")
+if [[ $count == 2 ]]; then
+  peer_rep=$(representor "$p")
+  peer_ovn_pod=$(ovn_for "$peer_dpu_node")
+  peer_before=$(counters "$peer_ovn_pod" "$peer_rep")
+fi
 probe dpu-worker "$peer_ip" peer-worker
 probe peer-worker "$worker_ip" dpu-worker
 probe dpu-worker "peer-http.$ns.svc.cluster.local" peer-worker
-after=$(counters)
-read -r rx_after tx_after <<< "$after"
-[[ $rx_before =~ ^[0-9]+$ && $tx_before =~ ^[0-9]+$ && $rx_after =~ ^[0-9]+$ && $tx_after =~ ^[0-9]+$ ]]
-printf '%s on %s: RX %s -> %s; TX %s -> %s\n' "$rep" "$dpu_node" "$rx_before" "$rx_after" "$tx_before" "$tx_after"
-((rx_after > rx_before && tx_after > tx_before))
+assert_rising() {
+  local rx_before tx_before rx_after tx_after
+  read -r rx_before tx_before <<< "$3"
+  read -r rx_after tx_after <<< "$4"
+  [[ $rx_before =~ ^[0-9]+$ && $tx_before =~ ^[0-9]+$ && $rx_after =~ ^[0-9]+$ && $tx_after =~ ^[0-9]+$ ]]
+  printf '%s on %s: RX %s -> %s; TX %s -> %s\n' "$2" "$1" "$rx_before" "$rx_after" "$tx_before" "$tx_after"
+  ((rx_after > rx_before && tx_after > tx_before))
+}
+after=$(counters "$ovn_pod" "$rep")
+assert_rising "$dpu_node" "$rep" "$before" "$after"
+if [[ $count == 2 ]]; then
+  peer_after=$(counters "$peer_ovn_pod" "$peer_rep")
+  assert_rising "$peer_dpu_node" "$peer_rep" "$peer_before" "$peer_after"
+fi
 echo 'PASS: bidirectional cross-node HTTP, Service DNS/HTTP, and DPU VF representor RX/TX'

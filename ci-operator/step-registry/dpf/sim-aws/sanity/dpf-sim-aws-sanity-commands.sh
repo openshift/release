@@ -6,9 +6,12 @@ source "${SHARED_DIR}/dpf-sim-workers.env"
 NAMESPACE=dpf-operator-system
 deadline=$(( SECONDS + DPF_SIM_SANITY_TIMEOUT_MINUTES * 60 ))
 
+count=${DPF_SIM_HOST_COUNT:-1}
+[[ $count == 1 || $count == 2 ]]
+
 host_ready() {
-  local ready
-  worker=$(oc get nodes -o json | jq -er --arg uuid "${SIM_WORKER_1_SYSTEM_UUID,,}" '
+  local ready var=SIM_WORKER_${1}_SYSTEM_UUID
+  worker=$(oc get nodes -o json | jq -er --arg uuid "${!var,,}" '
     [.items[] | select((.status.nodeInfo.systemUUID // "" | ascii_downcase) == $uuid) | .metadata.name]
     | select(length == 1) | .[0]') || return 1
   ready=$(oc get node "$worker" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}') || return 1
@@ -33,9 +36,11 @@ dpudeployment_ready() {
   [[ "${ready}" == "True" ]]
 }
 
-for check in host_ready dpu_ready dpudeployment_ready; do
-  echo "== ${check}"
-  until "${check}"; do
+wait_check() {
+  local check=$1
+  shift
+  echo "== ${check} $*"
+  until "$check" "$@"; do
     if (( SECONDS > deadline )); then
       echo "Timed out on ${check}"
       oc get dpu -n "${NAMESPACE}" -o yaml > "${ARTIFACT_DIR}/dpus.yaml" || true
@@ -44,7 +49,12 @@ for check in host_ready dpu_ready dpudeployment_ready; do
     fi
     sleep 30
   done
+}
+for ((i=1; i<=count; i++)); do
+  wait_check host_ready "$i"
+  wait_check dpu_ready
 done
+wait_check dpudeployment_ready
 oc get nodes -o wide
 oc get dpu,dpuservice -A
 echo "The simulated DPUs are Ready"

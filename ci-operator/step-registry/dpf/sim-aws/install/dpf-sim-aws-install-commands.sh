@@ -101,14 +101,23 @@ chmod 600 "${overrides}"
   if [[ -n "${HOSTED_OPENSHIFT_VERSION}" ]]; then
     echo "HOSTED_OPENSHIFT_VERSION=${HOSTED_OPENSHIFT_VERSION}"
   fi
+  count=${DPF_SIM_HOST_COUNT:-1}
+  [[ $count == 1 || $count == 2 ]]
   printf '%s\n' \
-    'WORKER_COUNT=1' \
+    "WORKER_COUNT=$count" \
     "WORKER_NAME=${SIM_WORKER_1_NAME}" \
     "BMC_IP=${SIM_WORKER_1_BMC_IP}" \
     "BMC_USER=${SIM_WORKER_1_BMC_USER}" \
     "BMC_PASSWORD=${SIM_WORKER_1_BMC_PASSWORD}" \
     "ROOT_DEVICE=${SIM_WORKER_1_ROOT_DEVICE}" \
     "WORKER_SYSTEM_UUID=${SIM_WORKER_1_SYSTEM_UUID}"
+  if [[ $count == 2 ]]; then
+    for field in NAME BMC_IP BMC_USER BMC_PASSWORD ROOT_DEVICE SYSTEM_UUID; do
+      var=SIM_WORKER_2_$field
+      [[ -n ${!var} && ${!var} != *$'\n'* && ${!var} != *$'\r'* ]]
+      printf 'WORKER_2_%s=%s\n' "$field" "${!var}"
+    done
+  fi
   if [[ -n "$image" ]]; then
     echo "DPF_HCP_PROVISIONER_IMAGE_REPO=${image%:*}"
     echo "DPF_HCP_PROVISIONER_IMAGE_TAG=${image##*:}"
