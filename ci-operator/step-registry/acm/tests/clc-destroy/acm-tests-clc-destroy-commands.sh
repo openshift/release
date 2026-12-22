@@ -163,8 +163,9 @@ _publish_junit_carrier() {
     _escapedName="$(_xml_escape "${_name}")"
     typeset -i _failed=0
     typeset -i _skipped=0
-    typeset _message='' _escapedMessage='' _out="${ARTIFACT_DIR}/junit/${_carrierFile}"
-    mkdir -p "${ARTIFACT_DIR}/junit" 2>/dev/null || true
+    typeset _message='' _escapedMessage='' _outA="${ARTIFACT_DIR}/junit/${_carrierFile}" _outS="${SHARED_DIR}/${_carrierFile}"
+    mkdir -p "$(dirname "${_outA}")" 2>/dev/null || true
+    mkdir -p "$(dirname "${_outS}")" 2>/dev/null || true
     if [[ -n "${_carrierCondition}" ]]; then
         if (( _carrierSkipped != 0 )); then
             _skipped=1
@@ -176,17 +177,37 @@ _publish_junit_carrier() {
         _message="${_message}; step exit code ${_exitRc}"
         _escapedMessage="$(_xml_escape "${_message}")"
     fi
-    if ! _carrier_document "${_escapedName}" "${_failed}" "${_skipped}" "${_escapedMessage}" > "${_out}"
-    then
-        echo "WARNING: could not write the JUnit carrier ${_out}" >&2
+    # Render the carrier once so neither destination depends on the other:
+    # an unwritable ${ARTIFACT_DIR} must not cost ${SHARED_DIR} its copy.
+    typeset _renderedCarrier=''
+    if ! _renderedCarrier="$(_carrier_document "${_escapedName}" "${_failed}" "${_skipped}" "${_escapedMessage}")"; then
+        echo "WARNING: could not render the JUnit carrier" >&2
         _publishFailed=1
         return 0
     fi
-    if ! cp -f "${_out}" "${SHARED_DIR}/${_carrierFile}.tmp.$$" || ! mv -f "${SHARED_DIR}/${_carrierFile}.tmp.$$" "${SHARED_DIR}/${_carrierFile}"; then
-        rm -f "${SHARED_DIR}/${_carrierFile}.tmp.$$"
-        echo "WARNING: could not copy the JUnit carrier into ${SHARED_DIR}/${_carrierFile}" >&2
+    if ! printf '%s\n' "${_renderedCarrier}" > "${_outA}"; then
+        echo "WARNING: could not write the JUnit carrier ${_outA}" >&2
+        _publishFailed=1
         # Record delivery failure into carrier without changing exit status
-        _carrierCondition="${_carrierCondition:+${_carrierCondition}; }shared copy to ${SHARED_DIR}/${_carrierFile} failed"
+        _carrierCondition="${_carrierCondition:+${_carrierCondition}; }artifact copy to ${_outA} failed"
+        _message="${_name}: ${_carrierCondition}"
+        [[ -n "${_runnerStatus:-}" ]] && _message="${_message}; runner status ${_runnerStatus}"
+        _message="${_message}; step exit code ${_exitRc}"
+        _escapedMessage="$(_xml_escape "${_message}")"
+        # A delivery failure is a publication failure even on the skip path,
+        # matching _carrier_evaluate's publication-failure precedence, so the
+        # shared copy cannot report a pass the artifact copy never made.
+        _failed=1
+        _skipped=0
+        if ! _renderedCarrier="$(_carrier_document "${_escapedName}" "${_failed}" "${_skipped}" "${_escapedMessage}")"; then
+            echo "WARNING: could not render the JUnit carrier with artifact-copy failure" >&2
+        fi
+    fi
+    if ! printf '%s\n' "${_renderedCarrier}" > "${_outS}.tmp.$$" || ! mv -f "${_outS}.tmp.$$" "${_outS}"; then
+        rm -f "${_outS}.tmp.$$"
+        echo "WARNING: could not copy the JUnit carrier into ${_outS}" >&2
+        # Record delivery failure into carrier without changing exit status
+        _carrierCondition="${_carrierCondition:+${_carrierCondition}; }shared copy to ${_outS} failed"
         _message="${_name}: ${_carrierCondition}"
         [[ -n "${_runnerStatus:-}" ]] && _message="${_message}; runner status ${_runnerStatus}"
         _message="${_message}; step exit code ${_exitRc}"
@@ -195,12 +216,12 @@ _publish_junit_carrier() {
         # matching _carrier_evaluate's publication-failure precedence.
         _failed=1
         _skipped=0
-        typeset _carrierTmp="${_out}.rt.$$"
+        typeset _carrierTmp="${_outA}.rt.$$"
         if ! _carrier_document "${_escapedName}" "${_failed}" "${_skipped}" "${_escapedMessage}" > "${_carrierTmp}"; then
-            echo "WARNING: could not rewrite JUnit carrier with shared-copy failure ${_out}" >&2
+            echo "WARNING: could not rewrite JUnit carrier with shared-copy failure ${_outA}" >&2
             rm -f "${_carrierTmp}"
-        elif ! mv -f "${_carrierTmp}" "${_out}"; then
-            echo "WARNING: could not install rewritten JUnit carrier ${_out}" >&2
+        elif ! mv -f "${_carrierTmp}" "${_outA}"; then
+            echo "WARNING: could not install rewritten JUnit carrier ${_outA}" >&2
             rm -f "${_carrierTmp}"
         fi
     fi
@@ -443,8 +464,10 @@ for jf in candidates:
         # are left untouched so re-serialization cannot emit ns0: prefixes
         # the pinned downstream remapper rejects.
         changed = 0
-        for tc in root.iter("testcase"):
-            tc.set("classname", "acm-tests-clc-destroy")
+        for e in root.iter():
+            if e.tag.rsplit("}",1)[-1] != "testcase":
+                continue
+            e.set("classname", "acm-tests-clc-destroy")
             changed += 1
         if changed:
             _tmp = jf.with_name(f".rt-{os.urandom(4).hex()}.tmp")

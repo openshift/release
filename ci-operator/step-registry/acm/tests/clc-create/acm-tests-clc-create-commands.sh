@@ -27,25 +27,27 @@ if [[ "${MAP_TESTS:-false}" == "true" ]]; then
             https://raw.githubusercontent.com/RedHatQE/OpenShift-LP-QE--Tools/be37e2f29a26c03f10dbcf27447f59db1df717bb/libs/bash/ci-operator/interop/common/ExitTrap--PostProcessPrep.sh
     )"
     if type -t ExitTrap--PostProcessPrep 1>/dev/null; then
-        # shellcheck disable=SC2154
+        typeset -i _ppp_rc=0
         trap '
-            _clc_create_trap_rc=$?
-            _clc_create_helper_rc=0
             set +e
             LP_IO__ET_PPP__NEW_TS_NAME="${LP_QE__CR__TS_NAME__PFX__ACM:+${LP_QE__CR__TS_NAME__PFX__ACM}--}%s" \
                 ExitTrap--PostProcessPrep junit--acm__tests__clc-create.xml
-            _clc_create_helper_rc=$?
-            # Remove degenerate zero-byte wrapper (rule-194b empty carrier; INTEROP-9665d)
-            if [[ -f "${ARTIFACT_DIR}/junit--acm__tests__clc-create.xml" && ! -s "${ARTIFACT_DIR}/junit--acm__tests__clc-create.xml" ]]; then
+            _ppp_rc=$?
+            if (( _ppp_rc != 0 )); then
+                echo "WARNING: ExitTrap--PostProcessPrep failed with exit ${_ppp_rc} (preserving published carriers)" >&2
+            fi
+            # A failed merge can leave a truncated wrapper behind: the
+            # helper truncates and fills the file before its yq step, so a
+            # nonzero _ppp_rc means the artifact copy is malformed and is
+            # removed (the zero-byte check stays for the success path, where
+            # a failed merge leaves nothing behind but a prior seed may).
+            if (( _ppp_rc != 0 )) || [[ -f "${ARTIFACT_DIR}/junit--acm__tests__clc-create.xml" && ! -s "${ARTIFACT_DIR}/junit--acm__tests__clc-create.xml" ]]; then
                 rm -f "${ARTIFACT_DIR}/junit--acm__tests__clc-create.xml"
             fi
             if [[ -f "${SHARED_DIR}/junit--acm__tests__clc-create.xml" && ! -s "${SHARED_DIR}/junit--acm__tests__clc-create.xml" ]]; then
                 rm -f "${SHARED_DIR}/junit--acm__tests__clc-create.xml"
             fi
-            if (( _clc_create_helper_rc != 0 )); then
-                exit ${_clc_create_helper_rc}
-            fi
-            exit ${_clc_create_trap_rc}
+            set -e
         ' EXIT
     else
         echo "WARNING: ExitTrap--PostProcessPrep not available, skipping junit remapping" >&2
@@ -309,6 +311,58 @@ except Exception:
 ' "$1" 2>/dev/null || true
 }
 
+# _xml_probe FILE: classify FILE for the failure scan. Prints the root
+# element name ('testsuite', 'testsuites', ...) for parseable XML, nothing
+# for a file that is not XML at all, and the sentinel __parse-error__ for a
+# file that carries a JUnit marker ("<testsuit") but does not parse: a
+# carrier truncated mid-write while it recorded a failure is a masked-green
+# risk, and the scan fails closed on it instead of skipping it.
+_xml_probe() {
+    python3 - "$1" <<'PYEOF' 2>/dev/null || true
+import os, re, sys, xml.etree.ElementTree as ET
+try:
+    tag = ET.parse(sys.argv[1]).getroot().tag
+    if "}" in tag:
+        tag = tag.rsplit("}", 1)[1]
+    print(tag)
+except Exception:
+    try:
+        # An XML-named file that does not parse is anomalous no matter what
+        # its head holds (a zero-byte or prolog-only truncated carrier
+        # included); an extensionless or otherwise-named file is held to the
+        # JUnit document-start check so HTML, JSON and log reports that
+        # merely quote the marker mid-file stay skipped.
+        if os.path.splitext(sys.argv[1])[1].lower() == ".xml":
+            print("__parse-error__")
+        else:
+            with open(sys.argv[1], "rb") as fh:
+                head = fh.read(262144)
+            # A malformed JUnit DOCUMENT: after optional BOM, whitespace,
+            # comments, XML declarations and doctypes in any order, the
+            # document itself starts with the COMPLETE root name <testsuite
+            # or <testsuites followed by a non-name character.
+            prolog = re.compile(
+                br"^(?:\xef\xbb\xbf|\s|<!--.*?-->|<\?xml[^>]*\?>|<!DOCTYPE[^>\[]*(?:\[[^\]]*\])?[^>]*>)*",
+                re.DOTALL,
+            )
+            m = prolog.match(head)
+            rest = head[m.end():] if m else b""
+            # A complete root name is followed by whitespace, a tag
+            # terminator, or the actual end of the file (the head read is
+            # bounded, so only a short read counts as end-of-file).
+            # A short read of the whole file counts as end-of-file; the
+            # bound admits a namespace-prefixed root name.
+            eof = len(head) < 262144 and len(rest) <= 64
+            if (
+                re.match(br"^<(?:[A-Za-z_][\w.-]*:)?testsuites?[\s/>]", rest)
+                or (eof and re.match(br"^<(?:[A-Za-z_][\w.-]*:)?testsuites?$", rest))
+            ):
+                print("__parse-error__")
+    except Exception:
+        pass
+PYEOF
+}
+
 # _junit_cases FILE: number of testcase elements in FILE, 0 if FILE does
 # not parse as XML. Uses the same parser as the classname rewrite.
 _junit_cases() {
@@ -522,7 +576,7 @@ fi
 
 # Rewrite JUnit classname to step name (INTEROP-9729): preserve name and suite
 python3 <<'PYEOF' 2>/dev/null || true
-import os, pathlib, xml.etree.ElementTree as ET
+import os, pathlib, tempfile, xml.etree.ElementTree as ET
 artifact_dir = os.environ.get("ARTIFACT_DIR", "/tmp/artifacts")
 candidates = []
 for base in ["reports", f"{artifact_dir}/reports", f"{artifact_dir}/junit"]:
@@ -550,8 +604,10 @@ for jf in candidates:
         # documents byte-untouched (re-serialization would emit ns0:
         # prefixes the downstream remapper rejects).
         changed = 0
-        for tc in root.iter("testcase"):
-            tc.set("classname", "acm-tests-clc-create")
+        for e in root.iter():
+            if e.tag.rsplit("}",1)[-1] != "testcase":
+                continue
+            e.set("classname", "acm-tests-clc-create")
             changed += 1
         if changed:
             _tmp = jf.with_name(f".rt-{os.urandom(4).hex()}.tmp")
@@ -565,4 +621,119 @@ for jf in candidates:
         continue
 PYEOF
 
-exit "${_test_rc}"
+# ---------------------------------------------------------------------------
+# Mask-to-fail for create (INTEROP-9796): a published JUnit carrier that
+# carries failures must fail the step, so a Prow-green job cannot hide a
+# failed create. Reuses the smoke pattern from #90268. The published tree
+# is the single-copy output under ${ARTIFACT_DIR}/junit and
+# ${ARTIFACT_DIR}/reports, plus the local reports/ for pre-publication.
+# ---------------------------------------------------------------------------
+_junit_has_failures() {
+    python3 -c '
+import sys, xml.etree.ElementTree as ET
+try:
+    tree = ET.parse(sys.argv[1])
+    root = tree.getroot()
+    # Root-level counters first: a <testsuites failures="1"> wrapper with a
+    # zero-counter child suite must fail the scan, never pass green.
+    try:
+        if int(root.get("failures", "0")) > 0:
+            sys.exit(0)
+    except ValueError:
+        pass
+    try:
+        if int(root.get("errors", "0")) > 0:
+            sys.exit(0)
+    except ValueError:
+        pass
+    suites = []
+    if root.tag.endswith("testsuite") or root.tag == "testsuite":
+        suites = [root]
+    else:
+        for elem in root.iter():
+            if elem.tag.endswith("testsuite") or elem.tag == "testsuite":
+                suites.append(elem)
+    for s in suites:
+        # Each counter is checked separately: an unparseable failures value
+        # must not hide a parseable errors="1" on the same suite.
+        try:
+            if int(s.get("failures", "0")) > 0:
+                sys.exit(0)
+        except ValueError:
+            pass
+        try:
+            if int(s.get("errors", "0")) > 0:
+                sys.exit(0)
+        except ValueError:
+            pass
+        for tc in s.iter():
+            if tc.tag.rsplit("}",1)[-1] != "testcase":
+                continue
+            for child in tc:
+                tag = child.tag.rsplit("}", 1)[-1] if "}" in child.tag else child.tag
+                if tag in ("failure", "error"):
+                    sys.exit(0)
+    sys.exit(1)
+except SystemExit:
+    raise
+except Exception:
+    sys.exit(1)
+' "$1" 2>/dev/null
+}
+
+_published_has_failures() {
+    typeset _base="" _f="" _root="" _scanList="" _scanRc=0
+    # The classifier is a python program: an unavailable interpreter can
+    # classify nothing, which must read as a failed scan, never as "no
+    # failures found".
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "WARNING: failure scan cannot run: python3 is unavailable; treating the scan as a failure" >&2
+        return 0
+    fi
+    for _base in "${ARTIFACT_DIR:-/tmp/artifacts}/junit" "${ARTIFACT_DIR:-/tmp/artifacts}/reports" "reports"; do
+        if [[ -d "${_base}" ]]; then
+            _scanList="$(mktemp)"
+            _scanRc=0
+            find "${_base}" -type f -print0 2>/dev/null | LC_ALL=C sort -z > "${_scanList}" || _scanRc=$?
+            if (( _scanRc != 0 )); then
+                echo "WARNING: failure scan could not read all of ${_base} (find exit ${_scanRc}); treating the incomplete scan as a failure" >&2
+                rm -f "${_scanList}"
+                return 0
+            fi
+            while IFS= read -r -d '' _f; do
+                _root="$(_xml_probe "${_f}")"
+                case "${_root}" in
+                    (__parse-error__)
+                        echo "WARNING: ${_f} carries a JUnit marker but does not parse; treating the unparseable carrier as a failure" >&2
+                        rm -f "${_scanList}"
+                        return 0
+                        ;;
+                    (testsuite|testsuites)
+                        if _junit_has_failures "${_f}"; then
+                            rm -f "${_scanList}"
+                            return 0
+                        fi
+                        ;;
+                esac
+            done < "${_scanList}"
+            rm -f "${_scanList}"
+        fi
+    done
+    return 1
+}
+
+# Decide step exit so a failing carrier cannot stay green (masked-green fix
+# verified on run 2130497683754848256 where finished.json was SUCCESS with
+# a failed clc-create row in junit_operator.xml).
+typeset _specFailed=0
+if _published_has_failures; then
+    _specFailed=1
+fi
+typeset _stepStatus=0
+if (( _test_rc != 0 )); then
+    _stepStatus="${_test_rc}"
+elif (( _specFailed != 0 )); then
+    echo "ERROR: one or more published JUnit carriers contain failures (INTEROP-9796)." >&2
+    _stepStatus=1
+fi
+exit "${_stepStatus}"

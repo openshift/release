@@ -49,6 +49,55 @@ except Exception:
 ' "$1" 2>/dev/null || true
 }
 
+# _xml_probe FILE: classify FILE for the failure scan. Prints the root
+# element name ('testsuite', 'testsuites', ...) for parseable XML, nothing
+# for a file that is not XML at all, and the sentinel __parse-error__ for a
+# file that carries a JUnit marker ("<testsuit") but does not parse: a
+# carrier truncated mid-write while it recorded a failure is a masked-green
+# risk, and the scan fails closed on it instead of skipping it.
+_xml_probe() {
+    python3 - "$1" <<'PYEOF' 2>/dev/null || true
+import os, re, sys, xml.etree.ElementTree as ET
+try:
+    tag = ET.parse(sys.argv[1]).getroot().tag
+    if "}" in tag:
+        tag = tag.rsplit("}", 1)[1]
+    print(tag)
+except Exception:
+    try:
+        # An XML-named file that does not parse is anomalous no matter what
+        # its head holds (a zero-byte or prolog-only truncated carrier
+        # included); an extensionless or otherwise-named file is held to the
+        # JUnit document-start check so HTML, JSON and log reports that
+        # merely quote the marker mid-file stay skipped.
+        if os.path.splitext(sys.argv[1])[1].lower() == ".xml":
+            print("__parse-error__")
+        else:
+            with open(sys.argv[1], "rb") as fh:
+                head = fh.read(262144)
+            # A malformed JUnit DOCUMENT: after optional BOM, whitespace,
+            # comments, XML declarations and doctypes in any order, the
+            # document itself starts with the COMPLETE root name <testsuite
+            # or <testsuites followed by a non-name character.
+            prolog = re.compile(
+                br"^(?:\xef\xbb\xbf|\s|<!--.*?-->|<\?xml[^>]*\?>|<!DOCTYPE[^>\[]*(?:\[[^\]]*\])?[^>]*>)*",
+                re.DOTALL,
+            )
+            m = prolog.match(head)
+            rest = head[m.end():] if m else b""
+            # A complete root name is followed by whitespace, a tag
+            # terminator, or the actual end of the file (the head read is
+            # bounded, so only a short read counts as end-of-file).
+            # A short read of the whole file counts as end-of-file; the
+            # bound admits a namespace-prefixed root name.
+            eof = len(head) < 262144 and len(rest) <= 64
+            if re.match(br"^<testsuites?[\s/>]", rest) or (eof and re.match(br"^<testsuites?$", rest)):
+                print("__parse-error__")
+    except Exception:
+        pass
+PYEOF
+}
+
 # _junit_cases FILE: number of testcase elements in FILE, 0 if FILE does
 # not parse as XML. Uses the same parser as the classname rewrite.
 _junit_cases() {
@@ -171,21 +220,40 @@ except Exception:
 # Published carriers are the single-copy outputs (INTEROP-9665); reports/ is
 # also checked for the pre-publication case.
 _published_has_failures() {
+    # An unavailable interpreter can classify nothing: a failed scan, never
+    # "no failures found".
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "WARNING: failure scan cannot run: python3 is unavailable; treating the scan as a failure" >&2
+        _publishedScanFailed=1
+        return 0
+    fi
     typeset _base="" _f="" _root=""
     _publishedScanFailed=0
     for _base in "${ARTIFACT_DIR:-/tmp/artifacts}/junit" "${ARTIFACT_DIR:-/tmp/artifacts}/reports" "reports"; do
         if [[ -d "${_base}" ]]; then
             typeset _tmpFind=""
             _tmpFind="$(mktemp)"
-            if ! find "${_base}" -type f -iname '*.xml' -print0 | LC_ALL=C sort -z > "${_tmpFind}"; then
+            # No name filter: publication copies extensionless JUnit
+            # unchanged, and _xml_probe skips unrelated non-JUnit files on
+            # its own, so a truncated extensionless carrier cannot hide
+            # behind its name.
+            if ! find "${_base}" -type f -print0 | LC_ALL=C sort -z > "${_tmpFind}"; then
                 echo "WARNING: failed to list reports in ${_base}" >&2
                 rm -f "${_tmpFind}"
                 _publishedScanFailed=1
                 return 0
             fi
             while IFS= read -r -d '' _f; do
-                _root="$(_xml_root "${_f}")"
+                _root="$(_xml_probe "${_f}")"
                 case "${_root}" in
+                    (__parse-error__)
+                        echo "WARNING: ${_f} carries a JUnit marker but does not parse; treating the unparseable carrier as a failure" >&2
+                        rm -f "${_tmpFind}"
+                        # The scan itself failed (not a test-case failure):
+                        # the summary carrier must say so.
+                        _publishedScanFailed=1
+                        return 0
+                        ;;
                     (testsuite|testsuites)
                         if _junit_has_failures "${_f}"; then
                             rm -f "${_tmpFind}"
@@ -276,7 +344,9 @@ _publish_junit_carrier() {
     _escapedName="$(_xml_escape "${_name}")"
 
     typeset -i _failed=0
-    typeset _message='' _escapedMessage='' _out="${ARTIFACT_DIR}/${_carrierFile}"
+    typeset _message='' _escapedMessage='' _outA="${ARTIFACT_DIR}/${_carrierFile}" _outS="${SHARED_DIR}/${_carrierFile}"
+    mkdir -p "$(dirname "${_outA}")" 2>/dev/null || true
+    mkdir -p "$(dirname "${_outS}")" 2>/dev/null || true
     if [[ -n "${_carrierCondition}" ]]; then
         _failed=1
         _message="${_name}: ${_carrierCondition}"
@@ -285,14 +355,32 @@ _publish_junit_carrier() {
         _escapedMessage="$(_xml_escape "${_message}")"
     fi
 
-    if ! _carrier_document "${_escapedName}" "${_failed}" "${_escapedMessage}" > "${_out}"
-    then
-        echo "WARNING: could not write the JUnit carrier ${_out}" >&2
+    # Render the carrier once so neither destination depends on the other:
+    # an unwritable ${ARTIFACT_DIR} must not cost ${SHARED_DIR} its copy.
+    typeset _renderedCarrier=''
+    if ! _renderedCarrier="$(_carrier_document "${_escapedName}" "${_failed}" "${_escapedMessage}")"; then
+        echo "WARNING: could not render the JUnit carrier" >&2
         _publishFailed=1
         return 0
     fi
-    if ! cp -f "${_out}" "${SHARED_DIR}/${_carrierFile}"; then
-        echo "WARNING: could not copy the JUnit carrier into ${SHARED_DIR}/${_carrierFile}" >&2
+    if ! printf '%s\n' "${_renderedCarrier}" > "${_outA}"; then
+        echo "WARNING: could not write the JUnit carrier ${_outA}" >&2
+        _publishFailed=1
+        # Record delivery failure into carrier without changing exit status
+        _carrierCondition="${_carrierCondition:+${_carrierCondition}; }artifact copy to ${_outA} failed"
+        _message="${_name}: ${_carrierCondition}"
+        [[ -n "${_runnerStatus:-}" ]] && _message="${_message}; runner exit code ${_runnerStatus}"
+        _message="${_message}; step exit code ${_exitRc}"
+        _escapedMessage="$(_xml_escape "${_message}")"
+        # A delivery failure is a publication failure: the shared copy cannot
+        # report a pass the artifact copy never made.
+        _failed=1
+        if ! _renderedCarrier="$(_carrier_document "${_escapedName}" "${_failed}" "${_escapedMessage}")"; then
+            echo "WARNING: could not render the JUnit carrier with artifact-copy failure" >&2
+        fi
+    fi
+    if ! printf '%s\n' "${_renderedCarrier}" > "${_outS}"; then
+        echo "WARNING: could not copy the JUnit carrier into ${_outS}" >&2
     fi
     return 0
 }
@@ -543,8 +631,10 @@ for jf in candidates:
         # are left untouched so re-serialization cannot emit ns0: prefixes
         # the pinned downstream remapper rejects.
         changed = 0
-        for tc in root.iter("testcase"):
-            tc.set("classname", "acm-tests-clc-smoke")
+        for e in root.iter():
+            if e.tag.rsplit("}",1)[-1] != "testcase":
+                continue
+            e.set("classname", "acm-tests-clc-smoke")
             changed += 1
         if changed:
             _tmp = jf.with_name(f".rt-{os.urandom(4).hex()}.tmp")
