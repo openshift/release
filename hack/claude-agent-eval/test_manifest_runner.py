@@ -1329,6 +1329,18 @@ if name == 'curl':
     print(json.dumps(fixture['issues'][urlparse(args[-1]).path.rsplit('/', 1)[-1]]))
     sys.exit(0)
 if name == 'git':
+    failure = os.environ.get('FIXTURE_PLANNING_GIT_FAILURE')
+    if failure and args[0] == '-C':
+        operations = {
+            ('init', '--quiet'): 'setup',
+            ('fetch', 'refs/heads/plan-review:refs/heads/review'): 'head_fetch',
+            ('fetch', 'refs/heads/main:refs/heads/base'): 'base_fetch',
+            ('rev-parse', 'review^{commit}'): 'head_ref',
+            ('rev-parse', 'base^{commit}'): 'base_ref',
+        }
+        if operations.get((args[2], args[-1])) == failure:
+            print('Synthetic raw Git stdout')
+            sys.exit('Synthetic raw Git stderr')
     if 'push' in args or 'send-pack' in args:
         ordinary = ['push', '--porcelain', 'fork']
         scoped = ['push', '--porcelain', '--no-follow-tags', '--recurse-submodules=no', 'fork']
@@ -1492,8 +1504,42 @@ else:
         self.assertEqual(context["implementation"], {"key": "SYN-41", "summary": "Implementation", "description": "Scope"})
         self.assertEqual(context["planning"]["key"], "SYN-42")
         target = json.loads((self.shared / "planning-review-target.json").read_text())
-        self.assertEqual((target["path"], target["head"]), ("plan.md", self.head))
+        self.assertEqual((target["path"], target["head"], target["base"]), ("plan.md", self.head, self.base))
         self.assertEqual(self.git(self.workdir, "rev-parse", "HEAD"), self.head)
+        self.assertNotIn("Expected GitHub", result.stdout + result.stderr)
+
+    def test_planning_git_failures_identify_the_stage_and_available_shas(self):
+        self.init()
+        unavailable = "unavailable"
+        for stage, reason, fetched_head, fetched_base in (
+            ("setup", "Could not initialize the bare repository", unavailable, unavailable),
+            ("head_fetch", "Could not fetch the planning PR head", unavailable, unavailable),
+            ("base_fetch", "Could not fetch the planning PR base", self.head, unavailable),
+            ("head_ref", "Could not resolve the fetched planning PR", unavailable, self.base),
+            ("base_ref", "Could not resolve the fetched planning PR", self.head, unavailable),
+        ):
+            with self.subTest(stage=stage):
+                result = self.run_step("pr-followup", PR_NUMBER="12", FIXTURE_PLANNING_GIT_FAILURE=stage)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(reason, result.stderr)
+                self.assertIn(f"Expected GitHub head={self.head} base={self.base}.", result.stderr)
+                self.assertIn(f"Fetched head={fetched_head} base={fetched_base}.", result.stderr)
+                self.assertNotIn("Fetched head=", result.stdout)
+                self.assertNotIn("Synthetic raw Git", result.stdout + result.stderr)
+                self.assertFalse((self.shared / "planning-review-target.json").exists())
+
+    def test_planning_base_mismatch_reports_both_shas_with_matching_head(self):
+        self.init()
+        self.git(self.source, "switch", "main")
+        (self.source / "README").write_text("A synthetic upstream update\n")
+        fetched_base = self.commit(self.source, "Move the upstream base")
+        result = self.run_step("pr-followup", PR_NUMBER="12")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("does not match GitHub", result.stderr)
+        self.assertIn(f"Expected GitHub head={self.head} base={self.base}.", result.stderr)
+        self.assertIn(f"Fetched head={self.head} base={fetched_base}.", result.stderr)
+        self.assertNotIn("Fetched head=", result.stdout)
+        self.assertFalse((self.shared / "planning-review-target.json").exists())
 
     def test_gangway_overrides_reach_init_and_exact_standalone_worker(self):
         self.issues["SYN-41"]["fields"]["comment"] = "Synthetic comment outside allowed fields"

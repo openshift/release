@@ -50,7 +50,7 @@ if [[ "${TRT_PLANNING_REVIEW:-false}" == true || -f "${SHARED_DIR}/planning-issu
         exit 1
     fi
     # Match the helper emitted by trt-init before sourcing shared shell code.
-    printf '%s  %s\n' 3dad7803eff349591d6cb66068a8d7a25bc00eb480921ea9685dcd58d6247cfe \
+    printf '%s  %s\n' 0bf15d4571fcabb56011fd561290482a4beb920ceb28e8e892dcd1b768304efc \
         "${SHARED_DIR}/planning-review.sh" | sha256sum --check --status || {
         echo "ERROR: Missing or changed planning review helper." >&2
         exit 1

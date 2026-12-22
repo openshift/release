@@ -180,9 +180,17 @@ planning_pin_document() {
     return "${rc}"
 }
 
+planning_fetched_commit() {
+    local sha
+    sha=$(git -C "$1" rev-parse --verify "$2^{commit}" 2>/dev/null) || return 1
+    [[ "${sha}" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || return 1
+    printf '%s\n' "${sha}"
+}
+
 planning_verify_document() (
     local object_store="$1" number="$2" expected="${3:-}"
     local metadata current head base ref base_ref path pinned target identity
+    local fetched_head=unavailable fetched_base=unavailable failure=''
     local upstream_url="https://github.com/${UPSTREAM_REPO}.git" fork_url="https://github.com/${FORK_REPO}.git"
     local -a changes=()
     metadata=$(planning_read_pr "${number}") || exit 1
@@ -204,14 +212,28 @@ planning_verify_document() (
         exit 1
     fi
 
-    if ! git -C "${object_store}" init --bare --quiet ||
-        ! git -C "${object_store}" fetch --quiet --no-tags --no-recurse-submodules \
-            "${fork_url}" "refs/heads/${ref}:refs/heads/review" ||
-        ! git -C "${object_store}" fetch --quiet --no-tags --no-recurse-submodules \
-            "${upstream_url}" "refs/heads/${base_ref}:refs/heads/base" ||
-        [[ $(git -C "${object_store}" rev-parse --verify 'review^{commit}') != "${head}" ||
-           $(git -C "${object_store}" rev-parse --verify 'base^{commit}') != "${base}" ]]; then
-        planning_error 'Fetched planning PR head or base does not match GitHub.'
+    if ! git -C "${object_store}" init --bare --quiet >/dev/null 2>&1; then
+        failure='Could not initialize the bare repository for planning PR verification.'
+    elif ! git -C "${object_store}" fetch --quiet --no-tags --no-recurse-submodules \
+        "${fork_url}" "refs/heads/${ref}:refs/heads/review" >/dev/null 2>&1; then
+        failure='Could not fetch the planning PR head.'
+    else
+        if ! git -C "${object_store}" fetch --quiet --no-tags --no-recurse-submodules \
+            "${upstream_url}" "refs/heads/${base_ref}:refs/heads/base" >/dev/null 2>&1; then
+            failure='Could not fetch the planning PR base.'
+        fi
+        fetched_head=$(planning_fetched_commit "${object_store}" review) || fetched_head=unavailable
+        if [[ -z "${failure}" ]]; then
+            fetched_base=$(planning_fetched_commit "${object_store}" base) || fetched_base=unavailable
+            if [[ "${fetched_head}" == unavailable || "${fetched_base}" == unavailable ]]; then
+                failure='Could not resolve the fetched planning PR head or base ref.'
+            elif [[ "${fetched_head}" != "${head}" || "${fetched_base}" != "${base}" ]]; then
+                failure='Fetched planning PR head or base does not match GitHub.'
+            fi
+        fi
+    fi
+    if [[ -n "${failure}" ]]; then
+        planning_error "${failure} Expected GitHub head=${head} base=${base}. Fetched head=${fetched_head} base=${fetched_base}."
         exit 1
     fi
     base=$(git -C "${object_store}" merge-base --all "${base}" "${head}") || exit 1
