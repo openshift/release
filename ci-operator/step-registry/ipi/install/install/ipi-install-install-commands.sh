@@ -320,12 +320,97 @@ function copy_kubeconfig_minimal() {
   fi
 }
 
+# This ref cannot source a sibling ref's commands: keep the watcher in this command file.
+function openstack_job_lookup_register() {
+  local metadata="$1/metadata.json" attempted_file="$2" max_attempts="$3"
+  local cluster_id job_type username password url body status attempt
+  if [[ ! -f "$metadata" ]] ||
+     ! cluster_id="$(jq -ser 'if length == 1 and (.[0] | type) == "object" then .[0].infraID | select(type == "string" and length > 0) else empty end' "$metadata" 2>/dev/null)"; then
+    return 0
+  fi
+  job_type="$(jq -er '.type | select(type == "string")' <<< "${JOB_SPEC:-}" 2>/dev/null)" || {
+    echo 'OpenStack job lookup: invalid JOB_SPEC' >&2
+    return 0
+  }
+  case "$job_type" in periodic|presubmit|postsubmit|batch) ;; *)
+    echo 'OpenStack job lookup: unsupported job type' >&2; return 0;; esac
+  username="$(<"${CLUSTER_PROFILE_DIR}/prow-job-lookup-username")"
+  password="$(<"${CLUSTER_PROFILE_DIR}/prow-job-lookup-password")"
+  url="$(<"${CLUSTER_PROFILE_DIR}/prow-job-lookup-url")"
+  if [[ -z "$username" || -z "$password" || -z "$url" || "$username" == *:* ||
+        "$username" =~ [[:cntrl:]] || "$password" =~ [[:cntrl:]] ]]; then
+    echo 'OpenStack job lookup: invalid credentials' >&2
+    return 0
+  fi
+  body="$(jq -n --arg cluster "$cluster_id" --arg prow "${PROW_JOB_ID:-}" \
+    --arg name "${JOB_NAME:-}" --arg build "${BUILD_ID:-}" --arg kind "$job_type" \
+    '{openshift_cluster_id:$cluster,prow_job_id:$prow,job_name:$name,build_id:$build,job_type:$kind}')" || return 0
+  printf 1 > "$attempted_file"
+  for ((attempt = 1; attempt <= max_attempts; attempt++)); do
+    # Curl's stderr and response body may contain credentials, URL, or payload.
+    status="$(curl --silent --proto '=https' --basic --user "$username:$password" \
+      --connect-timeout 5 --max-time 15 --output /dev/null --write-out '%{http_code}' \
+      --header 'Content-Type: application/json' --data-binary "$body" "$url" 2>/dev/null)" || status=000
+    [[ "$status" =~ ^[0-9]{3}$ ]] || status=000
+    if [[ "$status" =~ ^2[0-9][0-9]$ ]]; then
+      echo "OpenStack job lookup: registered (HTTP $status, attempt $attempt)"
+      return 0
+    fi
+    if [[ "$status" != 000 && "$status" != 429 && ! "$status" =~ ^5[0-9][0-9]$ ]]; then
+      echo "OpenStack job lookup: registration rejected (HTTP $status, attempt $attempt)" >&2
+      return 0
+    fi
+    echo "OpenStack job lookup: transient failure (HTTP $status, attempt $attempt/$max_attempts)" >&2
+    if (( attempt < max_attempts )); then sleep "$attempt"; fi
+  done
+  echo "OpenStack job lookup: registration failed after $max_attempts attempts" >&2
+}
+
+function openstack_job_lookup_watch() {
+  local metadata="$1/metadata.json" cluster_id
+  trap 'exit 0' TERM
+  while true; do
+    if [[ -f "$metadata" ]] && cluster_id="$(jq -ser 'if length == 1 and (.[0] | type) == "object" then .[0].infraID | select(type == "string" and length > 0) else empty end' "$metadata" 2>/dev/null)"; then
+      break
+    fi
+    sleep 2
+  done
+  openstack_job_lookup_register "$1" "$2" 4
+}
+
+function start_openstack_job_lookup() {
+  [[ -s "${CLUSTER_PROFILE_DIR}/prow-job-lookup-username" &&
+     -s "${CLUSTER_PROFILE_DIR}/prow-job-lookup-password" &&
+     -s "${CLUSTER_PROFILE_DIR}/prow-job-lookup-url" ]] || return 0
+  openstack_job_lookup_dir="$1"
+  openstack_job_lookup_attempted="$(mktemp)" || return 0
+  openstack_job_lookup_watch "$1" "$openstack_job_lookup_attempted" &
+  openstack_job_lookup_pid=$!
+}
+
+function stop_openstack_job_lookup() {
+  if [[ -n "${openstack_job_lookup_pid:-}" ]]; then
+    kill "$openstack_job_lookup_pid" 2>/dev/null || true
+    wait "$openstack_job_lookup_pid" 2>/dev/null || true
+    unset openstack_job_lookup_pid
+    # If the watcher was still asleep, check once before the installer exits.
+    # One 15s request fits the 20s EXIT cleanup budget; never repeat a request
+    # that the watcher has already started, even if its result was a failure.
+    if [[ ! -s "$openstack_job_lookup_attempted" ]]; then
+      openstack_job_lookup_register "$openstack_job_lookup_dir" "$openstack_job_lookup_attempted" 1 || true
+    fi
+    rm -f "$openstack_job_lookup_attempted"
+    unset openstack_job_lookup_attempted openstack_job_lookup_dir
+  fi
+}
+
 function write_install_status() {
   #Save exit code for must-gather to generate junit
   echo "$ret" >> "${SHARED_DIR}/install-status.txt"
 }
 
 function prepare_next_steps() {
+  stop_openstack_job_lookup
   printf 'Releasing install leases (if any)\n'
   lease__release --handle="$create_cluster_install_lease_handle" || true
   lease__release --handle="$destroy_cluster_install_lease_handle" || true
@@ -1274,8 +1359,9 @@ function refresh_destroy_cluster_install_lease() {
   printf 'Destroy cluster install lease acquired at %s: %s\n' "$(date "+%F %X")" "$(lease__cat --handle="$destroy_cluster_install_lease_handle" --format=csv)"
 }
 
-trap 'CHILDREN=$(jobs -p); if test -n "${CHILDREN}"; then kill ${CHILDREN} && wait; fi' TERM
-trap 'prepare_next_steps' EXIT TERM INT
+# TERM must end the install, not run cleanup and then resume without a watcher.
+trap 'ret=143; CHILDREN=$(jobs -p); if test -n "${CHILDREN}"; then kill ${CHILDREN} 2>/dev/null || true; fi; exit 143' TERM
+trap 'prepare_next_steps' EXIT INT
 
 export INSTALLER_BINARY="openshift-install"
 echo "OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: ${OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE}"
@@ -1395,6 +1481,9 @@ esac
 
 dir=/tmp/installer
 mkdir "${dir}/"
+if [[ "${CLUSTER_TYPE}" == openstack* ]]; then
+  start_openstack_job_lookup "$dir"
+fi
 cp "${SHARED_DIR}/install-config.yaml" "${dir}/"
 
 echo "install-config.yaml"
