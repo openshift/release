@@ -36,11 +36,47 @@ kiali_suite=false
 # KIALI_CR_ALLOWED_NAMESPACES is set. OSSM installs the CR in istio-system.
 # install_kiali_operator in openshift-mcp-server does not set this yet (see
 # hack/kiali/func-kiali.sh); patch after install-operators, before install-istio.
+#
+# oc rollout status fails immediately with NotFound if the Deployment is
+# missing. After a Subscription env patch, OLM often deletes and recreates
+# the Deployment, so wait for it to exist before checking rollout.
+ossm_wait_for_kiali_operator_deployment() {
+    local op_ns="$1"
+    local timeout_s="${2:-300}"
+    local waited=0
+    local deploy=""
+    echo "Waiting for kiali-operator Deployment in ${op_ns} (up to ${timeout_s}s)..." >&2
+    while true; do
+        deploy="$(oc get deployment -n "${op_ns}" -o name 2>/dev/null | grep -E 'kiali-operator' | head -n1 || true)"
+        if [[ -n "${deploy}" ]]; then
+            echo "Found ${deploy} in ${op_ns}" >&2
+            # Only the resource name goes to stdout (captured by callers).
+            echo "${deploy}"
+            return 0
+        fi
+        if (( waited >= timeout_s )); then
+            echo "ERROR: timed out after ${timeout_s}s waiting for kiali-operator Deployment in ${op_ns}" >&2
+            oc get subscription my-kiali -n "${op_ns}" -o yaml >&2 || true
+            oc get csv -n "${op_ns}" 2>&1 | grep -i kiali >&2 || true
+            oc get deployment -n "${op_ns}" -o name >&2 || true
+            return 1
+        fi
+        sleep 5
+        waited=$((waited + 5))
+    done
+}
+
 ossm_allow_kiali_cr_in_control_plane() {
     local op_ns="${OSSM_OPERATORS_NAMESPACE:-openshift-operators}"
+    local deploy=""
     if ! oc get subscription my-kiali -n "${op_ns}" >/dev/null 2>&1; then
         echo "WARNING: subscription my-kiali not found in ${op_ns}; skipping KIALI_CR_ALLOWED_NAMESPACES patch" >&2
         return 0
+    fi
+    # install-operators only waits for the Kiali CRD; ensure the operator
+    # Deployment exists before patching so OLM has a live CSV to update.
+    if ! deploy="$(ossm_wait_for_kiali_operator_deployment "${op_ns}" 300)"; then
+        exit 1
     fi
     echo "Patching Kiali operator subscription to allow Kiali CR in control-plane namespace"
     oc patch subscription my-kiali -n "${op_ns}" --type=merge -p '{
@@ -54,8 +90,12 @@ ossm_allow_kiali_cr_in_control_plane() {
             }
         }
     }'
-    if ! oc rollout status deployment/kiali-operator -n "${op_ns}" --timeout=300s; then
-        echo "ERROR: kiali-operator deployment did not roll out after KIALI_CR_ALLOWED_NAMESPACES patch" >&2
+    # Patch may recreate the Deployment; wait again then for rollout.
+    if ! deploy="$(ossm_wait_for_kiali_operator_deployment "${op_ns}" 300)"; then
+        exit 1
+    fi
+    if ! oc rollout status "${deploy}" -n "${op_ns}" --timeout=300s; then
+        echo "ERROR: ${deploy} did not roll out after KIALI_CR_ALLOWED_NAMESPACES patch" >&2
         exit 1
     fi
 }
