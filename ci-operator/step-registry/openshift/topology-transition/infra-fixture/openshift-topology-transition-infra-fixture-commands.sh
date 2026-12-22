@@ -17,14 +17,41 @@ trap finish_step EXIT
 
 echo 'Infrastructure fixture step: starting'
 
-# The dev-scripts kubeconfig reaches the API through the OFCIR host proxy.
-if [[ -f "${SHARED_DIR}/proxy-conf.sh" ]]; then
-  # shellcheck source=/dev/null
-  source "${SHARED_DIR}/proxy-conf.sh"
+# SSH requires an entry for the random UID assigned to this container.
+if ! whoami &> /dev/null; then
+  if [[ -w /etc/passwd ]]; then
+    echo "${USER_NAME:-default}:x:$(id -u):0:${USER_NAME:-default} user:${HOME}:/sbin/nologin" >> /etc/passwd
+  else
+    echo '/etc/passwd is not writable, and no user exists for the current UID.' >&2
+    exit 1
+  fi
 fi
-export KUBECONFIG="${SHARED_DIR}/kubeconfig"
 
-evidence="${ARTIFACT_DIR}/fixture"
+SSHOPTS=(-o ConnectTimeout=10 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+  -o ServerAliveInterval=30 -o ServerAliveCountMax=6 -o LogLevel=ERROR
+  -i "${CLUSTER_PROFILE_DIR}/ssh-privatekey")
+remote="$(cat "${SHARED_DIR}/ssh_user")@$(cat "${SHARED_DIR}/public_address")"
+workdir=$(cat "${SHARED_DIR}/remote_workdir")
+mkdir -p "${ARTIFACT_DIR}/fixture"
+
+# The API is only reachable from the EC2 host, so the fixture runs there.
+set +e
+ssh "${SSHOPTS[@]}" "${remote}" "sudo bash -s -- $(printf '%q' "${workdir}")" <<'REMOTE'
+set -euo pipefail
+cd "$1"
+restore_ownership() {
+  local result=$?
+
+  trap - EXIT
+  chown -R ec2-user:ec2-user results 2>/dev/null || true
+  exit "${result}"
+}
+trap restore_ownership EXIT
+# shellcheck source=/dev/null
+source common.sh
+
+evidence=results/fixture
+rm -rf "${evidence}"
 mkdir -p "${evidence}"
 printf 'phase\tseconds\n' > "${evidence}/timing.tsv"
 phase_started=${SECONDS}
@@ -114,19 +141,14 @@ nodes_match_fixture() {
     ([.items[] | select(worker and (cp | not) and (.spec.unschedulable | not))] | length) == 2' >/dev/null
 }
 
-mutable_topology_enabled() {
-  oc --request-timeout=30s get featuregate cluster -o json 2>/dev/null | jq -e '.spec.featureSet == "CustomNoUpgrade" and
-    any(.status.featureGates[]; any(.enabled[]; .name == "MutableTopology"))' >/dev/null
-}
-
 echo 'Recording the installed HA state'
 snapshot before
 finish_phase snapshot-before
 
 echo 'Checking the installed cluster before patching'
-wait_for 'Node role check (3 dedicated control-plane, 2 schedulable workers)' 600 nodes_match_fixture
-mutable_topology_enabled || { echo 'MutableTopology is not enabled through CustomNoUpgrade' >&2; exit 1; }
-wait_for 'Cluster operator settle check' 1200 operators_settled
+nodes_match_fixture
+oc get featuregate cluster -o json | jq -e '.spec.featureSet == "CustomNoUpgrade" and
+  any(.status.featureGates[]; any(.enabled[]; .name == "MutableTopology"))' >/dev/null
 infra=$(oc --request-timeout=30s get infrastructure cluster -o json)
 jq -r '"Installed topology: platform=\(.status.platformStatus.type) controlPlane=\(.status.controlPlaneTopology) infrastructure=\(.status.infrastructureTopology) specControlPlane=\(.spec.controlPlaneTopology // "") specInfrastructure=\(.spec.infrastructureTopology // "")"' <<< "${infra}"
 if ! jq -e '.status.platformStatus.type == "None" and .status.controlPlaneTopology == "HighlyAvailable"' <<< "${infra}" >/dev/null; then
@@ -186,3 +208,18 @@ jq -e '.status.controlPlaneTopology == "HighlyAvailable" and .status.infrastruct
 snapshot after
 finish_phase snapshot-after
 echo 'Fixture ready: controlPlaneTopology=HighlyAvailable, infrastructureTopology=SingleReplica'
+REMOTE
+fixture_result=$?
+set -e
+
+echo 'Copying fixture evidence to the step artifacts'
+artifact_result=0
+scp "${SSHOPTS[@]}" -r "${remote}:${workdir}/results/fixture/." "${ARTIFACT_DIR}/fixture/" 2>/dev/null || artifact_result=$?
+if (( artifact_result != 0 )); then
+  printf 'Could not copy fixture evidence (exit %s)\n' "${artifact_result}" >&2
+fi
+
+if (( fixture_result != 0 )); then
+  exit "${fixture_result}"
+fi
+exit "${artifact_result}"

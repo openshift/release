@@ -280,6 +280,19 @@ if [[ -s "${KUBECONFIG}" ]]; then
   echo 'Collecting cluster state (up to 2 minutes per request)'
   timeout 2m oc get nodes,clusteroperators -o yaml > results/cluster/status.yaml 2>&1 || warn 'could not collect node and operator state'
   timeout 2m oc get infrastructure cluster -o yaml > results/cluster/infrastructure.yaml 2>&1 || warn 'could not collect infrastructure state'
+  # Quick triage views of node roles and scheduling, rollouts, and the replica
+  # counts that follow the infrastructure topology.
+  timeout 2m oc get nodes -o wide > results/cluster/nodes.txt 2>&1 || warn 'could not collect the node summary'
+  timeout 2m oc get clusteroperators > results/cluster/clusteroperators.txt 2>&1 || warn 'could not collect the operator summary'
+  timeout 2m oc get machineconfigpools -o yaml > results/cluster/machineconfigpools.yaml 2>&1 || warn 'could not collect machine config pools'
+  timeout 2m oc -n openshift-ingress-operator get ingresscontroller default -o yaml \
+    > results/cluster/ingresscontroller.yaml 2>&1 || warn 'could not collect the default IngressController'
+  {
+    timeout 1m oc -n openshift-ingress get deployment router-default -o wide
+    timeout 1m oc -n openshift-console get deployment console -o wide
+    timeout 1m oc -n openshift-monitoring get statefulset prometheus-k8s alertmanager-main -o wide
+    timeout 1m oc get pods -A -o wide --field-selector=status.phase!=Running,status.phase!=Succeeded
+  } > results/cluster/workloads.txt 2>&1 || warn 'could not collect the workload replica summary'
   echo 'Starting must-gather (20 minute limit)'
   started=${SECONDS}
   deadline=$((started + 1200))

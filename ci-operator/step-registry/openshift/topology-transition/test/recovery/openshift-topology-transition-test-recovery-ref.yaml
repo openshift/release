@@ -1,17 +1,20 @@
 ref:
-  as: openshift-topology-transition-infra-test-recovery
-  from: tests
-  commands: openshift-topology-transition-infra-test-recovery-commands.sh
-  timeout: 85m
+  as: openshift-topology-transition-test-recovery
+  from: upi-installer
+  commands: openshift-topology-transition-test-recovery-commands.sh
+  timeout: 80m
   grace_period: 5m
   resources:
     requests:
-      cpu: '1'
-      memory: 1Gi
+      cpu: 100m
+      memory: 500Mi
+  dependencies:
+  - name: tests
+    env: TESTS_PULL_REF
   env:
   - name: TEST_SUITE
     default: openshift/topology-transitions/recovery
-    documentation: Origin suite to run.
+    documentation: Origin suite to run on the EC2 host.
   - name: TEST_SUITE_TIMEOUT
     default: 70m
     documentation: Outer process limit; origin still enforces its suite and CLI limits.
@@ -33,6 +36,6 @@ ref:
   - name: TARGET_CONTROL_PLANE_NODES_SCHEDULABLE
     default: ''
     documentation: Required by topology transition suites; passed through to origin.
-  documentation: Recovery alias of the shared OFCIR infrastructure transition runner.
-    The worker recovery suite commits a transition, so it needs its own fresh
-    SingleReplica fixture.
+  documentation: Recovery alias of the shared TEST_SUITE-driven EC2 runner. Runs the
+    standalone infrastructure worker recovery suite, which needs its own fresh
+    SingleReplica fixture because it commits a transition.
