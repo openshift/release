@@ -5,6 +5,7 @@ set -xeuo pipefail
 
 # shellcheck source=/dev/null
 source "${SHARED_DIR}/env"
+# dummy change to trigger a rehearsal of the cri-o CI image build jobs
 chmod +x ${SHARED_DIR}/login_script.sh
 ${SHARED_DIR}/login_script.sh
 
