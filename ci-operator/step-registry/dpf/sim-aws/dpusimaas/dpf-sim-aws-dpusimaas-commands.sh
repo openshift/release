@@ -35,7 +35,8 @@ printf -v remote_env '%q ' \
   X86_PRIVATE_IP="${X86_PRIVATE_IP:-}" VPC_CIDR="${VPC_CIDR}" PRIVATE_LAN_CIDR="${PRIVATE_LAN_CIDR}" \
   DPF_SIM_STRICT_BFB_REGISTRY="${DPF_SIM_STRICT_BFB_REGISTRY:-false}" \
   DPF_SIM_DPU_MEMORY_MIB="${DPF_SIM_DPU_MEMORY_MIB:-}" \
-  DPF_SIM_DPU_COUNT="${DPF_SIM_DPU_COUNT:-1}"
+  DPF_SIM_DPU_COUNT="${DPF_SIM_DPU_COUNT:-1}" \
+  DPF_DEPLOYMENT_MODE="${DPF_DEPLOYMENT_MODE:-host-trusted}"
 
 # Nested SSH and make must not read from the script's stdin.
 payload=$(mktemp)
@@ -61,7 +62,7 @@ git clone -q --depth 1 -b "$DPUSIM_REF" "$DPUSIM_REPO" dpusim-src
 git -C dpusimaas log -1 --format='dpusimaas %h %s'
 git -C dpusim-src log -1 --format='dpusim %h %s'
 
-[[ $DPF_SIM_DPU_COUNT == 1 || ( $DPF_SIM_DPU_COUNT == 2 && -z $X86_PRIVATE_IP ) ]]
+[[ $DPF_SIM_DPU_COUNT == 1 || ( $DPF_SIM_DPU_COUNT == 2 && $DPF_DEPLOYMENT_MODE == zero-trust ) ]]
 printf '%s\n' \
   "HOST=root@127.0.0.1" \
   "X86_HV=${X86_PRIVATE_IP:+root@$X86_PRIVATE_IP}" \

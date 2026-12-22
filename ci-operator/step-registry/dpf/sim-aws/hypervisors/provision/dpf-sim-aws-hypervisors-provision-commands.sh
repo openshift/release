@@ -97,7 +97,13 @@ X86_AMI=''
 need_x86=false
 case "${DPF_DEPLOYMENT_MODE:-host-trusted}" in
   host-trusted) need_x86=true ;;
-  zero-trust) ;;
+  zero-trust)
+    case "${DPF_SIM_ZERO_TRUST_X86_PCI:-false}" in
+      true) need_x86=true ;;
+      false) ;;
+      *) echo 'Invalid zero-trust PCIe workload selection' >&2; exit 1 ;;
+    esac
+    ;;
   *) echo 'Invalid DPF deployment mode' >&2; exit 1 ;;
 esac
 types=("${DPF_SIM_ARM_INSTANCE_TYPE}")
@@ -247,6 +253,12 @@ fi
 
 SSH_OPTS=(-i "${SHARED_DIR}/dpf-sim-ssh-key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
   -o LogLevel=ERROR -o ConnectTimeout=10 -o BatchMode=yes)
+if [[ ${DPF_SIM_ZERO_TRUST_X86_PCI:-false} == true ]]; then
+  # Pin the first observed deploy keys for subsequent pods and the x86 runner.
+  install -m 0600 /dev/null "${SHARED_DIR}/dpf-sim-known-hosts"
+  SSH_OPTS=(-i "${SHARED_DIR}/dpf-sim-ssh-key" -o StrictHostKeyChecking=accept-new
+    -o "UserKnownHostsFile=${SHARED_DIR}/dpf-sim-known-hosts" -o BatchMode=yes -o ConnectTimeout=10)
+fi
 for ip in "${public_ips[@]}"; do
   for _ in $(seq 60); do
     ssh "${SSH_OPTS[@]}" "root@${ip}" true && break
