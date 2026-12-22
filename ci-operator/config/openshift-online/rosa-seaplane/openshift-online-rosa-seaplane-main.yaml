@@ -23,33 +23,110 @@ resources:
       memory: 200Mi
 tests:
 - as: terraform-validate
-  commands: ./ci/terraform-validate.sh
-  container:
-    from: src
+  steps:
+    pre:
+    - ref: openshift-online-rosa-seaplane-checkout
+    test:
+    - as: run
+      commands: ${SHARED_DIR}/rosa-seaplane-run-check.sh ./ci/terraform-validate.sh
+      from_image:
+        name: rosa-regional-platform-ci
+        namespace: ci
+        tag: latest
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
 - as: helm-lint
-  commands: ./ci/helm-lint.sh
-  container:
-    from: src
+  steps:
+    pre:
+    - ref: openshift-online-rosa-seaplane-checkout
+    test:
+    - as: run
+      commands: ${SHARED_DIR}/rosa-seaplane-run-check.sh ./ci/helm-lint.sh
+      from_image:
+        name: rosa-regional-platform-ci
+        namespace: ci
+        tag: latest
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
 - as: check-helm-locks
-  commands: ./ci/check-helm-locks.sh
-  container:
-    from: src
+  steps:
+    pre:
+    - ref: openshift-online-rosa-seaplane-checkout
+    test:
+    - as: run
+      commands: ${SHARED_DIR}/rosa-seaplane-run-check.sh ./ci/check-helm-locks.sh
+      from_image:
+        name: rosa-regional-platform-ci
+        namespace: ci
+        tag: latest
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
 - as: check-docs
-  commands: ./ci/check-docs.sh
-  container:
-    from: src
+  steps:
+    pre:
+    - ref: openshift-online-rosa-seaplane-checkout
+    test:
+    - as: run
+      commands: ${SHARED_DIR}/rosa-seaplane-run-check.sh ./ci/check-docs.sh
+      from_image:
+        name: rosa-regional-platform-ci
+        namespace: ci
+        tag: latest
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
 - as: check-e2e-pins
-  commands: ./ci/check-e2e-pins.sh
-  container:
-    from: src
+  steps:
+    pre:
+    - ref: openshift-online-rosa-seaplane-checkout
+    test:
+    - as: run
+      commands: ${SHARED_DIR}/rosa-seaplane-run-check.sh ./ci/check-e2e-pins.sh
+      from_image:
+        name: rosa-regional-platform-ci
+        namespace: ci
+        tag: latest
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
 - as: check-rendered-files
-  commands: ./ci/check-rendered-files.sh
-  container:
-    from: src
+  steps:
+    pre:
+    - ref: openshift-online-rosa-seaplane-checkout
+    test:
+    - as: run
+      commands: ${SHARED_DIR}/rosa-seaplane-run-check.sh ./ci/check-rendered-files.sh
+      from_image:
+        name: rosa-regional-platform-ci
+        namespace: ci
+        tag: latest
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
 - as: unit-tests
-  commands: ./ci/run-unit-tests.sh
-  container:
-    from: src
+  steps:
+    pre:
+    - ref: openshift-online-rosa-seaplane-checkout
+    test:
+    - as: run
+      commands: ${SHARED_DIR}/rosa-seaplane-run-check.sh ./ci/run-unit-tests.sh
+      from_image:
+        name: rosa-regional-platform-ci
+        namespace: ci
+        tag: latest
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
 - as: nightly-ephemeral
   cron: 30 0 * * *
   steps:
