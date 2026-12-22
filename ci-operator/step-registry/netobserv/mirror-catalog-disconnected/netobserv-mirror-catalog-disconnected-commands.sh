@@ -61,13 +61,13 @@ if ! command -v oc-mirror &>/dev/null; then
     echo "Installing oc-mirror..."
     ARCH=$(uname -m)
     case "${ARCH}" in
-        x86_64)  OC_MIRROR_ARCH="amd64" ;;
-        aarch64) OC_MIRROR_ARCH="arm64" ;;
+        x86_64)  OC_MIRROR_ARCH="x86_64" ;;
+        aarch64) OC_MIRROR_ARCH="aarch64" ;;
         *)       OC_MIRROR_ARCH="${ARCH}" ;;
     esac
-    OC_MIRROR_URL="https://mirror.openshift.com/pub/openshift-v4/${OC_MIRROR_ARCH}/clients/ocp/stable/oc-mirror.tar.gz"
+    OC_MIRROR_URL="https://mirror.openshift.com/pub/openshift-v4/${OC_MIRROR_ARCH}/clients/ocp/latest-4.18/oc-mirror.tar.gz"
     echo "Downloading oc-mirror from ${OC_MIRROR_URL}"
-    curl -sL "${OC_MIRROR_URL}" | tar xz -C /usr/local/bin/
+    curl -sfL "${OC_MIRROR_URL}" | tar xz -C /usr/local/bin/
     chmod +x /usr/local/bin/oc-mirror
 fi
 
