@@ -150,7 +150,7 @@ tests:
     workflow: dpf-sim-aws
   timeout: 7h0m0s
 - always_run: false
-  as: sim-ofcir-sno-host-trusted
+  as: sim-ofcir-sno-zero-trust-pcie
   capabilities:
   - intranet
   steps:
@@ -171,7 +171,12 @@ tests:
         VM_EXTRADISKS=true
         VM_EXTRADISKS_LIST=vda
         VM_EXTRADISKS_SIZE=100G
-      DPF_INSTALLER_REF: simulated-dpus-known-good-sno
+      DPF_DEPLOYMENT_MODE: zero-trust
+      DPF_INSTALLER_REF: simulated-dpus-zero-trust-readiness-v2
+      DPF_SIM_DPU_COUNT: "2"
+      DPF_SIM_DPU_MEMORY_MIB: "24576"
+      DPF_SIM_STRICT_BFB_REGISTRY: "true"
+      DPUSIM_REF: simulated-dpus-zero-trust-nvconfig-v1
       DPUSIMAAS_REF: ci-ofcir-host-trusted-helpers-v1
       HOSTED_OPENSHIFT_VERSION: 4.22.12
       LVM_CLUSTER_DEVICE_PATH: /dev/vda
@@ -233,8 +238,36 @@ tests:
     - ref: dpf-sim-aws-dpusimaas
     - ref: dpf-sim-aws-lease
     - ref: dpf-sim-aws-install
-    - ref: dpf-sim-aws-sanity
-    - ref: dpf-sim-aws-traffic
+    - as: check-two-zero-trust-dpus
+      commands: |
+        set -euo pipefail
+        export KUBECONFIG="${SHARED_DIR}/kubeconfig"
+        deadline=$((SECONDS + 35 * 60))
+        previous=''
+        while ((SECONDS < deadline)); do
+          if state=$(oc --request-timeout=12s -n dpf-operator-system get dpus -o json); then
+            summary=$(jq -c '[.items[]|{phase:.status.phase,conditions:[.status.conditions[]?|{type,status,reason}]}]' <<< "$state")
+            if [[ $summary != "$previous" ]]; then printf '%s\n' "$summary"; previous=$summary; fi
+            if jq -e '
+              .items | length==2 and ([.[].spec.dpuNodeName]|unique|length)==2 and
+              all(.[]; .status.conditions as $c |
+                any($c[]?; .type=="OSInstalled" and .status=="True") and
+                any($c[]?; .type=="Ready" and .status=="True"))
+            ' <<< "$state" >/dev/null; then
+              echo 'Both direct-provisioned zero-trust DPUs are Ready.'
+              exit 0
+            fi
+          fi
+          sleep 30
+        done
+        exit 1
+      from: cli-jq
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
+      timeout: 40m0s
+    - ref: dpf-sim-aws-x86-pcie
     workflow: baremetalds-sno
   timeout: 7h0m0s
 zz_generated_metadata:

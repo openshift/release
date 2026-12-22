@@ -40,6 +40,12 @@ trap 'rm -f -- "$key" "$known_hosts"' EXIT
 opts=(-i "$key" -o "UserKnownHostsFile=$known_hosts" -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=8)
 ssh "${opts[@]}" "root@$arm_ip" 'test "$(uname -m)" = aarch64 && test -c /dev/kvm'
 ssh "${opts[@]}" "root@$x86_ip" 'test "$(uname -m)" = x86_64 && test -c /dev/kvm && virsh list --name | grep -q .'
+install -m 0600 "$known_hosts" "${SHARED_DIR}/dpf-sim-known-hosts"
+# Confirm the host can reach the Arm SSH endpoint before preparing DPF. Use
+# the observed route source to restrict the ephemeral PCIe runner key.
+printf -v arm_probe '%q ' bash -ceu 'timeout 8 bash -c '\''exec 3<>"/dev/tcp/$1/22"'\'' -- "$1"; ip -o route get "$1" | awk '\''{for(i=1;i<NF;i++)if($i=="src") print $(i+1)}'\''' -- "$arm_ip"
+x86_source=$(ssh "${opts[@]}" "root@$x86_ip" "$arm_probe")
+[[ $x86_source =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]
 export KUBECONFIG="${SHARED_DIR}/kubeconfig"
 node=$(oc --request-timeout=15s get nodes -o json | jq -er '.items|select(length==1)|.[0].metadata.name')
 oc --request-timeout=15s label node "$node" dpf-sim/storage=true --overwrite
@@ -51,7 +57,8 @@ ssh "${opts[@]}" "root@$arm_ip" "$probe" || { echo 'Arm lease cannot reach the m
 # Only reachability, not authentication or datapath, is asserted above. The
 # DPF installer and traffic step must still verify those with the stock tests.
 {
-  printf 'ARM_PUBLIC_IP=%q\nX86_PUBLIC_IP=%q\nX86_PRIVATE_IP=%q\n' "$arm_ip" "$x86_ip" "$x86_ip"
+  printf 'ARM_PUBLIC_IP=%q\nARM_PRIVATE_IP=%q\nX86_PUBLIC_IP=%q\nX86_PRIVATE_IP=%q\n' "$arm_ip" "$arm_ip" "$x86_ip" "$x86_ip"
+  printf 'DPF_PCIE_X86_SSH_SOURCE=%q\n' "$x86_source"
   printf 'PRIVATE_LAN_CIDR=192.168.200.0/24\nVTEP_CIDR=10.250.120.0/22\n'
   printf 'VPC_CIDR=%q\n' "$node_ip/32"
 } > "${SHARED_DIR}/dpf-sim-hypervisors.env"
