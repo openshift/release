@@ -51,79 +51,20 @@ tests:
   container:
     from: src
 - as: nightly-ephemeral
-  cron: 0 4 * * *
+  cron: 30 0 * * *
   steps:
-    allow_best_effort_post_steps: true
     env:
       ROSA_REGIONAL_TEARDOWN_FIRE_AND_FORGET: "false"
-    post:
-    - ref: rosa-seaplane-teardown
-    pre:
-    - ref: rosa-seaplane-provision
-    test:
-    - ref: rosa-seaplane-e2e
+    workflow: rosa-seaplane-ephemeral-e2e
 - as: nightly-integration
-  cron: 0 4 * * *
-  steps:
-    test:
-    - as: e2e
-      commands: |-
-        export AWS_CONFIG_FILE=/var/run/rosa-credentials/aws_config
-        ./ci/e2e-tests.sh
-      credentials:
-      - collection: cluster-secrets-rosa-regional-platform-int
-        group: integration-creds
-        mount_path: /var/run/rosa-credentials
-      from: src
-      resources:
-        requests:
-          cpu: 100m
-          memory: 200Mi
-- as: nightly-sanity
-  cron: 0 4 * * *
-  steps:
-    allow_best_effort_post_steps: true
-    env:
-      ROSA_LABEL_FILTER: seaplane-sanity
-      ROSA_REGIONAL_TEARDOWN_FIRE_AND_FORGET: "false"
-    post:
-    - ref: rosa-seaplane-teardown
-    pre:
-    - ref: rosa-seaplane-provision
-    test:
-    - ref: rosa-seaplane-e2e
-- as: nightly-stage
-  cron: 0 4 * * *
-  steps:
-    test:
-    - as: e2e
-      commands: |-
-        export AWS_CONFIG_FILE=/var/run/rosa-credentials/aws_config
-        ./ci/e2e-tests.sh
-      credentials:
-      - collection: cluster-secrets-rosa-regional-platform-int
-        group: stage-creds
-        mount_path: /var/run/rosa-credentials
-      from: src
-      resources:
-        requests:
-          cpu: 100m
-          memory: 200Mi
-- as: nightly-ephemeral-v2
-  cron: 0 8 * * *
-  steps:
-    env:
-      ROSA_REGIONAL_TEARDOWN_FIRE_AND_FORGET: "false"
-    workflow: rosa-seaplane-ephemeral-e2e-v2
-- as: nightly-integration-v2
-  cron: 0 8 * * *
+  cron: 30 0 * * *
   steps:
     pre:
     - ref: rosa-seaplane-e2e-env-int
     test:
     - ref: rosa-seaplane-e2e-run-int
-- as: nightly-stage-v2
-  cron: 0 8 * * *
+- as: nightly-stage
+  cron: 30 0 * * *
   steps:
     pre:
     - ref: rosa-seaplane-e2e-env-stage
@@ -132,14 +73,7 @@ tests:
 - always_run: false
   as: on-demand-e2e
   steps:
-    pre:
-    - ref: rosa-seaplane-resolve-ocp-image
-    - ref: rosa-seaplane-provision
     workflow: rosa-seaplane-ephemeral-e2e
-- always_run: false
-  as: on-demand-e2e-v2
-  steps:
-    workflow: rosa-seaplane-ephemeral-e2e-v2
 zz_generated_metadata:
   branch: main
   org: openshift-online
