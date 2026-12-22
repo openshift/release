@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
-helper_commit=0daf5147676bc1d738ba5f492fde8a84ed16f344
-export OFCIR_ARM_STATE="${SHARED_DIR}/dpf-ofcir-arm"
+helper_commit=a5e8724fff09cf1da3aeb07a077b77522565bf3d
+export OFCIR_ARM_STATE="${SHARED_DIR}/dpf-ofcir-arm" OFCIR_ARM_FLAT_STATE=true
 export OFCIR_ARM_OWNER="${JOB_NAME}/${BUILD_ID}-dpf-arm"
 export OFCIR_TOKEN_FILE="${CLUSTER_PROFILE_DIR}/ofcir-auth-token"
 if [[ -s ${CLUSTER_PROFILE_DIR}/ofcir-ca.crt ]]; then
@@ -12,8 +12,8 @@ helper="${SHARED_DIR}/dpf-ofcir-arm-lease.sh"
 curl --disable --fail --silent --show-error --proto '=https' --max-time 30 \
   "https://raw.githubusercontent.com/omertuc/dpusimaas/${helper_commit}/deploy/ofcir-arm-lease.sh" -o "$helper"
 bash "$helper" acquire
-arm_ip=$(jq -er '.ip' "$OFCIR_ARM_STATE/lease.json")
-arm_port=$(jq -er '.ssh_port' "$OFCIR_ARM_STATE/lease.json")
+arm_ip=$(jq -er '.ip' "${OFCIR_ARM_STATE}-lease.json")
+arm_port=$(jq -er '.ssh_port' "${OFCIR_ARM_STATE}-lease.json")
 x86_ip=$(<"${SHARED_DIR}/server-ip")
 x86_port=22
 if [[ -s ${SHARED_DIR}/server-sshport ]]; then x86_port=$(<"${SHARED_DIR}/server-sshport"); fi
