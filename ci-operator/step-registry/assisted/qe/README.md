@@ -109,7 +109,8 @@ Prow artifacts. It sends the original JUnit, phase logs and files already under
 `$HOME/test_artifacts` to the existing internal Datahub uploader in the pinned
 `ocp-edge` checkout. The link is
 `https://minio-s3-ecosystem-qe-ai--pipeline.apps.gpc.ocp-hub.prod.psi.redhat.com/eco-bucket/<JOB_NAME>/<BUILD_ID>/index.html`;
-`datahub-link.txt` in the Prow artifacts contains the run-specific URL. Upload
+`datahub.html` in the Prow gather-step artifacts provides a clickable link to
+the run-specific URL. Upload
 failures are best-effort: Prow records a generic status file, and the release
 post-step still archives logs/results on the leased host and removes temporary
 credentials. Datahub's uploader reads its encrypted credentials from the

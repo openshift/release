@@ -45,8 +45,14 @@ if (( upload_rc != 0 )) || grep -Eq 'S3 ARTIFACT UPLOAD SKIPPED|Status: Failed' 
     exit 0
 fi
 
-printf 'https://minio-s3-ecosystem-qe-ai--pipeline.apps.gpc.ocp-hub.prod.psi.redhat.com/eco-bucket/%s/%s/index.html\n' \
-    "$JOB_NAME" "$BUILD_NUMBER" > "$WORKSPACE/public/datahub-link.txt"
+datahub_url="https://minio-s3-ecosystem-qe-ai--pipeline.apps.gpc.ocp-hub.prod.psi.redhat.com/eco-bucket/$JOB_NAME/$BUILD_NUMBER/index.html"
+cat > "$WORKSPACE/public/datahub.html" <<EOF
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Assisted QE run artifacts</title></head>
+<body><p><a href="$datahub_url">Open detailed Assisted QE logs in Datahub</a></p></body>
+</html>
+EOF
 REMOTE
 mkdir -p "${ARTIFACT_DIR}"
 if (( datahub_status != 0 )); then
@@ -54,7 +60,8 @@ if (( datahub_status != 0 )); then
         > "${ARTIFACT_DIR}/datahub-status.txt"
 fi
 qe_ssh "tar -C '$work/public' -cf - ." | tar -C "${ARTIFACT_DIR}" -xf - || status=1
-if [[ -s "${ARTIFACT_DIR}/datahub-link.txt" ]]; then
-    printf 'Detailed Assisted QE logs: %s\n' "$(cat "${ARTIFACT_DIR}/datahub-link.txt")"
+if [[ -s "${ARTIFACT_DIR}/datahub.html" ]]; then
+    datahub_url=$(sed -n 's/.*href="\([^"]*\)".*/\1/p' "${ARTIFACT_DIR}/datahub.html")
+    printf 'Detailed Assisted QE logs: %s\n' "$datahub_url"
 fi
 exit "$status"
