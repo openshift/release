@@ -2,6 +2,14 @@
 set -euo pipefail
 umask 077
 
+for name in CLUSTER_NAME UPGRADE_TYPE VERSION TO_OCP_VERSION UPGRADE_ENV NROP_CHANNEL; do
+    override="MULTISTAGE_PARAM_OVERRIDE_${name}"
+    if [[ -n "${!override:-}" ]]; then
+        printf -v "${name}" '%s' "${!override}"
+        export "${name?}"
+    fi
+done
+
 export CLUSTER_NAME
 
 inventory=/eco-ci-cd/inventories/ocp-deployment

@@ -2,6 +2,16 @@
 set -euo pipefail
 umask 077
 
+if [[ -n "${MULTISTAGE_PARAM_OVERRIDE_UPGRADE_TYPE:-}" ]]; then
+    UPGRADE_TYPE="${MULTISTAGE_PARAM_OVERRIDE_UPGRADE_TYPE}"
+fi
+if [[ -n "${MULTISTAGE_PARAM_OVERRIDE_VERSION:-}" ]]; then
+    VERSION="${MULTISTAGE_PARAM_OVERRIDE_VERSION}"
+fi
+if [[ -n "${MULTISTAGE_PARAM_OVERRIDE_TO_OCP_VERSION:-}" ]]; then
+    TO_OCP_VERSION="${MULTISTAGE_PARAM_OVERRIDE_TO_OCP_VERSION}"
+fi
+
 if [[ "${UPGRADE_TYPE}" != "canary" ]]; then
     exit 0
 fi

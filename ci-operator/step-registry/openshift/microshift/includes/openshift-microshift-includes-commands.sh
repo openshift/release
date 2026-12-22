@@ -37,6 +37,32 @@ EOF
     chmod 0600 "${HOME}/.ssh/config"
 }
 
+# Wait for SSH to return with a different boot ID than the one saved before reboot.
+function ci_wait_for_host_reboot() {
+    local -r boot_id=$1
+    local -r boot_timeout=$(( 20 * 60 ))
+    local start_time new_boot_id time_to_up
+    start_time=$(date +%s)
+
+    : Waiting for the host to be up
+    while true; do
+        new_boot_id=$(ssh -oConnectTimeout=10 -oBatchMode=yes -oStrictHostKeyChecking=accept-new "${INSTANCE_PREFIX}" 'cat /proc/sys/kernel/random/boot_id' 2>/dev/null || true)
+
+        if [[ -n "${new_boot_id}" && "${boot_id}" != "${new_boot_id}" ]]; then
+            time_to_up=$(( $(date +%s) - start_time ))
+            echo "Host is up after $(( time_to_up / 60 ))m $(( time_to_up % 60 ))s."
+            return 0
+        fi
+
+        if [ $(( $(date +%s) - start_time )) -gt "${boot_timeout}" ]; then
+            echo "ERROR: Waited too long for the host to boot."
+            return 1
+        fi
+
+        sleep 30
+    done
+}
+
 function ci_copy_secrets() {
     local -r cache_region=$1
 

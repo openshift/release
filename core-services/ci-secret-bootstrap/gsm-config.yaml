@@ -12701,13 +12701,29 @@ bundles:
       - cluster: app.ci
         namespace: ci-release-s390x-priv
 
+  # quay-proxy auth rotates with build_farm core-ci image-puller token; key stays config.json.
   - name: release-controller-quay-mirror-secret
-    gsm_secrets:
-      - collection: crt
-        group: release-controller-quay-mirror-secret
-        fields:
-          - name: config--dot--json
-            as: config.json
+    dockerconfig:
+      as: config.json
+      registries:
+        - auth_field: token_image-puller_core-ci_reg_auth_value--dot--txt
+          group: build_farm
+          registry_url: quay-proxy.ci.openshift.org
+        - auth_field: token_image-puller_core-ci_reg_auth_value--dot--txt
+          group: build_farm
+          registry_url: https://quay-proxy.ci.openshift.org
+        - auth_field: quay--dot--io_auth
+          group: release-controller-quay-mirror-registries
+          registry_url: quay.io
+        - auth_field: quay--dot--io-openshift-ci_auth
+          group: release-controller-quay-mirror-registries
+          registry_url: quay.io/openshift/ci
+        - auth_field: quay--dot--io-openshift-release-dev-dev-release_auth
+          group: release-controller-quay-mirror-registries
+          registry_url: quay.io/openshift-release-dev/dev-release
+        - auth_field: quay--dot--io-openshift-release-dev-dev-release-priv_auth
+          group: release-controller-quay-mirror-registries
+          registry_url: quay.io/openshift-release-dev/dev-release-priv
     sync_to_cluster: true
     targets:
       - cluster: app.ci

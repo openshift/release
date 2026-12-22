@@ -39,13 +39,18 @@ declare -A compute_flavor=(
 	['openstack-rackspace']='gp.0.4.16'
 )
 
-declare -A compute_azs=(
-	['openstack-vexxhost']=''
-	['openstack-operators-vexxhost']=''
-	['openstack-vh-mecha-central']=''
-	['openstack-nfv']=''
-	['openstack-hwoffload']=''
+# Optional root-volume types. An empty value leaves the existing boot source unchanged.
+declare -A controlplane_volume_type=(
 	['openstack-rackspace']=''
+)
+
+declare -A compute_volume_type=(
+	['openstack-rackspace']=''
+)
+
+# Optional share networks for Manila DHSS=true environments.
+declare -A manila_share_network_id=(
+	['openstack-vexxhost']='b4b69cfe-b06e-4b01-ac34-4faa4bf94503'
 )
 
 declare -A bastion_flavor=(
@@ -110,19 +115,9 @@ if [[ -z "${OPENSTACK_COMPUTE_FLAVOR:-}" ]]; then
 	OPENSTACK_COMPUTE_FLAVOR="${compute_flavor["$CLUSTER_TYPE"]}"
 fi
 
-if [[ -z "${ZONES:-}" ]]; then
-	if [[ -z "${CLUSTER_TYPE:-}" ]]; then
-		echo 'Set CLUSTER_TYPE or ZONES'
-		exit 1
-	fi
-
-	if ! [[ -v compute_azs["$CLUSTER_TYPE"] ]]; then
-		echo "ZONES value for CLUSTER_TYPE '$CLUSTER_TYPE' not known."
-		exit 1
-	fi
-
-	ZONES="${compute_azs["$CLUSTER_TYPE"]}"
-fi
+OPENSTACK_CONTROLPLANE_VOLUME_TYPE="${OPENSTACK_CONTROLPLANE_VOLUME_TYPE:-${controlplane_volume_type[${CLUSTER_TYPE}]:-}}"
+OPENSTACK_COMPUTE_VOLUME_TYPE="${OPENSTACK_COMPUTE_VOLUME_TYPE:-${compute_volume_type[${CLUSTER_TYPE}]:-}}"
+OPENSTACK_SHARE_NETWORK_ID="${OPENSTACK_SHARE_NETWORK_ID:-${manila_share_network_id[${CLUSTER_TYPE}]:-}}"
 
 if [[ -z "${BASTION_FLAVOR:-}" ]]; then
 	if [[ -z "${CLUSTER_TYPE:-}" ]]; then
@@ -142,7 +137,9 @@ cat <<< "$OPENSTACK_EXTERNAL_NETWORK"              > "${SHARED_DIR}/OPENSTACK_EX
 cat <<< "$OPENSTACK_CONTROLPLANE_FLAVOR"           > "${SHARED_DIR}/OPENSTACK_CONTROLPLANE_FLAVOR"
 cat <<< "$OPENSTACK_CONTROLPLANE_FLAVOR_ALTERNATE" > "${SHARED_DIR}/OPENSTACK_CONTROLPLANE_FLAVOR_ALTERNATE"
 cat <<< "$OPENSTACK_COMPUTE_FLAVOR"                > "${SHARED_DIR}/OPENSTACK_COMPUTE_FLAVOR"
-cat <<< "$ZONES"                                   > "${SHARED_DIR}/ZONES"
+cat <<< "$OPENSTACK_CONTROLPLANE_VOLUME_TYPE"      > "${SHARED_DIR}/OPENSTACK_CONTROLPLANE_VOLUME_TYPE"
+cat <<< "$OPENSTACK_COMPUTE_VOLUME_TYPE"           > "${SHARED_DIR}/OPENSTACK_COMPUTE_VOLUME_TYPE"
+cat <<< "$OPENSTACK_SHARE_NETWORK_ID"              > "${SHARED_DIR}/OPENSTACK_SHARE_NETWORK_ID"
 cat <<< "$BASTION_FLAVOR"                          > "${SHARED_DIR}/BASTION_FLAVOR"
 
 
@@ -158,8 +155,9 @@ OPENSTACK_EXTERNAL_NETWORK: $OPENSTACK_EXTERNAL_NETWORK
 OPENSTACK_CONTROLPLANE_FLAVOR: $OPENSTACK_CONTROLPLANE_FLAVOR
 OPENSTACK_CONTROLPLANE_FLAVOR_ALTERNATE: $OPENSTACK_CONTROLPLANE_FLAVOR_ALTERNATE
 OPENSTACK_COMPUTE_FLAVOR: $OPENSTACK_COMPUTE_FLAVOR
+OPENSTACK_CONTROLPLANE_VOLUME_TYPE: $OPENSTACK_CONTROLPLANE_VOLUME_TYPE
+OPENSTACK_COMPUTE_VOLUME_TYPE: $OPENSTACK_COMPUTE_VOLUME_TYPE
 CLUSTER_NAME: $(cat "${SHARED_DIR}/CLUSTER_NAME")
-ZONES: $ZONES
 BASTION_FLAVOR: $BASTION_FLAVOR
 PROW_JOB_ID: $PROW_JOB_ID
 EOF

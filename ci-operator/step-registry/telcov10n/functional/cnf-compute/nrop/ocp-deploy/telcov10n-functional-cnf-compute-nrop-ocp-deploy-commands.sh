@@ -11,6 +11,9 @@ if [ -f "${SHARED_DIR}/skip.txt" ]; then
   exit 0
 fi
 
+if [[ -n "${MULTISTAGE_PARAM_OVERRIDE_VERSION:-}" ]]; then
+  VERSION="${MULTISTAGE_PARAM_OVERRIDE_VERSION}"
+fi
 if [[ -f "${SHARED_DIR}/nrop-upgrades-deploy-version" ]]; then
   VERSION=$(cat "${SHARED_DIR}/nrop-upgrades-deploy-version")
 fi
@@ -29,7 +32,9 @@ for file in ${SHARED_DIR}/*; do
 done
 
 echo "Set CLUSTER_NAME env var"
-if [[ -f "${SHARED_DIR}/cluster_name" ]]; then
+if [[ -n "${MULTISTAGE_PARAM_OVERRIDE_CLUSTER_NAME:-}" ]]; then
+    CLUSTER_NAME="${MULTISTAGE_PARAM_OVERRIDE_CLUSTER_NAME}"
+elif [[ -f "${SHARED_DIR}/cluster_name" ]]; then
     CLUSTER_NAME=$(cat "${SHARED_DIR}/cluster_name")
 fi
 
