@@ -74,6 +74,9 @@ if [[ -n "${COMMIT_SHA:-}" ]]; then
   export COMMIT_SHA
 fi
 
+# osdfm_release.sh pushes from the app-interface worktree after --dry-run; partial clone hangs on push.
+export OSDFM_RELEASE_FULL_CLONE=1
+
 # osdfm_release.sh still embeds GitLab tokens in git remotes; keep tracing off.
 set +x
 ./osdfm_release.sh
