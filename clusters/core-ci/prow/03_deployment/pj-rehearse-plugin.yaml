@@ -78,6 +78,7 @@ spec:
         - --github-app-id=$(GITHUB_APP_ID)
         - --github-app-private-key-path=/etc/github/cert
         - --config-path=/etc/config/config.yaml
+        - --additional-job-config-path=/etc/jobs/efs
         - --gcs-bucket=test-platform-results-public
         - --gcs-browser-prefix=https://gcs.ci.openshift.org/gcs/test-platform-results-public/
         env:
@@ -99,6 +100,9 @@ spec:
           name: prowjob-kubeconfig
         - name: prow-config
           mountPath: /etc/config
+          readOnly: true
+        - name: job-configs
+          mountPath: /etc/jobs/efs
           readOnly: true
         - name: hmac
           mountPath: /etc/webhook
@@ -135,6 +139,9 @@ spec:
       - name: prow-config
         configMap:
           name: config
+      - name: job-configs
+        persistentVolumeClaim:
+          claimName: job-configs-nfs
       - name: hmac
         secret:
           secretName: github-webhook-credentials
