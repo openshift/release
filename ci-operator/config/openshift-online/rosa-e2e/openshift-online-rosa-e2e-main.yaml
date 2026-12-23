@@ -20,6 +20,12 @@ images:
   items:
   - dockerfile_path: Containerfile
     to: rosa-e2e
+  - dockerfile_literal: |
+      FROM src
+      USER root
+      RUN dnf install -y python3-pip python3-pyyaml && python3 -m pip install skillsaw==0.23.0
+    from: src
+    to: rosa-e2e-skill-tools
 promotion:
   to:
   - namespace: ci
@@ -43,18 +49,14 @@ tests:
   container:
     from: src
 - as: skill-tests
-  commands: |
-    python3 -m pip install --quiet PyYAML
-    make skill-test
+  commands: make skill-test
   container:
-    from: src
+    from: rosa-e2e-skill-tools
   run_if_changed: ^(\.agents/skills/.*|\.skillsaw\.yaml|Makefile)$
 - as: skill-lint
-  commands: |
-    python3 -m pip install --quiet skillsaw==0.23.0
-    make skill-lint
+  commands: make skill-lint
   container:
-    from: src
+    from: rosa-e2e-skill-tools
   run_if_changed: ^(\.agents/skills/.*|\.skillsaw\.yaml|Makefile)$
 - as: lint
   commands: |
