@@ -26,6 +26,15 @@ ref:
   - default: "openshift-storage"
     documentation: Namespace where ODF is installed
     name: ODF_NAMESPACE
+  - default: "180"
+    documentation: Seconds to wait for ODF storage to converge before running observability checks. Handles cases where Thanos returns empty result because ODF has not fully converged. Must be a non-negative integer, clamped to 600s maximum (values above 600 are clamped with a warning).
+    name: OBS_ODF_READY_TIMEOUT
+  - default: "5"
+    documentation: Total attempt limit for Thanos query when it returns empty result vector due to convergence timing (includes initial attempt - with 1 the script stops after first empty vector, default 5 is initial plus four retries). Must be a positive integer between 1 and 100 inclusive.
+    name: THANOS_QUERY_RETRIES
+  - default: "15"
+    documentation: Seconds to wait between Thanos query retries. Must be a positive integer greater than 0 (values exceeding 2147483647 are rejected).
+    name: THANOS_QUERY_DELAY
   # NOTE: best_effort was intentionally removed to surface step failures.
   # Known-issue skips (INTEROP-9518) now handle expected failures explicitly.
   # When a known issue is detected, downstream failures are cascade-skipped
@@ -37,4 +46,4 @@ ref:
     requests:
       cpu: 100m
       memory: 200Mi
-  timeout: 15m
+  timeout: 30m
