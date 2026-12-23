@@ -294,6 +294,22 @@ if [[ -f "${saTokenFile}" ]]; then
     unset saToken
 fi
 
+# Longest value first. GNU sed's alternation takes the first branch that
+# matches, not the longest, so when one secret is a prefix of another the
+# shorter branch wins and leaves the remainder of the longer one in the
+# output: with "abc" and "abcdef" collected, "abcdef" is published as
+# "[REDACTED]def". Ordering by length removes that partial leak. Sorting on a
+# length key keeps values containing tabs intact, because cut rejoins the
+# remaining fields.
+if (( ${#secretValsArr[@]} > 0 )); then
+    mapfile -t secretValsArr < <(
+        printf '%s\n' "${secretValsArr[@]}" |
+            awk '{ print length"\t"$0 }' |
+            sort -rn -k1,1 |
+            cut -f2-
+    )
+fi
+
 typeset secretsChunk=""
 typeset -i secretsChunkCount=0
 for secretVal in "${secretValsArr[@]+"${secretValsArr[@]}"}"; do
