@@ -640,6 +640,45 @@ if [[ "${_OPP_ACTIVE}" -eq 1 || "${_OPP_QUERY_FAILED}" -eq 1 ]]; then
     _opp_xesc() {
         printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' -e "s/'/\&apos;/g"
     }
+    # Read one label as "<present><value>": a leading 1 or 0 says whether the
+    # key exists on the object, and everything after it is the value.
+    #
+    # A bare value cannot carry that distinction. An absent label and a
+    # present-but-empty one (key="" is legal in Kubernetes) both read as "",
+    # which made the two states interchangeable in both loops below: a
+    # baseline holding key="" against a drifted key=foo took the "empty means
+    # absent" branch and DELETED the key instead of setting it empty, and the
+    # verification loop then compared "" to "" and reported the cluster as
+    # restored. Presence is its own field now, and the two loops compare the
+    # combined string so a presence change cannot read as a match.
+    #
+    # Neither reader swallows exceptions: an unreadable baseline or a failed
+    # oc call exits non-zero, and the caller skips the key and counts a
+    # failure rather than guessing at a value it could not read.
+    _opp_read_baseline_label() {
+        python3 -c '
+import json, sys
+labels = json.load(open(sys.argv[1])).get("labels") or {}
+key = sys.argv[2]
+if key in labels:
+    value = labels[key]
+    sys.stdout.write("1" + ("" if value is None else str(value)))
+else:
+    sys.stdout.write("0")
+' "${_OPP_EVIDENCE_DIR}/02-managedcluster-labels.json" "$1"
+    }
+    _opp_read_live_label() {
+        oc get managedcluster "${_OPP_MC_NAME}" -o json | python3 -c '
+import json, sys
+labels = json.load(sys.stdin)["metadata"].get("labels") or {}
+key = sys.argv[1]
+if key in labels:
+    value = labels[key]
+    sys.stdout.write("1" + ("" if value is None else str(value)))
+else:
+    sys.stdout.write("0")
+' "$1"
+    }
     # Restore drifted OPP-relevant labels from the pre-suite snapshot.
     # Only a validated baseline may drive label mutations: an unreadable
     # baseline skips the restore entirely and is reported as a failure.
@@ -648,46 +687,41 @@ if [[ "${_OPP_ACTIVE}" -eq 1 || "${_OPP_QUERY_FAILED}" -eq 1 ]]; then
     else
     {
         echo "=== OPP label restore $(date -u '+%Y-%m-%dT%H:%M:%SZ') ==="
-        # Read failures are reported and skipped, never silently treated as an
-        # absent label. The previous readers swallowed every exception and
-        # printed "", which this loop cannot distinguish from "the label was
-        # genuinely unset" -- so an unreadable baseline or a failed oc call
-        # made the restore DELETE the label it was supposed to protect. The
-        # try/except blocks are gone: python now exits non-zero and the key is
-        # left untouched and counted as a failure.
+        # Read failures are reported and skipped, never silently treated as
+        # an absent label, and presence is tracked separately from the value;
+        # see the reader helpers above for why both matter.
         for _opp_key in "${_OPP_LABEL_KEYS[@]}"; do
             _opp_pre_rc=0
-            _opp_pre="$(python3 -c '
-import json, sys
-d = json.load(open(sys.argv[1]))
-v = d.get("labels", {}).get(sys.argv[2])
-sys.stdout.write("" if v is None else v)
-' "${_OPP_EVIDENCE_DIR}/02-managedcluster-labels.json" "${_opp_key}")" || _opp_pre_rc=$?
+            _opp_pre_raw="$(_opp_read_baseline_label "${_opp_key}")" || _opp_pre_rc=$?
             if (( _opp_pre_rc != 0 )); then
                 echo "ERROR: baseline unreadable for label ${_opp_key} (rc=${_opp_pre_rc}); refusing to restore it rather than risk deleting it"
                 _opp_restore_failures+=1
                 continue
             fi
+            _opp_pre_present="${_opp_pre_raw:0:1}"
+            _opp_pre="${_opp_pre_raw:1}"
 
             _opp_cur_rc=0
-            _opp_cur="$(oc get managedcluster "${_OPP_MC_NAME}" -o json | python3 -c '
-import json, sys
-d = json.load(sys.stdin)
-v = d["metadata"].get("labels", {}).get(sys.argv[1])
-sys.stdout.write("" if v is None else v)
-' "${_opp_key}")" || _opp_cur_rc=$?
+            _opp_cur_raw="$(_opp_read_live_label "${_opp_key}")" || _opp_cur_rc=$?
             if (( _opp_cur_rc != 0 )); then
                 echo "ERROR: could not read the current value of label ${_opp_key} (rc=${_opp_cur_rc}); skipping it"
                 _opp_restore_failures+=1
                 continue
             fi
+            _opp_cur_present="${_opp_cur_raw:0:1}"
+            _opp_cur="${_opp_cur_raw:1}"
 
-            if [[ "${_opp_pre}" != "${_opp_cur}" ]]; then
-                echo "restoring label ${_opp_key}: '${_opp_cur}' -> '${_opp_pre}'"
+            # One comparison over the combined presence+value string, so a
+            # key that only changed presence is still seen as drifted.
+            if [[ "${_opp_pre_raw}" != "${_opp_cur_raw}" ]]; then
+                echo "restoring label ${_opp_key}: present=${_opp_cur_present} '${_opp_cur}' -> present=${_opp_pre_present} '${_opp_pre}'"
                 _opp_label_rc=0
-                if [[ -z "${_opp_pre}" ]]; then
+                if [[ "${_opp_pre_present}" == "0" ]]; then
+                    # Absent in the baseline: remove the key.
                     oc label managedclusters "${_OPP_MC_NAME}" "${_opp_key}-" --overwrite || _opp_label_rc=$?
                 else
+                    # Present in the baseline, including with an empty value,
+                    # which 'key=' sets without removing the key.
                     oc label managedclusters "${_OPP_MC_NAME}" "${_opp_key}=${_opp_pre}" --overwrite || _opp_label_rc=$?
                 fi
                 if (( _opp_label_rc != 0 )); then
@@ -704,26 +738,20 @@ sys.stdout.write("" if v is None else v)
         echo "=== verifying restored labels $(date -u '+%Y-%m-%dT%H:%M:%SZ') ==="
         for _opp_key in "${_OPP_LABEL_KEYS[@]}"; do
             _opp_vrfy_rc=0
-            _opp_want="$(python3 -c '
-import json, sys
-d = json.load(open(sys.argv[1]))
-v = d.get("labels", {}).get(sys.argv[2])
-sys.stdout.write("" if v is None else v)
-' "${_OPP_EVIDENCE_DIR}/02-managedcluster-labels.json" "${_opp_key}")" || _opp_vrfy_rc=$?
-            _opp_got="$(oc get managedcluster "${_OPP_MC_NAME}" -o json | python3 -c '
-import json, sys
-d = json.load(sys.stdin)
-v = d["metadata"].get("labels", {}).get(sys.argv[1])
-sys.stdout.write("" if v is None else v)
-' "${_opp_key}")" || _opp_vrfy_rc=$?
+            _opp_want_raw="$(_opp_read_baseline_label "${_opp_key}")" || _opp_vrfy_rc=$?
+            _opp_got_raw="$(_opp_read_live_label "${_opp_key}")" || _opp_vrfy_rc=$?
             if (( _opp_vrfy_rc != 0 )); then
                 echo "ERROR: could not verify label ${_opp_key} (rc=${_opp_vrfy_rc})"
                 _opp_restore_failures+=1
-            elif [[ "${_opp_want}" != "${_opp_got}" ]]; then
-                echo "ERROR: label ${_opp_key} not restored: expected '${_opp_want}', found '${_opp_got}'"
+                continue
+            fi
+            # Compare presence and value together. Comparing values alone let
+            # a deleted key match a baseline that held it with an empty value.
+            if [[ "${_opp_want_raw}" != "${_opp_got_raw}" ]]; then
+                echo "ERROR: label ${_opp_key} not restored: expected present=${_opp_want_raw:0:1} '${_opp_want_raw:1}', found present=${_opp_got_raw:0:1} '${_opp_got_raw:1}'"
                 _opp_restore_failures+=1
             else
-                echo "label ${_opp_key} verified as '${_opp_got}'"
+                echo "label ${_opp_key} verified as present=${_opp_got_raw:0:1} '${_opp_got_raw:1}'"
             fi
         done
     } > "${_OPP_EVIDENCE_DIR}/04-label-restore.log" 2>&1
