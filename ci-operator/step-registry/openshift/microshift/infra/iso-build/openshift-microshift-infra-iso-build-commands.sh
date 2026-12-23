@@ -6,6 +6,16 @@ source "${SHARED_DIR}/ci-functions.sh"
 ci_script_prologue
 trap_subprocesses_on_term
 
+# Reject an unsupported host PCP profile before generating /tmp/iso.sh
+case "${MICROSHIFT_HOST_PCP_PROFILE:-default}" in
+default|reduced)
+    ;;
+*)
+    echo "ERROR: Unsupported MICROSHIFT_HOST_PCP_PROFILE '${MICROSHIFT_HOST_PCP_PROFILE}', expected 'default' or 'reduced'"
+    exit 1
+    ;;
+esac
+
 cat <<EOF > /tmp/iso.sh
 #!/bin/bash
 set -xeuo pipefail
@@ -16,6 +26,27 @@ ci_subscription_register
 download_microshift_scripts
 "\${DNF_RETRY}" "install" "pcp-zeroconf jq sos"
 ci_copy_secrets "${CACHE_REGION}"
+EOF
+
+# With the 'reduced' host PCP profile, the host's primary pmlogger keeps its stock metric configuration
+# but samples it every 5 minutes instead of the 10 seconds set by pcp-zeroconf. PMLOGGER_INTERVAL only
+# applies to the metric groups without an interval of their own: the per-process groups stay at 60
+# seconds. The quoted heredoc adds the commands to /tmp/iso.sh as written, and only with this profile.
+if [ "${MICROSHIFT_HOST_PCP_PROFILE:-default}" = "reduced" ] ; then
+    cat <<'EOF' >> /tmp/iso.sh
+# Installing pcp-zeroconf started pmlogger, so restart it after changing its sampling interval.
+# If that fails, restore the stock settings and restart it again before the usual start below.
+if ! sudo sed -i.stock "\$a PMLOGGER_INTERVAL=300" /etc/sysconfig/pmlogger ; then
+    echo "WARNING: Failed to set the pmlogger sampling interval, keeping the stock interval"
+elif ! sudo systemctl restart pmlogger ; then
+    echo "WARNING: Failed to restart pmlogger with the new sampling interval, restoring the stock settings"
+    sudo mv -f /etc/sysconfig/pmlogger.stock /etc/sysconfig/pmlogger || true
+    sudo systemctl restart pmlogger || true
+fi
+EOF
+fi
+
+cat <<EOF >> /tmp/iso.sh
 
 sudo systemctl start pmcd
 sudo systemctl start pmlogger
