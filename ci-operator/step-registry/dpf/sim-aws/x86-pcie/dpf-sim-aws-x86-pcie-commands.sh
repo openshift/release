@@ -42,7 +42,7 @@ nodes=$(arm 'oc --request-timeout=15s --kubeconfig=/root/dpf-installer-run/secre
     select(test("^dpu-node-[a-z0-9-]+$"))] | select(length==1) | .[0]')
 mapfile -t endpoints <<< "$nodes"
 [[ ${#endpoints[@]} == 2 && ${endpoints[0]} != "${endpoints[1]}" ]]
-pin=9d2702d03d028505011eb60ef74f4fc84c17961a
+pin=d2a7c705f7f7372681194999419854f23586eb24
 for probe in run-manual-hbn-pcie.sh check-zero-trust-host-driver.sh hbn-pcie-wire.py; do
   curl --disable --fail --silent --show-error --proto '=https' --max-time 30 \
     "https://raw.githubusercontent.com/omertuc/dpusimaas/${pin}/deploy/hbn-ci/${probe}" -o "$stage/$probe"
