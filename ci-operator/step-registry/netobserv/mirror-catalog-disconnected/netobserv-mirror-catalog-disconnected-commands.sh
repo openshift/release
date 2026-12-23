@@ -142,6 +142,10 @@ ssh "${SSHOPTS[@]}" "root@${IP}" "tar -cf - -C '${REMOTE_RESULTS_DIR}' ." | tar 
 echo "Mirror results contents:"
 ls -la /tmp/mirror-results/
 
+# Save artifacts for debugging
+cp -r /tmp/mirror-results/* "${ARTIFACT_DIR}/" 2>/dev/null || true
+ssh "${SSHOPTS[@]}" "root@${IP}" "cat /tmp/oc-mirror-netobserv.log" > "${ARTIFACT_DIR}/oc-mirror.log" 2>/dev/null || true
+
 # Apply IDMS or ICSP (triggers MCP rollout)
 MIRROR_CONFIG_FILE=""
 MIRROR_CONFIG_FILE=$(find /tmp/mirror-results -type f -name "*imageDigestMirrorSet*" 2>/dev/null | head -1)
