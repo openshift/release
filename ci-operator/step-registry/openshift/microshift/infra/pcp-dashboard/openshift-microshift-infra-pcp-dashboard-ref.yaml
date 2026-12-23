@@ -17,5 +17,13 @@ ref:
     default: /tmp/secret
   documentation: |-
     Generates an interactive PCP performance dashboard from scenario VM and
-    hypervisor PCP archives. Produces pcp-dashboard.html (interactive Chart.js
-    dashboard) and custom-link-pcp.html (Spyglass toggle linking to it).
+    hypervisor PCP archives. The archives are read from the GCS artifacts of
+    earlier steps of the job, without accessing the CI host: the hypervisor
+    pmlogger directory of openshift-microshift-infra-pmlogs, which must run
+    before this step, and the scenario junit.xml results and VM archives
+    (pcp-archives.tar or pcp-archives.tar.gz) of
+    openshift-microshift-e2e-metal-tests. Produces pcp-dashboard.html
+    (interactive Chart.js dashboard) and, only when a dashboard was generated,
+    custom-link-pcp.html (Spyglass toggle linking to it). Missing or unusable
+    archives are skipped and the reason is logged. The step is best effort and
+    does not affect the job result.
