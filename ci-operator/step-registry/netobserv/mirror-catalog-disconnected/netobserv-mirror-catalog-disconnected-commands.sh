@@ -142,18 +142,25 @@ ssh "${SSHOPTS[@]}" "root@${IP}" "tar -cf - -C '${REMOTE_RESULTS_DIR}' ." | tar 
 echo "Mirror results contents:"
 ls -la /tmp/mirror-results/
 
-# Apply IDMS first (triggers MCP rollout)
-IDMS_FILE=$(find /tmp/mirror-results -type f -name "*imageDigestMirrorSet*" 2>/dev/null | head -1)
-if [[ -n "${IDMS_FILE}" ]]; then
-    echo "Applying IDMS from ${IDMS_FILE}:"
-    cat "${IDMS_FILE}"
-    oc apply -f "${IDMS_FILE}"
+# Apply IDMS or ICSP (triggers MCP rollout)
+MIRROR_CONFIG_FILE=""
+MIRROR_CONFIG_FILE=$(find /tmp/mirror-results -type f -name "*imageDigestMirrorSet*" 2>/dev/null | head -1)
+if [[ -z "${MIRROR_CONFIG_FILE}" ]]; then
+    MIRROR_CONFIG_FILE=$(find /tmp/mirror-results -type f -name "*imageContentSourcePolicy*" 2>/dev/null | head -1)
+fi
 
-    echo "Waiting for MCP rollout after IDMS application..."
+if [[ -n "${MIRROR_CONFIG_FILE}" ]]; then
+    echo "Applying mirror config from ${MIRROR_CONFIG_FILE}:"
+    cat "${MIRROR_CONFIG_FILE}"
+    oc apply -f "${MIRROR_CONFIG_FILE}"
+
+    echo "Waiting for MCP rollout..."
     oc wait mcp --all --for=condition=Updating=True --timeout=5m || true
     oc wait mcp --all --for=condition=Updated=true --timeout=20m
 else
-    echo "WARNING: No IDMS manifest found from oc-mirror output"
+    echo "WARNING: No IDMS or ICSP manifest found from oc-mirror output"
+    echo "Available files:"
+    find /tmp/mirror-results -type f
 fi
 
 # Apply CatalogSource and capture its name
