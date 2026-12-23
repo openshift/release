@@ -2,15 +2,22 @@
 set -euo pipefail
 umask 077
 
-for name in CLUSTER_NAME UPGRADE_TYPE VERSION TO_OCP_VERSION UPGRADE_ENV NROP_CHANNEL; do
-    override="MULTISTAGE_PARAM_OVERRIDE_${name}"
-    if [[ -n "${!override:-}" ]]; then
+for override in ${!MULTISTAGE_PARAM_OVERRIDE_@}; do
+    name=${override#MULTISTAGE_PARAM_OVERRIDE_}
+    if [[ -n ${!override} ]]; then
         printf -v "${name}" '%s' "${!override}"
         export "${name?}"
     fi
 done
 
 export CLUSTER_NAME
+
+echo "Checking if the job should be skipped..."
+echo "RUN_E2E_TESTS=${RUN_E2E_TESTS}"
+if [[ "${RUN_E2E_TESTS}" != "true" ]]; then
+    echo "RUN_E2E_TESTS is not true, skipping e2e testing steps."
+    touch "${SHARED_DIR}/skip.txt"
+fi
 
 inventory=/eco-ci-cd/inventories/ocp-deployment
 for kind in host_vars group_vars; do
@@ -43,6 +50,7 @@ values = {
     "nrop_channel": os.environ["NROP_CHANNEL"],
     "custom_ocp_images": os.environ["CUSTOM_OCP_IMAGES"],
     "apply_perf_profile": os.environ["APPLY_PERF_PROFILE"].lower() == "true",
+    "run_e2e_tests": os.environ["RUN_E2E_TESTS"].lower() == "true",
     "verify_deployment": os.environ["VERIFY_DEPLOYMENT"].lower() == "true",
     "canary_node_count": os.environ["CANARY_NODE_COUNT"],
     "canary_cleanup": os.environ["CANARY_CLEANUP"].lower() == "true",
@@ -80,6 +88,7 @@ cat > "${collect_playbook}" <<'YAML'
           - smoke-persistent-pod-*.txt
           - smoke-reboot-history.json
           - smoke-reboot-history.txt
+          - '*_junit.xml'
       register: nrop_result_files
 
     - name: Collect NROP upgrade result files

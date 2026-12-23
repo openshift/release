@@ -24,7 +24,9 @@ for file in ${SHARED_DIR}/*; do
 done
 
 echo "Set CLUSTER_NAME env var"
-if [[ -f "${SHARED_DIR}/cluster_name" ]]; then
+if [[ -n "${MULTISTAGE_PARAM_OVERRIDE_CLUSTER_NAME:-}" ]]; then
+    CLUSTER_NAME="${MULTISTAGE_PARAM_OVERRIDE_CLUSTER_NAME}"
+elif [[ -f "${SHARED_DIR}/cluster_name" ]]; then
     CLUSTER_NAME=$(cat "${SHARED_DIR}/cluster_name")
 fi
 
@@ -43,6 +45,7 @@ EXTRA_VARS="kubeconfig=/home/telcov10n/project/generated/${CLUSTER_NAME}/auth/ku
 EXTRA_VARS="${EXTRA_VARS} test_env=${TEST_ENV}"
 EXTRA_VARS="${EXTRA_VARS} disconnected=${DISCONNECTED}"
 EXTRA_VARS="${EXTRA_VARS} test_phase=${TEST_PHASE}"
+EXTRA_VARS="${EXTRA_VARS} ginkgo_label='${GINKGO_LABEL}'"
 
 
 cd /eco-ci-cd/
