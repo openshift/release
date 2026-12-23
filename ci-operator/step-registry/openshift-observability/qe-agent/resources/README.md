@@ -43,19 +43,9 @@ A table mapping JUnit prefixes to suites, frameworks, and source repos:
 
 Instructions to read `${SHARED_DIR}/qe-agent-context.json`, construct the raw GitHub URL for the step script, and fetch it. Include a sample JSON showing the expected `step_script_ref` and `env` fields for your component.
 
-### Step 0a — Verify Cluster Stability
-
-MachineConfigPool readiness check with a 60-second poll loop and 20-minute timeout. The procedure lives in [`shared/cluster-stability.md`](shared/cluster-stability.md) and every skill carries the same pointer (heading `## Step 0a — Verify Cluster Stability`, placed before Step 0b):
-
-```markdown
-## Step 0a — Verify Cluster Stability
-
-Mandatory, before Step 0b. Read `/tmp/qe-agent-modules/cluster-stability.md` and follow it. If missing: poll `oc get machineconfigpools.machineconfiguration.openshift.io` every 60s for up to 20 minutes until every pool is `UPDATED=True`, `UPDATING=False`, `DEGRADED=False`; if pools are listed but never become ready, classify `CLUSTER_INSTABILITY` (Step 5d) and skip to Step 6; if the query itself keeps failing, record the MCP status as unavailable, recommend a rerun and skip to Step 6.
-```
-
-Do not inline the loop back into a skill; change the shared module instead.
-
 ### Step 0b — Re-establish the Test Environment
+
+Do not add a step that waits for the MachineConfigPools: the wrapper waits up to 30 minutes for the cluster to settle before it starts the agent, and tells the agent not to rerun any test when it does not (see [Waiting for the cluster](../README.md#waiting-for-the-cluster)).
 
 Instructions to replay the setup section of the fetched step script. Include an adaptation table mapping script patterns to required changes:
 
@@ -75,7 +65,7 @@ JUnit parsing and the **high-failure triage** rule (more than 5 failures: look f
 ```markdown
 ## Step 1 — Parse JUnit XMLs and Identify Failures
 
-Mandatory. Read `/tmp/qe-agent-modules/junit-triage.md` and follow it. Typical shared root causes here: <causes for your suite>. If missing: read `${QE_JUNIT_DIR}/qe-agent-junit-*.xml`, extract each suite name and failed `<testcase>` (`<failure>`/`<error>` message and full text), group by suite, and exit with a clear message if there are no files. If more than 5 tests fail, look for one shared root cause and diagnose the simplest failing test as the representative (Steps 2–5); with no pattern, diagnose individually, capped at 3. Write any pattern conclusion near the top of `${ARTIFACT_DIR}/qe-agent-analysis.md`.
+Mandatory. Read `/tmp/qe-agent-modules/junit-triage.md` and follow it. Typical shared root causes here: <causes for your suite>. If missing: read `${QE_JUNIT_DIR}/qe-agent-junit-*.xml`, extract each suite name and failed `<testcase>` (`<failure>`/`<error>` message and full text), group by suite, and take the failures that the XML files do not show from `${QE_JUNIT_DIR}/qe-agent-test-output.log`. Exit with a clear message only if no XML file has a failure and that log does not exist. When `junit_truncated` is `true` in `${SHARED_DIR}/qe-agent-context.json`, some reports were not copied: say so and name the path in `junit_full_report`. Rerun a test that changes cluster-wide settings, such as the TLS profile, last and once only. If more than 5 tests fail, look for one shared root cause and diagnose the simplest failing test as the representative (Steps 2–5); with no pattern, diagnose individually, capped at 3. Write any pattern conclusion near the top of `${ARTIFACT_DIR}/qe-agent-analysis.md`.
 ```
 
 ### Step 2 — Locate Test Source Files
@@ -98,10 +88,10 @@ Must include:
 2. **CRD and API availability check**
 3. **Product Bug indicators** — list of conditions that indicate an operator/operand defect
 4. **Test Issue indicators** — list of conditions that indicate a broken or stale test
-5. **Cluster Instability indicators** — the operator-specific debug-logging commands stay in the skill. The reconciliation-loop indicators and the four-condition rule live in [`shared/cluster-instability.md`](shared/cluster-instability.md); the skill carries this pointer after its commands:
+5. **Cluster Instability indicators** — the operator-specific debug-logging commands stay in the skill. The four-condition rule and the reconciliation-loop indicators live in [`shared/cluster-instability.md`](shared/cluster-instability.md); the skill carries this pointer after its commands:
 
 ```markdown
-Mandatory. Read `/tmp/qe-agent-modules/cluster-instability.md` (loop indicators and the four conditions for `CLUSTER_INSTABILITY`) and follow it. If missing: classify `CLUSTER_INSTABILITY` only when the MCPs were updating (or operator restarts correlate with the rollout) at the original run, all reruns pass cleanly and faster, and neither a test defect nor a reconciliation loop explains the failure; a loop is a `PRODUCT_BUG` (Step 5b); otherwise it takes precedence over `FLAKY` (Step 5d).
+Mandatory. Read `/tmp/qe-agent-modules/cluster-instability.md` (the evidence `CLUSTER_INSTABILITY` needs, and the loop indicators) and follow it. If missing: classify `CLUSTER_INSTABILITY` (Step 5d) only when a cluster disruption (node drained or NotReady, pod evicted, API server unavailable) hit the failing step at the time it failed, shown by the output or events of the original run, and neither the failing test itself, a test defect nor a reconciliation loop (a `PRODUCT_BUG`, Step 5b) explains it. MachineConfigPools that are updating now, or reruns that pass, are not evidence. No cause found and no mixed reruns: `UNDETERMINED`, no fix.
 ```
 
 Routing that differs per suite (for example the `NOT_REPRODUCED` outcome in the logging skills) stays in the skill.
@@ -136,10 +126,10 @@ The bug report template, the Jira wiki notation rules, the `jira-payload.json` s
 ```markdown
 ## Step 5b — If PRODUCT_BUG: Write Bug Report
 
-Mandatory. Read `/tmp/qe-agent-modules/product-bug-report.md` and follow it. Affected component: <operator name>, namespace `<namespace>`. If missing: write `${ARTIFACT_DIR}/bug-report.md` (AI-Generated Content banner as in Step 5a; Summary, Affected component, Reproduction, Observed behavior, Expected behavior, Evidence, Suggested severity) and `${ARTIFACT_DIR}/jira-payload.json` via `jq -n --arg`: `summary` (`[qe-agent]` prefix, ≤ 255 characters), `description` (the report in Jira wiki notation, starting with `*Severity:* <level>`) and `severity`. Redact credentials, tokens, passwords and SHA-256 digests as `[REDACTED]`.
+Mandatory. Read `/tmp/qe-agent-modules/product-bug-report.md` and follow it. Affected component: <operator name>, namespace `<namespace>`. If missing: write `${ARTIFACT_DIR}/bug-report.md` (AI-Generated Content banner as in Step 5a; Summary, Affected component, Reproduction, Observed behavior, Expected behavior, Evidence, Suggested severity) and `${ARTIFACT_DIR}/jira-payload.json` via `jq -n --arg`: `summary` (`[qe-agent]` prefix, ≤ 255 characters), `description` (the report in Jira wiki notation, starting with `*Severity:* <level>`), `severity` and `tests` (`$ARGS.positional`, with the exact JUnit `name` of each `PRODUCT_BUG` test, and of every test that shares its root cause, after `--args`). Redact credentials, tokens, passwords and SHA-256 digests as `[REDACTED]`.
 ```
 
-The wrapper POSTs `jira-payload.json` to Jira (if `JIRA_PROJECT` is configured) and reads only its `summary` and `description` fields. The agent never calls Jira APIs directly.
+The wrapper files `jira-payload.json` in Jira (if `JIRA_PROJECT` is configured) and reads only its `summary`, `description` and `tests` fields. It uses `tests` to find an open issue for the same tests, and does not file a payload without it. The agent never calls Jira APIs directly.
 
 ### Step 5c — If FLAKY: Fix and Export
 
@@ -152,7 +142,7 @@ The incident note format lives in [`shared/analysis-summary.md`](shared/analysis
 ```markdown
 ## Step 5d — If CLUSTER_INSTABILITY: Write Incident Note
 
-Mandatory. Follow "Incident note" in `/tmp/qe-agent-modules/analysis-summary.md`. If missing: write `${ARTIFACT_DIR}/cluster-instability-report.md` with the AI-Generated Content banner, a one-sentence summary, an affected-tests table (suite / test case / original vs rerun duration), the root cause (include the Step 0a MCP snapshot), evidence, and a recommendation to rerun the CI job.
+Mandatory. Follow "Incident note" in `/tmp/qe-agent-modules/analysis-summary.md`. If missing: write `${ARTIFACT_DIR}/cluster-instability-report.md` with the AI-Generated Content banner, a one-sentence summary, an affected-tests table (suite / test case / original vs rerun duration), the root cause (the disruption, with its time next to the time of the failure), evidence, and a recommendation to rerun the CI job.
 ```
 
 ### Step 6 — Write Analysis Summary
@@ -186,9 +176,8 @@ Procedures that every skill needs live once under `resources/shared/`, so an imp
 
 | Module | Skill step | Purpose |
 |---|---|---|
-| [`shared/cluster-stability.md`](shared/cluster-stability.md) | Step 0a | MachineConfigPool readiness check (see Step 0a below) |
 | [`shared/junit-triage.md`](shared/junit-triage.md) | Step 1 | JUnit parsing and high-failure triage |
-| [`shared/cluster-instability.md`](shared/cluster-instability.md) | Step 4 | Reconciliation-loop indicators and the four conditions for `CLUSTER_INSTABILITY` |
+| [`shared/cluster-instability.md`](shared/cluster-instability.md) | Step 4 | The four conditions for `CLUSTER_INSTABILITY` and the reconciliation-loop indicators |
 | [`shared/attribution.md`](shared/attribution.md) | Step 4a | Git-level attribution, described next |
 | [`shared/test-fix-export.md`](shared/test-fix-export.md) | Steps 5a and 5c | Minimal-fix rules, export to `test-fixes/`, `CHANGES.md` template |
 | [`shared/product-bug-report.md`](shared/product-bug-report.md) | Step 5b | Bug report template, Jira wiki notation, `jira-payload.json` |
@@ -200,7 +189,7 @@ Procedures that every skill needs live once under `resources/shared/`, so an imp
 
 Keeping shared procedures in referenced files also keeps `SKILL.md` small, because referenced files do not count toward skillsaw's 6,000-token limit. Put any new shared procedure in a module rather than in the skills. Consequences for skill authors:
 
-- Every skill must include the Step 4a below, placed between Step 4 and Step 5a. The modules refer to the skill's steps by number and title (Step 0a/0b, Step 2 `TEST_DIR`/`TEST_SRC`, Step 4 classification, Step 5a–5d, Step 6), so keep those step titles unchanged; if you must rename one, grep `resources/shared/` for the old number and title in the same PR.
+- Every skill must include the Step 4a below, placed between Step 4 and Step 5a. The modules refer to the skill's steps by number and title (Step 0b, Step 2 `TEST_DIR`/`TEST_SRC`, Step 4 classification, Step 5a–5d, Step 6), so keep those step titles unchanged; if you must rename one, grep `resources/shared/` for the old number and title in the same PR.
 - Skill-specific data lives in the module's **config table**, keyed by `AGENT_SKILL`. Add a row for a new skill (product repo, test repo) in the same PR.
 
 ---
@@ -244,7 +233,7 @@ The step script fetches skills by directory name (e.g., `AGENT_SKILL: tempo` loa
 
 ## Conventions
 
-- **Use the shared pointers for Steps 0a, 1, 4 (cluster-instability criteria), 4a, 5a, 5b, 5c, 5d and 6** — the procedures are defined once, in `shared/`. Only the per-skill values (operator name and namespace in Step 5b, an extra classification in Step 6) differ. Do not inline a shared procedure back into a skill; change the module instead.
+- **Use the shared pointers for Steps 1, 4 (cluster-instability criteria), 4a, 5a, 5b, 5c, 5d and 6** — the procedures are defined once, in `shared/`. Only the per-skill values (operator name and namespace in Step 5b, an extra classification in Step 6) differ. Do not inline a shared procedure back into a skill; change the module instead.
 - **Operator diagnostics (Step 4) must be specific to your component** — use the correct namespace, deployment name, CR kinds, and CRD patterns for your operator.
 - **Chainsaw skills must include `unset NAMESPACE`** before every `chainsaw test` call.
 - **Each bash invocation starts a fresh shell** — re-declare variables (`TEST_DIR`, `GOPATH`, etc.) at the top of every bash block.

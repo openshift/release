@@ -34,10 +34,6 @@ Read `${SHARED_DIR}/qe-agent-context.json`, written by the test step at exit (pr
 
 Fetch `https://raw.githubusercontent.com/openshift/release/main/ci-operator/step-registry/<step_script_ref>`. Before `chainsaw test` is **setup** (proxy file, console URL, kubeadmin password file, clone or copy); the `chainsaw test` command is the **test execution**.
 
-## Step 0a — Verify Cluster Stability
-
-Mandatory, before Step 0b. Read `/tmp/qe-agent-modules/cluster-stability.md` and follow it. If missing: poll `oc get machineconfigpools.machineconfiguration.openshift.io` every 60s for up to 20 minutes until every pool is `UPDATED=True`, `UPDATING=False`, `DEGRADED=False`; if pools are listed but never become ready, classify `CLUSTER_INSTABILITY` (Step 5d) and skip to Step 6; if the query itself keeps failing, record the MCP status as unavailable, recommend a rerun and skip to Step 6.
-
 ## Step 0b — Re-establish the Test Environment
 
 `step_script_ref` (Step 0) names premerge or upstream. Premerge: tests are baked into this pod at `/tmp/opentelemetry-operator` (like the `otel` skill) — `cp -R /tmp/opentelemetry-operator /tmp/otel-tests`; `UI_TEST_ROOT=/tmp/otel-tests`. Upstream: `git clone --depth 1 --branch main https://github.com/openshift/distributed-tracing-qe.git /tmp/distributed-tracing-qe`; `UI_TEST_ROOT=/tmp/distributed-tracing-qe`. `TEST_DIR=${UI_TEST_ROOT}/tests/e2e-otel-ui/collector-dashboard`. Env setup (proxy file, console URL, password file, `CI=true`) is Step 3. Verify the operator is `Succeeded` (`oc get csv -n opentelemetry-operator-system`); do not reinstall. If `qe-agent-context.json` is missing, infer the suite from the JUnit prefix, skip the rerun, and diagnose from the JUnit content and cluster state.
@@ -46,9 +42,9 @@ Mandatory, before Step 0b. Read `/tmp/qe-agent-modules/cluster-stability.md` and
 
 Mandatory. Read `/tmp/qe-agent-modules/junit-triage.md` and follow it. Suite rules:
 - The specs run serially: the first `<failure>` is the root cause, the `skipped` cases after it did not run. Its text has the assertion, the locator and the call log; the `Error Context:` and `[[ATTACHMENT|…]]` paths (page snapshot, screenshot, trace) are in the test step's artifacts, which this pod cannot read; the reruns of Step 3 write their own.
-- The chainsaw XML only says `exit status 1`. Read `${SHARED_DIR}/qe-agent-ui-chainsaw-output.log` (last 100 KiB of Chainsaw's console output): it names the failed step, what it printed and what the catch operations collected (collector status, pod logs, events). No Playwright XML, or one without cases, means the run failed before the specs: in the steps `enable-user-workload-monitoring`, `deploy-collectors`, `generate-telemetry` or `wait-for-dashboard-metrics` (the data pipeline), or in the console login. With no JUnit file at all but this log present, the step failed before any report (a failed clone, a missing password file, the time limit): diagnose from the log, this overrides the module's rule to exit.
+- The chainsaw XML only says `exit status 1`. Read `${QE_JUNIT_DIR}/qe-agent-test-output.log` (Chainsaw's console output): it names the failed step, what it printed and what the catch operations collected (collector status, pod logs, events). Only reports with a failure are shared: without a Playwright XML, the log shows whether the specs passed, failed or never ran (without the log it is unknown). If they never ran, the run failed in the steps `enable-user-workload-monitoring`, `deploy-collectors`, `generate-telemetry` or `wait-for-dashboard-metrics` (the data pipeline), or in the console login. With no JUnit file at all but this log present, diagnose from the log: the step ended before it wrote a report with a failure (for example at the time limit), or no report fitted (`junit_truncated` is `true`).
 
-If missing: read `${QE_JUNIT_DIR}/qe-agent-junit-*.xml`, extract each suite name and failed `<testcase>` (`<failure>`/`<error>` message and full text), group by suite, and exit with a clear message if there are no files. If more than 5 tests fail, look for one shared root cause and diagnose the simplest failing test as the representative (Steps 2–5); with no pattern, diagnose individually, capped at 3. Write any pattern conclusion near the top of `${ARTIFACT_DIR}/qe-agent-analysis.md`.
+If missing: read `${QE_JUNIT_DIR}/qe-agent-junit-*.xml`, extract each suite name and failed `<testcase>` (`<failure>`/`<error>` message and full text), group by suite, and take the failures that the XML files do not show from the Chainsaw log. Exit with a clear message only if no XML file has a failure and that log does not exist. When `junit_truncated` is `true` in `${SHARED_DIR}/qe-agent-context.json`, some reports were not copied: say so and name the path in `junit_full_report`. If more than 5 tests fail, look for one shared root cause and diagnose the simplest failing test as the representative (Steps 2–5); with no pattern, diagnose individually, capped at 3. Write any pattern conclusion near the top of `${ARTIFACT_DIR}/qe-agent-analysis.md`.
 
 ---
 
@@ -104,7 +100,7 @@ while IFS= read -r q; do
 done < /tmp/exprs.txt
 ```
 
-**Runs 2–4: the failing spec only**, against the kept namespace (`npm ci` was done by run 1). The telemetry Jobs stop 15 minutes after run 1: delete them and apply `${TEST_DIR}/02-generate-telemetry.yaml` in `NS` again if needed.
+**Runs 2–4: the failing spec only**, against the kept namespace (`npm ci` was done by run 1). When the original run failed before the specs, there is no failing spec: repeat run 1 up to 3 times instead, with `RUN_DIR` ending in `rerun2`, `rerun3` and `rerun4`. The telemetry Jobs stop 15 minutes after run 1: delete them and apply `${TEST_DIR}/02-generate-telemetry.yaml` in `NS` again if needed.
 
 ```bash
 source /tmp/otel-ui-env.sh; RUN=2   # then 3 and 4
@@ -160,7 +156,7 @@ Classify as `TEST_ISSUE` when the test is wrong or stale:
 
 ### Cluster Instability indicators
 
-Before `CLUSTER_INSTABILITY`, rule out a tight operator reconciliation loop with debug logging:
+Before `CLUSTER_INSTABILITY`, rule out a tight operator reconciliation loop with debug logging (when `settled=false`, read the existing logs instead):
 
 ```bash
 CSV=$(oc get csv -n opentelemetry-operator-system --no-headers \
@@ -177,7 +173,7 @@ oc logs -n opentelemetry-operator-system deploy/opentelemetry-operator-controlle
   | grep -E '"reconcileID"|"Reconciling"|"requeue"|"error"' | head -100
 ```
 
-Mandatory. Read `/tmp/qe-agent-modules/cluster-instability.md` (loop indicators and the four conditions for `CLUSTER_INSTABILITY`) and follow it. If missing: classify `CLUSTER_INSTABILITY` only when the MCPs were updating (or operator restarts correlate with the rollout) at the original run, the Step 3 rerun passes cleanly and faster, and neither a test defect nor a reconciliation loop explains the failure; a loop is a `PRODUCT_BUG` (Step 5b); otherwise it takes precedence over `FLAKY` (Step 5d).
+Mandatory. Read `/tmp/qe-agent-modules/cluster-instability.md` (the evidence `CLUSTER_INSTABILITY` needs, and the loop indicators) and follow it. If missing: classify `CLUSTER_INSTABILITY` (Step 5d) only when a cluster disruption (node drained or NotReady, pod evicted, API server unavailable) hit the failing step at the time it failed, shown by the output or events of the original run, and neither the failing test itself, a test defect nor a reconciliation loop (a `PRODUCT_BUG`, Step 5b) explains it. MachineConfigPools that are updating now, or reruns that pass, are not evidence. No cause found and no complete, mixed loop: `UNDETERMINED`, no fix.
 
 ---
 
@@ -193,19 +189,19 @@ Mandatory. Read `/tmp/qe-agent-modules/test-fix-export.md` and follow "Fix a tes
 
 ## Step 5b — If PRODUCT_BUG: Write Bug Report
 
-Mandatory. Read `/tmp/qe-agent-modules/product-bug-report.md` and follow it. Affected component: OpenTelemetry operator (dashboard ConfigMap `openshift-config-managed/opentelemetry-collector`, collector metrics) or the OpenShift console monitoring plugin, as the evidence shows; namespace `opentelemetry-operator-system` (console: `openshift-console`, `openshift-monitoring`). If missing: write `${ARTIFACT_DIR}/bug-report.md` (AI-Generated Content banner as in Step 5a; Summary, Affected component, Reproduction, Observed behavior, Expected behavior, Evidence, Suggested severity) and `${ARTIFACT_DIR}/jira-payload.json` via `jq -n --arg`: `summary` (`[qe-agent]` prefix, ≤ 255 characters), `description` (the report in Jira wiki notation, starting with `*Severity:* <level>`) and `severity`. Redact credentials, tokens, passwords and SHA-256 digests as `[REDACTED]`.
+Mandatory. Read `/tmp/qe-agent-modules/product-bug-report.md` and follow it. Affected component: OpenTelemetry operator (dashboard ConfigMap `openshift-config-managed/opentelemetry-collector`, collector metrics) or the OpenShift console monitoring plugin, as the evidence shows; namespace `opentelemetry-operator-system` (console: `openshift-console`, `openshift-monitoring`). If missing: write `${ARTIFACT_DIR}/bug-report.md` (AI-Generated Content banner as in Step 5a; Summary, Affected component, Reproduction, Observed behavior, Expected behavior, Evidence, Suggested severity) and `${ARTIFACT_DIR}/jira-payload.json` via `jq -n --arg`: `summary` (`[qe-agent]` prefix, ≤ 255 characters), `description` (the report in Jira wiki notation, starting with `*Severity:* <level>`), `severity` and `tests` (`$ARGS.positional`, with the exact JUnit `name` of each `PRODUCT_BUG` test, and of every test that shares its root cause, after `--args`). Redact credentials, tokens, passwords and SHA-256 digests as `[REDACTED]`.
 
 ---
 
 ## Step 5c — If FLAKY: Fix and Export
 
-Mandatory. Read `/tmp/qe-agent-modules/test-fix-export.md` and follow "Fix a flaky test" and "Export the fix". If missing: make the minimal change that removes the race (no blanket retries), export as in Step 5a, and describe the timing evidence in `CHANGES.md`. Typical fixes: an `expect(...).toPass()` or web-first assertion on the state the test needs instead of a fixed wait, a longer `OTEL_UI_DATA_TIMEOUT_SECONDS` default only when the first scrape is proven slow.
+Mandatory. Read `/tmp/qe-agent-modules/test-fix-export.md` and follow "Fix a flaky test" and "Export the fix". If missing: only if you can name the race, make the minimal change that removes it (no blanket retries), export as in Step 5a, and describe the timing evidence in `CHANGES.md`. Typical fixes: an `expect(...).toPass()` or web-first assertion on the state the test needs instead of a fixed wait, a longer `OTEL_UI_DATA_TIMEOUT_SECONDS` default only when the first scrape is proven slow.
 
 ---
 
 ## Step 5d — If CLUSTER_INSTABILITY: Write Incident Note
 
-Mandatory. Follow "Incident note" in `/tmp/qe-agent-modules/analysis-summary.md`. If missing: write `${ARTIFACT_DIR}/cluster-instability-report.md` with the AI-Generated Content banner, a one-sentence summary, an affected-tests table (suite / test case / original vs rerun duration), the root cause (include the Step 0a MCP snapshot), evidence, and a recommendation to rerun the CI job.
+Mandatory. Follow "Incident note" in `/tmp/qe-agent-modules/analysis-summary.md`. If missing: write `${ARTIFACT_DIR}/cluster-instability-report.md` with the AI-Generated Content banner, a one-sentence summary, an affected-tests table (suite / test case / original vs rerun duration), the root cause (the disruption, with its time next to the time of the failure), evidence, and a recommendation to rerun the CI job.
 
 ---
 
@@ -224,7 +220,7 @@ Mandatory. Follow "Analysis summary" in `/tmp/qe-agent-modules/analysis-summary.
 ## Notes for CI context
 
 - The cluster is already provisioned with the OpenTelemetry operator built from the change under test. The `chainsaw-*` namespace of the original run is already gone; run 1 of Step 3 creates a new one and leaves it (`--skip-delete`)
-- The qe-agent runs in a fresh pod — `/tmp/` is empty at start; Step 0b sets up the tests
+- Step 0b sets up the tests
 - `$KUBECONFIG` points to the test cluster; `oc`, `kubectl`, `chainsaw`, `yq`, `jq`, `curl`, `git`, Node.js, npm and Chromium (`PLAYWRIGHT_BROWSERS_PATH`) are in PATH: do not run `npx playwright install`
 - The tests read `KUBEADMIN_PASSWORD_FILE` themselves for the console login: never `cat` or print it, and never put it in a command
 - All output goes to `$ARTIFACT_DIR` (GCS). Never write into `$SHARED_DIR`: it is a 1 MiB Kubernetes Secret synced when this pod exits, and files written there can fail the step.

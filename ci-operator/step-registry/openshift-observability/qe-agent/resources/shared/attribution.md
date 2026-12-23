@@ -5,7 +5,7 @@ The skill you are running sends you here from its Step 4a. This module is **mand
 Run it **once per diagnosed root cause**, after the skill's Step 4 classification and **before** Step 5 output is written, so the result lands in the Step 5 artifacts and the Step 6 analysis. Cap at 3 root causes.
 
 - Applies to `PRODUCT_BUG`, `TEST_ISSUE`, `FLAKY`.
-- Skip for `CLUSTER_INSTABILITY` and `JOB_CONFIG` (set `status` to `skipped`, give the reason). Still write the improvement notes.
+- Skip for `CLUSTER_INSTABILITY`, `JOB_CONFIG`, `NOT_REPRODUCED` and `UNDETERMINED` (set `status` to `skipped`, give the reason). Still write the improvement notes.
 - Time-box: at most 10 minutes and about 15 git commands. If you run out, stop, use what you have, set `status` to `partial`, and continue with Step 5. Never let this module block or delay the skill's own outputs.
 
 ## Ground rules

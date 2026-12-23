@@ -4,6 +4,20 @@ set -o nounset
 set -o errexit
 set -o pipefail
 
+# Copies a file to SHARED_DIR. SHARED_DIR is limited to 1 MiB in total, for all steps of the job, and going over it
+# loses everything this step shares: a file is copied only if the total stays below 700 KiB.
+function share_file() {
+    local size shared_size
+    size=$(wc -c < "$1") || return 1
+    shared_size=$(find -L "${SHARED_DIR}" -type f -exec cat {} + 2>/dev/null | wc -c) || true
+    # 700 KiB, less 16 KiB for qe-agent-context.json, which is written last.
+    if (( size + shared_size >= 700416 )); then
+        echo "Not shared with the qe-agent: $1 (${size} bytes, SHARED_DIR already holds ${shared_size} bytes)."
+        return 1
+    fi
+    cp "$1" "${SHARED_DIR}/$2" 2>/dev/null
+}
+
 # Write a flat context file to SHARED_DIR so the qe-agent post-step can detect failures.
 # SHARED_DIR only supports flat files (no subdirectories); subdirs are not propagated between steps.
 function notify_qe_agent() {
@@ -14,16 +28,28 @@ function notify_qe_agent() {
     grep -rqE --include='*.xml' '<(failure|error)[ >]' "${ARTIFACT_DIR}" 2>/dev/null && has_failures=true
     [[ "${rc}" -ne 0 ]] && has_failures=true
 
-    local i=0
-    while IFS= read -r xml; do
-        cp "${xml}" "${SHARED_DIR}/qe-agent-junit-${i}.xml" 2>/dev/null || true
-        i=$((i + 1))
-    done < <(find "${ARTIFACT_DIR}" -name "*.xml" 2>/dev/null)
+    local i=0 junit_truncated=false xml
+    if [[ "${has_failures}" == "true" ]]; then
+        while IFS= read -r xml; do
+            if share_file "${xml}" "qe-agent-junit-${i}.xml"; then i=$((i + 1)); else junit_truncated=true; fi
+        done < <(grep -rlE --include='*.xml' '<(failure|error)[ >]' "${ARTIFACT_DIR}" 2>/dev/null)
+
+        # The JUnit reports hold only the assertion error. The test output has the times, events and pod logs too.
+        # Only the end of a long log is kept, and less of it when SHARED_DIR has no room.
+        local test_output="/tmp/qe-agent-test-output.log.gz" bytes
+        for bytes in 2097152 262144; do
+            [[ -s "${TEST_OUTPUT}" ]] && tail -c "${bytes}" "${TEST_OUTPUT}" | gzip > "${test_output}" &&
+                share_file "${test_output}" "qe-agent-test-output.log.gz" &&
+                echo "Shared up to the last ${bytes} bytes of the test output with the qe-agent." && break
+        done
+    fi
 
     cat > "${SHARED_DIR}/qe-agent-context.json" <<CONTEXT
 {
   "step_script_ref": "distributed-tracing/tests/opentelemetry/premerge/distributed-tracing-tests-opentelemetry-premerge-commands.sh",
   "has_test_failures": ${has_failures},
+  "junit_truncated": ${junit_truncated},
+  "junit_full_report": "${ARTIFACT_DIR}",
   "env": {
     "OPERATOR_IMG": "${OPERATOR_IMG:-}",
     "OTEL_COLLECTOR_IMAGE": "${OTEL_COLLECTOR_IMAGE:-}",
@@ -36,6 +62,11 @@ function notify_qe_agent() {
 }
 CONTEXT
     echo "QE agent context and ${i} JUnit XML(s) written to SHARED_DIR (has_test_failures=${has_failures})"
+}
+TEST_OUTPUT="/tmp/qe-agent-test-output.log"
+# Copies the output to TEST_OUTPUT too. A failed write must not fail the tests.
+function keep_output() {
+    tee -a "${TEST_OUTPUT}" || true
 }
 trap notify_qe_agent EXIT
 
@@ -414,7 +445,7 @@ fi
 any_errors=false
 
 if [[ ${#main_dirs[@]} -gt 0 ]]; then
-  echo "=== Running: ${main_dirs[*]} (selector ${selector})"
+  echo "=== Running: ${main_dirs[*]} (selector ${selector}), $(date -u +%Y-%m-%dT%H:%M:%SZ)" | keep_output
   chainsaw test \
     --quiet \
     --report-name "junit_otel_e2e" \
@@ -422,18 +453,18 @@ if [[ ${#main_dirs[@]} -gt 0 ]]; then
     --report-format "XML" \
     --selector "${selector}" \
     --test-dir \
-    "${main_dirs[@]}" || any_errors=true
+    "${main_dirs[@]}" 2>&1 | keep_output || any_errors=true
 fi
 
 # The Go instrumentation suite runs through gotestsum, which the make target of the repository installs, and writes a
 # JUnit report to ARTIFACT_DIR. The instrumentation images are not set, so the operator injects its default images.
 if [[ "${run_go_instrumentation}" == "true" ]]; then
-  echo "=== Running: ${GO_INSTRUMENTATION_DIR} (skipping ${GO_INSTRUMENTATION_SKIP}, OTLP sink ${OTLPSINK_IMG})"
-  if make gotestsum; then
+  echo "=== Running: ${GO_INSTRUMENTATION_DIR} (skipping ${GO_INSTRUMENTATION_SKIP}, OTLP sink ${OTLPSINK_IMG}), $(date -u +%Y-%m-%dT%H:%M:%SZ)" | keep_output
+  if make gotestsum 2>&1 | keep_output; then
     env -u INSTRUMENTATION_JAVA_IMG -u INSTRUMENTATION_NODEJS_IMG -u INSTRUMENTATION_PYTHON_IMG \
       -u INSTRUMENTATION_DOTNET_IMG -u INSTRUMENTATION_APACHE_HTTPD_IMG \
       OTLPSINK_IMG="${OTLPSINK_IMG}" ./bin/gotestsum --junitfile "${ARTIFACT_DIR}/junit_otel_e2e_instrumentation_go.xml" -- \
-      -tags e2e -count=1 -timeout 30m -skip "${GO_INSTRUMENTATION_SKIP}" "./${GO_INSTRUMENTATION_DIR}/..." || any_errors=true
+      -tags e2e -count=1 -timeout 30m -skip "${GO_INSTRUMENTATION_SKIP}" "./${GO_INSTRUMENTATION_DIR}/..." 2>&1 | keep_output || any_errors=true
   else
     echo "ERROR: could not install gotestsum for ${GO_INSTRUMENTATION_DIR}."
     any_errors=true
@@ -442,7 +473,7 @@ fi
 
 if [[ "${run_metadata_filters}" == "true" ]]; then
   set_operator_env "ANNOTATIONS_FILTER=.*filter.out,config.*.gke.io.*" "LABELS_FILTER=.*filter.out"
-  echo "=== Running: ${METADATA_FILTERS_DIR} (selector ${selector})"
+  echo "=== Running: ${METADATA_FILTERS_DIR} (selector ${selector}), $(date -u +%Y-%m-%dT%H:%M:%SZ)" | keep_output
   chainsaw test \
     --quiet \
     --report-name "junit_otel_e2e_metadata_filters" \
@@ -450,7 +481,7 @@ if [[ "${run_metadata_filters}" == "true" ]]; then
     --report-format "XML" \
     --selector "${selector}" \
     --test-dir \
-    "${METADATA_FILTERS_DIR}" || any_errors=true
+    "${METADATA_FILTERS_DIR}" 2>&1 | keep_output || any_errors=true
 fi
 
 # The automatic RBAC tests run near the end: once the Operator can create the RBAC resources it adds a finalizer to the
@@ -495,7 +526,7 @@ if [[ -z "${RUN_TESTS:-}" && -d "${RBAC_TEST_DIR}/extra-permissions-operator" ]]
     oc -n "${OPERATOR_NAMESPACE}" rollout status "deployment/${operator_deployment}" --timeout=300s
   done
 
-  echo "=== Running: ${RBAC_TEST_DIR} (selector ${selector})"
+  echo "=== Running: ${RBAC_TEST_DIR} (selector ${selector}), $(date -u +%Y-%m-%dT%H:%M:%SZ)" | keep_output
   chainsaw test \
     --quiet \
     --report-name "junit_otel_e2e_automatic_rbac" \
@@ -503,12 +534,12 @@ if [[ -z "${RUN_TESTS:-}" && -d "${RBAC_TEST_DIR}/extra-permissions-operator" ]]
     --report-format "XML" \
     --selector "${selector}" \
     --test-dir \
-    "${RBAC_TEST_DIR}" || any_errors=true
+    "${RBAC_TEST_DIR}" 2>&1 | keep_output || any_errors=true
 fi
 
 # Last: the TLS profile tests change the cluster-wide TLS profile and wait for the MachineConfig rollout.
 if [[ "${run_tls_profile}" == "true" ]]; then
-  echo "=== Running: ${TLS_PROFILE_DIR} (selector ${selector})"
+  echo "=== Running: ${TLS_PROFILE_DIR} (selector ${selector}), $(date -u +%Y-%m-%dT%H:%M:%SZ)" | keep_output
   chainsaw test \
     --quiet \
     --report-name "junit_otel_e2e_tls_profile" \
@@ -516,7 +547,7 @@ if [[ "${run_tls_profile}" == "true" ]]; then
     --report-format "XML" \
     --selector "${selector}" \
     --test-dir \
-    "${TLS_PROFILE_DIR}" || any_errors=true
+    "${TLS_PROFILE_DIR}" 2>&1 | keep_output || any_errors=true
 fi
 
 if $any_errors; then
