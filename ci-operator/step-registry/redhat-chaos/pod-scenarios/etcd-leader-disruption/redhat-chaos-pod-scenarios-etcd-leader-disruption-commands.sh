@@ -91,16 +91,29 @@ fi
 echo "etcd pods to check for leadership: $ETCD_POD_CANDIDATES"
 
 ETCD_LEADER_POD=""
+status_json=""
 for pod in $ETCD_POD_CANDIDATES; do
-  if oc exec -n "$TARGET_NAMESPACE" "$pod" -c etcd -- etcdctl endpoint status 2>/dev/null \
-      | awk '$5 == "true" { found=1 } END { exit !found }'; then
+  # Query this member's own endpoint; the pod's ETCDCTL_* env vars provide
+  # the client certs. etcdctl >= 3.6 fatals when the ETCDCTL_ENDPOINTS env
+  # var conflicts with the --endpoints flag, so unset it for this exec.
+  # The member whose own member_id matches the reported leader id is the
+  # current leader.
+  pod_ip=$(oc get pod -n "$TARGET_NAMESPACE" "$pod" -o jsonpath='{.status.podIP}' 2>/dev/null || true)
+  status_json=$(oc exec -n "$TARGET_NAMESPACE" "$pod" -c etcd -- \
+    env -u ETCDCTL_ENDPOINTS etcdctl --endpoints="https://${pod_ip}:2379" endpoint status -w json 2>&1 || true)
+  member_id=$(grep -oiE '"member_?id":["0-9]*' <<<"$status_json" | grep -oE '[0-9]+' | head -1)
+  leader_id=$(grep -oiE '"leader":["0-9]*' <<<"$status_json" | grep -oE '[0-9]+' | head -1)
+  if [[ -n "$member_id" && "$member_id" == "$leader_id" ]]; then
     ETCD_LEADER_POD="$pod"
+    echo "LEADER: $pod"
     break
+  else
+    echo "not the leader: $pod"
   fi
 done
 
 if [[ -z "$ETCD_LEADER_POD" ]]; then
-  echo "WARNING: unable to determine the etcd leader pod; krkn will pick a pod matching the label '$POD_LABEL'"
+  echo "WARNING: unable to determine the etcd leader pod (last etcdctl output: '${status_json:-}'); krkn will pick a pod matching the label '$POD_LABEL'"
 else
   echo "Current etcd leader: $ETCD_LEADER_POD"
 fi
