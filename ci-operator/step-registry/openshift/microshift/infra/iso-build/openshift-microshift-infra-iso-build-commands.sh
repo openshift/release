@@ -12,7 +12,7 @@ trap_subprocesses_on_term
 # seconds. The commands are added to /tmp/iso.sh only with this profile, so that /tmp/iso.sh is
 # otherwise unchanged.
 PCP_PROFILE_CMDS=""
-case "${MICROSHIFT_HOST_PCP_PROFILE}" in
+case "${MICROSHIFT_HOST_PCP_PROFILE:-default}" in
 default)
     ;;
 reduced)
