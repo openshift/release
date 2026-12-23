@@ -44,12 +44,12 @@ ref:
       repository). IMAGE_REPO is substituted from 'repo' and IMAGE_TAG
       from the per-image tag written by the image-push step to
       SHARED_DIR/component-images. When target sits in a wrapper chart
-      vendored from the component repo (Chart.sources.yaml), the chart
-      .tgz is rebuilt from PULL_PULL_SHA and its checksum is updated. An
-      oci:// source in that manifest is retargeted to oci://IMAGE_REPO
-      at IMAGE_TAG. PR_SOURCE_SHA is still substituted from PULL_PULL_SHA
-      for a non-vendored child-chart ref; it does not rebuild a vendored
-      archive.
+      vendored from the component repo (Chart.sources.yaml), the ephemeral
+      provider in the cloned rosa-seaplane checkout rebuilds the chart
+      .tgz from PULL_PULL_SHA and updates its checksum. An oci:// source
+      in that manifest is retargeted to oci://IMAGE_REPO at IMAGE_TAG.
+      PR_SOURCE_SHA still fills a non-vendored child-chart ref. Vendored
+      charts are refreshed by that provider.
       Example:
         - image: CI_IMAGE_1
           repo: quay.io/rrp-dev-ci/platform-api
@@ -65,6 +65,7 @@ ref:
     PR the environment, and the e2e and teardown steps after it, use the PR's
     own code; otherwise ROSA_REGIONAL_PLATFORM_REF is used. Components listed
     in ROSA_REGIONAL_COMPONENTS are deep-merged into their target files
-    with IMAGE_REPO/IMAGE_TAG substitution. A vendored helm chart whose
-    source repository is the component PR is rebuilt from that PR (tgz
-    and checksum, or the OCI chart ref) before the branch is pushed.
+    with IMAGE_REPO/IMAGE_TAG substitution. The ephemeral provider in
+    that checkout then rebuilds a vendored helm chart whose source
+    repository is the component PR (tgz and checksum, or the OCI chart
+    ref) before the branch is pushed.
