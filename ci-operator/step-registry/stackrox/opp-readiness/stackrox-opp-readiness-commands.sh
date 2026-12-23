@@ -17,7 +17,7 @@ shopt -s inherit_errexit
 #     absent   - Central CR list empty on a successful read (0-exit, 0 items)
 #     unknown  - read failed after 3 attempts => FAILED, exit != 0
 #   Carrier junit lp-interop--ACS--OPP--stackrox-opp-readiness is emitted on EVERY exit
-#   path: one classification case (self-describing name), seven assertion
+#   path: one classification case (self-describing name), eight assertion
 #   cases, one acs-preflight-selftest case.  A hard SIGKILL leaves the
 #   pre-seeded failing carrier on disk (never green).
 #   Exit codes: 0 pass / absent-by-design; 1 assertion failure or
@@ -212,7 +212,7 @@ _ensure_assertion_rows() {
     if (( _need_selftest )); then
         _add_case "acs-preflight-selftest" skipped "NotEvaluated" "selftest not evaluated (early exit)"
     fi
-    for _a in central-crd securedcluster-crd central-route central-api-insecure-tls clusters-connected policies-loaded sensor-ready; do
+    for _a in central-crd securedcluster-crd central-route central-api-insecure-tls clusters-connected policies-loaded sensor-ready collector-ready; do
         _found=0
         for _c in "${_CASES[@]:-}"; do
             if [[ "${_c}" == *"<testcase name=\"${_a}\""* ]]; then
@@ -1190,10 +1190,10 @@ if [[ "${_ACS_STATE}" == "unknown" ]]; then
 fi
 
 if [[ "${_ACS_STATE}" == "absent" ]]; then
-    # All seven assertion cases are emitted on every exit path (D4), skipped
+    # All eight assertion cases are emitted on every exit path (D4), skipped
     # when the state is absent.
     typeset _a=""
-    for _a in central-crd securedcluster-crd central-route central-api-insecure-tls clusters-connected policies-loaded sensor-ready; do
+    for _a in central-crd securedcluster-crd central-route central-api-insecure-tls clusters-connected policies-loaded sensor-ready collector-ready; do
         _add_case "${_a}" skipped "StateAbsent" "state=absent: assertion not evaluated"
     done
     if [[ "${INTEROP__OPP__ACS__EXPECTATION}" == "required" ]]; then
@@ -1207,7 +1207,7 @@ if [[ "${_ACS_STATE}" == "absent" ]]; then
     exit 0
 fi
 
-# --- state=present: run the six assertions ---------------------------------
+# --- state=present: run the seven assertions ---------------------------------
 _add_classification "acs-present" passed
 PreFlightDiagnostics
 
@@ -1982,6 +1982,37 @@ for pod in d.get("items", []):
         conditions.get("Ready", "Unknown"), meta.get("deletionTimestamp")))
 ' || true
     _add_case "sensor-ready" failed "Assertion" "sensor pods not Ready in ${scNs} (budget remaining $(_budget_remaining)s)"
+    _assert_rc=1
+fi
+
+# ---------------------------------------------------------------------------
+# Check: Collector DaemonSet ready
+# ---------------------------------------------------------------------------
+function CheckCollectorReady () {
+    typeset dsJson=""
+    dsJson="$(oc --request-timeout="$(_read_timeout_arg)" get daemonset -n "${scNs}" -l app.kubernetes.io/component=collector -o json 2>>"${_OC_ERR_LOG}")" || return 1
+    typeset dsCount=""
+    dsCount="$(printf '%s' "${dsJson}" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(len(d.get("items",[])))' 2>/dev/null)" || return 1
+    [[ "${dsCount}" -ge 1 ]] || return 1
+    typeset desired=""
+    typeset ready=""
+    desired="$(printf '%s' "${dsJson}" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["items"][0].get("status",{}).get("desiredNumberScheduled",0))' 2>/dev/null)" || return 1
+    ready="$(printf '%s' "${dsJson}" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["items"][0].get("status",{}).get("numberReady",0))' 2>/dev/null)" || return 1
+    if [[ "${desired}" -le 0 ]]; then
+        echo "[readiness]   collector DS: desired=${desired} ready=${ready}"
+        return 1
+    fi
+    if [[ "${ready}" -lt "${desired}" ]]; then
+        echo "[readiness]   collector DS: desired=${desired} ready=${ready}"
+        return 1
+    fi
+    true
+}
+
+if WaitFor "collector DaemonSet ready" CheckCollectorReady; then
+    _add_case "collector-ready" passed
+else
+    _add_case "collector-ready" failed "Assertion" "collector DaemonSet not ready in ${scNs} (budget remaining $(_budget_remaining)s)"
     _assert_rc=1
 fi
 
