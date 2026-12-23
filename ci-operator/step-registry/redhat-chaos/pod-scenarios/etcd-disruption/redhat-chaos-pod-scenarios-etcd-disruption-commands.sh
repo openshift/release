@@ -76,4 +76,31 @@ trap collect_artifacts EXIT
 
 set -euxo pipefail; shopt -s inherit_errexit
 
+# ---------------------------------------------------------------------------
+# If the target namespace is an etcd namespace, exclude the current etcd
+# leader from the disruption set. Skipped (without failing) for non-etcd
+# namespaces, since this step is shared among other target namespaces.
+# ---------------------------------------------------------------------------
+if [[ "${TARGET_NAMESPACE:-}" == *etcd* ]]; then
+  ETCD_LEADER_POD=""
+  for pod in $(oc get pods -n "$TARGET_NAMESPACE" -l "${POD_LABEL:-k8s-app=etcd}" -o jsonpath='{.items[*].metadata.name}'); do
+    # "IS LEADER" is the 5th column of etcdctl endpoint status output
+    if oc exec -n "$TARGET_NAMESPACE" "$pod" -c etcd -- etcdctl endpoint status 2>/dev/null \
+        | awk '$5 == "true" { found=1 } END { exit !found }'; then
+      ETCD_LEADER_POD="$pod"
+      break
+    fi
+  done
+
+  if [[ -n "$ETCD_LEADER_POD" ]]; then
+    echo "Current etcd leader: $ETCD_LEADER_POD; disrupting only non-leader etcd pods"
+    # Negative lookahead skips the leader pod; krkn-hub switches to the
+    # name-pattern template when POD_LABEL is empty.
+    export NAME_PATTERN="^(?!${ETCD_LEADER_POD//./\\.}$)etcd-.*"
+    export POD_LABEL=""
+  else
+    echo "WARNING: unable to determine the etcd leader pod; falling back to label selection '$POD_LABEL'"
+  fi
+fi
+
 ./pod-scenarios/prow_run.sh
