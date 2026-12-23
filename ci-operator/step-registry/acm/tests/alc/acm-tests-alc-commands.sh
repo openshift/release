@@ -343,7 +343,23 @@ PublishAlcLog() {
     # rather than 'kill -0' so the normal path -- where the runner has already
     # exited -- does not emit a "No such process" line on every run.
     if [[ -n "${alcPid:-}" && -d "/proc/${alcPid}" ]]; then
-        kill -TERM "${alcPid}" || true
+        # Signal the runner's whole process group, not just the runner. A
+        # Playwright or Cypress run forks browsers and workers; killing only
+        # the immediate child leaves those alive, still writing into the
+        # report directories this function is about to hand to the publisher.
+        # The group is signalled first and the leader second, so a runner that
+        # somehow is not a group leader is still stopped. SIGKILL follows for
+        # anything that ignores SIGTERM, so cancellation cannot outlast the
+        # step's grace period.
+        kill -TERM -"${alcPid}" || kill -TERM "${alcPid}" || true
+        typeset -i alcWaited=0
+        while (( alcWaited < 10 )) && [[ -d "/proc/${alcPid}" ]]; do
+            sleep 1
+            alcWaited+=1
+        done
+        if [[ -d "/proc/${alcPid}" ]]; then
+            kill -KILL -"${alcPid}" || kill -KILL "${alcPid}" || true
+        fi
         wait "${alcPid}" || true
     fi
     if ScrubFile "${alcRawLog}"; then
@@ -372,8 +388,16 @@ typeset -i testRc=0
 # the case it exists to cover. Backgrounding makes 'wait' return as soon as
 # the signal arrives, the handler publish what has been captured, and the
 # step still report the runner's own status on the normal path.
+# Job control is enabled just for the launch so the runner becomes the leader
+# of its own process group. Without it a background job shares the script's
+# group, there is no group to signal but our own, and stopping the runner
+# leaves its descendants -- the browsers and workers a Playwright or Cypress
+# run forks -- alive and still writing. With it, the handler can signal the
+# whole tree by its negative pid.
+set -m
 ./start.sh alc > "${alcRawLog}" 2>&1 &
 typeset alcPid=$!
+set +m
 wait "${alcPid}" || testRc=$?
 
 trap - INT TERM
