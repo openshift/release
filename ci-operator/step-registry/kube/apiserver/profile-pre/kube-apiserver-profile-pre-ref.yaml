@@ -1,0 +1,30 @@
+ref:
+  as: kube-apiserver-profile-pre
+  from: cli
+  commands: kube-apiserver-profile-pre-commands.sh
+  resources:
+    requests:
+      cpu: 10m
+      memory: 100Mi
+  env:
+    - name: KUBE_APISERVER_PROFILE_LABEL
+      default: "pre-benchmark"
+      documentation: |
+        Label for this profile capture (e.g. pre-benchmark, post-benchmark),
+        used as the artifact directory name so profiles from different
+        phases can be diffed.
+  documentation: |-
+    Captures pprof heap, goroutine and allocs profiles from every
+    kube-apiserver member and writes them to the artifacts directory under
+    apiserver-profile/<label>/<node>/.
+
+    Members are addressed directly through their node IP on the secure
+    port (the kube-apiserver serving certificate covers the node IP), so
+    each profile is attributable to a specific member. The heap profile
+    is captured with gc=1 (live memory) as readable text and without a
+    forced GC as a gzip protobuf for offline analysis with
+    "go tool pprof".
+
+    Use this step at phase boundaries (before and after a workload) to
+    attribute kube-apiserver memory growth to allocation sites, e.g. for
+    comparing memory footprints between payload versions.
