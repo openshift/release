@@ -156,19 +156,22 @@ else
     echo "WARNING: No IDMS manifest found from oc-mirror output"
 fi
 
-# Apply CatalogSource
+# Apply CatalogSource and capture its name
 CATALOG_FILE=$(find /tmp/mirror-results -type f -name "*catalogSource*" 2>/dev/null | head -1)
+CS_NAME=""
 if [[ -n "${CATALOG_FILE}" ]]; then
     echo "Applying CatalogSource from ${CATALOG_FILE}:"
     cat "${CATALOG_FILE}"
     oc apply -f "${CATALOG_FILE}"
+    CS_NAME=$(grep -m1 'name:' "${CATALOG_FILE}" | awk '{print $2}')
 else
     echo "WARNING: No CatalogSource manifest found, creating manually"
+    CS_NAME="redhat-operators"
     cat <<EOF | oc apply -f -
 apiVersion: operators.coreos.com/v1alpha1
 kind: CatalogSource
 metadata:
-  name: redhat-operators
+  name: ${CS_NAME}
   namespace: openshift-marketplace
 spec:
   displayName: Red Hat Operators (Mirrored)
@@ -181,16 +184,16 @@ spec:
 EOF
 fi
 
-echo "Verifying CatalogSource is READY..."
-TIMEOUT=300
+echo "Verifying CatalogSource '${CS_NAME}' is READY..."
+TIMEOUT=600
 INTERVAL=10
 ELAPSED=0
 
 while [ $ELAPSED -lt $TIMEOUT ]; do
-    CATALOG_STATE=$(oc get catalogsource redhat-operators -n openshift-marketplace -o jsonpath='{.status.connectionState.lastObservedState}' 2>/dev/null || true)
+    CATALOG_STATE=$(oc get catalogsource "${CS_NAME}" -n openshift-marketplace -o jsonpath='{.status.connectionState.lastObservedState}' 2>/dev/null || true)
 
     if [[ "$CATALOG_STATE" == "READY" ]]; then
-        echo "CatalogSource is READY"
+        echo "CatalogSource '${CS_NAME}' is READY"
         break
     fi
 
@@ -200,7 +203,7 @@ while [ $ELAPSED -lt $TIMEOUT ]; do
 done
 
 if [ $ELAPSED -ge $TIMEOUT ]; then
-    echo "ERROR: CatalogSource did not become READY within ${TIMEOUT} seconds"
+    echo "ERROR: CatalogSource '${CS_NAME}' did not become READY within ${TIMEOUT} seconds"
     oc get catalogsource -n openshift-marketplace -o yaml
     exit 1
 fi
