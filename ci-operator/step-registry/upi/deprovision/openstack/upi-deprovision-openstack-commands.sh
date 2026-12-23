@@ -26,6 +26,14 @@ if [[ -e "${SHARED_DIR}/netid.json" ]]; then
     cp "${SHARED_DIR}/netid.json" .
 fi
 
+# TODO: workaround for NetworkSegmentation UDN loadbalancer leftovers. Remove
+# the code after 4.22 become unsupported.
+INFRA_ID=$(jq -r .infraID metadata.json)
+mapfile -t lb_ids < <(openstack loadbalancer list -f value -c id -c name \
+    | grep $INFRA_ID | awk '{print $1}')
+for lbid in "${lb_ids[@]}"; do
+    openstack loadbalancer delete --wait --cascade $lbid || >&2 echo "Failed to delete loadbalancer ${lbid}"
+done
 
 # UPI_DOCS is the Markdown documentation for UPI. We read it and copy its scripts to UPI_SCRIPT
 UPI_DOCS='/var/lib/openshift-install/docs/install_upi.md'
