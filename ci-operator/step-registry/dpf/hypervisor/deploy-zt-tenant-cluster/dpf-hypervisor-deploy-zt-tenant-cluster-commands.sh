@@ -30,5 +30,10 @@ status=0
 make deploy-zt-tenant-cluster DPF_DEPLOYMENT_MODE=zero-trust \
   ZT_TENANT_CLUSTER_NAME="$2" ZT_TENANT_CLUSTER_NETWORK_CIDR="$3" >&9 2>&1 || status=$?
 printf '[%s] make exited with status %s\n' "$(date -Is)" "$status" >&9
-exit "$status"
+if (( status != 0 )); then
+  exit "$status"
+fi
+
+printf '[%s] Verifying host restrictions for tenant %s\n' "$(date -Is)" "$2" | tee -a "$log"
+make verify-zt-host-restriction DPF_DEPLOYMENT_MODE=zero-trust 2>&1 | tee -a "$log"
 REMOTE
