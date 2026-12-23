@@ -376,8 +376,13 @@ PublishAlcLog
 # that window uploads exactly those bytes.
 #
 # Three dispositions, by extension:
-#   text      scrubbed, then published. Withheld if the scrub fails.
-#   image     published as-is. sed would corrupt them, leaktk's text detectors
+#   text      scrubbed, then published. Withheld if the scrub fails. This
+#             covers the report's own assets (js, css, svg, source maps) as
+#             well as its documents: the Cypress mochawesome and Playwright
+#             HTML reports load those alongside index.html, and withholding
+#             them would publish a report that renders broken -- a triage
+#             regression this change has no reason to cause.
+#   static    published as-is. sed would corrupt them, leaktk's text detectors
 #             do not fire on them, and screenshots are the main triage aid for
 #             a UI suite, so dropping them has a real cost and little benefit.
 #   anything  withheld. Playwright trace archives and HAR files embed whole
@@ -403,7 +408,7 @@ while IFS= read -r -d '' stagedFile; do
     typeset relPath="${stagedFile#"${reportStage}"/}"
     typeset destPath="${ARTIFACT_DIR}/${relPath}"
     case "${stagedFile,,}" in
-        *.xml|*.json|*.html|*.htm|*.txt|*.log|*.md|*.csv|*.yaml|*.yml|*.ndjson)
+        *.xml|*.json|*.html|*.htm|*.txt|*.log|*.md|*.csv|*.yaml|*.yml|*.ndjson|*.js|*.css|*.svg|*.map)
             if ! ScrubFile "${stagedFile}"; then
                 scrubFailed=1
                 printf '%s\t%s\n' "scrub-failed" "${relPath}" >> "${withheldManifest}"
@@ -424,7 +429,7 @@ while IFS= read -r -d '' stagedFile; do
             mkdir -p "${destPath%/*}"
             mv -f "${stagedFile}" "${destPath}"
             ;;
-        *.png|*.jpg|*.jpeg|*.gif|*.webm|*.mp4)
+        *.png|*.jpg|*.jpeg|*.gif|*.webp|*.webm|*.mp4|*.woff|*.woff2|*.ttf|*.eot|*.ico)
             mkdir -p "${destPath%/*}"
             mv -f "${stagedFile}" "${destPath}"
             ;;
