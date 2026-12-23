@@ -1,0 +1,27 @@
+ref:
+  as: storage-create-csi-aws-efs-s3files-roles
+  from_image:
+    namespace: ocp
+    name: "4.12"
+    tag: upi-installer
+  cli: latest
+  commands: storage-create-csi-aws-efs-s3files-roles-commands.sh
+  resources:
+    requests:
+      cpu: 10m
+      memory: 100Mi
+  env:
+  - name: CSI_DRIVER_CREDENTIALS_TIMEOUT
+    default: "600"
+    documentation: |-
+      Seconds to wait for cloud-credential-operator to create the EFS CSI driver
+      controller credentials secret.
+  documentation: |-
+    The storage-create-csi-aws-efs-s3files-roles step attaches the
+    s3files permissions to the driver's control plane role and
+    to the master and worker instance roles.
+    It works both in STS and non-STS clusters.
+    Instead of the AWS managed AmazonS3FilesCSIDriverPolicy and AmazonS3FilesClientFullAccess
+    policies, the step creates inline role policies from JSON documents based on them.
+    The CSI driver policy does not restrict the tags of access points.
+
