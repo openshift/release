@@ -178,11 +178,35 @@ tests:
     cluster_profile: openshift-org-aws
     workflow: openshift-upgrade-aws
 - always_run: false
+  as: e2e-aws-ovn-upgrade-haproxy34
+  optional: true
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      HAPROXY_VERSION: "3.4"
+    pre:
+    - chain: ipi-aws-pre-stableinitial
+    - ref: openshift-upgrade-aws-patch-master-iam
+    - ref: ingress-conf-haproxy-version
+    workflow: openshift-upgrade-aws
+- always_run: false
   as: e2e-aws-ovn-serial
   pipeline_skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|OWNERS_ALIASES|PROJECT|LICENSE)$
   shard_count: 2
   steps:
     cluster_profile: openshift-org-aws
+    workflow: openshift-e2e-aws-serial
+- always_run: false
+  as: e2e-aws-ovn-serial-haproxy34
+  optional: true
+  shard_count: 2
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      HAPROXY_VERSION: "3.4"
+    pre:
+    - chain: ipi-aws-pre
+    - ref: ingress-conf-haproxy-version
     workflow: openshift-e2e-aws-serial
 - always_run: false
   as: e2e-aws-ovn-single-node
@@ -327,6 +351,17 @@ tests:
       FEATURE_SET: TechPreviewNoUpgrade
     workflow: openshift-e2e-aws
 - always_run: false
+  as: e2e-aws-ovn-haproxy34
+  optional: true
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      HAPROXY_VERSION: "3.4"
+    pre:
+    - chain: ipi-aws-pre
+    - ref: ingress-conf-haproxy-version
+    workflow: openshift-e2e-aws
+- always_run: false
   as: e2e-ibmcloud-operator
   optional: true
   steps:
@@ -348,6 +383,40 @@ tests:
     env:
       FEATURE_SET: TechPreviewNoUpgrade
     test:
+    - as: test
+      cli: latest
+      commands: make test-e2e
+      from: src
+      resources:
+        requests:
+          cpu: 100m
+    workflow: ipi-aws
+- always_run: false
+  as: e2e-aws-ovn-fips-haproxy34
+  optional: true
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      FIPS_ENABLED: "true"
+      HAPROXY_VERSION: "3.4"
+    pre:
+    - chain: ipi-aws-pre
+    - ref: fips-check
+    - ref: ingress-conf-haproxy-version
+    workflow: openshift-e2e-aws
+- always_run: false
+  as: e2e-aws-operator-haproxy34
+  optional: true
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      HAPROXY_VERSION: "3.4"
+    pre:
+    - chain: ipi-aws-pre
+    - ref: cucushift-installer-reportportal-marker
+    - ref: ingress-conf-haproxy-version
+    test:
+    - ref: merge-stage-registry-credentials
     - as: test
       cli: latest
       commands: make test-e2e
