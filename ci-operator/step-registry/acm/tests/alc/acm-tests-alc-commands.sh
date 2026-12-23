@@ -331,6 +331,10 @@ fi
 # the whole life of the grc scrubber. Say so, so the next occurrence is visible
 # in the step log instead of being mistaken for a clean run.
 typeset -i scrubFailed=0
+# Set when the runner's process tree could not be confirmed stopped. Nothing
+# it may still be writing to can be redacted safely, so this withholds the
+# report tree as well as the suite log.
+typeset -i alcRunnerStuck=0
 if (( ${#secretsPatternArr[@]} == 0 )); then
     echo "WARNING: no secret values were collected; the value-based scrub pass will not redact anything. Pattern-based scrubbing still applies." >&2
 fi
@@ -350,6 +354,62 @@ alcRawLog="$(mktemp)"
 # is printed or published -- only a fixed diagnostic that contains no captured
 # content -- and the step is failed so the withheld run cannot be mistaken for
 # a clean one.
+# Print the process-group id of a pid, reading /proc rather than calling ps,
+# which the runner image is not guaranteed to carry. /proc/<pid>/stat is
+# "pid (comm) state ppid pgrp ...", and comm is an arbitrary executable name
+# that may itself contain spaces and parentheses, so the line is split after
+# its final ") ": the remainder starts at the state field, which puts pgrp at
+# index 2.
+ReadPgid() {
+    typeset statPath="/proc/${1}/stat"
+    typeset statLine=
+    typeset -a statArr=()
+    # Readability is checked before the redirect because a pid that exits
+    # first makes bash print its own "No such file or directory" that no
+    # '|| return' can intercept -- and the step log must not be suppressed
+    # wholesale to hide a line that is merely a process having finished.
+    [[ -r "${statPath}" ]] || return 1
+    read -r statLine < "${statPath}" || return 1
+    read -r -a statArr <<< "${statLine##*') '}"
+    [[ -n "${statArr[2]:-}" ]] || return 1
+    printf '%s' "${statArr[2]}"
+}
+
+# True while any member of the runner's process group is still alive.
+#
+# Watching the leader alone is not enough. A Playwright or Cypress run forks
+# browsers and workers into the same group, and the leader is usually the
+# first to go: a node parent can exit the moment it has signalled its
+# children, leaving browsers still writing to the capture file and the report
+# directories. A leader-only check calls that "stopped" and starts scrubbing
+# a file that is still growing.
+#
+# The group id is captured once at launch and only used when the runner
+# really did get a group of its own. If it shares this script's group -- if
+# 'set -m' had no effect -- then scanning for the group would always find
+# this script and every helper it runs, the tree would never look stopped,
+# and the handler would withhold output on every cancellation. That case
+# falls back to watching the leader, which is no worse than before.
+IsAlcTreeAlive() {
+    typeset statPath=
+    typeset statLine=
+    typeset -a statArr=()
+    if [[ -n "${alcPgid:-}" ]]; then
+        for statPath in /proc/[0-9]*/stat; do
+            # See ReadPgid: guard the redirect so a process exiting between
+            # the glob and the read does not print a line of its own.
+            [[ -r "${statPath}" ]] || continue
+            read -r statLine < "${statPath}" || continue
+            read -r -a statArr <<< "${statLine##*') '}"
+            if [[ "${statArr[2]:-}" == "${alcPgid}" ]]; then
+                return 0
+            fi
+        done
+        return 1
+    fi
+    [[ -n "${alcPid:-}" && -d "/proc/${alcPid}" ]]
+}
+
 PublishAlcLog() {
     [[ -n "${alcRawLog}" && -f "${alcRawLog}" ]] || return 0
     # On cancellation this runs while the suite is still executing. Stop it
@@ -358,25 +418,43 @@ PublishAlcLog() {
     # writing into the directories it is about to copy. /proc is consulted
     # rather than 'kill -0' so the normal path -- where the runner has already
     # exited -- does not emit a "No such process" line on every run.
-    if [[ -n "${alcPid:-}" && -d "/proc/${alcPid}" ]]; then
-        # Signal the runner's whole process group, not just the runner. A
-        # Playwright or Cypress run forks browsers and workers; killing only
-        # the immediate child leaves those alive, still writing into the
-        # report directories this function is about to hand to the publisher.
+    if [[ -n "${alcPid:-}" ]] && IsAlcTreeAlive; then
+        # Signal the runner's whole process group, not just the runner.
         # The group is signalled first and the leader second, so a runner that
         # somehow is not a group leader is still stopped. SIGKILL follows for
         # anything that ignores SIGTERM, so cancellation cannot outlast the
-        # step's grace period.
+        # step's grace period. Both waits watch the group, not the leader.
         kill -TERM -"${alcPid}" || kill -TERM "${alcPid}" || true
         typeset -i alcWaited=0
-        while (( alcWaited < 10 )) && [[ -d "/proc/${alcPid}" ]]; do
+        while (( alcWaited < 10 )) && IsAlcTreeAlive; do
             sleep 1
             alcWaited+=1
         done
-        if [[ -d "/proc/${alcPid}" ]]; then
+        if IsAlcTreeAlive; then
             kill -KILL -"${alcPid}" || kill -KILL "${alcPid}" || true
+            alcWaited=0
+            while (( alcWaited < 5 )) && IsAlcTreeAlive; do
+                sleep 1
+                alcWaited+=1
+            done
         fi
         wait "${alcPid}" || true
+    fi
+    # Collect only once nothing from the runner can still be writing. SIGKILL
+    # cannot be caught or ignored, so a group that is still populated here
+    # holds a member stuck in uninterruptible sleep -- a hung mount or device
+    # read. Scrubbing then is not safe at any cost: whatever the process
+    # appends after sed has read the file is published unredacted, and the
+    # scrub reports success. Withhold instead, and tell the report publisher
+    # to withhold too, since those directories have the same writer.
+    if IsAlcTreeAlive; then
+        alcRunnerStuck=1
+        scrubFailed=1
+        typeset stuckNotice="ERROR: the ALC runner's process group (${alcPgid:-${alcPid:-unknown}}) could not be confirmed stopped after SIGTERM and SIGKILL. The suite log and the test reports were withheld rather than redacted while a process may still be writing to them. Re-run the lane to recover the output."
+        printf '%s\n' "${stuckNotice}" > "${ARTIFACT_DIR}/alc-test-output.log" || true
+        printf '%s\n' "${stuckNotice}" >&2
+        rm -f "${alcRawLog}"
+        return 0
     fi
     if ScrubFile "${alcRawLog}"; then
         cp "${alcRawLog}" "${ARTIFACT_DIR}/alc-test-output.log" || true
@@ -414,6 +492,15 @@ set -m
 ./start.sh alc > "${alcRawLog}" 2>&1 &
 typeset alcPid=$!
 set +m
+# Record the runner's process group once, while it is certainly still alive,
+# and only trust it if 'set -m' really did make the runner its own leader.
+# Anything else means the job shares this script's group, where a group scan
+# would always match us; IsAlcTreeAlive falls back to the leader in that case.
+typeset alcPgid=
+alcPgid="$(ReadPgid "${alcPid}")" || alcPgid=
+if [[ "${alcPgid}" != "${alcPid}" ]]; then
+    alcPgid=
+fi
 wait "${alcPid}" || testRc=$?
 
 trap - INT TERM
@@ -449,10 +536,18 @@ reportStage="$(mktemp -d)"
 typeset withheldManifest="${reportStage}.withheld"
 : > "${withheldManifest}"
 
-for reportDir in test-results playwright-report ../tests/cypress/results; do
-    [[ -d "${reportDir}" ]] || continue
-    cp -r "${reportDir}" "${reportStage}/" || true
-done
+# Nothing is staged while a runner process may still be writing into these
+# directories: a file copied mid-write can grow again between the scrub and
+# the move, and the scrub would still report success. The step is already
+# failed by the flag, and the manifest records why the reports are missing.
+if (( alcRunnerStuck )); then
+    printf '%s\t%s\n' "runner-not-stopped" "(all test reports)" >> "${withheldManifest}"
+else
+    for reportDir in test-results playwright-report ../tests/cypress/results; do
+        [[ -d "${reportDir}" ]] || continue
+        cp -r "${reportDir}" "${reportStage}/" || true
+    done
+fi
 
 while IFS= read -r -d '' stagedFile; do
     typeset relPath="${stagedFile#"${reportStage}"/}"
@@ -508,7 +603,7 @@ if [[ -s "${withheldManifest}" ]]; then
         # leak runner text through the very fallback meant to prevent it.
         # Only literal code names and integers are emitted here.
         {
-            for withheldReason in scrub-failed unreviewed-format malformed-after-scrub; do
+            for withheldReason in scrub-failed unreviewed-format malformed-after-scrub runner-not-stopped; do
                 typeset -i reasonCount=0
                 reasonCount="$(grep -c "^${withheldReason}$(printf '\t')" "${withheldManifest}")" || reasonCount=0
                 if (( reasonCount > 0 )); then
