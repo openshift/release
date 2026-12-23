@@ -27,6 +27,9 @@ then
     source "${SHARED_DIR}/proxy-conf.sh"
 fi
 
+echo "Waiting"
+sleep 6h
+
 # set the parameters we'll need as env vars
 AZURE_AUTH_LOCATION="${CLUSTER_PROFILE_DIR}/osServicePrincipal.json"
 AZURE_AUTH_CLIENT_ID="$(cat ${AZURE_AUTH_LOCATION} | jq -r .clientId)"
