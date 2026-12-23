@@ -173,11 +173,70 @@ if [[ -f "$_sa_token_file" ]]; then
     unset _sa_token
 fi
 
+# Longest value first. GNU sed's alternation takes the first branch that
+# matches, not the longest, so when one secret is a prefix of another the
+# shorter branch wins and leaves the remainder of the longer one in the
+# output: with "abc" and "abcdef" collected, "abcdef" is published as
+# "[REDACTED]def". Ordering by length removes that partial leak. Sorting on a
+# length key keeps values containing tabs intact, because cut rejoins the
+# remaining fields.
+if (( ${#_secret_vals[@]} > 0 )); then
+    mapfile -t _secret_vals < <(
+        printf '%s\n' "${_secret_vals[@]}" |
+            awk '{ print length"\t"$0 }' |
+            sort -rn -k1,1 |
+            cut -f2-
+    )
+fi
+
 # Build a sed alternation pattern from the collected secret values.
-_secrets_pattern=""
+typeset -a _secrets_pattern_arr=()
+typeset -i _secrets_chunk_size=64
+_secrets_chunk=""
+typeset -i _secrets_chunk_count=0
 for _val in "${_secret_vals[@]+"${_secret_vals[@]}"}"; do
-    _secrets_pattern="${_secrets_pattern:+${_secrets_pattern}|}$(_sed_ere_escape "$_val")"
+    _secrets_chunk="${_secrets_chunk:+${_secrets_chunk}|}$(_sed_ere_escape "$_val")"
+    _secrets_chunk_count+=1
+    if (( _secrets_chunk_count >= _secrets_chunk_size )); then
+        _secrets_pattern_arr+=("${_secrets_chunk}")
+        _secrets_chunk=""
+        _secrets_chunk_count=0
+    fi
 done
+if [[ -n "${_secrets_chunk}" ]]; then
+    _secrets_pattern_arr+=("${_secrets_chunk}")
+fi
+
+# No collected values means the value pass will redact nothing. Legitimate when
+# no secret is mounted, but also the exact symptom of the '-size -1M' defect
+# fixed in this PR, which was invisible precisely because it was silent.
+if (( ${#_secrets_pattern_arr[@]} == 0 )); then
+    echo "WARNING: no secret values were collected; the value-based scrub pass will not redact anything. Pattern-based scrubbing still applies." >&2
+fi
+
+# Apply the value-based pass from SRC to DST, in chunks.
+#
+# The collected values are applied as several smaller alternations rather than
+# one expression per call. A kubeconfig or certificate mount contributes one
+# branch per line, so a single alternation can grow past what sed will compile
+# ("regular expression too big"). While the scrubber was fail-open that was a
+# silent miss; now that every caller withholds on failure it would withhold the
+# output of every run, which is the fastest way to get a scrubber switched off.
+#
+# Returns non-zero if any chunk fails, leaving DST for the caller to discard.
+# With no collected values this is a plain copy, which is what the callers'
+# previous empty-pattern branch did.
+_scrub_values() {
+    typeset _sv_src="$1"
+    typeset _sv_dst="$2"
+    cp "${_sv_src}" "${_sv_dst}" || return 1
+    typeset _sv_chunk=
+    for _sv_chunk in "${_secrets_pattern_arr[@]+"${_secrets_pattern_arr[@]}"}"; do
+        sed -E -i "s/${_sv_chunk}/[REDACTED]/g" "${_sv_dst}" || return 1
+    done
+    return 0
+}
+
 
 # --- OPP placement snapshot (INTEROP-9711) --------------------------------
 # The GRC suite relabels managedclusters/local-cluster into the global
@@ -210,6 +269,9 @@ typeset -i _OPP_POLICY_COUNT=-1
 # carrier reads it, so a declaration in the placement-present branch would
 # leave it unbound (nounset) whenever that branch is not taken.
 typeset -i _OPP_BASELINE_OK=0
+# Same reason, and integer-typed so the '+=1' increments in the restore loop
+# count rather than string-concatenating.
+typeset -i _opp_restore_failures=0
 # Helper for finding 4 (INTEROP-9741 hardening, step 6): single write site
 # for 00-placement-query-error.log with both scrub passes. Takes the
 # placement query rc and the stderr temp file path. On scrub failure the
@@ -226,11 +288,7 @@ _opp_write_query_error_log() {
     _oqe_agg="$(mktemp)" || true
     mkdir -p "${_OPP_EVIDENCE_DIR}"
     : > "${_oqe_agg}" 2>/dev/null || true
-    if [[ -n "${_secrets_pattern}" ]]; then
-        sed -E "s/${_secrets_pattern}/[REDACTED]/g" "${_oqe_src}" > "${_oqe_tmp}" 2>/dev/null || _oqe_scrub_rc=$?
-    else
-        cp "${_oqe_src}" "${_oqe_tmp}" 2>/dev/null || _oqe_scrub_rc=$?
-    fi
+    _scrub_values "${_oqe_src}" "${_oqe_tmp}" || _oqe_scrub_rc=$?
     if (( _oqe_scrub_rc == 0 )); then
         _scrub_leaktk_patterns -i "${_oqe_tmp}" 2>/dev/null || _oqe_scrub_rc=$?
     fi
@@ -249,11 +307,7 @@ _opp_write_query_error_log() {
         local _oqe2_label="$5"
         _oqe_tmp="$(mktemp)" || true
         _oqe_scrub_rc=0
-        if [[ -n "${_secrets_pattern}" ]]; then
-            sed -E "s/${_secrets_pattern}/[REDACTED]/g" "${_oqe2_src}" > "${_oqe_tmp}" 2>/dev/null || _oqe_scrub_rc=$?
-        else
-            cp "${_oqe2_src}" "${_oqe_tmp}" 2>/dev/null || _oqe_scrub_rc=$?
-        fi
+        _scrub_values "${_oqe2_src}" "${_oqe_tmp}" || _oqe_scrub_rc=$?
         if (( _oqe_scrub_rc == 0 )); then
             _scrub_leaktk_patterns -i "${_oqe_tmp}" 2>/dev/null || _oqe_scrub_rc=$?
         fi
@@ -273,11 +327,7 @@ _opp_write_query_error_log() {
         local _oqe3_label="$8"
         _oqe_tmp="$(mktemp)" || true
         _oqe_scrub_rc=0
-        if [[ -n "${_secrets_pattern}" ]]; then
-            sed -E "s/${_secrets_pattern}/[REDACTED]/g" "${_oqe3_src}" > "${_oqe_tmp}" 2>/dev/null || _oqe_scrub_rc=$?
-        else
-            cp "${_oqe3_src}" "${_oqe_tmp}" 2>/dev/null || _oqe_scrub_rc=$?
-        fi
+        _scrub_values "${_oqe3_src}" "${_oqe_tmp}" || _oqe_scrub_rc=$?
         if (( _oqe_scrub_rc == 0 )); then
             _scrub_leaktk_patterns -i "${_oqe_tmp}" 2>/dev/null || _oqe_scrub_rc=$?
         fi
@@ -455,11 +505,7 @@ typeset -i _test_rc=0
 # --- Pass 1: VALUE-BASED scrub (known secret literals) --------------------
 typeset -i _grc_scrub_failed=0
 _grc_scrubbed_log="$(mktemp)"
-if [[ -n "$_secrets_pattern" ]]; then
-    sed -E "s/${_secrets_pattern}/[REDACTED]/g" "${_grc_raw_log}" > "${_grc_scrubbed_log}" || _grc_scrub_failed=1
-else
-    cp "${_grc_raw_log}" "${_grc_scrubbed_log}" || _grc_scrub_failed=1
-fi
+_scrub_values "${_grc_raw_log}" "${_grc_scrubbed_log}" || _grc_scrub_failed=1
 rm -f "${_grc_raw_log}"
 
 # --- Pass 2: PATTERN-BASED scrub (leaktk-gcs-filter triggers) -------------
@@ -516,11 +562,7 @@ find test-output/cypress -type f -print0 2>/dev/null | \
         _cy_tmp="$(mktemp)"
         _cy_ok=1
         # Pass 1: value-based scrub
-        if [[ -n "$_secrets_pattern" ]]; then
-            sed -E "s/${_secrets_pattern}/[REDACTED]/g" "$_cy" > "$_cy_tmp" || _cy_ok=0
-        else
-            cp "$_cy" "$_cy_tmp" || _cy_ok=0
-        fi
+        _scrub_values "$_cy" "$_cy_tmp" || _cy_ok=0
         # Pass 2: pattern-based scrub
         _cy_rel="${_cy#test-output/}"
         if (( _cy_ok )) && _scrub_leaktk_patterns -i "$_cy_tmp"; then
@@ -541,11 +583,7 @@ find test-output -name '*.xml' -not -path 'test-output/cypress/*' -print0 2>/dev
         _xml_tmp="$(mktemp)"
         _xml_ok=1
         # Pass 1: value-based scrub
-        if [[ -n "$_secrets_pattern" ]]; then
-            sed -E "s/${_secrets_pattern}/[REDACTED]/g" "$_xml" > "$_xml_tmp" || _xml_ok=0
-        else
-            cp "$_xml" "$_xml_tmp" || _xml_ok=0
-        fi
+        _scrub_values "$_xml" "$_xml_tmp" || _xml_ok=0
         # Pass 2: pattern-based scrub
         if (( _xml_ok )) && _scrub_leaktk_patterns -i "$_xml_tmp"; then
             cp --backup=numbered "$_xml_tmp" "$ARTIFACT_DIR/$(basename "$_xml")"
@@ -610,32 +648,82 @@ if [[ "${_OPP_ACTIVE}" -eq 1 || "${_OPP_QUERY_FAILED}" -eq 1 ]]; then
     else
     {
         echo "=== OPP label restore $(date -u '+%Y-%m-%dT%H:%M:%SZ') ==="
+        # Read failures are reported and skipped, never silently treated as an
+        # absent label. The previous readers swallowed every exception and
+        # printed "", which this loop cannot distinguish from "the label was
+        # genuinely unset" -- so an unreadable baseline or a failed oc call
+        # made the restore DELETE the label it was supposed to protect. The
+        # try/except blocks are gone: python now exits non-zero and the key is
+        # left untouched and counted as a failure.
         for _opp_key in "${_OPP_LABEL_KEYS[@]}"; do
+            _opp_pre_rc=0
             _opp_pre="$(python3 -c '
 import json, sys
-try:
-    d = json.load(open(sys.argv[1]))
-    v = d.get("labels", {}).get(sys.argv[2])
-    print(v if v is not None else "")
-except Exception:
-    print("")
-' "${_OPP_EVIDENCE_DIR}/02-managedcluster-labels.json" "${_opp_key}")"
-            _opp_cur="$(oc get managedcluster "${_OPP_MC_NAME}" -o json 2>/dev/null | python3 -c '
+d = json.load(open(sys.argv[1]))
+v = d.get("labels", {}).get(sys.argv[2])
+sys.stdout.write("" if v is None else v)
+' "${_OPP_EVIDENCE_DIR}/02-managedcluster-labels.json" "${_opp_key}")" || _opp_pre_rc=$?
+            if (( _opp_pre_rc != 0 )); then
+                echo "ERROR: baseline unreadable for label ${_opp_key} (rc=${_opp_pre_rc}); refusing to restore it rather than risk deleting it"
+                _opp_restore_failures+=1
+                continue
+            fi
+
+            _opp_cur_rc=0
+            _opp_cur="$(oc get managedcluster "${_OPP_MC_NAME}" -o json | python3 -c '
 import json, sys
-try:
-    d = json.load(sys.stdin)
-    v = d["metadata"].get("labels", {}).get(sys.argv[1])
-    print(v if v is not None else "")
-except Exception:
-    print("")
-' "${_opp_key}")"
+d = json.load(sys.stdin)
+v = d["metadata"].get("labels", {}).get(sys.argv[1])
+sys.stdout.write("" if v is None else v)
+' "${_opp_key}")" || _opp_cur_rc=$?
+            if (( _opp_cur_rc != 0 )); then
+                echo "ERROR: could not read the current value of label ${_opp_key} (rc=${_opp_cur_rc}); skipping it"
+                _opp_restore_failures+=1
+                continue
+            fi
+
             if [[ "${_opp_pre}" != "${_opp_cur}" ]]; then
                 echo "restoring label ${_opp_key}: '${_opp_cur}' -> '${_opp_pre}'"
+                _opp_label_rc=0
                 if [[ -z "${_opp_pre}" ]]; then
-                    oc label managedclusters "${_OPP_MC_NAME}" "${_opp_key}-" --overwrite 2>&1 || true
+                    oc label managedclusters "${_OPP_MC_NAME}" "${_opp_key}-" --overwrite || _opp_label_rc=$?
                 else
-                    oc label managedclusters "${_OPP_MC_NAME}" "${_opp_key}=${_opp_pre}" --overwrite 2>&1 || true
+                    oc label managedclusters "${_OPP_MC_NAME}" "${_opp_key}=${_opp_pre}" --overwrite || _opp_label_rc=$?
                 fi
+                if (( _opp_label_rc != 0 )); then
+                    echo "ERROR: failed to write label ${_opp_key} (rc=${_opp_label_rc})"
+                    _opp_restore_failures+=1
+                fi
+            fi
+        done
+
+        # Verify the labels actually hold the baseline values. A clean run of
+        # the loop above is not evidence of a restored cluster: an oc write can
+        # report success and still be rejected by a webhook or raced by the
+        # suite, and the placement check alone does not prove the labels match.
+        echo "=== verifying restored labels $(date -u '+%Y-%m-%dT%H:%M:%SZ') ==="
+        for _opp_key in "${_OPP_LABEL_KEYS[@]}"; do
+            _opp_vrfy_rc=0
+            _opp_want="$(python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+v = d.get("labels", {}).get(sys.argv[2])
+sys.stdout.write("" if v is None else v)
+' "${_OPP_EVIDENCE_DIR}/02-managedcluster-labels.json" "${_opp_key}")" || _opp_vrfy_rc=$?
+            _opp_got="$(oc get managedcluster "${_OPP_MC_NAME}" -o json | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+v = d["metadata"].get("labels", {}).get(sys.argv[1])
+sys.stdout.write("" if v is None else v)
+' "${_opp_key}")" || _opp_vrfy_rc=$?
+            if (( _opp_vrfy_rc != 0 )); then
+                echo "ERROR: could not verify label ${_opp_key} (rc=${_opp_vrfy_rc})"
+                _opp_restore_failures+=1
+            elif [[ "${_opp_want}" != "${_opp_got}" ]]; then
+                echo "ERROR: label ${_opp_key} not restored: expected '${_opp_want}', found '${_opp_got}'"
+                _opp_restore_failures+=1
+            else
+                echo "label ${_opp_key} verified as '${_opp_got}'"
             fi
         done
     } > "${_OPP_EVIDENCE_DIR}/04-label-restore.log" 2>&1
@@ -737,13 +825,28 @@ print(json.dumps(result, indent=2))
         _opp_inv_ok=1
     fi
     typeset -i _opp_base_ok="${_OPP_BASELINE_OK}"
-    typeset -i _opp_failures=$(( (1 - _opp_inv_ok) + (1 - _opp_sel) + (1 - _opp_base_ok) ))
+    # The restore result is its own check. Placement recovery was the only
+    # post-suite signal, and a placement can re-select local-cluster while a
+    # label this step was meant to put back is still wrong or missing.
+    # A skipped restore is not a passing one: when the baseline was unreadable
+    # the loop never ran, so a zero failure count means "nothing was attempted"
+    # rather than "everything was put back".
+    typeset -i _opp_labels_ok=0
+    if (( _opp_restore_failures == 0 )) && [[ "${_OPP_BASELINE_OK}" -eq 1 ]]; then
+        _opp_labels_ok=1
+    fi
+    typeset -i _opp_failures=$(( (1 - _opp_inv_ok) + (1 - _opp_sel) + (1 - _opp_base_ok) + (1 - _opp_labels_ok) ))
     set +x  # keep xtrace out of the JUnit artifact
     _opp_junit="${ARTIFACT_DIR}/junit_grc_placement_restore.xml"
     typeset -i _opp_junit_write_rc=0
     {
         echo '<?xml version="1.0" encoding="UTF-8"?>'
-        echo "<testsuite name=\"grc-placement-restore\" tests=\"3\" failures=\"${_opp_failures}\">"
+        echo "<testsuite name=\"grc-placement-restore\" tests=\"4\" failures=\"${_opp_failures}\">"
+        echo "  <testcase classname=\"grc-placement-restore\" name=\"labels-restored-and-verified\">"
+        if [[ "${_opp_labels_ok}" -ne 1 ]]; then
+            echo "    <failure message=\"$(_opp_xesc "${_opp_restore_failures} label restore or verification failure(s); the local-cluster labels were not confirmed to match the pre-suite baseline. See 04-label-restore.log in this step's artifacts")\"></failure>"
+        fi
+        echo "  </testcase>"
         echo "  <testcase classname=\"grc-placement-restore\" name=\"operatorpolicy-inventory-nonempty\">"
         if [[ "${_opp_inv_ok}" -ne 1 ]]; then
             if [[ "${_OPP_QUERY_FAILED}" -eq 1 ]]; then
@@ -792,11 +895,7 @@ if [[ -d "${_OPP_EVIDENCE_DIR}" ]]; then
         _opp_pub_rel="${_opp_pub_f#"${_OPP_EVIDENCE_DIR}"/}"
         _opp_pub_tmp="$(mktemp)"
         _opp_pub_ok=1
-        if [[ -n "${_secrets_pattern}" ]]; then
-            sed -E "s/${_secrets_pattern}/[REDACTED]/g" "${_opp_pub_f}" > "${_opp_pub_tmp}" || _opp_pub_ok=0
-        else
-            cp "${_opp_pub_f}" "${_opp_pub_tmp}" || _opp_pub_ok=0
-        fi
+        _scrub_values "${_opp_pub_f}" "${_opp_pub_tmp}" || _opp_pub_ok=0
         if (( _opp_pub_ok )) && _scrub_leaktk_patterns -i "${_opp_pub_tmp}"; then
             mkdir -p "${_opp_pub_dir}/$(dirname "${_opp_pub_rel}")"
             cp "${_opp_pub_tmp}" "${_opp_pub_dir}/${_opp_pub_rel}"
@@ -818,11 +917,7 @@ if [[ -s "${_grc_withheld_manifest}" ]]; then
     set +x  # sed patterns reference escaped secret values
     _grc_man_tmp="$(mktemp)"
     _grc_man_ok=1
-    if [[ -n "${_secrets_pattern}" ]]; then
-        sed -E "s/${_secrets_pattern}/[REDACTED]/g" "${_grc_withheld_manifest}" > "${_grc_man_tmp}" || _grc_man_ok=0
-    else
-        cp "${_grc_withheld_manifest}" "${_grc_man_tmp}" || _grc_man_ok=0
-    fi
+    _scrub_values "${_grc_withheld_manifest}" "${_grc_man_tmp}" || _grc_man_ok=0
     if (( _grc_man_ok )) && _scrub_leaktk_patterns -i "${_grc_man_tmp}"; then
         cp "${_grc_man_tmp}" "${ARTIFACT_DIR}/withheld-reports.txt"
     else
