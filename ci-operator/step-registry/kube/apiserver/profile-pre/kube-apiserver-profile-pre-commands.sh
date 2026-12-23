@@ -85,7 +85,7 @@ for NODE in $MASTERS; do
 set -e
 echo "$KC_B64" | base64 -d > /tmp/memprofile-kubeconfig 2>/dev/null
 export KUBECONFIG=/tmp/memprofile-kubeconfig
-OC="/usr/bin/oc --server=https://$NODE_IP:6443"
+OC="/usr/bin/oc --insecure-skip-tls-verify --server=https://$NODE_IP:6443"
 for ep in "heap-live.txt:/debug/pprof/heap?debug=1&gc=1" "heap.pb.gz:/debug/pprof/heap" "goroutine.txt:/debug/pprof/goroutine?debug=1" "allocs.txt:/debug/pprof/allocs?debug=1"; do
   out="${ep%%:*}"; path="${ep#*:}"
   if $OC get --raw "$path" > "/tmp/memprofile-$out" 2>"/tmp/memprofile-$out.err"; then
@@ -104,12 +104,6 @@ INNER
     sh -c "echo $INNER_B64 | base64 -d | sh" \
     > "${OUTDIR}/capture.log" 2>&1 || true
   rm -f /tmp/memprofile-inner.sh
-  cat "${OUTDIR}/capture.log"
-
-  CAPTURE=$(printf "$CAPTURE" "$KC_B64" "$IP")
-
-  oc -n default debug -q "$NODE" -- chroot /host sh -c "$CAPTURE" \
-    > "${OUTDIR}/capture.log" 2>&1 || true
   cat "${OUTDIR}/capture.log"
 
   # Pull the artifacts off the node.
