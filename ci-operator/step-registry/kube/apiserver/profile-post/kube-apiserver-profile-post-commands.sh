@@ -4,19 +4,25 @@ set -e
 set -u
 set -o pipefail
 
-# kube-apiserver-profile: capture pprof heap and goroutine profiles from
-# every kube-apiserver member. Used to attribute kube-apiserver memory
-# growth to allocation sites (which watch cache / storage / request path
-# is holding the bytes), by comparing profiles captured at different
-# phases (pre/post benchmark) and across payload versions.
+# kube-apiserver-profile-post: capture pprof heap and goroutine profiles
+# from every kube-apiserver member, labeled post-benchmark. Used to
+# attribute kube-apiserver memory growth to allocation sites by
+# comparing profiles captured at different phases and across payload
+# versions.
 #
-# Each apiserver member is addressed directly through its node IP on the
-# secure port. The kube-apiserver serving certificate covers the node IP
-# (check-endpoints relies on it), so the admin kubeconfig validates the
-# TLS connection; the system:admin identity is authorized for the
-# /debug/pprof nonResourceURLs. The heap profile is captured twice:
-# with gc=1 (post-GC live memory attribution) and unforced (current
-# state including pending garbage).
+# Each capture runs ON the master node itself through `oc debug`
+# (hostNetwork on the target node): step pods cannot reach
+# <node-ip>:6443 directly (blocked; observed as i/o timeout in
+# rehearsal 2135790485082476544), but from the node the connection is
+# localhost-class. The admin kubeconfig is delivered to the node
+# base64-encoded on the debug command line (never piped via stdin) and
+# the node's own /usr/bin/oc fetches the profiles from the local
+# apiserver, which also makes each profile attributable to a specific
+# member (the kube-apiserver serving certificate covers the node IP).
+#
+# The heap profile is captured twice: with gc=1 (post-GC live memory
+# attribution) as readable text, and unforced as a gzip protobuf for
+# offline "go tool pprof".
 
 JUNIT_SUITE="kube-apiserver profile"
 JUNIT_TEST="pprof profiles captured from every member"
@@ -61,8 +67,6 @@ OK=0
 TOTAL=0
 for NODE in $MASTERS; do
   SHORT="${NODE#node/}"
-  # kube-apiserver pods are named kube-apiserver-<node>, and the
-  # apiserver listens on the node's primary internal IP.
   IP=$(oc get node "$SHORT" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}')
   TOTAL=$((TOTAL+1))
   echo "Capturing profiles from kube-apiserver on $SHORT ($IP) [$LABEL]"
@@ -70,37 +74,57 @@ for NODE in $MASTERS; do
   OUTDIR="${ARTIFACT_DIR}/apiserver-profile/${LABEL}/${SHORT}"
   mkdir -p "$OUTDIR"
 
-  # Live heap (forced GC first) as human-readable text
-  if oc --server="https://${IP}:6443" get --raw '/debug/pprof/heap?debug=1&gc=1' \
-      > "${OUTDIR}/heap-live.txt" 2>"${OUTDIR}/heap-live.err"; then
-    echo "  heap-live.txt: $(wc -c < "${OUTDIR}/heap-live.txt") bytes"
+  # Runs on the node: decode the kubeconfig, then use the host's oc to
+  # fetch each profile from the local apiserver.
+  # Inner script: decode the admin kubeconfig and the apiserver address,
+  # then use the host's oc to fetch each profile from the local apiserver.
+  # The script itself travels base64-encoded on the command line so no
+  # quoting or variable-expansion surprises are possible (the outer shell
+  # never sees the inner script's text).
+  cat > /tmp/memprofile-inner.sh <<'INNER'
+set -e
+echo "$KC_B64" | base64 -d > /tmp/memprofile-kubeconfig 2>/dev/null
+export KUBECONFIG=/tmp/memprofile-kubeconfig
+OC="/usr/bin/oc --server=https://$NODE_IP:6443"
+for ep in "heap-live.txt:/debug/pprof/heap?debug=1&gc=1" "heap.pb.gz:/debug/pprof/heap" "goroutine.txt:/debug/pprof/goroutine?debug=1" "allocs.txt:/debug/pprof/allocs?debug=1"; do
+  out="${ep%%:*}"; path="${ep#*:}"
+  if $OC get --raw "$path" > "/tmp/memprofile-$out" 2>"/tmp/memprofile-$out.err"; then
+    echo "CAPTURED $out $(wc -c < /tmp/memprofile-$out)"
   else
-    echo "  WARNING: live heap profile failed: $(tail -1 "${OUTDIR}/heap-live.err" 2>/dev/null)"
+    echo "FAILED $out: $(tail -1 /tmp/memprofile-$out.err 2>/dev/null)"
   fi
+done
+rm -f /tmp/memprofile-kubeconfig
+INNER
+  INNER_B64=$(base64 -w0 /tmp/memprofile-inner.sh)
 
-  # Current heap (no forced GC) as gzip protobuf for offline go tool pprof
-  if oc --server="https://${IP}:6443" get --raw '/debug/pprof/heap' \
-      > "${OUTDIR}/heap.pb.gz" 2>"${OUTDIR}/heap.err"; then
-    echo "  heap.pb.gz: $(wc -c < "${OUTDIR}/heap.pb.gz") bytes"
-  else
-    echo "  WARNING: binary heap profile failed: $(tail -1 "${OUTDIR}/heap.err" 2>/dev/null)"
-  fi
+  KC_B64=$(base64 -w0 "${KUBECONFIG}")
 
-  # Goroutine dump (text) for count and stuck-scan sanity
-  if oc --server="https://${IP}:6443" get --raw '/debug/pprof/goroutine?debug=1' \
-      > "${OUTDIR}/goroutine.txt" 2>/dev/null; then
-    echo "  goroutine.txt: $(grep -c '^goroutine ' "${OUTDIR}/goroutine.txt" 2>/dev/null || echo '?') goroutines"
-  else
-    echo "  WARNING: goroutine profile failed"
-  fi
+  oc -n default debug -q "$NODE" -- chroot /host env KC_B64="$KC_B64" NODE_IP="$IP" \
+    sh -c "echo $INNER_B64 | base64 -d | sh" \
+    > "${OUTDIR}/capture.log" 2>&1 || true
+  rm -f /tmp/memprofile-inner.sh
+  cat "${OUTDIR}/capture.log"
 
-  # allocs profile over a short window shows the hot allocation paths
-  if oc --server="https://${IP}:6443" get --raw '/debug/pprof/allocs?debug=1' \
-      > "${OUTDIR}/allocs.txt" 2>/dev/null; then
-    echo "  allocs.txt: $(wc -c < "${OUTDIR}/allocs.txt") bytes"
-  else
-    echo "  WARNING: allocs profile failed"
-  fi
+  CAPTURE=$(printf "$CAPTURE" "$KC_B64" "$IP")
+
+  oc -n default debug -q "$NODE" -- chroot /host sh -c "$CAPTURE" \
+    > "${OUTDIR}/capture.log" 2>&1 || true
+  cat "${OUTDIR}/capture.log"
+
+  # Pull the artifacts off the node.
+  for f in heap-live.txt heap.pb.gz goroutine.txt allocs.txt; do
+    if oc -n default debug -q "$NODE" -- chroot /host cat "/tmp/memprofile-$f" \
+        > "${OUTDIR}/$f" 2>/dev/null && [ -s "${OUTDIR}/$f" ]; then
+      echo "  $f: $(wc -c < "${OUTDIR}/$f") bytes"
+    else
+      echo "  WARNING: $f missing or empty"
+      rm -f "${OUTDIR}/$f"
+    fi
+  done
+  # Clean up the node-side temp files.
+  oc -n default debug -q "$NODE" -- chroot /host sh -c \
+    'rm -f /tmp/memprofile-*' >/dev/null 2>&1 || true
 
   # A member counts as captured if at least the live heap text exists
   # and is non-trivial.
