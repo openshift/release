@@ -388,19 +388,22 @@ except Exception:
         else
             echo "OPP label baseline unreadable; the post-suite restore will be skipped and reported as a failure"
         fi
-        # Scrub the snapshot files (both passes) before they land in artifacts.
-        # Tracing is already off in this section; keep it off for the suite run.
-        for _opp_f in "${_OPP_EVIDENCE_DIR}"/*.json; do
-            [[ -f "${_opp_f}" ]] || continue
-            _opp_tmp="$(mktemp)"
-            if [[ -n "${_secrets_pattern}" ]]; then
-                sed -E "s/${_secrets_pattern}/[REDACTED]/g" "${_opp_f}" > "${_opp_tmp}" || cp "${_opp_f}" "${_opp_tmp}"
-            else
-                cp "${_opp_f}" "${_opp_tmp}"
-            fi
-            _scrub_leaktk_patterns -i "${_opp_tmp}"
-            mv "${_opp_tmp}" "${_opp_f}"
-        done
+        # The snapshot is NOT redacted in place here, deliberately.
+        #
+        # 02-managedcluster-labels.json is not only evidence: the post-suite
+        # label restore reads it back to recover the original label values. A
+        # redaction applied to it is a redaction applied to the restore input,
+        # so a label value that matched a mounted secret would be written back
+        # to the managed cluster as the literal "[REDACTED]".
+        #
+        # That was latent until now. While the value pass collected nothing
+        # (the '-size -1M' defect fixed in this PR) it could never rewrite the
+        # baseline; making the pass work is what would have armed it.
+        #
+        # The directory is staged outside ${ARTIFACT_DIR} and published at the
+        # end of the step, where both passes are applied to a *copy*. Keeping
+        # the staged original pristine therefore costs nothing: nothing
+        # unredacted is ever uploaded, and the restore gets the real values.
         echo "OPP snapshot taken: ${_OPP_POLICY_COUNT} OperatorPolicy objects; labels and placement state in ${_OPP_EVIDENCE_DIR}"
     else
         echo "No OPP placement in ${_OPP_PLACEMENT_NS} (placement ${_OPP_PLACEMENT_NAME} not found); OPP checks inactive for this lane"
@@ -824,7 +827,21 @@ if [[ -s "${_grc_withheld_manifest}" ]]; then
         cp "${_grc_man_tmp}" "${ARTIFACT_DIR}/withheld-reports.txt"
     else
         _grc_scrub_failed=1
-        cut -f1 "${_grc_withheld_manifest}" | sort | uniq -c > "${ARTIFACT_DIR}/withheld-reports.txt" || true
+        # Count the fixed reason codes explicitly rather than deriving the
+        # summary from the manifest's own text. 'cut | sort | uniq -c' looks
+        # safe because field 1 is always one of our codes, but the field split
+        # is driven by runner-generated paths: a filename containing a tab or
+        # a newline shifts the columns and republishes runner text in a
+        # fallback whose whole purpose is to avoid exactly that. Only literal
+        # code names and integers are emitted below.
+        {
+            for _grc_reason in scrub-failed unreviewed-format malformed-after-scrub; do
+                _grc_reason_n="$(grep -c "^${_grc_reason}$(printf '\t')" "${_grc_withheld_manifest}")" || _grc_reason_n=0
+                if (( _grc_reason_n > 0 )); then
+                    printf '%s\t%s\n' "${_grc_reason_n}" "${_grc_reason}"
+                fi
+            done
+        } > "${ARTIFACT_DIR}/withheld-reports.txt" || true
     fi
     rm -f "${_grc_man_tmp}"
     set -x
