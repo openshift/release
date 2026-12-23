@@ -28,7 +28,7 @@ if [[ -n "$ADDITIONAL_SECURITY_GROUP_RULES" ]]; then
 		for service in $ADDITIONAL_SECURITY_GROUP_RULES; do
 			case $service in
 				netperf)
-					echo "Adding ${service} rule to security group ${sg_id}" 
+					echo "Adding ${service} rule to security group ${sg_id}"
 					openstack security group rule create "$sg_id" --protocol tcp --dst-port 12865:12865 --remote-ip 10.0.0.0/16
 					openstack security group rule create "$sg_id" --protocol tcp --dst-port 22865:22865 --remote-ip 10.0.0.0/16 --description iperf3
 					openstack security group rule create "$sg_id" --protocol tcp --dst-port 30000:30000 --remote-ip 10.0.0.0/16 --description uperf

@@ -1,0 +1,28 @@
+ref:
+  as: openstack-provision-sharenetwork
+  from: openstack-installer
+  cli: latest
+  commands: openstack-provision-sharenetwork-commands.sh
+  timeout: 30m
+  resources:
+    requests:
+      cpu: 100m
+      memory: 100Mi
+  env:
+  - name: OS_CLOUD
+    default: openstack
+    documentation: Name of cloud to use from SHARED_DIR/clouds.yaml.
+  - name: TEST_CSI_DRIVER_MANIFEST
+    default: ""
+    documentation: Only provision a share network when the test manifest contains manila.
+  - name: MANILA_KUBECONFIG_FILE
+    default: ""
+    documentation: |-
+      Kubeconfig filename in SHARED_DIR for the cluster running Manila tests.
+      Leave empty for the current kubeconfig. HyperShift uses nested_kubeconfig.
+  documentation: |-
+    For Manila tests with a DHSS=true default share type, create a job-owned
+    share network on the test cluster's IPv4 worker subnet. Record its ID in
+    SHARED_DIR/MANILA_CREATED_SHARE_NETWORK_ID and OPENSTACK_SHARE_NETWORK_ID.
+    Run after the test cluster's workers are available and before configuring
+    the Manila test StorageClass.
