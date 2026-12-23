@@ -361,17 +361,20 @@ EOF
         fi
 
         typeset -i maxWait="${RESOURCE_BIND_TIMEOUT}"
-        typeset -i elapsed=0
+        typeset -i deadline=$(( SECONDS + maxWait ))
         typeset phase=""
-        while (( elapsed < maxWait )); do
-            typeset -i remaining=$(( maxWait - elapsed ))
+        while (( SECONDS < deadline )); do
+            typeset -i remaining=$(( deadline - SECONDS ))
+            (( remaining < 1 )) && remaining=1
             phase="$(oc get pvc "${pvcName}" -n "${ODF_NAMESPACE}" -o jsonpath='{.status.phase}' --request-timeout="${remaining}s" 2>>"${_OC_ERR_LOG}" || echo "")"
             if [[ "${phase}" == "Bound" ]]; then
                 break
             fi
+            remaining=$(( deadline - SECONDS ))
+            (( remaining < 1 )) && continue
             sleep $(( remaining < 5 ? remaining : 5 ))
-            (( elapsed += remaining < 5 ? remaining : 5 )) || true
         done
+        typeset -i elapsed=$(( SECONDS - (deadline - maxWait) ))
 
         oc delete pvc "${pvcName}" -n "${ODF_NAMESPACE}" --wait=false 2>/dev/null || true
 
@@ -433,16 +436,18 @@ EOF
     fi
 
     typeset -i maxWait="${RESOURCE_BIND_TIMEOUT}"
-    typeset -i elapsed=0
+    typeset -i deadline=$(( SECONDS + maxWait ))
     typeset obcPhase=""
-    while (( elapsed < maxWait )); do
-        typeset -i remaining=$(( maxWait - elapsed ))
+    while (( SECONDS < deadline )); do
+        typeset -i remaining=$(( deadline - SECONDS ))
+        (( remaining < 1 )) && remaining=1
         obcPhase="$(oc get obc "${obcName}" -n "${ODF_NAMESPACE}" -o jsonpath='{.status.phase}' --request-timeout="${remaining}s" 2>>"${_OC_ERR_LOG}" || echo "")"
         if [[ "${obcPhase}" == "Bound" ]]; then
             break
         fi
+        remaining=$(( deadline - SECONDS ))
+        (( remaining < 1 )) && continue
         sleep $(( remaining < 5 ? remaining : 5 ))
-        (( elapsed += remaining < 5 ? remaining : 5 )) || true
     done
 
     if [[ "${obcPhase}" != "Bound" ]]; then
@@ -647,11 +652,6 @@ print(d['items'][0]['status'].get('phase','') if d.get('items') else '')
             return 0
         fi
 
-        if [[ "${scPhase}" == "Ready" && -z "${nbPhase}" ]]; then
-            : "StorageCluster Ready, no NooBaa deployed (acceptable)"
-            return 0
-        fi
-
         : "Waiting... StorageCluster=${scPhase:-unknown}, NooBaa=${nbPhase:-unknown} (${elapsed}/${timeout}s)"
         sleep "${pollInterval}"
     done
@@ -779,12 +779,11 @@ print(len(items))
     done
 
     if (( hasAnyFail )); then
-        : "ODF Health Check: SOME CHECKS FAILED (advisory — failures recorded in JUnit XML)"
+        : "ODF Health Check: SOME CHECKS FAILED"
+        exit 1
     else
         : "ODF Health Check: ALL PASSED"
     fi
-    # Advisory step: always exit 0 so downstream steps are not blocked.
-    # Failures are recorded in junit_odf_health.xml for Sippy / TestGrid.
     exit 0
 }
 
