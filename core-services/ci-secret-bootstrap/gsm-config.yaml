@@ -2034,6 +2034,55 @@ bundles:
     targets:
       - cluster: app.ci
         namespace: cincinnati-ci-public
+  - name: ci-cluster-monitor-nutanix-creds
+    gsm_secrets:
+      - collection: cluster-secrets-nutanix
+        group: ci-cluster-monitor-nutanix-creds
+        fields:
+          - name: nutanix-password
+          - name: nutanix-username
+    sync_to_cluster: true
+    targets:
+      - cluster: app.ci
+        namespace: test-credentials
+      - cluster: core-ci
+        namespace: test-credentials
+
+  - name: ci-route-53-nutanix
+    gsm_secrets:
+      - collection: cluster-secrets-nutanix
+        group: ci-route-53
+        fields:
+          - name: --dot--awscred
+            as: .awscred
+    sync_to_cluster: true
+    targets:
+      - cluster: app.ci
+        namespace: test-credentials
+      - cluster: app.ci
+        namespace: test-credentials-nutanix
+      - cluster: core-ci
+        namespace: test-credentials
+      - cluster: core-ci
+        namespace: test-credentials-nutanix
+
+  - name: nutanix-pc
+    gsm_secrets:
+      - collection: cluster-secrets-nutanix
+        group: nutanix-pc
+        fields:
+          - name: prism_central_password--dot--secrets--dot--sh
+            as: prism_central_password.secrets.sh
+          - name: prism_element_password--dot--secrets--dot--sh
+            as: prism_element_password.secrets.sh
+          - name: secrets--dot--sh
+            as: secrets.sh
+    sync_to_cluster: true
+    targets:
+      - cluster: app.ci
+        namespace: test-credentials
+      - cluster: core-ci
+        namespace: test-credentials
   - name: registry-pull-credentials
     dockerconfig:
       registries:
