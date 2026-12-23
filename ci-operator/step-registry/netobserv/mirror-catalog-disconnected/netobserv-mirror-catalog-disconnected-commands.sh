@@ -158,15 +158,15 @@ fi
 
 # Apply CatalogSource and capture its name
 CATALOG_FILE=$(find /tmp/mirror-results -type f -name "*catalogSource*" 2>/dev/null | head -1)
-CS_NAME=""
+CS_NAME="redhat-operators"
 if [[ -n "${CATALOG_FILE}" ]]; then
-    echo "Applying CatalogSource from ${CATALOG_FILE}:"
+    ORIG_NAME=$(grep -m1 '^\s*name:' "${CATALOG_FILE}" | awk '{print $2}')
+    echo "Renaming CatalogSource from '${ORIG_NAME}' to '${CS_NAME}' and applying:"
+    sed -i "s/name: ${ORIG_NAME}/name: ${CS_NAME}/" "${CATALOG_FILE}"
     cat "${CATALOG_FILE}"
     oc apply -f "${CATALOG_FILE}"
-    CS_NAME=$(grep -m1 'name:' "${CATALOG_FILE}" | awk '{print $2}')
 else
     echo "WARNING: No CatalogSource manifest found, creating manually"
-    CS_NAME="redhat-operators"
     cat <<EOF | oc apply -f -
 apiVersion: operators.coreos.com/v1alpha1
 kind: CatalogSource
