@@ -300,9 +300,9 @@ function approve_csrs() {
         valid_signer=true
       fi
 
-      # Node FQDN may include the ".ci" suffix from domain cmdline hostname.
+      # Node FQDN may include a domain suffix (e.g. .local or .ci) from domain cmdline hostname.
       local valid_subject=false
-      if [[ "${requester}" =~ ^system:node:${LEASED_RESOURCE}-additional-compute-[0-9]+(\.ci)?$ ]] || \
+      if [[ "${requester}" =~ ^system:node:${LEASED_RESOURCE}-additional-compute-[0-9]+(\.[a-zA-Z0-9.-]+)?$ ]] || \
          [[ "${requester}" == "system:serviceaccount:openshift-machine-config-operator:node-bootstrapper" ]]; then
         valid_subject=true
       fi
@@ -544,7 +544,7 @@ for (( idx=0; idx<ADD_COMPUTE_COUNT; idx++ )); do
   node_netmask="255.255.255.0"
   node_nic="enp1s0"
   node_nameserver="${HTTPD_IP}"
-  node_fqdn="${node_name}.ci"
+  node_fqdn="${node_name}.local"
 
   domain_cmdline="rd.neednet=1 coreos.inst.install_dev=/dev/vda coreos.live.rootfs_url=${HTTPD_BASE_URL}/${ROOTFS_FILENAME} "
   domain_cmdline+="ip=${node_ip}::${node_gw}:${node_netmask}:${node_fqdn}:${node_nic}:none:1500 "
