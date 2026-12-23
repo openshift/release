@@ -157,6 +157,13 @@ _write_shared_copy() {
     fi
 }
 
+_write_shared_flat() {
+    # Finding 1 fix: flat file directly under SHARED_DIR for inter-step handoff
+    [[ -n "${SHARED_DIR:-}" ]] || return 0
+    typeset _flat="${SHARED_DIR}/junit_${_SUITE}.xml"
+    cp -f "${_CARRIER}" "${_flat}" 2>>"${ARTIFACT_DIR}/junit-write.err" || return 1
+}
+
 _finalize() {
     (( _FINALIZED )) && return 0
     _FINALIZED=1
@@ -171,6 +178,13 @@ _finalize() {
         _fin=1
         if ! _junit_has_failure; then
             _add_case "junit-publication" failed "Propagation" "failed to finalize JUnit carrier"
+        fi
+        _write_carrier 2>/dev/null || true
+    fi
+    if ! _write_shared_flat; then
+        _fin=1
+        if ! _junit_has_failure; then
+            _add_case "junit-publication" failed "Propagation" "failed to finalize JUnit carrier flat handoff"
         fi
         _write_carrier 2>/dev/null || true
     fi
