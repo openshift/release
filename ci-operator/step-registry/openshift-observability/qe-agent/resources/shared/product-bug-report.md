@@ -57,7 +57,9 @@ Omit **Suspected Introducing Change** if Step 4a produced no section. Its conten
 
 ## 2. Jira payload
 
-The wrapper files the Jira issue from `${ARTIFACT_DIR}/jira-payload.json`. It reads only this fixed filename, and only its `summary` and `description` fields (the `severity` field is ignored). Write **one** payload per run: combine multiple `PRODUCT_BUG` reports into a single Jira issue, one subsection per test, rather than per-test payloads.
+The wrapper files the Jira issue from `${ARTIFACT_DIR}/jira-payload.json`. It reads only this fixed filename, and only its `summary`, `description` and `tests` fields (the `severity` field is ignored). Write **one** payload per run: combine multiple `PRODUCT_BUG` reports into a single Jira issue, one subsection per test, rather than per-test payloads.
+
+`tests` is mandatory: the wrapper uses it to find an open issue for the same tests, and files nothing without it. List every `PRODUCT_BUG` test of the payload and no other test. Copy the exact `name` of the test case from the JUnit XML, so that every run writes the same value. When a test failed only because a test inside it failed, list only the inner test. When Step 1 found a shared root cause, list every failed test that shares it, not only the representative test.
 
 Convert the bug report to **Jira wiki notation**:
 
@@ -82,11 +84,18 @@ _SUMMARY="[qe-agent] <one-sentence summary — for multiple bugs, e.g. 'N produc
 _SUMMARY="${_SUMMARY:0:255}"
 _DESCRIPTION="<bug report(s) in Jira wiki notation, starting with '*Severity:* <level>'; for multiple bugs, concatenate each under its own 'h2. <test case>' heading>"
 
+# One test per line. The quoted heredoc keeps names with quotes, $ or backticks as they are.
+_TESTS=$(jq -Rn '[inputs | select(length > 0)]' <<'TESTS'
+<JUnit name, one line for each PRODUCT_BUG test>
+TESTS
+)
+
 jq -n \
+  --argjson tests "${_TESTS}" \
   --arg summary "${_SUMMARY}" \
   --arg description "${_DESCRIPTION}" \
   --arg severity "<Critical / Major / Minor — highest severity among the combined bugs>" \
-  '{summary: $summary, description: $description, severity: $severity}' \
+  '{summary: $summary, description: $description, severity: $severity, tests: $tests}' \
   > "${ARTIFACT_DIR}/jira-payload.json"
 ```
 

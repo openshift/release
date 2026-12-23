@@ -126,10 +126,10 @@ The bug report template, the Jira wiki notation rules, the `jira-payload.json` s
 ```markdown
 ## Step 5b — If PRODUCT_BUG: Write Bug Report
 
-Mandatory. Read `/tmp/qe-agent-modules/product-bug-report.md` and follow it. Affected component: <operator name>, namespace `<namespace>`. If missing: write `${ARTIFACT_DIR}/bug-report.md` (AI-Generated Content banner as in Step 5a; Summary, Affected component, Reproduction, Observed behavior, Expected behavior, Evidence, Suggested severity) and `${ARTIFACT_DIR}/jira-payload.json` via `jq -n --arg`: `summary` (`[qe-agent]` prefix, ≤ 255 characters), `description` (the report in Jira wiki notation, starting with `*Severity:* <level>`) and `severity`. Redact credentials, tokens, passwords and SHA-256 digests as `[REDACTED]`.
+Mandatory. Read `/tmp/qe-agent-modules/product-bug-report.md` and follow it. Affected component: <operator name>, namespace `<namespace>`. If missing: write `${ARTIFACT_DIR}/bug-report.md` (AI-Generated Content banner as in Step 5a; Summary, Affected component, Reproduction, Observed behavior, Expected behavior, Evidence, Suggested severity) and `${ARTIFACT_DIR}/jira-payload.json` via `jq -n --arg`: `summary` (`[qe-agent]` prefix, ≤ 255 characters), `description` (the report in Jira wiki notation, starting with `*Severity:* <level>`), `severity` and `tests` (`$ARGS.positional`, with the exact JUnit `name` of each `PRODUCT_BUG` test, and of every test that shares its root cause, after `--args`). Redact credentials, tokens, passwords and SHA-256 digests as `[REDACTED]`.
 ```
 
-The wrapper POSTs `jira-payload.json` to Jira (if `JIRA_PROJECT` is configured) and reads only its `summary` and `description` fields. The agent never calls Jira APIs directly.
+The wrapper files `jira-payload.json` in Jira (if `JIRA_PROJECT` is configured) and reads only its `summary`, `description` and `tests` fields. It uses `tests` to find an open issue for the same tests, and does not file a payload without it. The agent never calls Jira APIs directly.
 
 ### Step 5c — If FLAKY: Fix and Export
 

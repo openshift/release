@@ -473,19 +473,32 @@ The agent operates autonomously during execution but all output requires human r
 1. **Agent produces output** — analysis summaries, bug reports, and proposed test fixes are written as files to `ARTIFACT_DIR`
 2. **Files uploaded to GCS** — the CI sidecar uploads all artifacts to GCS, accessible via the Prow job URL
 3. **Human reviews output** — an engineer reads `qe-agent-analysis.md` and validates the diagnosis
-4. **Human takes action** — if the agent proposed a test fix, the engineer reviews the diff in `test-fixes/`, verifies it, and submits a PR. If the agent wrote a bug report, the engineer reviews `bug-report.md` and verifies the filed Jira issue (or files one manually if Jira filing is not configured)
+4. **Human takes action** — if the agent proposed a test fix, the engineer reviews the diff in `test-fixes/`, verifies it, and submits a PR. If the agent wrote a bug report, the engineer reviews `bug-report.md` and verifies the filed Jira issue (or files one manually if Jira filing is not configured or its result is `failed`)
 
 #### Jira bug filing (opt-in)
 
 When `JIRA_PROJECT` is set and Jira credentials (`jira-pat`, `jira-email`) are present in the `dt-secrets` mount, the wrapper script files a Jira issue **after Claude exits**. Jira credentials are never exposed to the Claude session — they are loaded and used only by the wrapper code in section 6 of the commands script.
 
-The skill's Step 5b (procedure in the shared `product-bug-report.md` module) instructs the agent to write `${ARTIFACT_DIR}/jira-payload.json` alongside `bug-report.md`. This JSON contains the summary (≤ 255 chars, prefixed with `[qe-agent]`), the bug report description pre-converted to Jira wiki notation (headings, bold, code blocks, lists, blockquotes) and starting with the severity, and a `severity` field. When several `PRODUCT_BUG` tests are diagnosed, they are combined into one payload. The wrapper reads only `summary` and `description` and POSTs them to Jira REST API v2 — it does not perform any markdown conversion itself. The module and each skill's fallback also instruct the agent to redact credentials, tokens, passwords, and SHA-256 digests with `[REDACTED]` before writing the payload.
+The skill's Step 5b (procedure in the shared `product-bug-report.md` module) instructs the agent to write `${ARTIFACT_DIR}/jira-payload.json` alongside `bug-report.md`. This JSON contains the summary (≤ 255 chars, prefixed with `[qe-agent]`), the bug report description pre-converted to Jira wiki notation (headings, bold, code blocks, lists, blockquotes) and starting with the severity, and a `severity` field. When several `PRODUCT_BUG` tests are diagnosed, they are combined into one payload. The `tests` field lists the JUnit names of those tests and of the tests that share their root cause. The wrapper reads only `summary`, `description` and `tests` and uses Jira REST API v2 — it does not perform any markdown conversion itself. The module and each skill's fallback also instruct the agent to redact credentials, tokens, passwords, and SHA-256 digests with `[REDACTED]` before writing the payload.
 
 To ensure Jira filing runs even when Claude uses most of the step timeout, the `claude` invocation is wrapped with `timeout` set to `STEP_TIMEOUT_MINUTES - 10` minutes, minus the time the step has already used (see [Waiting for the cluster](#waiting-for-the-cluster)). This reserves 10 minutes for post-processing (cost tracking, audit log, AI banners, and Jira filing). If `STEP_TIMEOUT_MINUTES` is changed, it must match the `timeout:` field on the ref YAML.
 
-If `JIRA_ASSIGNEE` is configured, the wrapper looks up the account ID via the assignable-user search endpoint (which validates assignment permissions) and sets the assignee. Created issue keys are appended to `${ARTIFACT_DIR}/jira-issue-key.txt` and linked in the analysis summary.
+If `JIRA_ASSIGNEE` is configured, the wrapper looks up the account ID via the assignable-user search endpoint (which validates assignment permissions) and sets the assignee. The keys of created and duplicate issues are written to `${ARTIFACT_DIR}/jira-issue-key.txt`.
 
-`JIRA_BASE_URL` is validated against an allowlist (`https://redhat.atlassian.net`, `https://issues.redhat.com`) before credentials are used. All Jira API calls have connect and total timeouts (10s / 30s). If credentials are missing, empty, or any API call fails, the step logs a warning and continues — bug filing is best-effort and never blocks the step.
+**Result.** When there are test failures, the step prints one line, `Jira filing: <result> - <detail>`, and adds it to `qe-agent-analysis.md`:
+
+| Result | Meaning |
+|---|---|
+| `filed` | A new issue was created. |
+| `duplicate` | Open issues already cover all the tests. Nothing was filed. |
+| `failed` | There is a product bug but no issue, or its creation is not confirmed. The detail has the reason, such as the HTTP status and the error message from Jira. |
+| `skipped` | There was nothing to file: `JIRA_PROJECT` is not set, the agent found no product bug, or it did not run or finish. |
+
+**Duplicates.** The wrapper adds the label `qe-agent` and one label per test to each issue: `qe-agent-test-<case ID>`, or `qe-agent-test-<skill>-<test name>` for a test without a case ID. Before filing, it searches `JIRA_PROJECT` for issues that are not done and have those labels. The check compares tests, not causes: when a test with an open issue fails for a new reason, the result is `duplicate`, so compare `bug-report.md` with the issue. When an open issue covers only some of the tests, a new issue is filed that mentions it. A test that still fails after its issue is closed is filed again, and two jobs that search at the same moment can both file. Issues without the labels, such as those filed manually, are not found until someone adds the label. When the search fails or the payload has no `tests`, nothing is filed.
+
+**Retries.** The search and the creation are tried up to 3 times, only when there is no response or for HTTP 429 and 5xx. Before it repeats a creation, the wrapper searches for the issue again, because Jira can create it and still lose the response.
+
+`JIRA_BASE_URL` is validated against an allowlist (`https://redhat.atlassian.net`, `https://issues.redhat.com`) before credentials are used. All Jira API calls have connect and total timeouts (10s / 30s). If credentials are missing, empty, or the search or the creation fails, the step reports it in the result and continues — bug filing is best-effort and never blocks the step.
 
 The agent **never**:
 - Pushes code or creates PRs
@@ -710,7 +723,7 @@ CI Job Pod (ephemeral)
 │       ├── AI-generated banners on all .md files         │
 │       ├── Cost tracking + audit log extraction          │
 │       └── Jira filing (if JIRA_PROJECT set +            │
-│           jira-payload.json exists)                      │
+│           jira-payload.json exists) and its result       │
 │                                                          │
 │  Outputs (ARTIFACT_DIR):                                 │
 │  ├── qe-agent-analysis.md    (analysis summary)         │
@@ -721,7 +734,7 @@ CI Job Pod (ephemeral)
 │  │                            improvement notes)        │
 │  ├── bug-report.md           (if PRODUCT_BUG)           │
 │  ├── jira-payload.json       (if PRODUCT_BUG, for Jira) │
-│  ├── jira-issue-key.txt      (if Jira issue created)    │
+│  ├── jira-issue-key.txt      (issue filed or duplicate) │
 │  ├── test-fixes/CHANGES.md   (if TEST_ISSUE/FLAKY)     │
 │  ├── test-fixes/<files>      (proposed test fixes)      │
 │  └── cluster-instability-report.md (if applicable)      │
@@ -748,7 +761,7 @@ CI Job Pod (ephemeral)
 - **Vertex AI API** (outbound): Claude Code CLI sends prompts and receives completions via the GCP service account. Stateless — no conversation persistence on the provider side.
 - **GitHub raw content** (outbound): Skill file and shared modules fetched from `raw.githubusercontent.com` (the modules are written to `/tmp/qe-agent-modules/` for the skills' pointer steps). Read-only, unauthenticated.
 - **GitHub repos** (outbound): Test repositories cloned via `git clone`; for attribution the agent also clones or deepens the product and test repositories (URLs from the module's allowlisted config table and `qe-agent-refs.json`) to read commit history. Read-only, unauthenticated.
-- **Jira REST API** (outbound, opt-in): When `JIRA_PROJECT` is set, the wrapper POSTs `jira-payload.json` to Jira after Claude exits. Uses Basic Auth (email:API-token) via credentials mounted from `dt-secrets`. URL restricted to an allowlist (`redhat.atlassian.net`, `issues.redhat.com`). Credentials are never exposed to the Claude agent environment.
+- **Jira REST API** (outbound, opt-in): When `JIRA_PROJECT` is set, the wrapper searches Jira for open issues of the same tests after Claude exits, and creates an issue from `jira-payload.json` when there is none. Uses Basic Auth (email:API-token) via credentials mounted from `dt-secrets`. URL restricted to an allowlist (`redhat.atlassian.net`, `issues.redhat.com`). Credentials are never exposed to the Claude agent environment.
 
 ---
 
