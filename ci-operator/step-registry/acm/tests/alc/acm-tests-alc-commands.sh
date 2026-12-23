@@ -519,9 +519,17 @@ PublishAlcLog
 #             HTML reports load those alongside index.html, and withholding
 #             them would publish a report that renders broken -- a triage
 #             regression this change has no reason to cause.
-#   static    published as-is. sed would corrupt them, leaktk's text detectors
-#             do not fire on them, and screenshots are the main triage aid for
-#             a UI suite, so dropping them has a real cost and little benefit.
+#   assets    published as-is. Fonts and favicons are part of the report's
+#             own chrome: sed would corrupt them, they carry no runner output,
+#             and dropping them only breaks how the report renders.
+#   media     withheld. Screenshots and video are the main triage aid for a UI
+#             suite, so this costs something real -- but they are the one
+#             published format no scrubber here can inspect, and a rendered
+#             page shows whatever was on screen: a token in a URL bar, an
+#             authenticated console, a credential typed into a form. Neither
+#             pass can redact a pixel, so publishing them means publishing
+#             them unexamined. Named in the manifest, so a reviewer who needs
+#             a specific failure's screenshots can ask for them deliberately.
 #   anything  withheld. Playwright trace archives and HAR files embed whole
 #   else      network conversations including Authorization headers, and an
 #             unrecognised format cannot be assumed safe. Named in the
@@ -574,9 +582,12 @@ while IFS= read -r -d '' stagedFile; do
             mkdir -p "${destPath%/*}"
             mv -f "${stagedFile}" "${destPath}"
             ;;
-        *.png|*.jpg|*.jpeg|*.gif|*.webp|*.webm|*.mp4|*.woff|*.woff2|*.ttf|*.eot|*.ico)
+        *.woff|*.woff2|*.ttf|*.eot|*.ico)
             mkdir -p "${destPath%/*}"
             mv -f "${stagedFile}" "${destPath}"
+            ;;
+        *.png|*.jpg|*.jpeg|*.gif|*.webp|*.webm|*.mp4)
+            printf '%s\t%s\n' "media-withheld" "${relPath}" >> "${withheldManifest}"
             ;;
         *)
             printf '%s\t%s\n' "unreviewed-format" "${relPath}" >> "${withheldManifest}"
@@ -603,7 +614,7 @@ if [[ -s "${withheldManifest}" ]]; then
         # leak runner text through the very fallback meant to prevent it.
         # Only literal code names and integers are emitted here.
         {
-            for withheldReason in scrub-failed unreviewed-format malformed-after-scrub runner-not-stopped; do
+            for withheldReason in scrub-failed unreviewed-format malformed-after-scrub runner-not-stopped media-withheld; do
                 typeset -i reasonCount=0
                 reasonCount="$(grep -c "^${withheldReason}$(printf '\t')" "${withheldManifest}")" || reasonCount=0
                 if (( reasonCount > 0 )); then
