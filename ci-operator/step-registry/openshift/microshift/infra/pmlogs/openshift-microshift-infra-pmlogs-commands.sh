@@ -8,7 +8,7 @@ trap_subprocesses_on_term
 
 PMLOGS_DIR=/var/log/pcp/pmlogger
 
-# Used with the 'ci' host PCP profile: package the logs on the host and transfer a single compressed
+# Used with the 'reduced' host PCP profile: package the logs on the host and transfer a single compressed
 # archive, which is verified and unpacked into the same layout as the plain copy below, because
 # downstream PCP tooling looks for <hostname>/Latest in this step's artifacts. A host without PCP
 # logs is not an error, but failing to package, transfer or verify existing logs is.
@@ -172,12 +172,12 @@ EOF
 case "${MICROSHIFT_HOST_PCP_PROFILE}" in
 default)
     ;;
-ci)
+reduced)
     collect_pmlogs_compressed
     exit 0
     ;;
 *)
-    fail "Unsupported MICROSHIFT_HOST_PCP_PROFILE '${MICROSHIFT_HOST_PCP_PROFILE}', expected 'default' or 'ci'"
+    fail "Unsupported MICROSHIFT_HOST_PCP_PROFILE '${MICROSHIFT_HOST_PCP_PROFILE}', expected 'default' or 'reduced'"
     ;;
 esac
 
