@@ -204,6 +204,23 @@ case "${EVAL_SUITE:-}" in
             make ossm-install-operators KUBERNETES_CLI=oc \
                 BOOKINFO_CP_NAMESPACE="${kiali_cp_namespace}"
             ossm_allow_kiali_cr_in_control_plane
+            # Sail rejects version "latest"; resolve the CRD default with oc.
+            ISTIO_VERSION="$(oc get crd istios.sailoperator.io -o jsonpath='{.spec.versions[?(@.storage==true)].schema.openAPIV3Schema.properties.spec.properties.version.default}' 2>/dev/null || true)"
+            if [[ -z "${ISTIO_VERSION}" || "${ISTIO_VERSION}" == "null" ]]; then
+                for api_ver in $(oc get crd istios.sailoperator.io -o jsonpath='{range .spec.versions[*]}{.name}{"\t"}{.served}{"\n"}{end}' 2>/dev/null \
+                    | awk -F'\t' '$2=="true" && $1 ~ /^v[0-9]+$/ {print $1}' | sort -V); do
+                    cand="$(oc get crd istios.sailoperator.io -o jsonpath="{.spec.versions[?(@.name==\"${api_ver}\")].schema.openAPIV3Schema.properties.spec.properties.version.default}" 2>/dev/null || true)"
+                    if [[ -n "${cand}" && "${cand}" != "null" ]]; then
+                        ISTIO_VERSION="${cand}"
+                    fi
+                done
+            fi
+            if [[ -z "${ISTIO_VERSION}" || "${ISTIO_VERSION}" == "null" ]]; then
+                echo "ERROR: could not resolve Sail Istio default version from CRD istios.sailoperator.io" >&2
+                exit 1
+            fi
+            echo "Using Sail Istio version ${ISTIO_VERSION}"
+            export ISTIO_VERSION
             make ossm-install-istio KUBERNETES_CLI=oc \
                 BOOKINFO_CP_NAMESPACE="${kiali_cp_namespace}"
             bash hack/kiali/install-ossm-release.sh -c oc -cpn "${kiali_cp_namespace}" \
