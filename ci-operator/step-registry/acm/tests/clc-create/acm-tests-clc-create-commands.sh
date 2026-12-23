@@ -135,10 +135,13 @@ set +e
 export AWS_SHARED_CREDENTIALS_FILE="${CLUSTER_PROFILE_DIR:-}/.awscred"
 export AWS_CONFIG_FILE="/var/run/secrets/aws/config/config"
 typeset expirationDate=""
+typeset _clc_tag_skip_reason=""
 expirationDate="$(date -d '8 hours' --iso=minutes --utc 2>/dev/null)" || true
 if [[ -z "${expirationDate:-}" ]]; then
+    _clc_tag_skip_reason="failed to compute expirationDate"
     echo "WARNING: failed to compute expirationDate, skipping VPC tagging" >&2
 elif [[ ! -f "${AWS_SHARED_CREDENTIALS_FILE:-}" ]]; then
+    _clc_tag_skip_reason="AWS credentials not found at ${AWS_SHARED_CREDENTIALS_FILE:-}"
     echo "WARNING: AWS credentials not found at ${AWS_SHARED_CREDENTIALS_FILE}, skipping VPC tagging" >&2
 else
     # Bootstrap aws CLI if missing: clc-ui-e2e image lacks it (round-2 finding: every rehearsal
@@ -178,10 +181,13 @@ else
         fi
     fi
     if ! command -v aws >/dev/null 2>&1; then
+        _clc_tag_skip_reason="aws CLI not found (bootstrap failed)"
         echo "WARNING: aws CLI not found (bootstrap failed), skipping VPC tagging" >&2
     elif ! command -v oc >/dev/null 2>&1; then
+        _clc_tag_skip_reason="oc not found"
         echo "WARNING: oc not found, skipping ClusterDeployment discovery" >&2
     elif ! command -v jq >/dev/null 2>&1; then
+        _clc_tag_skip_reason="jq not found"
         echo "WARNING: jq not found, skipping ClusterDeployment discovery" >&2
     else
     echo "Tagging VPCs with expirationDate=${expirationDate} (TTL 8h, --iso=minutes --utc)" 
@@ -195,6 +201,7 @@ else
         fi
     fi
     if [[ -z "${clusterNames:-}" ]]; then
+        _clc_tag_skip_reason="no opp-aws-* clusters discovered"
         echo "No CLC-created opp-aws-* clusters discovered, skipping VPC tagging" 
     else
         typeset taggedCount=0
@@ -481,6 +488,221 @@ fi
 : "Published ${_published_junit} unique JUnit document(s) carrying ${_published_cases} test case(s)."
 
 # ---------------------------------------------------------------------------
+# INTEROP-9847 verification: re-read VPC expirationDate tags and emit JUnit
+# (step 12.2). After the tagging block, verify the outcome: every discovered
+# opp-aws-* VPC must carry expirationDate. Controllable skip reasons (aws CLI
+# bootstrap failure, oc/jq missing, expirationDate compute failure, creds
+# when clusters exist) become a failed JUnit case rather than silent WARNING;
+# empty discovery (no opp-aws-* clusters) is a legitimate smoke-only skip
+# emitted as an explicit passing-with-skip-reason case, not silence.
+# The JUnit is written directly to ${ARTIFACT_DIR}/junit/ under a unique
+# name that the EXIT trap (ExitTrap--PostProcessPrep) merges correctly.
+# Log lines "Tagged VPC ... expirationDate=..." / "VPC ... missing
+# expirationDate" are always emitted to the build log for the artifact trail.
+# ---------------------------------------------------------------------------
+: "Verifying CLC-created opp-aws-* VPC expirationDate tagging (INTEROP-9847)..."
+set +e
+typeset _verify_junit_dir="${ARTIFACT_DIR:-/tmp/artifacts}/junit"
+mkdir -p "${_verify_junit_dir}" 2>/dev/null || true
+typeset _verify_junit_file="${_verify_junit_dir}/acm-tests-clc-create-tagging-verification.xml"
+typeset _verify_case_name="expirationDate verification"
+typeset _verify_failures=0
+typeset _verify_msg=""
+typeset _verify_skip_reason="${_clc_tag_skip_reason:-}"
+typeset _verify_discovery_ok=0
+# Recompute regions if tagging never set them (early-skip path)
+if [[ -z "${regions:-}" ]]; then
+    regions="us-east-2 us-east-1 us-west-2"
+    if [[ -f "${optionFile:-}" ]]; then
+        typeset optionRegion=""
+        optionRegion="$(yq eval '.options.region // .platform.aws.region // ""' "${optionFile}" 2>/dev/null || true)"
+        if [[ -n "${optionRegion:-}" && "${optionRegion}" != "null" ]]; then
+            regions="${optionRegion} ${regions}"
+        fi
+    fi
+fi
+# Re-discover clusterNames if tagging never set them (early-skip before discovery)
+if [[ -z "${clusterNames:-}" ]]; then
+    if command -v oc >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+        typeset _verify_oc_json=""
+        if _verify_oc_json="$(oc get clusterdeployments -A --request-timeout=30s -o json 2>/dev/null)"; then
+            if clusterNames="$(printf '%s' "${_verify_oc_json}" | jq -r '.items[] | select(.metadata.name | test("^opp-aws-")) | .metadata.name' 2>/dev/null)"; then
+                _verify_discovery_ok=1
+            fi
+        fi
+    fi
+    if [[ -z "${clusterNames:-}" && -d reports ]]; then
+        clusterNames="$(grep -rho 'opp-aws-[0-9]\+' reports 2>/dev/null | sort -u || true)"
+        if [[ -n "${clusterNames:-}" ]]; then
+            _verify_discovery_ok=1
+        fi
+    fi
+else
+    _verify_discovery_ok=1
+fi
+if [[ -n "${_verify_skip_reason:-}" ]]; then
+    if [[ "${_verify_skip_reason}" == "no opp-aws-* clusters discovered" ]]; then
+        if [[ -z "${clusterNames:-}" ]]; then
+            if (( _verify_discovery_ok == 1 )); then
+                _verify_msg="no opp-aws-* clusters discovered (smoke-only lane legitimate skip)"
+                echo "No CLC-created opp-aws-* clusters discovered - verification: PASS (legitimate skip, no clusters to verify)" 
+                _verify_failures=0
+            else
+                _verify_msg="failed to discover opp-aws-* clusters (cluster discovery failed - oc query failed and reports fallback found nothing)"
+                echo "Failed to discover opp-aws-* clusters - verification: FAIL (discovery failure)" >&2
+                _verify_failures=1
+            fi
+        else
+            _verify_msg="tagging reported no clusters but verification discovered: ${clusterNames}"
+            echo "VPC tagging skip reason '${_verify_skip_reason}' but verification found clusters ${clusterNames} - verification: FAIL" >&2
+            _verify_failures=1
+        fi
+    else
+        if [[ -z "${clusterNames:-}" ]]; then
+            if (( _verify_discovery_ok == 1 )); then
+                _verify_msg="tagging skipped (${_verify_skip_reason}) but no opp-aws-* clusters discovered to verify (legitimate skip)"
+                echo "VPC tagging skipped: ${_verify_skip_reason} - verification: PASS (no clusters discovered to verify)" 
+                _verify_failures=0
+            else
+                _verify_msg="failed to discover opp-aws-* clusters (cluster discovery failed) after tagging skip: ${_verify_skip_reason}"
+                echo "Failed to discover opp-aws-* clusters after tagging skip ${_verify_skip_reason} - verification: FAIL (discovery failure)" >&2
+                _verify_failures=1
+            fi
+        else
+            _verify_msg="VPC tagging skipped: ${_verify_skip_reason} (clusters discovered: ${clusterNames})"
+            echo "VPC tagging skipped: ${_verify_skip_reason} for clusters ${clusterNames} - verification: FAIL (controllable skip, no expirationDate proof)" >&2
+            _verify_failures=1
+        fi
+    fi
+else
+    if [[ -z "${clusterNames:-}" ]]; then
+        _verify_msg="no opp-aws-* clusters discovered (smoke-only lane legitimate skip)"
+        echo "No CLC-created opp-aws-* clusters discovered - verification: PASS (legitimate skip, no clusters to verify)" 
+        _verify_failures=0
+    elif ! command -v aws >/dev/null 2>&1; then
+        _verify_msg="aws CLI not found during verification (bootstrap failed)"
+        echo "WARNING: aws CLI not found during verification, cannot re-read VPC tags - verification: FAIL" >&2
+        _verify_failures=1
+    else
+        typeset -a _verify_missing_vpcs=()
+        typeset -a _verify_ok_vpcs=()
+        typeset -a _verify_unreadable_vpcs=()
+        typeset -a _verify_no_vpc_clusters=()
+        typeset vpcIds=""
+        typeset existingExpiration=""
+        for clusterName in ${clusterNames}; do
+            [[ -z "${clusterName:-}" ]] && continue
+            typeset -i _verify_cluster_vpcs=0
+            for region in ${regions}; do
+                [[ -z "${region:-}" ]] && continue
+                if ! vpcIds="$(aws ec2 describe-vpcs --region "${region}" --filters "Name=tag:Name,Values=${clusterName}-*-vpc" --query 'Vpcs[].VpcId' --output text 2>/dev/null)"; then
+                    echo "WARNING: failed to describe VPCs for cluster ${clusterName} in ${region}" >&2 || true
+                    _verify_unreadable_vpcs+=("failed to list VPCs for ${clusterName} in ${region}")
+                    continue
+                fi
+                if [[ -z "${vpcIds:-}" || "${vpcIds}" == "None" ]]; then
+                    continue
+                fi
+                for vpcId in ${vpcIds}; do
+                    [[ -z "${vpcId:-}" || "${vpcId}" == "None" ]] && continue
+                    _verify_cluster_vpcs+=1
+                    if ! existingExpiration="$(aws ec2 describe-tags --region "${region}" --filters "Name=resource-id,Values=${vpcId}" "Name=key,Values=expirationDate" --query 'Tags[0].Value' --output text 2>/dev/null)"; then
+                        echo "WARNING: failed to read expirationDate for VPC ${vpcId} in ${region}" >&2 || true
+                        _verify_unreadable_vpcs+=("failed to read expirationDate for ${vpcId} in ${region}")
+                        continue
+                    fi
+                    if [[ -n "${existingExpiration:-}" && "${existingExpiration}" != "None" ]]; then
+                        echo "Tagged VPC ${vpcId} in ${region} expirationDate=${existingExpiration} (cluster ${clusterName}) - verification: PASS" 
+                        _verify_ok_vpcs+=("${vpcId}")
+                    else
+                        echo "VPC ${vpcId} in ${region} missing expirationDate (cluster ${clusterName}) - verification: FAIL" >&2
+                        _verify_missing_vpcs+=("${vpcId} in ${region} for ${clusterName}")
+                    fi
+                done
+            done
+            if (( _verify_cluster_vpcs == 0 )); then
+                _verify_no_vpc_clusters+=("${clusterName}")
+            fi
+        done
+        if (( ${#_verify_unreadable_vpcs[@]} > 0 )); then
+            _verify_msg="failed to verify VPC(s): ${_verify_unreadable_vpcs[*]}"
+            if (( ${#_verify_missing_vpcs[@]} > 0 )); then
+                _verify_msg+=", missing expirationDate: ${_verify_missing_vpcs[*]}"
+            fi
+            echo "Failed to verify VPC(s): ${_verify_unreadable_vpcs[*]} - verification: FAIL" >&2
+            _verify_failures=1
+        elif (( ${#_verify_missing_vpcs[@]} > 0 )); then
+            _verify_msg="VPC(s) missing expirationDate: ${_verify_missing_vpcs[*]}"
+            _verify_failures=1
+        elif (( ${#_verify_no_vpc_clusters[@]} > 0 )); then
+            _verify_msg="no VPCs found for cluster(s): ${_verify_no_vpc_clusters[*]} (region scan: ${regions})"
+            echo "No VPCs found for clusters ${_verify_no_vpc_clusters[*]} - verification: FAIL (expected VPCs for ${_verify_no_vpc_clusters[*]})" >&2
+            _verify_failures=1
+        elif (( ${#_verify_ok_vpcs[@]} == 0 )); then
+            _verify_msg="no VPCs found for discovered clusters: ${clusterNames} (region scan: ${regions})"
+            echo "No VPCs found for clusters ${clusterNames} - verification: FAIL (expected VPCs with expirationDate)" >&2
+            _verify_failures=1
+        else
+            _verify_msg="all ${#_verify_ok_vpcs[@]} VPC(s) carry expirationDate: ${_verify_ok_vpcs[*]}"
+            _verify_failures=0
+        fi
+    fi
+fi
+# _xml_escape STRING: escape STRING for XML text and attribute content.
+_xml_escape() {
+    printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' \
+        -e 's/"/\&quot;/g' -e "s/'/\&apos;/g"
+}
+
+# Emit JUnit carrier for the verification case
+_verify_msg_esc="$(_xml_escape "${_verify_msg}")"
+_verify_case_esc="$(_xml_escape "${_verify_case_name}")"
+if (( _verify_failures > 0 )); then
+    cat > "${_verify_junit_file}" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="acm-tests-clc-create" tests="1" failures="1" errors="0" skipped="0">
+  <testcase name="${_verify_case_esc}" classname="acm-tests-clc-create">
+    <failure message="${_verify_msg_esc}" type="expirationDate-verification">${_verify_msg_esc}</failure>
+    <system-out>${_verify_msg_esc}</system-out>
+  </testcase>
+</testsuite>
+EOF
+    echo "expirationDate verification: FAIL - ${_verify_msg}" >&2
+else
+    cat > "${_verify_junit_file}" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="acm-tests-clc-create" tests="1" failures="0" errors="0" skipped="0">
+  <testcase name="${_verify_case_esc}" classname="acm-tests-clc-create">
+    <system-out>${_verify_msg_esc}</system-out>
+  </testcase>
+</testsuite>
+EOF
+    echo "expirationDate verification: PASS - ${_verify_msg}" 
+fi
+# Account the verification case in the published counters so the assertive
+# floor (INTEROP-9665) does not emit a spurious empty-carrier when the runner
+# produced no other JUnit but verification did.
+if [[ -f "${_verify_junit_file}" ]]; then
+    typeset _verify_cnt=""
+    _verify_cnt="$(python3 -c '
+import sys, xml.etree.ElementTree as ET
+def _l(t):
+    return t.rsplit("}", 1)[-1] if "}" in t else t
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+    print(sum(1 for e in root.iter() if _l(e.tag) == "testcase"))
+except Exception:
+    print(0)
+' "${_verify_junit_file}" 2>/dev/null || echo 0)"
+    _verify_cnt="${_verify_cnt//[^0-9]/}"
+    [[ -n "${_verify_cnt}" ]] || _verify_cnt=0
+    _published_cases=$(( _published_cases + _verify_cnt ))
+    _published_junit=$(( _published_junit + 1 ))
+    echo "Verification JUnit published: ${_verify_junit_file} carrying ${_verify_cnt} case(s)" 
+fi
+set -e
+
+# ---------------------------------------------------------------------------
 # Assertiveness floor plus carrier guarantee (INTEROP-9665; INTEROP-9598
 # precedent in acm-tests-alc). A green step that publishes no test case makes
 # prow render nothing, and a step that publishes an empty carrier asserts
@@ -490,12 +712,6 @@ fi
 # Only the condition and the runner exit code go into the XML: never raw
 # runner output and never a credential.
 # ---------------------------------------------------------------------------
-# _xml_escape STRING: escape STRING for XML text and attribute content.
-_xml_escape() {
-    printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' \
-        -e 's/"/\&quot;/g' -e "s/'/\&apos;/g"
-}
-
 if ((_published_cases == 0)); then
     if [[ ! -d "${_reportsDir}" ]]; then
         _carrierCondition="the runner wrote no reports directory"
