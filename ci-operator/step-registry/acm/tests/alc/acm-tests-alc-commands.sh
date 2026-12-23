@@ -336,6 +336,16 @@ alcRawLog="$(mktemp)"
 # a clean one.
 PublishAlcLog() {
     [[ -n "${alcRawLog}" && -f "${alcRawLog}" ]] || return 0
+    # On cancellation this runs while the suite is still executing. Stop it
+    # and reap it before scrubbing, so the capture file has a settled end and
+    # the report collection below does not run against a runner that is still
+    # writing into the directories it is about to copy. /proc is consulted
+    # rather than 'kill -0' so the normal path -- where the runner has already
+    # exited -- does not emit a "No such process" line on every run.
+    if [[ -n "${alcPid:-}" && -d "/proc/${alcPid}" ]]; then
+        kill -TERM "${alcPid}" || true
+        wait "${alcPid}" || true
+    fi
     if ScrubFile "${alcRawLog}"; then
         cp "${alcRawLog}" "${ARTIFACT_DIR}/alc-test-output.log" || true
         cat "${alcRawLog}"
@@ -452,7 +462,20 @@ if [[ -s "${withheldManifest}" ]]; then
         scrubFailed=1
         # Publish the reason codes without the paths: the counts still tell a
         # reviewer what happened, and no runner-generated text is republished.
-        cut -f1 "${withheldManifest}" | sort | uniq -c > "${ARTIFACT_DIR}/withheld-reports.txt" || true
+        # Counted by literal code name rather than by splitting the manifest,
+        # because the field split is driven by runner-generated paths -- a
+        # filename containing a tab or a newline would shift the columns and
+        # leak runner text through the very fallback meant to prevent it.
+        # Only literal code names and integers are emitted here.
+        {
+            for withheldReason in scrub-failed unreviewed-format malformed-after-scrub; do
+                typeset -i reasonCount=0
+                reasonCount="$(grep -c "^${withheldReason}$(printf '\t')" "${withheldManifest}")" || reasonCount=0
+                if (( reasonCount > 0 )); then
+                    printf '%s\t%s\n' "${reasonCount}" "${withheldReason}"
+                fi
+            done
+        } > "${ARTIFACT_DIR}/withheld-reports.txt" || true
         echo "ERROR: redaction of the withheld-report manifest failed; only its reason codes were published." >&2
     fi
     rm -f "${withheldManifest}"
