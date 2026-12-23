@@ -377,7 +377,9 @@ done
 # ---------------------------------------------------------------------------
 export AWS_CONFIG_FILE="${AWS_CONFIG_FILE:-${CREDS_DIR}/aws_config}"
 if [[ -r "${AWS_CONFIG_FILE}" ]]; then
-  if ! aws configure export-credentials --profile rrp-customer --format process &>/dev/null; then
+  profiles=$(aws configure list-profiles)
+  if grep -Fxq rrp-customer <<<"$profiles" &&
+     ! aws configure export-credentials --profile rrp-customer --format process &>/dev/null; then
     echo "ERROR: customer credentials (rrp-customer) do not work — environment not ready" >&2
     exit 1
   fi
@@ -386,18 +388,13 @@ fi
 # ---------------------------------------------------------------------------
 # 5. Write e2e.env (plain KEY=value, no secrets).
 # ---------------------------------------------------------------------------
-cat > "${E2E_ENV}" <<EOF
-# Suite repo pins, one E2E_SRC_<suite>=<url>@<sha> per registered suite.
-$(env | grep '^E2E_SRC_' | sort)
-BASE_URL=${BASE_URL}
-RHOBS_API_URL=${RHOBS_API_URL:-}
-ZOA_RC_API_URL=${ZOA_RC_API_URL:-}
-ZOA_MC_API_URL=${ZOA_MC_API_URL:-}
-ZOA_DEPLOYMENT_NAME=${ZOA_DEPLOYMENT_NAME:-}
-CLUSTER_PREFIX=${CLUSTER_PREFIX}
-OCP_IMAGE=${OCP_IMAGE}
-AWS_DEFAULT_REGION=${AWS_DEFAULT_REGION}
-EOF
+{
+  echo '# Shell-quoted e2e assignments'
+  for key in "${!E2E_SRC_@}" BASE_URL RHOBS_API_URL ZOA_RC_API_URL ZOA_MC_API_URL ZOA_DEPLOYMENT_NAME CLUSTER_PREFIX OCP_IMAGE AWS_DEFAULT_REGION; do
+    [[ "$key" =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]] || { echo "Invalid e2e variable name" >&2; exit 1; }
+    printf '%s=%q\n' "$key" "${!key-}"
+  done
+} > "${E2E_ENV}"
 
 echo "Wrote ${E2E_ENV}:"
 cat "${E2E_ENV}"
