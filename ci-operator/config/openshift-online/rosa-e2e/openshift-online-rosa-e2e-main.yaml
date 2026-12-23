@@ -42,6 +42,22 @@ tests:
   commands: make unit-test
   container:
     from: src
+
+- as: skill-tests
+  run_if_changed: ^(\.agents/skills/.*|\.skillsaw\.yaml|Makefile)$
+  commands: |
+    python3 -m pip install --quiet PyYAML
+    make skill-test
+  container:
+    from: src
+
+- as: skill-lint
+  run_if_changed: ^(\.agents/skills/.*|\.skillsaw\.yaml|Makefile)$
+  commands: |
+    python3 -m pip install --quiet skillsaw==0.23.0
+    make skill-lint
+  container:
+    from: src
 - as: lint
   commands: |
     unset GOFLAGS
