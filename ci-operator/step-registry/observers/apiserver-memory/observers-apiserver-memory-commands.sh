@@ -44,7 +44,7 @@ except Exception:
     sys.exit(0)
 for r in d.get("data", {}).get("result", []):
     m = r.get("metric", {})
-    series = m.get("instance") or m.get("node") or m.get("pod") or "?"
+    series = m.get("instance") or m.get("node") or m.get("pod") or m.get("job") or "?"
     try:
         value = r["value"][1]
     except (KeyError, IndexError):
@@ -137,7 +137,9 @@ while true; do
   record kas_container_cache 'container_memory_cache{namespace="openshift-kube-apiserver",pod=~"kube-apiserver-.*",container="kube-apiserver"}'
   # Object counts driving the caches: stored objects per resource (sum
   # for cardinality safety) and goroutines
-  record apiserver_storage_objects 'sum(apiserver_storage_objects{apiserver="kube-apiserver"})'
+  # storage objects: aggregate by scrape job (kube-apiserver, and any
+  # aggregated apiserver), robust to per-metric label schemes
+  record apiserver_storage_objects 'sum by (job) (apiserver_storage_objects)'
   record go_goroutines 'go_goroutines{apiserver="kube-apiserver"}'
 
   sleep "${INTERVAL}"
