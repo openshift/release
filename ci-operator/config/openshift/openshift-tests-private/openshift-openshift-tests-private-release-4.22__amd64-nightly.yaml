@@ -4675,6 +4675,170 @@ tests:
     test:
     - chain: openshift-e2e-test-qe
     workflow: baremetal-lab-ipi-virtual-media
+- as: metal-ipi-ovn-vmedia-image-cache-https-ocpbugs-156618
+  capabilities:
+  - intranet
+  cron: 0 0 31 2 *
+  steps:
+    cluster_profile: equinix-ocp-metal-qe
+    env:
+      AUX_HOST: openshift-qe-metal-ci.ocp.eng.rdu2.dc.redhat.com
+      RESERVE_BOOTSTRAP: "false"
+      architecture: amd64
+      masters: "3"
+      workers: "2"
+    test:
+    - as: baremetal-lab-enable-image-cache
+      cli: latest
+      commands: |
+        set -o nounset
+        set -o errexit
+        set -o pipefail
+
+        # OCPBUGS-156618: the installer only sets provisioningOSDownloadURL when
+        # the baremetal install-config sets the deprecated clusterOSImage field,
+        # which the lab vMedia install does not. CBO's EnsureImageCache only
+        # creates the metal3-image-cache DaemonSet when the URL is set, so patch
+        # the Provisioning CR (same effect the customer's install-config had)
+        # to exercise the image-cache download path under test.
+        os_image="$(oc get nodes -o jsonpath='{.items[0].status.nodeInfo.osImage}')"
+        echo "Node OS image: ${os_image}"
+        rhcos_version="$(grep -oE '[0-9]+\.[0-9]+\.[0-9]{8}-[0-9]+' <<<"${os_image}" | head -1 || true)"
+        [[ -n "${rhcos_version}" ]] || { echo "could not parse RHCOS version from: ${os_image}"; exit 1; }
+        stream="rhel-${rhcos_version%.*}"
+        base="https://rhcos.mirror.openshift.com/art/storage/prod/streams/${stream}/builds/${rhcos_version}/x86_64"
+        echo "RHCOS version: ${rhcos_version} (stream ${stream})"
+
+        # The Provisioning webhook requires a sha256 checksum parameter on the
+        # URL; take it from the build metadata published next to the images.
+        meta="$(curl -fsSL --max-time 30 "${base}/meta.json")"
+        for image in "openstack.x86_64.qcow2.gz" "openstack.x86_64.qcow2" "qemu.x86_64.qcow2.gz"; do
+          checksum="$(grep -B2 -A6 "\"rhcos-${rhcos_version}-${image}\"" <<<"${meta}" | grep -oE '"sha256": "[a-f0-9]{64}"' | head -1 | cut -d'"' -f4 || true)"
+          if [[ -z "${checksum}" ]]; then
+            echo "no checksum for ${image} in ${base}/meta.json"
+            continue
+          fi
+          url="${base}/rhcos-${rhcos_version}-${image}?sha256=${checksum}"
+          if curl -fsI --max-time 30 "${url}" >/dev/null; then
+            echo "Using RHCOS image: ${url}"
+            oc patch provisioning provisioning-configuration --type=merge -p "{\"spec\":{\"provisioningOSDownloadURL\":\"${url}\"}}"
+            exit 0
+          fi
+          echo "not reachable: ${url}"
+        done
+        echo "no usable RHCOS image found for ${rhcos_version}"
+        exit 1
+      from: cli
+      resources:
+        requests:
+          cpu: 10m
+          memory: 100Mi
+      timeout: 10m0s
+    - as: baremetal-lab-wait-image-cache
+      cli: latest
+      commands: |
+        set -o nounset
+        set -o errexit
+        set -o pipefail
+
+        # OCPBUGS-156618: without the fix the metal3-machine-os-downloader init
+        # container of the metal3-image-cache DaemonSet gets HTTP 403 Forbidden
+        # from http://metal3-state:6180/images/... and crash-loops, leaving the
+        # baremetal ClusterOperator stuck in Progressing=True ("Applying metal3
+        # resources"). These waits fail the job on a payload without the fix and
+        # let a fixed payload settle before the verification step runs.
+        oc wait co baremetal --for=condition=Available=True --timeout=60m
+        oc wait co baremetal --for=condition=Progressing=False --timeout=60m
+        oc wait co baremetal --for=condition=Degraded=False --timeout=60m
+        oc -n openshift-machine-api wait --for=condition=Available=True ds/metal3-image-cache --timeout=60m
+      from: cli
+      resources:
+        requests:
+          cpu: 10m
+          memory: 100Mi
+      timeout: 4h30m0s
+    - as: baremetal-lab-verify-image-cache-https-download
+      cli: latest
+      commands: |
+        set -o nounset
+        set -o errexit
+        set -o pipefail
+
+        ns=openshift-machine-api
+        init=metal3-machine-os-downloader
+        fail=0
+        bad() { echo "FAIL: $*"; fail=1; }
+        ok() { echo "OK: $*"; }
+
+        version="$(oc get clusterversion version -o jsonpath='{.status.desired.version}')"
+        echo "Cluster version: ${version}"
+        if [[ "${version}" != 4.22.0-0.nightly-* || "${version}" < 4.22.0-0.nightly-2026-12-18-120151 ]]; then
+          bad "installed ${version}, want 4.22.0-0.nightly-2026-12-18-120151 or later (first nightly carrying the fix)"
+        fi
+
+        echo "--- baremetal ClusterOperator ---"
+        avail="$(oc get co baremetal -o jsonpath='{.status.conditions[?(@.type=="Available")].status}')"
+        prog="$(oc get co baremetal -o jsonpath='{.status.conditions[?(@.type=="Progressing")].status}')"
+        deg="$(oc get co baremetal -o jsonpath='{.status.conditions[?(@.type=="Degraded")].status}')"
+        echo "baremetal Available=${avail} Progressing=${prog} Degraded=${deg}"
+        [[ "${avail}" == "True" && "${prog}" == "False" && "${deg}" == "False" ]] || bad "baremetal ClusterOperator is not stable"
+
+        echo "--- metal3-image-cache DaemonSet ---"
+        desired="$(oc -n "${ns}" get ds metal3-image-cache -o jsonpath='{.status.desiredNumberScheduled}')"
+        ready="$(oc -n "${ns}" get ds metal3-image-cache -o jsonpath='{.status.numberReady}')"
+        echo "metal3-image-cache desired=${desired} ready=${ready}"
+        [[ -n "${desired}" && "${desired}" != "0" ]] || bad "metal3-image-cache DaemonSet was not created"
+        [[ "${ready}" == "${desired}" ]] || bad "metal3-image-cache is ready on ${ready}/${desired} nodes"
+
+        echo "--- downloader init container configuration ---"
+        url="$(oc -n "${ns}" get ds metal3-image-cache -o jsonpath="{.spec.template.spec.initContainers[?(@.name==\"${init}\")].env[?(@.name==\"RHCOS_IMAGE_URL\")].value}")"
+        echo "RHCOS_IMAGE_URL=${url}"
+        [[ "${url}" == "https://metal3-state.${ns}.svc.cluster.local:6388/images/"* ]] || bad "RHCOS_IMAGE_URL is not the HTTPS metal3-state:6388 URL: ${url}"
+        [[ "${url}" != "http://"*":6180/"* ]] || bad "RHCOS_IMAGE_URL still uses plain HTTP port 6180: ${url}"
+
+        cafile="$(oc -n "${ns}" get ds metal3-image-cache -o jsonpath="{.spec.template.spec.initContainers[?(@.name==\"${init}\")].env[?(@.name==\"IRONIC_CACERT_FILE\")].value}")"
+        echo "IRONIC_CACERT_FILE=${cafile}"
+        [[ "${cafile}" == "/certs/ironic/ca.crt" ]] || bad "IRONIC_CACERT_FILE is '${cafile}', want /certs/ironic/ca.crt"
+
+        mount="$(oc -n "${ns}" get ds metal3-image-cache -o jsonpath="{.spec.template.spec.initContainers[?(@.name==\"${init}\")].volumeMounts[?(@.name==\"metal3-ironic-tls\")].mountPath}")"
+        echo "metal3-ironic-tls mountPath=${mount}"
+        [[ "${mount}" == "/certs/ironic" ]] || bad "init container does not mount metal3-ironic-tls at /certs/ironic: ${mount}"
+
+        secret="$(oc -n "${ns}" get ds metal3-image-cache -o jsonpath='{.spec.template.spec.volumes[?(@.name=="metal3-ironic-tls")].secret.secretName}')"
+        [[ "${secret}" == "metal3-ironic-tls" ]] || bad "metal3-ironic-tls volume is not backed by the metal3-ironic-tls secret: ${secret}"
+        if oc -n "${ns}" get secret metal3-ironic-tls -o jsonpath='{.data.ca\.crt}' | base64 -d | grep -q "BEGIN CERTIFICATE"; then
+          ok "secret metal3-ironic-tls carries a ca.crt PEM certificate"
+        else
+          bad "secret metal3-ironic-tls has no usable ca.crt"
+        fi
+
+        echo "--- per-node init container status ---"
+        while read -r pod; do
+          state="$(oc -n "${ns}" get pod "${pod}" -o jsonpath='{.status.initContainerStatuses[0].state}')"
+          restarts="$(oc -n "${ns}" get pod "${pod}" -o jsonpath='{.status.initContainerStatuses[0].restartCount}')"
+          echo "${pod}: init container state=${state} restarts=${restarts}"
+          [[ "${restarts}" == "0" ]] || bad "${pod}: init container restarted ${restarts} times"
+          grep -q 'reason: Completed' <<<"${state}" || bad "${pod}: init container has not completed"
+          logs="$(oc -n "${ns}" logs "${pod}" -c "${init}" --tail=200 || true)"
+          if grep -q '403 Forbidden' <<<"${logs}"; then
+            bad "${pod}: downloader logs contain '403 Forbidden'"
+          else
+            ok "${pod}: no '403 Forbidden' in downloader logs"
+          fi
+        done < <(oc -n "${ns}" get pods -o name | grep '^pod/metal3-image-cache' | sed 's|^pod/||')
+
+        if [[ "${fail}" -ne 0 ]]; then
+          exit 1
+        fi
+        echo "OCPBUGS-156618 verification passed"
+      from: cli
+      resources:
+        requests:
+          cpu: 100m
+          memory: 100Mi
+      timeout: 1h0m0s
+    workflow: baremetal-lab-ipi-virtual-media
+  timeout: 12h0m0s
 - as: ibmcloud-short-cert-rotation-f28
   cron: 0 0 31 2 *
   steps:
