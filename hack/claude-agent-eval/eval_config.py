@@ -7,6 +7,7 @@ import json
 import re
 import urllib.error
 import urllib.request
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 import sys
@@ -97,6 +98,7 @@ class ResolvedConfig:  # pylint: disable=too-many-instance-attributes
     config_chain: tuple
     skill: Optional[str]
     harness_config: object
+    warnings: tuple = ()
 
     def as_dict(self):
         """Return the versioned bridge contract without dataclass internals."""
@@ -109,6 +111,7 @@ class ResolvedConfig:  # pylint: disable=too-many-instance-attributes
             "dataset_path": self.dataset_path,
             "config_chain": list(self.config_chain),
             "skill": self.skill,
+            "warnings": list(self.warnings),
         }
 
 
@@ -187,6 +190,12 @@ def _resolve_skill(identity, harness_config):
     return skill
 
 
+def _warning_text(warning):
+    """A stable one-line label for a captured warning, safe to encode as UTF-8."""
+    text = f"{warning.category.__name__}: {warning.message}"
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 def resolve_config(harness, repo, config):
     """Resolve and validate one original config path using the harness APIs."""
     repo = Path(repo).resolve()
@@ -212,10 +221,22 @@ def resolve_config(harness, repo, config):
     # Keep release's structural guard on the merged value. In particular,
     # explicit null must not become the no-threshold default.
     validate_thresholds(merged.get("thresholds", {}))
+    # Record every warning the harness emits while loading the config, such as
+    # a DeprecationWarning for a renamed key that the default filters would
+    # hide, so the runner can surface it. Each is still written to stderr, which
+    # the runner keeps as config-resolution.log. Warnings never fail resolution.
+    captured = []
     try:
-        harness_config = harness_config_module.EvalConfig.from_yaml(config_path)
+        with warnings.catch_warnings(record=True) as captured:
+            warnings.simplefilter("always")
+            harness_config = harness_config_module.EvalConfig.from_yaml(config_path)
     except Exception as error:  # the harness owns structured eval validation
         raise EvalError(f"{identity}: EvalConfig.from_yaml() failed: {type(error).__name__}: {error}") from error
+    finally:
+        for warning in captured:
+            warnings.showwarning(warning.message, warning.category, warning.filename, warning.lineno,
+                                 file=sys.stderr, line=warning.line)
+    config_warnings = tuple(dict.fromkeys(_warning_text(warning) for warning in captured))
 
     models = getattr(harness_config, "models", None)
     model = getattr(models, "skill", None)
@@ -252,7 +273,7 @@ def resolve_config(harness, repo, config):
             raise EvalError(f"{identity}: harness could not resolve dataset.path: {error}") from error
 
     resolved = ResolvedConfig(identity, model, eval_name, {"thresholds": thresholds},
-                              dataset_path, config_chain, skill, harness_config)
+                              dataset_path, config_chain, skill, harness_config, config_warnings)
     try:
         encoded = json.dumps(resolved.as_dict(), ensure_ascii=False, allow_nan=False)
         if json.loads(encoded) != resolved.as_dict():
@@ -264,9 +285,10 @@ def resolve_config(harness, repo, config):
 
 def validate_resolution_result(document, repo, config, eval_cases_dir=""):
     """Validate the child's result file before it enters an eval plan."""
-    if not isinstance(document, dict) or set(document) != {
-            "schema_version", "config", "model", "eval_name", "settings", "dataset_path", "config_chain",
-            "skill"}:
+    required = {"schema_version", "config", "model", "eval_name", "settings", "dataset_path", "config_chain",
+                "skill"}
+    # warnings is optional: a result without it has no warnings.
+    if not isinstance(document, dict) or set(document) not in (required, required | {"warnings"}):
         raise EvalError("config resolver returned an incompatible result schema")
     version = document["schema_version"]
     if not isinstance(version, int) or isinstance(version, bool) or version != RESULT_SCHEMA_VERSION:
@@ -308,8 +330,12 @@ def validate_resolution_result(document, repo, config, eval_cases_dir=""):
     skill = document["skill"]
     if skill is not None and (not isinstance(skill, str) or not skill.strip()):
         raise EvalError("config resolver returned an invalid skill")
+    config_warnings = document.get("warnings", [])
+    if not isinstance(config_warnings, list) or not all(isinstance(item, str) for item in config_warnings):
+        raise EvalError("config resolver returned invalid warnings")
     return {"model": model, "eval_name": eval_name, "settings": {"thresholds": thresholds},
-            "dataset_path": dataset_path, "config_chain": tuple(chain), "skill": skill}
+            "dataset_path": dataset_path, "config_chain": tuple(chain), "skill": skill,
+            "warnings": list(config_warnings)}
 
 
 def _write_result(destination, document):

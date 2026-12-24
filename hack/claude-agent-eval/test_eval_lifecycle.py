@@ -2,6 +2,7 @@
 
 import contextlib
 import dataclasses
+import io
 import json
 from pathlib import Path
 import sys
@@ -388,6 +389,40 @@ class EvalConfig:
             del sys.modules[name]  # Same checkout root, so the bridge would reuse the cached module.
         with self.assertRaisesRegex(runner.EvalError, "missing resolve_skill"):
             config_bridge.resolve_config(harness, self.repo, self.entry["config"])
+
+    def test_harness_config_warnings_are_captured_deduplicated_and_still_logged(self):
+        harness = self.make_fake_harness()
+        config_py = harness / "agent_eval/config.py"
+        config_py.write_text(config_py.read_text().replace(
+            "        raw, _ = load_raw(path)\n",
+            "        import warnings\n"
+            "        for _ in range(2):\n"
+            "            warnings.warn('execution.skill is deprecated', DeprecationWarning)\n"
+            "        warnings.warn('dataset is empty', UserWarning)\n"
+            "        if Path(path).name == 'fail.yaml':\n"
+            "            raise ValueError('bad config')\n"
+            "        raw, _ = load_raw(path)\n"))
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            document = config_bridge.resolve_config(harness, self.repo, self.entry["config"]).as_dict()
+        expected = ["DeprecationWarning: execution.skill is deprecated", "UserWarning: dataset is empty"]
+        self.assertEqual(document["warnings"], expected)
+        self.assertEqual(stderr.getvalue().count("DeprecationWarning: execution.skill is deprecated"), 2)
+        self.assertIn("UserWarning: dataset is empty", stderr.getvalue())
+        resolved = config_bridge.validate_resolution_result(document, self.repo, self.entry["config"])
+        self.assertEqual(resolved["warnings"], expected)
+        legacy = {key: value for key, value in document.items() if key != "warnings"}
+        self.assertEqual(config_bridge.validate_resolution_result(legacy, self.repo, self.entry["config"])
+                         ["warnings"], [])
+        for value in ("one warning", [7], None):
+            with self.subTest(warnings=value), self.assertRaisesRegex(runner.EvalError, "invalid warnings"):
+                config_bridge.validate_resolution_result({**document, "warnings": value}, self.repo,
+                                                         self.entry["config"])
+        failing = self.make_entry("evals/fail.yaml")
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), self.assertRaisesRegex(runner.EvalError, "bad config"):
+            config_bridge.resolve_config(harness, self.repo, failing["config"])
+        self.assertIn("execution.skill is deprecated", stderr.getvalue())
 
     def test_config_resolver_timeout_is_a_preflight_failure(self):
         self.put("setup.sh", "echo started >> setup-count\n")
