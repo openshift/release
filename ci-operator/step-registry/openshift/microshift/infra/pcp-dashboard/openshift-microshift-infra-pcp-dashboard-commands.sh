@@ -14,6 +14,8 @@ LOCAL_ARTIFACTS=$(mktemp -d)
 # but these files are no longer on the hypervisor by the time this post step runs.
 if [ "${JOB_TYPE}" == "presubmit" ]; then
     GCS_JOB_PATH="pr-logs/pull/${REPO_OWNER}_${REPO_NAME}/${PULL_NUMBER}/${JOB_NAME}/${BUILD_ID}"
+elif [ "${JOB_TYPE}" == "batch" ]; then
+    GCS_JOB_PATH="pr-logs/pull/batch/${JOB_NAME}/${BUILD_ID}"
 else
     GCS_JOB_PATH="logs/${JOB_NAME}/${BUILD_ID}"
 fi
@@ -38,18 +40,38 @@ if [ -n "${SCENARIO_FILES}" ]; then
             continue
         fi
         mkdir -p "$(dirname "${dest}")"
-        gsutil -q cp "${gcs_file}" "${dest}" || rm -f "${dest}"
+        # Stage a file only after its download completed and, for an archive,
+        # only when tar can list it, so an archive tar cannot read is skipped
+        if gsutil -q cp "${gcs_file}" "${dest}.download" &&
+            { [[ "${rel}" == *junit.xml ]] || tar -tf "${dest}.download" &>/dev/null; }; then
+            mv -f "${dest}.download" "${dest}"
+        else
+            rm -f "${dest}.download"
+        fi
     done <<< "${SCENARIO_FILES}"
 else
     echo "WARNING: could not find scenario junit.xml or VM PCP archives in GCS at ${SCENARIO_GCS}"
 fi
 
-# Copy hypervisor PCP logs published by the openshift-microshift-infra-pmlogs step
+# Copy hypervisor PCP logs published by the openshift-microshift-infra-pmlogs step.
+# Each entry (a host directory or a file) is copied separately, so a failed copy
+# only discards that entry.
 PMLOGS_GCS="${GCS_BASE}/artifacts/${JOB_NAME_SAFE}/openshift-microshift-infra-pmlogs/artifacts"
-mkdir -p "${LOCAL_ARTIFACTS}/pmlogs"
-if ! gsutil -q cp -r "${PMLOGS_GCS}/*" "${LOCAL_ARTIFACTS}/pmlogs/" ; then
-    echo "WARNING: failed to copy hypervisor pmlogger data, skipping"
-    rm -rf "${LOCAL_ARTIFACTS:?}/pmlogs"
+PMLOGS_ENTRIES=$(gsutil ls "${PMLOGS_GCS}/" 2>/dev/null || true)
+
+if [ -n "${PMLOGS_ENTRIES}" ]; then
+    mkdir -p "${LOCAL_ARTIFACTS}/pmlogs"
+    while IFS= read -r gcs_entry; do
+        name=$(basename "${gcs_entry}")
+        # Skip entry names that would be copied outside the pmlogs directory
+        [[ -n "${name}" && "${name}" != . && "${name}" != .. ]] || continue
+        if ! gsutil -q cp -r "${PMLOGS_GCS}/${name}" "${LOCAL_ARTIFACTS}/pmlogs/" ; then
+            echo "WARNING: failed to copy hypervisor pmlogger data ${name}, skipping"
+            rm -rf "${LOCAL_ARTIFACTS:?}/pmlogs/${name}"
+        fi
+    done <<< "${PMLOGS_ENTRIES}"
+else
+    echo "WARNING: could not find hypervisor pmlogger data in GCS at ${PMLOGS_GCS}"
 fi
 
 # Generate the interactive PCP dashboard (stored as a regular artifact)
