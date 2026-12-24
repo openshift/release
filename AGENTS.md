@@ -4,6 +4,10 @@ This file provides guidance to coding agents working with this repository.
 
 This repository holds OpenShift cluster manifests, component build manifests and CI workflow configuration for OpenShift component repositories for both OKD and OCP.
 
+## Commit signing
+
+Every commit created in this repository must be signed. Use `git commit -S` unless repository/user configuration already enables `commit.gpgsign`; do not use `--no-gpg-sign`. When amending or rebasing, preserve or re-sign commits. Before pushing a PR branch, verify every commit in the PR range and do not push if any commit is unsigned or fails signature verification. Use the repository/user-configured SSH or GPG signing key; do not create or change signing keys.
+
 ## Documentation
 
 Additional documentation and references for working with this repository:
