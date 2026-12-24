@@ -1,0 +1,45 @@
+ref:
+  as: mco-conf-day2-kernel-watermarks
+  from: cli
+  commands: mco-conf-day2-kernel-watermarks-commands.sh
+  resources:
+    requests:
+      cpu: 10m
+      memory: 100Mi
+  env:
+    - name: MCO_CONF_DAY2_WATERMARK_MCPS
+      default: "master"
+      documentation: |
+        Space-separated list containing the names of the MachineConfigPools
+        where the kernel reclaim watermarks will be configured
+    - name: MCO_CONF_DAY2_WATERMARK_SCALE_FACTOR
+      default: "125"
+      documentation: |
+        Value for vm.watermark_scale_factor. The kernel default is 10 (0.1% of
+        managed memory between watermarks). 125 (1.25%) is the RHEL-recommended
+        value for latency-sensitive hosts as it makes kswapd start reclaiming
+        earlier and more gradually.
+    - name: MCO_CONF_DAY2_WATERMARK_MIN_FREE_KBYTES
+      default: "262144"
+      documentation: |
+        Value for vm.min_free_kbytes in kB. The kernel default is derived from
+        RAM size (roughly 0.4%, e.g. ~66MB on a 16GB node). 262144 (256MB)
+        keeps a real cushion of free memory so transient allocations are
+        absorbed by background reclaim instead of a direct-reclaim stall.
+    - name: MCO_CONF_DAY2_WATERMARK_TIMEOUT
+      default: "45m"
+      documentation: |
+        Maximum time that we will wait for a single pool to be updated with
+        the new MachineConfig. The default 45m value is valid for pools with
+        up to 3 nodes.
+  documentation: |-
+    This step creates a MachineConfig that writes vm.watermark_scale_factor and
+    vm.min_free_kbytes to /etc/sysctl.d/75-kernel-reclaim-watermarks.conf on the
+    nodes of the given MachineConfigPools, waits for the pools to be updated
+    and verifies the values are live on every node of the pools.
+
+    The goal is to soften memory reclaim storms on control-plane nodes: with
+    the kernel defaults (watermark_scale_factor=10, min_free_kbytes~66MB on a
+    16GB node) a transient multi-GB allocation drops the node straight through
+    all watermarks into direct reclaim, which stalls etcd WAL fsyncs. Raising
+    both values makes kswapd reclaim in the background with a real cushion.
