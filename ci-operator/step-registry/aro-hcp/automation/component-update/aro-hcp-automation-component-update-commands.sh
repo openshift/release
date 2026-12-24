@@ -77,9 +77,10 @@ notify() {
   debug "slack: notification sent successfully"
 }
 
-# The success path must not fail the job: the PR already exists.
+# The success path must not fail the job: the PR already exists. notify exits
+# on failure, so run it in a subshell to contain that exit.
 notify_soft() {
-  notify "$@" || log "slack: notification failed; the run succeeded, continuing"
+  ( notify "$@" ) || log "slack: notification failed; the run succeeded, continuing"
 }
 
 # Precheck: run from the job checkout, not the image copy
@@ -205,7 +206,7 @@ cat "${RELEASE_ERROR}" >&2 || true
 cat "${RELEASE_OUTPUT}" >&2 || true
 
 if [[ ${#REHEARSAL_FLAGS[@]} -gt 0 ]]; then
-  log "rehearsal: ${COMPONENT} committed locally without publishing"
+  log "rehearsal: ${COMPONENT} ran read-only without publishing"
   exit 0
 fi
 
