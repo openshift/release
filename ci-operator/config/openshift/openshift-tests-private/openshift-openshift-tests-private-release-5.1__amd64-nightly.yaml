@@ -4212,26 +4212,6 @@ tests:
       workers: "2"
     pre:
     - chain: baremetal-lab-ipi-conf-virtual-media
-    - as: baremetal-lab-apiserver-modern-strict
-      cli: latest
-      commands: |
-        awk 'NR==1 { match($0, /^[ ]*/); n=RLENGTH } { print substr($0, n+1) }' <<'EOF' > "${SHARED_DIR}/manifest_99-apiserver-tls.yaml"
-        apiVersion: config.openshift.io/v1
-        kind: APIServer
-        metadata:
-          name: cluster
-        spec:
-          tlsSecurityProfile:
-            type: Modern
-          tlsAdherence: StrictAllComponents
-        EOF
-        echo "Wrote ${SHARED_DIR}/manifest_99-apiserver-tls.yaml"
-        cat "${SHARED_DIR}/manifest_99-apiserver-tls.yaml"
-      from: cli
-      resources:
-        requests:
-          cpu: 100m
-          memory: 100Mi
     - chain: baremetal-lab-ipi-install
     test:
     - as: baremetal-lab-verify-tls-groups-gate-off
@@ -4244,6 +4224,12 @@ tests:
         fail=0
         bad() { echo "FAIL: $*"; fail=1; }
         ok() { echo "OK: $*"; }
+        oc patch apiserver cluster --type=merge \
+          -p '{"spec":{"tlsSecurityProfile":{"type":"Modern","modern":{}},"tlsAdherence":"StrictAllComponents"}}'
+        oc wait co/baremetal --for=condition=Progressing=False --timeout=360s
+        oc wait co/baremetal --for=condition=Available=True --timeout=120s
+        oc -n "${ns}" rollout status ds/ironic-proxy --timeout=360s
+        oc -n "${ns}" rollout status deploy/metal3 --timeout=360s
         version="$(oc get clusterversion version -o jsonpath='{.status.desired.version}')"
         echo "Cluster version: ${version}"
         [[ "${version}" == 5.1.0-0.nightly-* ]] || bad "installed ${version}, want a 5.1 nightly payload"
@@ -4311,10 +4297,24 @@ tests:
         else
           ok "ironic-proxy log has no AH02407 or AH00016"
         fi
+        oc patch provisioning provisioning-configuration --type=merge \
+          -p '{"spec":{"virtualMediaServerTLS":{"minTLSVersion":"VersionTLS12","groups":["X25519","secp384r1"]}}}'
+        oc -n "${ns}" rollout status deploy/metal3 --timeout=360s || bad "metal3 did not roll out the OCPBUGS-159927 override"
+        vmedia_env="$(oc -n "${ns}" set env deploy/metal3 -c metal3-httpd --list | grep -E '^IRONIC_(TLS|VMEDIA)_CURVES=' || true)"
+        if grep -qx 'IRONIC_VMEDIA_CURVES=secp384r1' <<<"${vmedia_env}"; then
+          ok "OCPBUGS-159927 filtered FIPS-unusable virtual media groups"
+        else
+          bad "OCPBUGS-159927 did not filter FIPS-unusable virtual media groups (got: ${vmedia_env})"
+        fi
+        if grep -q '^IRONIC_TLS_CURVES=' <<<"${vmedia_env}"; then
+          bad "OCPBUGS-159927 virtual media override leaked into IRONIC_TLS_CURVES"
+        else
+          ok "OCPBUGS-159927 virtual media override did not affect IRONIC_TLS_CURVES"
+        fi
         if [[ "${fail}" -ne 0 ]]; then
           exit 1
         fi
-        echo "OCPBUGS-158427 verification passed"
+        echo "OCPBUGS-158427 and OCPBUGS-159927 verification passed"
       from: cli
       resources:
         requests:
