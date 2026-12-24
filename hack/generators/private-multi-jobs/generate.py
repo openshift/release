@@ -12,6 +12,7 @@ def private_job(source):
     job = copy.deepcopy(source)
     job['name'] += '-priv'
     job['hidden'] = True
+    job['prowjob_defaults'] = {'tenant_id': 'deck-internal'}
     # Match prowgen's release_controller setting: only the release controller
     # normally launches these jobs, rather than the public job's regular cadence.
     job.pop('interval', None)
