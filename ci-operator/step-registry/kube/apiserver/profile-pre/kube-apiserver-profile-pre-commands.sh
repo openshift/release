@@ -86,7 +86,11 @@ set -e
 echo "$KC_B64" | base64 -d > /tmp/memprofile-kubeconfig 2>/dev/null
 export KUBECONFIG=/tmp/memprofile-kubeconfig
 OC="/usr/bin/oc --insecure-skip-tls-verify --server=https://$NODE_IP:6443"
-for ep in "heap-live.txt:/debug/pprof/heap?debug=1&gc=1" "heap.pb.gz:/debug/pprof/heap" "goroutine.txt:/debug/pprof/goroutine?debug=1" "allocs.txt:/debug/pprof/allocs?debug=1"; do
+# Capture the unforced protobuf FIRST: the gc=1 fetch forces a GC and a
+# later unforced capture would then just re-read the same post-GC state
+# (observed: byte-identical totals in rehearsal), erasing the
+# live-vs-garbage distinction between the two.
+for ep in "heap.pb.gz:/debug/pprof/heap" "heap-live.txt:/debug/pprof/heap?debug=1&gc=1" "goroutine.txt:/debug/pprof/goroutine?debug=1" "allocs.txt:/debug/pprof/allocs?debug=1"; do
   out="${ep%%:*}"; path="${ep#*:}"
   if $OC get --raw "$path" > "/tmp/memprofile-$out" 2>"/tmp/memprofile-$out.err"; then
     echo "CAPTURED $out $(wc -c < /tmp/memprofile-$out)"
