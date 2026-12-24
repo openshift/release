@@ -47,17 +47,10 @@ tests:
     python3.12 -m pytest
   container:
     from: tests-image
-- as: schema-check
+- as: registry-check
   commands: |
     export HOME=/tmp
-    python3.12 -m orgindex_schema > /tmp/schema.generated.json
-    diff -u index.schema.json /tmp/schema.generated.json
-  container:
-    from: tests-image
-- as: compat-check
-  commands: |
-    export HOME=/tmp
-    python3.12 scripts/schema_compat.py
+    PYTHONPATH=src python3.12 -m scripts.registry --check
   container:
     from: tests-image
 - as: minimum-versions
