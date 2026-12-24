@@ -4706,18 +4706,27 @@ tests:
         rhcos_version="$(grep -oE '[0-9]+\.[0-9]+\.[0-9]{8}-[0-9]+' <<<"${os_image}" | head -1 || true)"
         [[ -n "${rhcos_version}" ]] || { echo "could not parse RHCOS version from: ${os_image}"; exit 1; }
         stream="rhel-${rhcos_version%.*}"
+        base="https://rhcos.mirror.openshift.com/art/storage/prod/streams/${stream}/builds/${rhcos_version}/x86_64"
         echo "RHCOS version: ${rhcos_version} (stream ${stream})"
 
+        # The Provisioning webhook requires a sha256 checksum parameter on the
+        # URL; take it from the build metadata published next to the images.
+        meta="$(curl -fsSL --max-time 30 "${base}/meta.json")"
         for image in "openstack.x86_64.qcow2.gz" "openstack.x86_64.qcow2" "qemu.x86_64.qcow2.gz"; do
-          url="https://rhcos.mirror.openshift.com/art/storage/prod/streams/${stream}/builds/${rhcos_version}/x86_64/rhcos-${rhcos_version}-${image}"
+          checksum="$(grep -B2 -A6 "\"rhcos-${rhcos_version}-${image}\"" <<<"${meta}" | grep -oE '"sha256": "[a-f0-9]{64}"' | head -1 | cut -d'"' -f4 || true)"
+          if [[ -z "${checksum}" ]]; then
+            echo "no checksum for ${image} in ${base}/meta.json"
+            continue
+          fi
+          url="${base}/rhcos-${rhcos_version}-${image}?sha256=${checksum}"
           if curl -fsI --max-time 30 "${url}" >/dev/null; then
             echo "Using RHCOS image: ${url}"
             oc patch provisioning provisioning-configuration --type=merge -p "{\"spec\":{\"provisioningOSDownloadURL\":\"${url}\"}}"
             exit 0
           fi
-          echo "not found: ${url}"
+          echo "not reachable: ${url}"
         done
-        echo "no reachable RHCOS image found for ${rhcos_version}"
+        echo "no usable RHCOS image found for ${rhcos_version}"
         exit 1
       from: cli
       resources:
