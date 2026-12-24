@@ -100,6 +100,23 @@ ossm_allow_kiali_cr_in_control_plane() {
     fi
 }
 
+# Kiali master install-bookinfo-demo.sh calls this script, but openshift-mcp-server
+# release fetch-bookinfo-hack does not download it yet. Fetch it alongside the
+# other bookinfo hack files before make install-bookinfo-openshift.
+ossm_ensure_bookinfo_podmonitor_script() {
+    local demo_dir="${BOOKINFO_DEMO_DIR:-$(pwd)/hack/kiali/bookinfo-hack}"
+    local ref="${KIALI_BOOKINFO_REF:-master}"
+    local script="${demo_dir}/ensure-openshift-istio-proxies-podmonitor.sh"
+    local url="https://raw.githubusercontent.com/kiali/kiali/${ref}/hack/istio/ensure-openshift-istio-proxies-podmonitor.sh"
+    if [[ -x "${script}" ]]; then
+        return 0
+    fi
+    echo "Fetching ${script} from kiali/kiali@${ref} (missing from mcp-server fetch-bookinfo-hack)"
+    mkdir -p "${demo_dir}"
+    curl -fsSL --connect-timeout 10 --max-time 120 "${url}" -o "${script}"
+    chmod a+x "${script}"
+}
+
 cleanup() {
     make stop-server || true
     if [[ "${netobserv_port_forward}" == true ]]; then
@@ -231,6 +248,8 @@ case "${EVAL_SUITE:-}" in
                 ISTIO_VERSION="${ISTIO_VERSION}"
             bash hack/kiali/install-ossm-release.sh -c oc -cpn "${kiali_cp_namespace}" \
                 install-kiali-support
+            make fetch-bookinfo-hack
+            ossm_ensure_bookinfo_podmonitor_script
             make install-bookinfo-openshift KUBERNETES_CLI=oc \
                 BOOKINFO_CP_NAMESPACE="${kiali_cp_namespace}" \
                 BOOKINFO_NAMESPACE="${bookinfo_namespace}"
@@ -243,6 +262,8 @@ case "${EVAL_SUITE:-}" in
                 echo "ERROR: Bookinfo eval requires Istio revision ${bookinfo_istio_revision} (IstioRevisionTag or Istio CR)" >&2
                 exit 1
             fi
+            make fetch-bookinfo-hack
+            ossm_ensure_bookinfo_podmonitor_script
             make install-bookinfo-openshift KUBERNETES_CLI=oc \
                 BOOKINFO_CP_NAMESPACE="${kiali_cp_namespace}" \
                 BOOKINFO_NAMESPACE="${bookinfo_namespace}" \
