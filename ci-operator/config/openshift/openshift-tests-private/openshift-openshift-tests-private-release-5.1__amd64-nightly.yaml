@@ -4226,6 +4226,12 @@ tests:
         ok() { echo "OK: $*"; }
         oc patch apiserver cluster --type=merge \
           -p '{"spec":{"tlsSecurityProfile":{"type":"Modern","modern":{}},"tlsAdherence":"StrictAllComponents"}}'
+        for i in $(seq 1 36); do
+          if oc -n "${ns}" set env ds/ironic-proxy -c ironic-proxy --list | grep -q '^IRONIC_SSL_PROTOCOL='; then
+            break
+          fi
+          sleep 5
+        done
         oc wait co/baremetal --for=condition=Progressing=False --timeout=360s
         oc wait co/baremetal --for=condition=Available=True --timeout=120s
         oc -n "${ns}" rollout status ds/ironic-proxy --timeout=360s
@@ -4299,6 +4305,12 @@ tests:
         fi
         oc patch provisioning provisioning-configuration --type=merge \
           -p '{"spec":{"virtualMediaServerTLS":{"minTLSVersion":"VersionTLS12","groups":["X25519","secp384r1"]}}}'
+        for i in $(seq 1 36); do
+          if oc -n "${ns}" set env deploy/metal3 -c metal3-httpd --list | grep -q '^IRONIC_VMEDIA_CURVES='; then
+            break
+          fi
+          sleep 5
+        done
         oc -n "${ns}" rollout status deploy/metal3 --timeout=360s || bad "metal3 did not roll out the OCPBUGS-159927 override"
         vmedia_env="$(oc -n "${ns}" set env deploy/metal3 -c metal3-httpd --list | grep -E '^IRONIC_(TLS|VMEDIA)_CURVES=' || true)"
         if grep -qx 'IRONIC_VMEDIA_CURVES=secp384r1' <<<"${vmedia_env}"; then
