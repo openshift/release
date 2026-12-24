@@ -98,6 +98,9 @@ tests:
     env:
       COMPUTE_NODE_REPLICAS: "1"
       CONTROL_PLANE_REPLICAS: "1"
+      DATADOG_CI_DRY_RUN: "true"
+      DATADOG_CI_UPLOAD: "true"
+      DATADOG_SITE: datadoghq.eu
       EXTENSION_BINARY_OVERRIDE_EXCLUDE_TAGS: ovn-kubernetes
       EXTENSION_BINARY_PATH: /usr/bin/wmco-tests-ext.gz
       EXTENSION_COMPONENT_NAME: windows-machine-config-operator
@@ -105,6 +108,9 @@ tests:
       TEST_ARGS: --monitor=e2e-test-analyzer
       TEST_SKIPS: \[node-proxy\]\|\[tls-adherence\]
       TEST_SUITE: windows-machine-config-operator/all
+    post:
+    - chain: ipi-deprovision
+    - ref: windows-e2e-ote-datadog-upload
     test:
     - as: wmco-setup-and-test
       cli: latest
@@ -130,7 +136,7 @@ tests:
           memory: 400Mi
       timeout: 2h15m0s
     - ref: openshift-tests-extension-setup-out-of-payload
-    - ref: openshift-e2e-test
+    - ref: windows-e2e-ote-test
     workflow: ipi-aws-ovn-hybrid
 - always_run: false
   as: aws-e2e-ote-tls
