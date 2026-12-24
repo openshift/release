@@ -219,10 +219,16 @@ case "${EVAL_SUITE:-}" in
                 echo "ERROR: could not resolve Sail Istio default version from CRD istios.sailoperator.io" >&2
                 exit 1
             fi
+            # Sail Istio/IstioCNI CRD enums require a leading "v" (e.g. v1.30.1).
+            if [[ "${ISTIO_VERSION}" != v* ]]; then
+                ISTIO_VERSION="v${ISTIO_VERSION}"
+            fi
             echo "Using Sail Istio version ${ISTIO_VERSION}"
-            export ISTIO_VERSION
+            # Pass on the make command line: build/kiali.mk sets
+            # ISTIO_VERSION = 1.31.0 (no "v"), which overrides a shell export.
             make ossm-install-istio KUBERNETES_CLI=oc \
-                BOOKINFO_CP_NAMESPACE="${kiali_cp_namespace}"
+                BOOKINFO_CP_NAMESPACE="${kiali_cp_namespace}" \
+                ISTIO_VERSION="${ISTIO_VERSION}"
             bash hack/kiali/install-ossm-release.sh -c oc -cpn "${kiali_cp_namespace}" \
                 install-kiali-support
             make install-bookinfo-openshift KUBERNETES_CLI=oc \
