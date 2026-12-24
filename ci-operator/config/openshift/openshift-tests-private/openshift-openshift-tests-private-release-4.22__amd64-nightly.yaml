@@ -4688,6 +4688,43 @@ tests:
       masters: "3"
       workers: "2"
     test:
+    - as: baremetal-lab-enable-image-cache
+      cli: latest
+      commands: |
+        set -o nounset
+        set -o errexit
+        set -o pipefail
+
+        # OCPBUGS-156618: the installer only sets provisioningOSDownloadURL when
+        # the baremetal install-config sets the deprecated clusterOSImage field,
+        # which the lab vMedia install does not. CBO's EnsureImageCache only
+        # creates the metal3-image-cache DaemonSet when the URL is set, so patch
+        # the Provisioning CR (same effect the customer's install-config had)
+        # to exercise the image-cache download path under test.
+        os_image="$(oc get nodes -o jsonpath='{.items[0].status.nodeInfo.osImage}')"
+        echo "Node OS image: ${os_image}"
+        rhcos_version="$(grep -oE '[0-9]+\.[0-9]+\.[0-9]{8}-[0-9]+' <<<"${os_image}" | head -1 || true)"
+        [[ -n "${rhcos_version}" ]] || { echo "could not parse RHCOS version from: ${os_image}"; exit 1; }
+        stream="rhel-${rhcos_version%.*}"
+        echo "RHCOS version: ${rhcos_version} (stream ${stream})"
+
+        for image in "openstack.x86_64.qcow2.gz" "openstack.x86_64.qcow2" "qemu.x86_64.qcow2.gz"; do
+          url="https://rhcos.mirror.openshift.com/art/storage/prod/streams/${stream}/builds/${rhcos_version}/x86_64/rhcos-${rhcos_version}-${image}"
+          if curl -fsI --max-time 30 "${url}" >/dev/null; then
+            echo "Using RHCOS image: ${url}"
+            oc patch provisioning provisioning-configuration --type=merge -p "{\"spec\":{\"provisioningOSDownloadURL\":\"${url}\"}}"
+            exit 0
+          fi
+          echo "not found: ${url}"
+        done
+        echo "no reachable RHCOS image found for ${rhcos_version}"
+        exit 1
+      from: cli
+      resources:
+        requests:
+          cpu: 10m
+          memory: 100Mi
+      timeout: 10m0s
     - as: baremetal-lab-wait-image-cache
       cli: latest
       commands: |
