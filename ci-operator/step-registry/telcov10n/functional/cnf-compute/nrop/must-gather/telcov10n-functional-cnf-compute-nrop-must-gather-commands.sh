@@ -3,6 +3,10 @@ set -e
 set -o pipefail
 set -x
 
+if [[ -f ${SHARED_DIR}/nrop-param-overrides.sh ]]; then
+    source ${SHARED_DIR}/nrop-param-overrides.sh
+fi
+
 ECO_CI_CD_INVENTORY_PATH="/eco-ci-cd/inventories/ocp-deployment"
 
 echo "Checking if the job should be skipped..."
@@ -24,7 +28,7 @@ for file in ${SHARED_DIR}/*; do
 done
 
 echo "Set CLUSTER_NAME env var"
-if [[ -f "${SHARED_DIR}/cluster_name" ]]; then
+if [[ -z ${NROP_CLUSTER_NAME_OVERRIDDEN:-} && -f ${SHARED_DIR}/cluster_name ]]; then
     CLUSTER_NAME=$(cat "${SHARED_DIR}/cluster_name")
 fi
 

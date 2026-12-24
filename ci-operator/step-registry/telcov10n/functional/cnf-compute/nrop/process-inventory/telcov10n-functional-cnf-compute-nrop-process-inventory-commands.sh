@@ -45,12 +45,38 @@ process_inventory() {
     echo "Processing complete. Check \"${dest_file}\""
 }
 
+save_param_overrides() {
+    local overrides_file="${SHARED_DIR}/nrop-param-overrides.sh"
+    local override name
+    : > "${overrides_file}"
+    NROP_CLUSTER_NAME_OVERRIDDEN=
+    for override in ${!MULTISTAGE_PARAM_OVERRIDE_@}; do
+        name=${override#MULTISTAGE_PARAM_OVERRIDE_}
+        if [[ -n ${!override} ]]; then
+            printf -v "${name}" '%s' "${!override}"
+            export "${name?}"
+            printf 'export %s=%q\n' "${name}" "${!override}" >> "${overrides_file}"
+            if [[ ${name} == CLUSTER_NAME ]]; then
+                NROP_CLUSTER_NAME_OVERRIDDEN=true
+                printf 'export NROP_CLUSTER_NAME_OVERRIDDEN=true\n' >> "${overrides_file}"
+            fi
+        fi
+    done
+}
+
 main() {
+    save_param_overrides
+
+    echo "RUN_POD_TESTS=${RUN_POD_TESTS}"
+    echo "RUN_CONTAINER_TESTS=${RUN_CONTAINER_TESTS}"
+    echo "RUN_REBOOT_TESTS=${RUN_REBOOT_TESTS}"
+    if [[ "${RUN_POD_TESTS}" != "true" && "${RUN_CONTAINER_TESTS}" != "true" && "${RUN_REBOOT_TESTS}" != "true" ]]; then
+        echo "No e2e phase is enabled, skipping e2e steps."
+        touch "${SHARED_DIR}/skip.txt"
+    fi
 
     echo "Set CLUSTER_NAME env var"
-    if [[ -n "${MULTISTAGE_PARAM_OVERRIDE_CLUSTER_NAME:-}" ]]; then
-        CLUSTER_NAME="${MULTISTAGE_PARAM_OVERRIDE_CLUSTER_NAME}"
-    elif [[ -f "${SHARED_DIR}/cluster_name" ]]; then
+    if [[ -z ${NROP_CLUSTER_NAME_OVERRIDDEN:-} && -f ${SHARED_DIR}/cluster_name ]]; then
         CLUSTER_NAME=$(cat "${SHARED_DIR}/cluster_name")
     fi
     export CLUSTER_NAME=${CLUSTER_NAME}
