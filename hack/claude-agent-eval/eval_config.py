@@ -196,6 +196,26 @@ def _warning_text(warning):
     return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
+def _load_harness_config(harness_config_module, config_path):
+    """Run EvalConfig.from_yaml() and return its config and the warnings it emitted.
+
+    Every warning is recorded, such as a DeprecationWarning for a renamed key
+    that the default filters would hide, so the runner can surface it. Each is
+    still written to stderr, which the runner keeps as config-resolution.log,
+    even when from_yaml() raises. Warnings never fail resolution.
+    """
+    captured = []
+    try:
+        with warnings.catch_warnings(record=True) as captured:
+            warnings.simplefilter("always")
+            harness_config = harness_config_module.EvalConfig.from_yaml(config_path)
+    finally:
+        for warning in captured:
+            warnings.showwarning(warning.message, warning.category, warning.filename, warning.lineno,
+                                 file=sys.stderr, line=warning.line)
+    return harness_config, tuple(dict.fromkeys(_warning_text(warning) for warning in captured))
+
+
 def resolve_config(harness, repo, config):
     """Resolve and validate one original config path using the harness APIs."""
     repo = Path(repo).resolve()
@@ -221,22 +241,10 @@ def resolve_config(harness, repo, config):
     # Keep release's structural guard on the merged value. In particular,
     # explicit null must not become the no-threshold default.
     validate_thresholds(merged.get("thresholds", {}))
-    # Record every warning the harness emits while loading the config, such as
-    # a DeprecationWarning for a renamed key that the default filters would
-    # hide, so the runner can surface it. Each is still written to stderr, which
-    # the runner keeps as config-resolution.log. Warnings never fail resolution.
-    captured = []
     try:
-        with warnings.catch_warnings(record=True) as captured:
-            warnings.simplefilter("always")
-            harness_config = harness_config_module.EvalConfig.from_yaml(config_path)
+        harness_config, config_warnings = _load_harness_config(harness_config_module, config_path)
     except Exception as error:  # the harness owns structured eval validation
         raise EvalError(f"{identity}: EvalConfig.from_yaml() failed: {type(error).__name__}: {error}") from error
-    finally:
-        for warning in captured:
-            warnings.showwarning(warning.message, warning.category, warning.filename, warning.lineno,
-                                 file=sys.stderr, line=warning.line)
-    config_warnings = tuple(dict.fromkeys(_warning_text(warning) for warning in captured))
 
     models = getattr(harness_config, "models", None)
     model = getattr(models, "skill", None)
