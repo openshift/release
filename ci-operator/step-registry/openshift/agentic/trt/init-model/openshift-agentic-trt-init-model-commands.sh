@@ -857,7 +857,8 @@ agentic_ci() {
     local prompt="$1"; shift
     # Codex may redact prompt text in OTEL. Preserve the initial harness prompt
     # privately for extraction; resumed/nudge prompts must not replace it.
-    if [[ "${EVAL_MODE:-}" != "true" && ! -s "${SESSION_PROMPT_FILE}" ]]; then
+    if [[ "${TRT_PRIVATE_CONTEXT:-false}" != true && "${EVAL_MODE:-}" != "true" &&
+          ! -s "${SESSION_PROMPT_FILE}" ]]; then
         (umask 077 && printf '%s' "${prompt}" > "${SESSION_PROMPT_FILE}")
     fi
     if [[ -n "${MULTISTAGE_PARAM_OVERRIDE_AGENT_MODEL:-}" ]]; then
@@ -975,11 +976,15 @@ agentic_ci() {
     fi
     local rc=0
     if [[ -n "${timeout_seconds}" ]]; then
-        TMPDIR="${run_tmp}" timeout "${timeout_seconds}" "${invoke[@]}" "${cmd[@]}" 2>&1 | tee -a "${WORKDIR}/artifacts/claude-output.log" || rc=${PIPESTATUS[0]}
+        invoke+=(timeout "${timeout_seconds}")
+    fi
+    if [[ "${TRT_PRIVATE_CONTEXT:-false}" == true ]]; then
+        # Raw model output and telemetry can echo input Jira bodies.
+        TMPDIR="${run_tmp}" "${invoke[@]}" "${cmd[@]}" >/dev/null 2>&1 || rc=$?
     else
         TMPDIR="${run_tmp}" "${invoke[@]}" "${cmd[@]}" 2>&1 | tee -a "${WORKDIR}/artifacts/claude-output.log" || rc=${PIPESTATUS[0]}
+        find "${run_tmp}" -name 'claude-otel.jsonl' -type f -exec cat {} + >> "${OTEL_LOG}" 2>/dev/null || true
     fi
-    find "${run_tmp}" -name 'claude-otel.jsonl' -type f -exec cat {} + >> "${OTEL_LOG}" 2>/dev/null || true
     rm -rf "${run_tmp}"
     return $rc
 }
@@ -1269,7 +1274,7 @@ PY
 }
 
 finalize_session_metrics() {
-    if [[ "${EVAL_MODE:-}" == "true" ]]; then
+    if [[ "${TRT_PRIVATE_CONTEXT:-false}" == true || "${EVAL_MODE:-}" == "true" ]]; then
         rm -f "${SESSION_PROMPT_FILE}"
         return 0
     fi
