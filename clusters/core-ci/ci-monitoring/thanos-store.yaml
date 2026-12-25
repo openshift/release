@@ -1,0 +1,102 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
+  name: thanos-store-nonroot
+subjects:
+- kind: ServiceAccount
+  name: thanos-store-ci-metrics
+  namespace: ci-monitoring
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:openshift:scc:nonroot-v2
+---
+apiVersion: monitoring.thanos.io/v1alpha1
+kind: ThanosStore
+metadata:
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
+  name: ci-metrics
+  namespace: ci-monitoring
+spec:
+  # One replica is enough for SHIP/Grafana lookbacks; each replica otherwise
+  # re-syncs the full 8d index-header set and races the startup probe.
+  replicas: 1
+  shardingStrategy:
+    type: block
+    shards: 1
+  objectStorageConfig:
+    name: thanos-object-storage
+    key: thanos.yaml
+  # Receive ships 30m blocks; keep recently deletion-marked blocks queryable.
+  ignoreDeletionMarksDelay: 24h
+  # Limit served history to the Tide/SHIP 7d baseline plus slack. Without Compact,
+  # each loaded block still costs index-header disk; keep the window tight.
+  timeRangeConfig:
+    minTime: -8d
+  blockConfig:
+    blockDiscoveryStrategy: concurrent
+    blockMetaFetchConcurrency: 64
+  indexHeaderConfig:
+    enableLazyReader: true
+    lazyDownloadStrategy: lazy
+  # Avoid multi-minute fsGroup chown of hundreds of thousands of index-header
+  # files on every restart (keeps pods Ready so Query DNS SRV can resolve).
+  securityContext:
+    fsGroup: 1001
+    fsGroupChangePolicy: OnRootMismatch
+  # 50Gi filled on first sync (~42k uncompacted 30m blocks). Size for an 8d
+  # window plus query-time header downloads; Compact will shrink this over time.
+  storage:
+    size: 500Gi
+  resourceRequirements:
+    requests:
+      cpu: "2"
+      memory: 16Gi
+    limits:
+      cpu: "8"
+      memory: 32Gi
+  additionalEnv:
+  - name: AWS_ROLE_ARN
+    valueFrom:
+      secretKeyRef:
+        name: thanos-aws-credentials
+        key: role-arn
+  - name: AWS_WEB_IDENTITY_TOKEN_FILE
+    value: "/var/run/secrets/aws/token"
+  additionalVolumes:
+  - name: aws-token
+    projected:
+      sources:
+      - serviceAccountToken:
+          audience: sts.amazonaws.com
+          expirationSeconds: 3600
+          path: token
+  additionalVolumeMounts:
+  - name: aws-token
+    mountPath: /var/run/secrets/aws
+    readOnly: true
+  affinity:
+    nodeAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 90
+        preference:
+          matchExpressions:
+          - key: kubernetes.io/arch
+            operator: In
+            values:
+            - arm64
+    podAntiAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        podAffinityTerm:
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/component: object-storage-gateway
+          topologyKey: kubernetes.io/hostname
+  logFormat: logfmt
+  imagePullPolicy: IfNotPresent
+  podDisruptionBudgetConfig:
+    enable: true
