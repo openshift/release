@@ -96,7 +96,7 @@ releases:
       product: ocp
       relative: 1
       stream: ci
-      version: "5.2"
+      version: "5.0"
   latest:
     integration:
       include_built_images: true
@@ -106,17 +106,22 @@ releases:
     candidate:
       product: ocp
       stream: ci
-      version: "5.2"
+      version: "5.0"
+  latest-51:
+    candidate:
+      product: ocp
+      stream: ci
+      version: "5.1"
   latest-421:
     candidate:
       product: ocp
       stream: ci
-      version: "5.2"
+      version: "4.21"
   latest-422:
     candidate:
       product: ocp
       stream: ci
-      version: "5.2"
+      version: "4.22"
   multi-latest:
     candidate:
       architecture: multi
@@ -340,6 +345,8 @@ tests:
   steps:
     cluster_profile: hypershift-aws
     env:
+      E2E_AWS_KMS_KEY_ARN_ALTERNATE: alias/hypershift-ci-alternate
+      HYPERSHIFT_ETCD_KMS_KEY_ALIAS: alias/hypershift-ci
       NODEPOOL_N1_VERSION: "5.1"
       TECH_PREVIEW_NO_UPGRADE: "true"
     workflow: hypershift-aws-e2e-v2
@@ -348,13 +355,12 @@ tests:
   capabilities:
   - arm64
   optional: true
-  pipeline_run_if_changed: ^(support/(releaseinfo|imageregistry|util/registryoverride|globalconfig)/|hypershift-operator/(main|init)\.go$|hypershift-operator/controllers/hostedcluster/|control-plane-operator/main\.go$|control-plane-operator/controllers/hostedcontrolplane/hostedcontrolplane_controller\.go$|control-plane-operator/controllers/hostedcontrolplane/(imageprovider|v2/(controlplaneoperator|configoperator|ignitionserver|assets/(control-plane-operator|hosted-cluster-config-operator|ignition-server)))/|control-plane-operator/hostedclusterconfigoperator/cmd\.go$|ignition-server/|cmd/install/(install|install_render|install_helm|render)\.go$|cmd/install/assets/hypershift_operator\.go$|test/e2e/v2/(util/mirrorregistry|lifecycle|cmd/run-tests)/|test/e2e/v2/tests/registry_overrides)
+  pipeline_run_if_changed: ^(support/(releaseinfo|imageregistry|util/registryoverride|globalconfig)/|hypershift-operator/(main|init)\.go$|hypershift-operator/controllers/hostedcluster/|control-plane-operator/main\.go$|control-plane-operator/controllers/hostedcontrolplane/hostedcontrolplane_controller\.go$|control-plane-operator/controllers/hostedcontrolplane/(imageprovider|v2/(controlplaneoperator|configoperator|ignitionserver|assets/(control-plane-operator|hosted-cluster-config-operator|ignition-server)))/|control-plane-operator/hostedclusterconfigoperator/cmd\.go$|ignition-server/|cmd/install/(install|install_render|install_helm|render)\.go$|cmd/install/assets/hypershift_operator\.go$|test/e2e/v2/(util/mirrorregistry|lifecycle|cmd/run-tests)/|test/e2e/v2/tests/registry_overrides|test/setup/mirror_registry)
   steps:
     cluster_profile: hypershift-aws
     dependencies:
       RELEASE_IMAGE_LATEST: release:latest
     env:
-      TECH_PREVIEW_NO_UPGRADE: "true"
       TEST_PLAN: |
         name: registry-overrides
         platform: aws
@@ -363,10 +369,10 @@ tests:
           - name: registry-overrides
             steps:
             - name: registry-overrides
-              variant: public
+              variant: registry-overrides
               labelFilter: registry-overrides
             - name: registry-overrides-smoke
-              variant: public
+              variant: registry-overrides
               labelFilter: hosted-cluster-health || control-plane-workloads
     workflow: hypershift-aws-e2e-v2-registry-overrides
 - always_run: false
@@ -483,6 +489,18 @@ tests:
       OADP_OPERATOR_SUB_SOURCE: oadp-operator-fbc-1.6.2-20261201035007.ocp5.0-konflux
     workflow: hypershift-mce-agent-metal3-backuprestore
 - always_run: false
+  as: e2e-v2-agent-metallb-deterministic-lb
+  capabilities:
+  - intranet
+  optional: true
+  steps:
+    cluster_profile: equinix-ocp-hcp
+    env:
+      LVM_OPERATOR_SUB_CHANNEL: stable-5.1
+      MCE_VERSION: "5.1"
+      MULTISTAGE_PARAM_OVERRIDE_LVM_INDEX_IMAGE: quay.io/redhat-user-workloads/logical-volume-manag-tenant/lvm-operator-catalog@sha256:cc0f7440f32c7c53227074470881489ef987c4fc8e8169efefa20dc013c1316f
+    workflow: hypershift-agent-e2e-v2-deterministic-lb
+- always_run: false
   as: e2e-v2-azure-self-managed
   capabilities:
   - arm64
@@ -490,6 +508,7 @@ tests:
   steps:
     cluster_profile: hypershift-azure
     env:
+      E2E_AZURE_KMS_ROTATION_ENABLED: "true"
       ENABLE_HYPERSHIFT_CERT_ROTATION_SCALE: "true"
       NODEPOOL_N1_VERSION: "5.1"
     workflow: hypershift-azure-e2e-v2-self-managed
@@ -731,6 +750,7 @@ tests:
   as: e2e-openstack-aws
   capabilities:
   - arm64
+  job_queue_name: openstack-vexxhost
   optional: true
   steps:
     cluster_profile: hypershift-aws
@@ -751,6 +771,7 @@ tests:
   as: e2e-openstack-aws-nfv
   capabilities:
   - arm64
+  job_queue_name: openstack-nfv
   optional: true
   steps:
     cluster_profile: hypershift-aws
@@ -766,6 +787,7 @@ tests:
   as: e2e-openstack-aws-conformance
   capabilities:
   - arm64
+  job_queue_name: openstack-vexxhost
   optional: true
   steps:
     cluster_profile: hypershift-aws
@@ -780,33 +802,35 @@ tests:
   as: e2e-openstack-aws-csi-cinder
   capabilities:
   - arm64
+  job_queue_name: openstack-vexxhost
   optional: true
   steps:
     cluster_profile: hypershift-aws
     env:
-      CLUSTER_TYPE_OVERRIDE: openstack-vh-mecha-central
+      CLUSTER_TYPE_OVERRIDE: openstack-vexxhost
       TECH_PREVIEW_NO_UPGRADE: "true"
       TEST_CSI_DRIVER_MANIFEST: manifest-openstack-cinder.yaml
       TEST_SUITE: openshift/csi
     leases:
     - env: OPENSTACK_CLOUD
-      resource_type: openstack-vh-mecha-central-quota-slice
+      resource_type: openstack-vexxhost-quota-slice
     workflow: hypershift-openstack-aws-conformance
 - always_run: false
   as: e2e-openstack-aws-csi-manila
   capabilities:
   - arm64
+  job_queue_name: openstack-vexxhost
   optional: true
   steps:
     cluster_profile: hypershift-aws
     env:
-      CLUSTER_TYPE_OVERRIDE: openstack-vh-mecha-central
+      CLUSTER_TYPE_OVERRIDE: openstack-vexxhost
       TECH_PREVIEW_NO_UPGRADE: "true"
       TEST_CSI_DRIVER_MANIFEST: manifest-openstack-manila.yaml
       TEST_SUITE: openshift/csi
     leases:
     - env: OPENSTACK_CLOUD
-      resource_type: openstack-vh-mecha-central-quota-slice
+      resource_type: openstack-vexxhost-quota-slice
     workflow: hypershift-openstack-aws-conformance
 - always_run: false
   as: e2e-aws-autonode-standalone-ko
@@ -891,6 +915,7 @@ tests:
       CI_IMAGE_1: hypershift-operator
       CI_IMAGE_2: hypershift
     env:
+      E2E_SUITES: rosa-cli
       OCP_RELEASE_STREAM: ocp-branch-candidate
       ROSA_REGIONAL_COMPONENTS: |
         - image: CI_IMAGE_1
