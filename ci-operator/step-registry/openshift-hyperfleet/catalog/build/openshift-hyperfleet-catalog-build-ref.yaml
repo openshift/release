@@ -1,0 +1,28 @@
+ref:
+  as: openshift-hyperfleet-catalog-build
+  from: hyperfleet-catalog-builder
+  cli: latest
+  commands: openshift-hyperfleet-catalog-build-commands.sh
+  dependencies:
+  - name: hyperfleet-operator-bundle
+    env: OO_BUNDLE
+  nested_podman: true
+  grace_period: 5m
+  resources:
+    requests:
+      cpu: "2"
+      memory: 4Gi
+  documentation: |-
+    Renders the hyperfleet-operator FBC and builds the catalog image. This is
+    the CI equivalent of Konflux's run-opm-command task plus the FBC build: it
+    runs `make catalog-render` (same `opm alpha render-template basic
+    --migrate-level=bundle-object-to-csv-metadata` invocation) with the
+    CI-built bundle image substituted for the template's `olm.bundle` entry,
+    builds the repo's unchanged catalog.Dockerfile, and pushes the result to
+    ttl.sh. The catalog image reference (digest-pinned when skopeo is
+    available) is written to ${SHARED_DIR}/hyperfleet-catalog-image for the
+    openshift-hyperfleet-install-olmv1 step to consume.
+    The bundle image must be provided as the OO_BUNDLE dependency
+    (hyperfleet-operator-bundle). The bundle image and the
+    ose-operator-registry-rhel9 base image must be pullable by the step;
+    registry.redhat.io access comes from the claimed cluster's pull secret.
