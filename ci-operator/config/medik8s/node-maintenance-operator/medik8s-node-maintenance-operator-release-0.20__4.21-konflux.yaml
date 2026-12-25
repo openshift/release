@@ -1,0 +1,62 @@
+base_images:
+  base:
+    name: "4.21"
+    namespace: ocp
+    tag: base
+  claude-ai-helpers:
+    name: claude-ai-helpers
+    namespace: ci
+    tag: latest
+  upi-installer:
+    name: "4.21"
+    namespace: ocp
+    tag: upi-installer
+build_root:
+  from_repository: true
+prowgen:
+  enable_secrets_store_csi_driver: true
+releases:
+  latest:
+    candidate:
+      product: ocp
+      stream: ci
+      version: "4.21"
+resources:
+  '*':
+    requests:
+      cpu: 500m
+      memory: 1000Mi
+tests:
+- as: e2e-nmo-daily-aws
+  cron: 0 18 * * *
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
+      OCP_VERSION: "421"
+      OO_CHANNEL: stable
+      OPERATOR_NAMESPACE: openshift-workload-availability
+      OPERATORS: node-maintenance-operator
+      TEST_NAME: e2e-nmo-daily-aws
+      TEST_STEPS: test-command
+    post:
+    - ref: medik8s-analyze-e2e-failure
+    - chain: ipi-aws-post
+    test:
+    - chain: medik8s-setup
+    - as: test-command
+      cli: latest
+      commands: export OPERATOR_NS="$OPERATOR_NAMESPACE" && make cluster-functest
+      env:
+      - name: OPERATOR_NAMESPACE
+      from: src
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
+    workflow: ipi-aws
+zz_generated_metadata:
+  branch: release-0.20
+  org: medik8s
+  repo: node-maintenance-operator
+  variant: 4.21-konflux

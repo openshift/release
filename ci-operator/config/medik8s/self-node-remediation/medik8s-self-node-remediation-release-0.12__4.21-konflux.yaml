@@ -1,0 +1,64 @@
+base_images:
+  base:
+    name: ubi
+    namespace: ocp
+    tag: "9"
+  claude-ai-helpers:
+    name: claude-ai-helpers
+    namespace: ci
+    tag: latest
+  upi-installer:
+    name: "4.21"
+    namespace: ocp
+    tag: upi-installer
+build_root:
+  from_repository: true
+prowgen:
+  enable_secrets_store_csi_driver: true
+releases:
+  latest:
+    candidate:
+      product: ocp
+      stream: nightly
+      version: "4.21"
+resources:
+  '*':
+    requests:
+      cpu: 500m
+      memory: 1000Mi
+tests:
+- as: e2e-snr-daily-aws
+  cron: 0 15 * * *
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      BASE_DOMAIN: ocp-ci.medik8s-ci.devcluster.openshift.com
+      INSTALL_NAMESPACE: self-node-remediation
+      OCP_VERSION: "421"
+      OO_CHANNEL: stable
+      OPERATOR_NAMESPACE: openshift-workload-availability
+      OPERATORS: self-node-remediation,node-healthcheck-operator
+      TEST_NAME: e2e-snr-daily-aws
+      TEST_STEPS: test-command
+    post:
+    - ref: medik8s-analyze-e2e-failure
+    - chain: ipi-aws-post
+    test:
+    - chain: medik8s-setup
+    - as: test-command
+      cli: latest
+      commands: export SKIP_LOG_VERIFICATION="true" INSTALL_NAMESPACE="$OPERATOR_NAMESPACE"
+        && make e2e-test
+      env:
+      - name: OPERATOR_NAMESPACE
+      from: src
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
+    workflow: ipi-aws
+zz_generated_metadata:
+  branch: release-0.12
+  org: medik8s
+  repo: self-node-remediation
+  variant: 4.21-konflux
