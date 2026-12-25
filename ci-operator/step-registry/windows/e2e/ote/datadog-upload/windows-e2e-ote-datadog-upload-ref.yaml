@@ -1,0 +1,75 @@
+ref:
+  as: windows-e2e-ote-datadog-upload
+  from: cli
+  grace_period: 5m
+  commands: windows-e2e-ote-datadog-upload-commands.sh
+  timeout: 10m
+  credentials:
+  - collection: wmco
+    group: datadog-api-key
+    mount_path: /var/run/datadog
+  env:
+  - name: DATADOG_CI_UPLOAD
+    default: "false"
+    documentation: |-
+      Set to "true" to upload the JUnit files from SHARED_DIR/datadog-junit
+      to Datadog CI Visibility.
+  - name: DATADOG_CI_SERVICE
+    default: "windows-machine-config-operator"
+    documentation: |-
+      Datadog service name used for the JUnit upload. The upload is skipped
+      when this is empty.
+  - name: DATADOG_SITE
+    default: ""
+    documentation: |-
+      Datadog site used for the JUnit upload. When empty, datadog-ci uses its
+      default site.
+  - name: DD_ENV
+    default: "ci"
+    documentation: |-
+      Datadog environment tag used for the JUnit upload.
+  - name: DATADOG_CI_LOGS
+    default: "false"
+    documentation: |-
+      Set to "true" to forward JUnit system-out, system-err, and failure
+      content as Datadog logs. Logs are billed separately.
+  - name: DATADOG_CI_DRY_RUN
+    default: "false"
+    documentation: |-
+      Set to "true" to validate the JUnit upload without sending data to
+      Datadog.
+  - name: DATADOG_API_KEY_FILE
+    default: "/var/run/datadog/api-key"
+    documentation: |-
+      Path to the Datadog API key mounted by this step's credentials.
+  - name: DATADOG_CI_VERSION
+    default: "v6.0.0"
+    documentation: |-
+      datadog-ci release used for the JUnit upload.
+  - name: DATADOG_CI_DOWNLOAD_TIMEOUT
+    default: "60"
+    documentation: |-
+      Maximum seconds allowed for downloading datadog-ci and its checksum.
+  - name: DATADOG_CI_UPLOAD_TIMEOUT
+    default: "120"
+    documentation: |-
+      Maximum seconds allowed for the datadog-ci JUnit upload.
+  - name: DATADOG_GIT_REPOSITORY_URL
+    default: "https://github.com/openshift/windows-machine-config-operator.git"
+    documentation: |-
+      Git repository URL reported to Datadog. The default keeps rehearsals
+      from openshift/release attributed to WMCO.
+  - name: DATADOG_GIT_BRANCH
+    default: "master"
+    documentation: |-
+      Git branch reported to Datadog for rehearsal runs, where PULL_BASE_REF
+      refers to the openshift/release branch rather than the WMCO branch.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  documentation: |-
+    Uploads WMCO OTE JUnit results to Datadog CI Visibility. Reads JUnit
+    files from SHARED_DIR/datadog-junit, which the test step copies there.
+    This step runs after the test step and mounts the Datadog API key
+    separately so test processes cannot access it.
