@@ -14,6 +14,7 @@ images:
   - dockerfile_path: Dockerfile
     from: base
     to: image-based-install-operator
+  skip_if_only_changed: (^renovate\.json$)
 promotion:
   to:
   - disabled: true
@@ -34,12 +35,12 @@ tests:
     HOME=/tmp make build
   container:
     from: src
-  skip_if_only_changed: (^(docs|config)/)|(\.md$)|((^|/)OWNERS$)
+  skip_if_only_changed: (^(docs|config)/)|(\.md$)|((^|/)OWNERS$)|(^renovate\.json$)
 - as: unit-test
   commands: HOME=/tmp make test
   container:
     from: src
-  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)
+  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)|(^renovate\.json$)
 - as: integration
   cluster_claim:
     architecture: amd64
@@ -48,7 +49,7 @@ tests:
     product: ocp
     timeout: 1h0m0s
     version: "4.14"
-  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)
+  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)|(^renovate\.json$)
   steps:
     allow_best_effort_post_steps: true
     test:
@@ -66,6 +67,7 @@ tests:
           memory: 200Mi
     workflow: generic-claim
 - as: verify-deps
+  skip_if_only_changed: (^renovate\.json$)
   steps:
     env:
       CHECK_MOD_LIST: "false"

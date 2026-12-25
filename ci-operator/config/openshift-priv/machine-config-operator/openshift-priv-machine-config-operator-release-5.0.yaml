@@ -90,6 +90,11 @@ releases:
       include_built_images: true
       name: "5.0"
       namespace: ocp-priv
+  previous-stable:
+    release:
+      architecture: amd64
+      channel: candidate
+      version: "4.23"
 resources:
   '*':
     requests:
@@ -224,6 +229,28 @@ tests:
   steps:
     cluster_profile: openshift-org-gcp
     workflow: openshift-upgrade-gcp
+- always_run: true
+  as: e2e-gcp-mco-upgrade
+  optional: true
+  steps:
+    cluster_profile: openshift-org-gcp
+    dependencies:
+      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:previous-stable
+      OPENSHIFT_UPGRADE_RELEASE_IMAGE_OVERRIDE: release:latest
+    env:
+      TEST_TYPE: mco-upgrade
+    workflow: openshift-upgrade-gcp
+- always_run: true
+  as: e2e-azure-mco-upgrade
+  optional: true
+  steps:
+    cluster_profile: openshift-org-azure
+    dependencies:
+      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:previous-stable
+      OPENSHIFT_UPGRADE_RELEASE_IMAGE_OVERRIDE: release:latest
+    env:
+      TEST_TYPE: mco-upgrade
+    workflow: openshift-upgrade-azure
 - always_run: false
   as: e2e-gcp-rt-op
   optional: true
@@ -578,6 +605,7 @@ tests:
     workflow: openshift-upgrade-aws-single-node
 - always_run: false
   as: e2e-openstack
+  job_queue_name: openstack-vexxhost
   optional: true
   pipeline_run_if_changed: .*/on-prem/.*|.*openstack.*
   steps:
@@ -588,6 +616,7 @@ tests:
     workflow: openshift-e2e-openstack-ipi
 - always_run: false
   as: e2e-openstack-parallel
+  job_queue_name: openstack-vexxhost
   optional: true
   steps:
     cluster_profile: openstack-vexxhost
@@ -598,9 +627,10 @@ tests:
     workflow: openshift-e2e-openstack-ipi
 - always_run: false
   as: e2e-openstack-externallb
+  job_queue_name: openstack-vexxhost
   optional: true
   steps:
-    cluster_profile: openstack-vh-mecha-central
+    cluster_profile: openstack-vexxhost
     workflow: openshift-e2e-openstack-external-lb
 - always_run: false
   as: e2e-hypershift
@@ -618,12 +648,14 @@ tests:
     workflow: hypershift-aws-e2e-nested
 - always_run: false
   as: e2e-openstack-dualstack
+  job_queue_name: openstack-hwoffload
   optional: true
   steps:
     cluster_profile: openstack-hwoffload
     workflow: openshift-e2e-openstack-dualstack
 - always_run: false
   as: e2e-openstack-singlestackv6
+  job_queue_name: openstack-hwoffload
   optional: true
   steps:
     cluster_profile: openstack-hwoffload
