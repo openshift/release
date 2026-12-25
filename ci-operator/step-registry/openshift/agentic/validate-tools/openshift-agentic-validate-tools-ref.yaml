@@ -1,0 +1,62 @@
+ref:
+  as: openshift-agentic-validate-tools
+  from: agentic-validation
+  commands: openshift-agentic-validate-tools-commands.sh
+  credentials:
+  - collection: test-platform-infra
+    group: agent-validation-model
+    mount_path: /var/run/validation-model
+  - namespace: test-credentials
+    bundle: registry-pull-credentials
+    mount_path: /var/run/registry-pull-credentials
+  dependencies:
+  - name: agentic-validation
+    env: VALIDATION_SANDBOX_IMAGE
+  - name: ci-operator-prowgen
+    env: VALIDATION_TOOLS_IMAGE
+  env:
+  - name: VALIDATION_MODEL_URL
+    default: https://models.corp.redhat.com/oai/v1/chat/completions
+    documentation: HTTPS Chat Completions endpoint supporting native function tools. Execution requires actual tool calls and evidence for every check.
+  - name: VALIDATION_EXECUTE_MODEL
+    default: NVIDIA-Nemotron-3-Super-120B-A12B-BF16
+    documentation: Execution model. Lack of native tool support is a runner error and cannot pass.
+  - name: VALIDATION_EXECUTE_TEMPERATURE
+    default: "1"
+    documentation: Standard temperature sampling parameter, between 0 and 2. Empty omits the field for the provider default.
+  - name: VALIDATION_EXECUTE_TOP_P
+    default: "0.95"
+    documentation: Standard top_p sampling parameter, greater than 0 and at most 1. Empty omits the field for the provider default.
+  - name: VALIDATION_EXECUTE_REASONING_EFFORT
+    default: ""
+    documentation: Optional reasoning_effort request field for models supporting it. Empty omits the field. Allowed values are low, medium, high and xhigh; the endpoint must support the selected value. The fixed output-token limit is unchanged and metrics retain the setting.
+  - name: VALIDATION_MODEL_TOKEN_FILE
+    default: /var/run/validation-model/token
+    documentation: Bearer token file, retained by the supervisor outside the command sandbox.
+  - name: VALIDATION_MODEL_CA_FILE
+    default: /var/run/validation-model/ca-bundle
+    documentation: Additional trusted CA bundle for the model endpoint. Extends system trust; set empty for system trust alone. Never mounted in the command container.
+  - name: VALIDATION_TOOLS
+    documentation: Space-separated names of CI-built executables to copy from the tools image.
+  - name: VALIDATION_TOOLS_DIR
+    documentation: Absolute directory containing the executables in the tools image.
+  - name: REGISTRY_AUTH_FILE
+    default: /var/run/registry-pull-credentials/.dockerconfigjson
+    documentation: Supervisor-only credentials for nested image pulls; never mounted in the command container.
+  - name: VALIDATION_MAX_TURNS
+    default: "40"
+    documentation: Hard upper bound on model turns, at most sixteen commands/results per turn.
+  - name: VALIDATION_TIMEOUT_SECONDS
+    default: "2700"
+    documentation: Overall execution deadline in seconds (2700 seconds = 45 minutes). Each command is limited to 90 seconds.
+  nested_podman: true
+  resources:
+    requests:
+      cpu: 1000m
+      memory: 2Gi
+  timeout: 50m0s
+  grace_period: 2m0s
+  documentation: |-
+    Runs the captured plan against executables copied from a CI image in a networkless
+    sandbox, using local fixtures. Verifies plan and job revision, records the
+    executables' digests and publishes the per-check evidence and JUnit result.

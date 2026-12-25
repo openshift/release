@@ -1,0 +1,18 @@
+workflow:
+  as: openshift-agentic-validate-aws-ipi
+  steps:
+    env:
+      AWS_INSTALL_USE_MINIMAL_PERMISSIONS: "yes"
+    allow_best_effort_post_steps: true
+    pre:
+    - chain: ipi-aws-pre
+    - ref: cucushift-installer-reportportal-marker
+    test:
+    - ref: openshift-agentic-prepare-validation
+    - ref: openshift-agentic-validate
+    post:
+    - chain: ipi-aws-post
+    - ref: send-results-to-reportportal
+  documentation: |-
+    Installs an ephemeral AWS IPI cluster, validates a deployed payload component
+    with WAVE, and runs the standard IPI diagnostics and teardown.
