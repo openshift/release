@@ -95,12 +95,21 @@ trap 'cancel_provisioning 130' INT
 LEASE_NAMESPACE="${LEASE_NAMESPACE:-rosa-cluster-lease}"
 LEASE_HOST_KUBECONFIG="/etc/rosa-cluster-lease-manager/kubeconfig"
 OCM_LOGIN_ENV="${OCM_LOGIN_ENV:-staging}"
+AUTOSCALING_ENABLED="${AUTOSCALING_ENABLED:-}"
+METRICS_URL="${METRICS_URL:-}"
 STALE_LEASE_HOURS="${STALE_LEASE_HOURS:-1}"
 ERROR_REPLACE_HOURS="${ERROR_REPLACE_HOURS:-1}"
 MAX_CLUSTER_AGE_HOURS="${MAX_CLUSTER_AGE_HOURS:-0}"
 REFRESH_DAY="${REFRESH_DAY:-6}"
 MAX_REFRESH_PER_RUN="${MAX_REFRESH_PER_RUN:-2}"
 DRY_RUN="${DRY_RUN:-false}"
+
+# The managed operator ClusterPackages expected on every lease cluster. Used to
+# detect a cluster that is ready but missing an expected package (the controller
+# owns this check now that the health job is report-only). Overridable per run via
+# the rosa-cluster-lease-config keys expected-clusterpackages-<type> or
+# expected-clusterpackages.
+CP_KNOWN_PACKAGES="configure-alertmanager-operator managed-node-metadata-operator managed-upgrade-operator ocm-agent-operator osd-metrics-exporter rbac-permissions-operator route-monitor-operator splunk-forwarder-operator"
 
 if [[ ! -f "${LEASE_HOST_KUBECONFIG}" ]]; then
     log "ERROR: Lease host kubeconfig not found at ${LEASE_HOST_KUBECONFIG}"
@@ -117,6 +126,614 @@ dry_run_guard() {
         return 0
     fi
     return 1
+}
+
+# Admission: verify dedicated-admins RBAC is propagated before a cluster
+# becomes available. Returns 0 if ready, 1 if not. Minimal check reused for
+# newly provisioned leases and for provisioning promotion.
+admit_cluster() {
+    local cluster_id="$1" ocm_env="$2" admission_kubeconfig
+    admission_kubeconfig=$(mktemp)
+    trap 'rm -f "${admission_kubeconfig}"; trap - RETURN' RETURN
+    if ! ocm get "/api/clusters_mgmt/v1/clusters/${cluster_id}/credentials" 2>/dev/null \
+        | jq -r '.kubeconfig // empty' > "${admission_kubeconfig}" 2>/dev/null \
+        || [[ ! -s "${admission_kubeconfig}" ]]; then
+        return 1
+    fi
+    if ! oc auth can-i create configmaps --as=dedicated-admin-check --as-group=dedicated-admins \
+        -n dedicated-admin --request-timeout=15s --kubeconfig="${admission_kubeconfig}" 2>/dev/null | grep -qx "yes"; then
+        return 1
+    fi
+    return 0
+}
+
+# Transition a lease ConfigMap's status with optimistic concurrency. The caller
+# passes the full updated object, built from the ConfigMap it inspected, so it
+# still carries that object's resourceVersion. `oc replace` then fails if a
+# concurrent checkout (which also uses replace) claimed the lease after we read
+# it, cancelling the transition instead of silently overwriting an active
+# checkout. Returns non-zero on conflict or error without changing anything.
+cas_replace_lease() {
+    echo "$1" | lease_oc replace -n "${LEASE_NAMESPACE}" -f - >/dev/null 2>&1
+}
+
+yaml_item_to_json() {
+    (( $# == 0 )) && return
+    jq -cn --args '
+        $ARGS.positional as $fields
+        | reduce range(0; $fields | length; 2) as $index
+            ({}; . + {($fields[$index]): $fields[$index + 1]})
+    ' -- "$@"
+}
+
+parse_yaml_list() {
+    local line key value have_item=false
+    local -a fields=()
+
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+        # Ignore blank lines and full-line comments.
+        value="${line#"${line%%[![:space:]]*}"}"
+        [[ -z "${value}" || "${value}" == \#* ]] && continue
+
+        if [[ "${line}" =~ ^[[:space:]]*-[[:space:]]+([[:alnum:]_][[:alnum:]_-]*):[[:space:]]*(.*)$ ]]; then
+            if [[ "${have_item}" == "true" ]]; then
+                if ! yaml_item_to_json "${fields[@]}"; then
+                    return 1
+                fi
+            fi
+            fields=()
+            have_item=true
+            key="${BASH_REMATCH[1]}"
+            value="${BASH_REMATCH[2]}"
+        elif [[ "${have_item}" == "true" && "${line}" =~ ^[[:space:]]+([[:alnum:]_][[:alnum:]_-]*):[[:space:]]*(.*)$ ]]; then
+            key="${BASH_REMATCH[1]}"
+            value="${BASH_REMATCH[2]}"
+        else
+            echo "ERROR: Unexpected autoscaling configuration line: ${line}" >&2
+            return 1
+        fi
+
+        # These ConfigMap values intentionally support only scalar strings.
+        value="${value#"${value%%[![:space:]]*}"}"
+        value="${value%"${value##*[![:space:]]}"}"
+        if (( ${#value} >= 2 )) && [[ "${value:0:1}" == '"' && "${value: -1}" == '"' ]]; then
+            value="${value:1:${#value}-2}"
+        fi
+        fields+=("${key}" "${value}")
+    done
+
+    if [[ "${have_item}" == "true" ]]; then
+        if ! yaml_item_to_json "${fields[@]}"; then
+            return 1
+        fi
+    fi
+}
+
+METRICS_TOKEN=""
+METRICS_AVAILABLE=""
+
+init_metrics_client() {
+    local thanos_host trusted_metrics_origin
+
+    if ! thanos_host=$(lease_oc get route thanos-querier -n openshift-monitoring -o jsonpath='{.spec.host}' 2>/dev/null) \
+        || [[ -z "${thanos_host}" ]]; then
+        log "ERROR: Cannot discover the hosted-mgmt thanos-querier route"
+        return 1
+    fi
+    trusted_metrics_origin="https://${thanos_host}"
+
+    if [[ -z "${METRICS_URL}" ]]; then
+        METRICS_URL="https://${thanos_host}/api/v1/query"
+    elif [[ "${METRICS_URL}" != "${trusted_metrics_origin}"/* ]]; then
+        log "ERROR: METRICS_URL must use the discovered hosted-mgmt Thanos HTTPS origin"
+        return 1
+    fi
+
+    if ! METRICS_TOKEN=$(lease_oc whoami -t 2>/dev/null) || [[ -z "${METRICS_TOKEN}" ]]; then
+        log "ERROR: Cannot obtain the lease manager token for metrics queries"
+        return 1
+    fi
+}
+
+# One-shot probe for the whole run: confirm the controller can reach Thanos and
+# that the lease label series the scale signal depends on are actually exposed
+# (kube-state-metrics must allowlist the rosa-cluster-lease configmap labels, the
+# same series the Grafana dashboard reads). Sets METRICS_AVAILABLE. The scale
+# decision degrades to local ConfigMap counts when this is false; a metrics
+# outage never aborts the reconcile.
+probe_metrics_available() {
+    METRICS_AVAILABLE=false
+    if ! init_metrics_client; then
+        log "WARNING: metrics client unavailable; autoscaling will use local ConfigMap counts (no windowed utilization)"
+        return
+    fi
+    # Only the exit status matters here -- a successful query proves the lease
+    # label series are present; the count value itself is unused.
+    if ! prometheus_query "count(kube_configmap_labels{namespace=\"${LEASE_NAMESPACE}\", label_rosa_cluster_lease_managed=\"true\"})" >/dev/null 2>&1; then
+        log "WARNING: lease label metrics are not queryable (kube-state-metrics allowlist?); autoscaling will use local ConfigMap counts"
+        return
+    fi
+    METRICS_AVAILABLE=true
+    log "Metrics available; autoscaling windowed utilization enabled"
+}
+
+prometheus_query() {
+    local query="$1" response value
+
+    if [[ -z "${METRICS_TOKEN}" ]]; then
+        init_metrics_client || return 1
+    fi
+
+    # partial_response=false makes Thanos fail the request (rather than return a
+    # partial "success") when a store is unavailable, so an incomplete result can
+    # never slip through and authorize a destructive scale-down. --fail then turns
+    # that into a non-zero curl exit here.
+    if ! response=$(curl --fail --silent --show-error --retry 2 \
+        --connect-timeout 10 --max-time 30 \
+        --header "Authorization: Bearer ${METRICS_TOKEN}" \
+        --get --data-urlencode "query=${query}" \
+        --data-urlencode "partial_response=false" "${METRICS_URL}"); then
+        log "ERROR: Metrics query failed"
+        return 1
+    fi
+
+    # Second guard: reject any response carrying warnings. Thanos reports an
+    # incomplete answer with a non-empty .warnings array even when .status is
+    # "success", so treating a warned result as valid could under-count in-use
+    # leases and wrongly authorize scale-down.
+    if echo "${response}" | jq -e '(.warnings // []) | length > 0' >/dev/null 2>&1; then
+        log "ERROR: Metrics query returned warnings (possible partial result); rejecting"
+        return 1
+    fi
+
+    if ! value=$(echo "${response}" | jq -er '
+        select(.status == "success")
+        | .data.result
+        | select(length == 1)
+        | .[0].value[1]
+        | select(test("^[0-9]+([.][0-9]+)?$"))
+    '); then
+        log "ERROR: Metrics query returned no single numeric result"
+        return 1
+    fi
+
+    echo "${value}"
+}
+
+query_pool_utilization() {
+    local type="$1" env="$2" window="$3" query
+
+    query='max_over_time((100 * ((count by (label_rosa_cluster_lease_type, label_rosa_cluster_lease_env) (max by (configmap, label_rosa_cluster_lease_type, label_rosa_cluster_lease_env, label_rosa_cluster_lease_status) (kube_configmap_labels{namespace="'"${LEASE_NAMESPACE}"'", label_rosa_cluster_lease_managed="true", label_rosa_cluster_lease_type="'"${type}"'", label_rosa_cluster_lease_env="'"${env}"'", label_rosa_cluster_lease_status="in-use"}))) or (count by (label_rosa_cluster_lease_type, label_rosa_cluster_lease_env) (max by (configmap, label_rosa_cluster_lease_type, label_rosa_cluster_lease_env, label_rosa_cluster_lease_status) (kube_configmap_labels{namespace="'"${LEASE_NAMESPACE}"'", label_rosa_cluster_lease_managed="true", label_rosa_cluster_lease_type="'"${type}"'", label_rosa_cluster_lease_env="'"${env}"'", label_rosa_cluster_lease_status=~"available|in-use"})) * 0)) / count by (label_rosa_cluster_lease_type, label_rosa_cluster_lease_env) (max by (configmap, label_rosa_cluster_lease_type, label_rosa_cluster_lease_env, label_rosa_cluster_lease_status) (kube_configmap_labels{namespace="'"${LEASE_NAMESPACE}"'", label_rosa_cluster_lease_managed="true", label_rosa_cluster_lease_type="'"${type}"'", label_rosa_cluster_lease_env="'"${env}"'", label_rosa_cluster_lease_status=~"available|in-use"})) )['"${window}"':30s])'
+
+    prometheus_query "${query}"
+}
+
+float_greater_or_equal() {
+    awk -v left="$1" -v right="$2" 'BEGIN { exit !(left >= right) }'
+}
+
+float_less_or_equal() {
+    awk -v left="$1" -v right="$2" 'BEGIN { exit !(left <= right) }'
+}
+
+float_max() {
+    awk -v left="$1" -v right="$2" 'BEGIN { if (left > right) print left; else print right }'
+}
+
+is_supported_cluster_type() {
+    case "$1" in
+        classic-sts|osd-aws|osd-gcp) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+report_pool_status() {
+    local actual_cms="$1" rows type env total available in_use provisioning error_count maintenance retiring other
+
+    if ! rows=$(echo "${actual_cms}" | jq -r '
+        [.items[] | {
+            type: (.metadata.labels["rosa-cluster-lease/type"] // "unknown"),
+            env: (.metadata.labels["rosa-cluster-lease/env"] // "unknown"),
+            status: (.metadata.labels["rosa-cluster-lease/status"] // "unknown")
+        }]
+        | group_by([.type, .env])[]
+        | . as $pool
+        | [
+            $pool[0].type,
+            $pool[0].env,
+            ($pool | length),
+            ([$pool[] | select(.status == "available")] | length),
+            ([$pool[] | select(.status == "in-use")] | length),
+            ([$pool[] | select(.status == "provisioning")] | length),
+            ([$pool[] | select(.status == "error")] | length),
+            ([$pool[] | select(.status == "maintenance")] | length),
+            ([$pool[] | select(.status == "retiring")] | length),
+            ([$pool[] | select(
+                .status != "available"
+                and .status != "in-use"
+                and .status != "provisioning"
+                and .status != "error"
+                and .status != "maintenance"
+                and .status != "retiring"
+            )] | length)
+        ]
+        | @tsv
+    '); then
+        log "WARNING: Failed to summarize the current lease pool status"
+        return 1
+    fi
+
+    echo "" >> "${REPORT}"
+    echo "=== Current Pool Status ===" >> "${REPORT}"
+    if [[ -z "${rows}" ]]; then
+        log "POOL STATUS: no managed leases"
+        echo "No managed leases" >> "${REPORT}"
+        return
+    fi
+
+    while IFS=$'\t' read -r type env total available in_use provisioning error_count maintenance retiring other; do
+        log "POOL STATUS: ${type}/${env} total=${total} available=${available} in-use=${in_use} provisioning=${provisioning} error=${error_count} maintenance=${maintenance} retiring=${retiring} other=${other}"
+        printf '%s/%s total=%s available=%s in-use=%s provisioning=%s error=%s maintenance=%s retiring=%s other=%s\n' \
+            "${type}" "${env}" "${total}" "${available}" "${in_use}" "${provisioning}" \
+            "${error_count}" "${maintenance}" "${retiring}" "${other}" >> "${REPORT}"
+    done <<< "${rows}"
+}
+
+# Validate the autoscaling pool policies without touching live inventory, so a
+# malformed configuration is rejected in Phase 1, before any destructive phase
+# runs. Only the capacity calculation (which needs live counts) is deferred to
+# build_autoscaling_desired, which also calls this as a safeguard.
+validate_autoscaling_pools() {
+    local pools_jsonl="$1"
+    local pool_json prefix type env region version machine_type
+    local min_replicas max_replicas up_threshold down_threshold up_window down_window
+
+    if ! echo "${pools_jsonl}" | jq -s -e '
+        length > 0
+        and all(.[];
+            (. | type == "object")
+            and (.type | type == "string")
+            and (.env | type == "string")
+            and (.["name-prefix"] | type == "string")
+        )
+    ' >/dev/null 2>&1; then
+        log "ERROR: autoscaling-pools is empty or invalid"
+        return 1
+    fi
+
+    if [[ $(echo "${pools_jsonl}" | jq -s '[group_by(.type + "\u0000" + .env)[] | select(length > 1)] | length') -ne 0 ]]; then
+        log "ERROR: autoscaling-pools contains duplicate (type, env) entries"
+        return 1
+    fi
+    if [[ $(echo "${pools_jsonl}" | jq -s '[group_by(.["name-prefix"])[] | select(length > 1)] | length') -ne 0 ]]; then
+        log "ERROR: autoscaling-pools contains duplicate name-prefix values"
+        return 1
+    fi
+
+    while IFS= read -r pool_json; do
+        [[ -z "${pool_json}" ]] && continue
+
+        prefix=$(echo "${pool_json}" | jq -r '.["name-prefix"] // ""')
+        type=$(echo "${pool_json}" | jq -r '.type // ""')
+        env=$(echo "${pool_json}" | jq -r '.env // ""')
+        region=$(echo "${pool_json}" | jq -r '.region // ""')
+        version=$(echo "${pool_json}" | jq -r '.version // ""')
+        machine_type=$(echo "${pool_json}" | jq -r '.["machine-type"] // ""')
+        min_replicas=$(echo "${pool_json}" | jq -r '.["min-replicas"] // ""')
+        max_replicas=$(echo "${pool_json}" | jq -r '.["max-replicas"] // ""')
+        up_threshold=$(echo "${pool_json}" | jq -r '.["scale-up-threshold"] // ""')
+        down_threshold=$(echo "${pool_json}" | jq -r '.["scale-down-threshold"] // ""')
+        up_window=$(echo "${pool_json}" | jq -r '.["scale-up-window"] // "30m"')
+        down_window=$(echo "${pool_json}" | jq -r '.["scale-down-window"] // "6h"')
+
+        if ! is_supported_cluster_type "${type}"; then
+            log "ERROR: Unsupported autoscaling cluster type for ${prefix}: ${type}"
+            return 1
+        fi
+        if [[ ! "${prefix}" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] || (( ${#prefix} > 59 )); then
+            log "ERROR: Invalid autoscaling name-prefix: ${prefix}"
+            return 1
+        fi
+        if [[ ! "${type}" =~ ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$ ]] \
+            || [[ ! "${env}" =~ ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$ ]] \
+            || [[ ! "${region}" =~ ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$ ]] \
+            || [[ -z "${version}" || -z "${machine_type}" ]]; then
+            log "ERROR: Invalid autoscaling pool identity or cluster settings for ${prefix}"
+            return 1
+        fi
+        if [[ ! "${min_replicas}" =~ ^[1-9][0-9]?$ || ! "${max_replicas}" =~ ^[1-9][0-9]?$ ]] \
+            || (( min_replicas > max_replicas )); then
+            log "ERROR: Invalid min/max replicas for ${type}/${env}: ${min_replicas}/${max_replicas}"
+            return 1
+        fi
+        if [[ ! "${up_threshold}" =~ ^([1-9][0-9]?|100)$ || ! "${down_threshold}" =~ ^(0|[1-9][0-9]?)$ ]] \
+            || (( down_threshold >= up_threshold )); then
+            log "ERROR: Invalid utilization thresholds for ${type}/${env}: down=${down_threshold}, up=${up_threshold}"
+            return 1
+        fi
+        if [[ ! "${up_window}" =~ ^[1-9][0-9]*[smhdwy]$ || ! "${down_window}" =~ ^[1-9][0-9]*[smhdwy]$ ]]; then
+            log "ERROR: Invalid autoscaling window for ${type}/${env}: ${up_window}/${down_window}"
+            return 1
+        fi
+    done <<< "${pools_jsonl}"
+}
+
+build_autoscaling_desired() {
+    local pools_jsonl="$1" actual_cms="$2"
+    local pool_json prefix type env region version machine_type
+    local min_replicas max_replicas up_threshold down_threshold up_window down_window
+    local current provisioning in_use usable current_utilization target action
+    local live_actual_cms live_current live_in_use live_usable live_utilization
+    local up_utilization down_utilization up_source reason replica name removal_count additions
+    local removal_status selected_removals
+    local scale_down_by_utilization
+    local -a pool_member_names removable_names desired_pool_names
+    local -A used_names remove_names
+
+    # Reject malformed configuration before calculating anything. Phase 1 already
+    # ran this before the destructive phases; repeating it keeps this function
+    # correct if it is ever called directly.
+    validate_autoscaling_pools "${pools_jsonl}" || return 1
+
+    while IFS= read -r pool_json; do
+        [[ -z "${pool_json}" ]] && continue
+
+        prefix=$(echo "${pool_json}" | jq -r '.["name-prefix"] // ""')
+        type=$(echo "${pool_json}" | jq -r '.type // ""')
+        env=$(echo "${pool_json}" | jq -r '.env // ""')
+        region=$(echo "${pool_json}" | jq -r '.region // ""')
+        version=$(echo "${pool_json}" | jq -r '.version // ""')
+        machine_type=$(echo "${pool_json}" | jq -r '.["machine-type"] // ""')
+        min_replicas=$(echo "${pool_json}" | jq -r '.["min-replicas"] // ""')
+        max_replicas=$(echo "${pool_json}" | jq -r '.["max-replicas"] // ""')
+        up_threshold=$(echo "${pool_json}" | jq -r '.["scale-up-threshold"] // ""')
+        down_threshold=$(echo "${pool_json}" | jq -r '.["scale-down-threshold"] // ""')
+        up_window=$(echo "${pool_json}" | jq -r '.["scale-up-window"] // "30m"')
+        down_window=$(echo "${pool_json}" | jq -r '.["scale-down-window"] // "6h"')
+
+        current=$(echo "${actual_cms}" | jq --arg type "${type}" --arg env "${env}" '
+            [.items[] | select(
+                .metadata.labels["rosa-cluster-lease/type"] == $type
+                and .metadata.labels["rosa-cluster-lease/env"] == $env
+                and .metadata.labels["rosa-cluster-lease/status"] != "retiring"
+            )] | length
+        ')
+        provisioning=$(echo "${actual_cms}" | jq --arg type "${type}" --arg env "${env}" '
+            [.items[] | select(
+                .metadata.labels["rosa-cluster-lease/type"] == $type
+                and .metadata.labels["rosa-cluster-lease/env"] == $env
+                and .metadata.labels["rosa-cluster-lease/status"] == "provisioning"
+            )] | length
+        ')
+        in_use=$(echo "${actual_cms}" | jq --arg type "${type}" --arg env "${env}" '
+            [.items[] | select(
+                .metadata.labels["rosa-cluster-lease/type"] == $type
+                and .metadata.labels["rosa-cluster-lease/env"] == $env
+                and .metadata.labels["rosa-cluster-lease/status"] == "in-use"
+            )] | length
+        ')
+        usable=$(echo "${actual_cms}" | jq --arg type "${type}" --arg env "${env}" '
+            [.items[] | select(
+                .metadata.labels["rosa-cluster-lease/type"] == $type
+                and .metadata.labels["rosa-cluster-lease/env"] == $env
+                and (
+                    .metadata.labels["rosa-cluster-lease/status"] == "available"
+                    or .metadata.labels["rosa-cluster-lease/status"] == "in-use"
+                )
+            )] | length
+        ')
+
+        target=${current}
+        reason="within thresholds"
+        scale_down_by_utilization=false
+        if (( current < min_replicas )); then
+            target=${min_replicas}
+            reason="below minimum"
+        elif (( provisioning > 0 )); then
+            reason="provisioning in progress"
+        elif (( usable == 0 )); then
+            reason="no usable capacity; holding until health reconciliation"
+        elif (( current > max_replicas )); then
+            target=$((current - 1))
+            reason="above maximum"
+        else
+            current_utilization=$(awk -v used="${in_use}" -v capacity="${usable}" 'BEGIN { printf "%.6f", 100 * used / capacity }')
+            # Scale-up signal: the windowed peak when metrics are available, else
+            # the instantaneous utilization from live ConfigMap counts. Adding
+            # capacity is non-destructive, so the local fallback is safe and keeps
+            # scale-up working through a metrics outage.
+            if [[ "${METRICS_AVAILABLE}" == "true" ]] && up_utilization=$(query_pool_utilization "${type}" "${env}" "${up_window}"); then
+                up_utilization=$(float_max "${up_utilization}" "${current_utilization}")
+                up_source="peak ${up_window}"
+            else
+                up_utilization=${current_utilization}
+                up_source="instantaneous (metrics unavailable)"
+            fi
+            if float_greater_or_equal "${up_utilization}" "${up_threshold}"; then
+                if (( current < max_replicas )); then
+                    target=$((current + 1))
+                    reason="${up_source} utilization ${up_utilization}% >= ${up_threshold}%"
+                else
+                    reason="scale-up threshold reached but pool is at maximum"
+                fi
+            elif (( current == min_replicas )); then
+                reason="below scale-up threshold and pool is at minimum"
+            elif [[ "${METRICS_AVAILABLE}" != "true" ]]; then
+                # Scale-down destroys real clusters, so it requires the windowed
+                # signal and fails closed when metrics are unavailable.
+                reason="scale-down held; windowed utilization unavailable"
+            else
+                if ! down_utilization=$(query_pool_utilization "${type}" "${env}" "${down_window}"); then
+                    reason="scale-down held; windowed utilization query failed"
+                else
+                    down_utilization=$(float_max "${down_utilization}" "${current_utilization}")
+                    if float_less_or_equal "${down_utilization}" "${down_threshold}"; then
+                        target=$((current - 1))
+                        scale_down_by_utilization=true
+                        reason="peak ${down_window} utilization ${down_utilization}% <= ${down_threshold}%"
+                    fi
+                fi
+            fi
+        fi
+
+        if (( target < current )); then
+            if ! live_actual_cms=$(lease_oc get configmap -n "${LEASE_NAMESPACE}" -l "rosa-cluster-lease/managed=true" -o json 2>/dev/null); then
+                log "ERROR: Cannot refresh lease inventory before scale-down for ${type}/${env}"
+                return 1
+            fi
+            live_current=$(echo "${live_actual_cms}" | jq --arg type "${type}" --arg env "${env}" '
+                [.items[] | select(
+                    .metadata.labels["rosa-cluster-lease/type"] == $type
+                    and .metadata.labels["rosa-cluster-lease/env"] == $env
+                    and .metadata.labels["rosa-cluster-lease/status"] != "retiring"
+                )] | length
+            ')
+            if (( live_current != current )); then
+                log "ERROR: Pool membership changed while evaluating ${type}/${env}; refusing to scale down"
+                return 1
+            fi
+            live_in_use=$(echo "${live_actual_cms}" | jq --arg type "${type}" --arg env "${env}" '
+                [.items[] | select(
+                    .metadata.labels["rosa-cluster-lease/type"] == $type
+                    and .metadata.labels["rosa-cluster-lease/env"] == $env
+                    and .metadata.labels["rosa-cluster-lease/status"] == "in-use"
+                )] | length
+            ')
+            live_usable=$(echo "${live_actual_cms}" | jq --arg type "${type}" --arg env "${env}" '
+                [.items[] | select(
+                    .metadata.labels["rosa-cluster-lease/type"] == $type
+                    and .metadata.labels["rosa-cluster-lease/env"] == $env
+                    and (
+                        .metadata.labels["rosa-cluster-lease/status"] == "available"
+                        or .metadata.labels["rosa-cluster-lease/status"] == "in-use"
+                    )
+                )] | length
+            ')
+            actual_cms=${live_actual_cms}
+            if (( live_usable == 0 )); then
+                target=${current}
+                reason="no usable capacity in refreshed inventory; holding until health reconciliation"
+            elif [[ "${scale_down_by_utilization}" == "true" ]]; then
+                live_utilization=$(awk -v used="${live_in_use}" -v capacity="${live_usable}" 'BEGIN { printf "%.6f", 100 * used / capacity }')
+                if ! float_less_or_equal "${live_utilization}" "${down_threshold}"; then
+                    target=${current}
+                    reason="refreshed utilization ${live_utilization}% > ${down_threshold}%; scale-down deferred"
+                fi
+            fi
+        fi
+
+        pool_member_names=()
+        while IFS= read -r name; do
+            [[ -n "${name}" ]] && pool_member_names+=("${name}")
+        done < <(echo "${actual_cms}" | jq -r --arg type "${type}" --arg env "${env}" '
+            [.items[] | select(
+                .metadata.labels["rosa-cluster-lease/type"] == $type
+                and .metadata.labels["rosa-cluster-lease/env"] == $env
+                and .metadata.labels["rosa-cluster-lease/status"] != "retiring"
+            ) | .metadata.name]
+            | sort[]
+        ')
+
+        used_names=()
+        while IFS= read -r name; do
+            [[ -n "${name}" ]] && used_names["${name}"]=1
+        done < <(echo "${actual_cms}" | jq -r '.items[].metadata.name')
+
+        remove_names=()
+        if (( target < current )); then
+            removal_count=$((current - target))
+            removable_names=()
+            while IFS= read -r name; do
+                [[ -n "${name}" ]] && removable_names+=("${name}")
+            done < <(echo "${actual_cms}" | jq -r --arg type "${type}" --arg env "${env}" '
+                [.items[] | select(
+                    .metadata.labels["rosa-cluster-lease/type"] == $type
+                    and .metadata.labels["rosa-cluster-lease/env"] == $env
+                ) | {
+                    name: .metadata.name,
+                    status: .metadata.labels["rosa-cluster-lease/status"]
+                }] as $members
+                | ([$members[] | select(.status == "error")] | sort_by(.name) | reverse)
+                    + ([$members[] | select(.status == "available")] | sort_by(.name) | reverse)
+                | .[].name
+            ')
+            selected_removals=0
+            for name in "${removable_names[@]}"; do
+                removal_status=$(echo "${actual_cms}" | jq -r --arg name "${name}" '
+                    [.items[] | select(.metadata.name == $name)][0].metadata.labels["rosa-cluster-lease/status"] // ""
+                ')
+                if [[ "${removal_status}" == "available" ]] && (( live_usable <= 1 )); then
+                    continue
+                fi
+                remove_names["${name}"]=1
+                selected_removals=$((selected_removals + 1))
+                if [[ "${removal_status}" == "available" ]]; then
+                    live_usable=$((live_usable - 1))
+                fi
+                if (( selected_removals == removal_count )); then
+                    break
+                fi
+            done
+            if (( selected_removals < removal_count )); then
+                target=$((current - selected_removals))
+                reason="${reason}; reduction limited to preserve at least one usable lease"
+            fi
+        fi
+
+        desired_pool_names=()
+        for name in "${pool_member_names[@]}"; do
+            if [[ -z "${remove_names["${name}"]+set}" ]]; then
+                desired_pool_names+=("${name}")
+            fi
+        done
+
+        if (( target > current )); then
+            additions=$((target - current))
+            for ((replica = 1; replica <= 99 && additions > 0; replica++)); do
+                printf -v name '%s-%02d' "${prefix}" "${replica}"
+                if [[ -n "${used_names["${name}"]+set}" ]]; then
+                    continue
+                fi
+                desired_pool_names+=("${name}")
+                used_names["${name}"]=1
+                additions=$((additions - 1))
+            done
+            if (( additions > 0 )); then
+                log "ERROR: Cannot allocate ${additions} unused lease name(s) for ${type}/${env} with prefix ${prefix}"
+                return 1
+            fi
+        fi
+
+        action="hold"
+        if (( target > current )); then
+            action="scale-up"
+        elif (( target < current )); then
+            action="scale-down"
+        fi
+        log "AUTOSCALE: ${type}/${env} current=${current} proposed=${target} action=${action} min=${min_replicas} max=${max_replicas}: ${reason}"
+
+        for name in "${desired_pool_names[@]}"; do
+            echo "${pool_json}" | jq -c \
+                --arg name "${name}" \
+                --argjson scale_down_by_utilization "${scale_down_by_utilization}" \
+                --arg down_threshold "${down_threshold}" '
+                {
+                    name: $name,
+                    env: .env,
+                    region: .region,
+                    type: .type,
+                    version: .version,
+                    "channel-group": (.["channel-group"] // "stable"),
+                    "compute-nodes": (.["compute-nodes"] // "2"),
+                    "machine-type": .["machine-type"],
+                    "_autoscaling-scale-down-by-utilization": $scale_down_by_utilization,
+                    "_autoscaling-down-threshold": $down_threshold
+                }
+                + (if has("oidc-config-id") then {"oidc-config-id": .["oidc-config-id"]} else {} end)
+                + (if has("account-role-prefix") then {"account-role-prefix": .["account-role-prefix"]} else {} end)
+            '
+        done
+    done <<< "${pools_jsonl}"
 }
 
 ocm_get_cluster() {
@@ -206,23 +823,57 @@ OSD_AWS_CREDENTIALS_DIR="${OSD_AWS_CREDENTIALS_DIR:-/etc/rosa-e2e-osd-aws}"
 # Resolve the latest available version for a given cloud provider and version prefix
 resolve_version() {
     local type="$1" version_prefix="$2" channel="${3:-stable}"
-    if [[ "${type}" == "osd-gcp" ]]; then
-        ocm get /api/clusters_mgmt/v1/versions \
-            --parameter search="enabled = 'true' AND raw_id like '${version_prefix}%' AND channel_group = '${channel}' AND gcp_marketplace_enabled = 'true'" \
-            --parameter size=100 2>/dev/null \
-            | jq -r '.items[].raw_id // empty' 2>/dev/null \
-            | sort -V | tail -n1
-    elif [[ "${type}" == "osd-aws" ]]; then
-        ocm get /api/clusters_mgmt/v1/versions \
-            --parameter search="enabled = 'true' AND raw_id like '${version_prefix}%' AND channel_group = '${channel}'" \
-            --parameter size=100 2>/dev/null \
-            | jq -r '.items[].raw_id // empty' 2>/dev/null \
-            | sort -V | tail -n1
-    else
-        rosa list versions --channel-group "${channel}" -o json 2>/dev/null \
-            | jq -r '.[] | select(.enabled == true) | select(.raw_id | startswith("'"${version_prefix}"'")) | .raw_id' \
-            | sort -V | tail -n1
+    # Full patch pins (e.g. 4.22.1) must match exactly; a minor pin (4.22) matches
+    # any patch in that minor. Without this, a 4.22.1 request could pick 4.22.18,
+    # be provisioned, then be considered mismatched forever.
+    local is_patch_pin=false
+    if [[ "${version_prefix}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        is_patch_pin=true
     fi
+    case "${type}" in
+        osd-gcp)
+            if [[ "${is_patch_pin}" == "true" ]]; then
+                ocm get /api/clusters_mgmt/v1/versions \
+                    --parameter search="enabled = 'true' AND raw_id = '${version_prefix}' AND channel_group = '${channel}' AND gcp_marketplace_enabled = 'true'" \
+                    --parameter size=100 2>/dev/null \
+                    | jq -r '.items[].raw_id // empty' 2>/dev/null | head -n1
+            else
+                ocm get /api/clusters_mgmt/v1/versions \
+                    --parameter search="enabled = 'true' AND raw_id like '${version_prefix}%' AND channel_group = '${channel}' AND gcp_marketplace_enabled = 'true'" \
+                    --parameter size=100 2>/dev/null \
+                    | jq -r '.items[].raw_id // empty' 2>/dev/null \
+                    | sort -V | tail -n1
+            fi
+            ;;
+        osd-aws)
+            if [[ "${is_patch_pin}" == "true" ]]; then
+                ocm get /api/clusters_mgmt/v1/versions \
+                    --parameter search="enabled = 'true' AND raw_id = '${version_prefix}' AND channel_group = '${channel}'" \
+                    --parameter size=100 2>/dev/null \
+                    | jq -r '.items[].raw_id // empty' 2>/dev/null | head -n1
+            else
+                ocm get /api/clusters_mgmt/v1/versions \
+                    --parameter search="enabled = 'true' AND raw_id like '${version_prefix}%' AND channel_group = '${channel}'" \
+                    --parameter size=100 2>/dev/null \
+                    | jq -r '.items[].raw_id // empty' 2>/dev/null \
+                    | sort -V | tail -n1
+            fi
+            ;;
+        classic-sts)
+            if [[ "${is_patch_pin}" == "true" ]]; then
+                rosa list versions --channel-group "${channel}" -o json 2>/dev/null \
+                    | jq -r --arg v "${version_prefix}" '.[] | select(.enabled == true and .raw_id == $v) | .raw_id' | head -n1
+            else
+                rosa list versions --channel-group "${channel}" -o json 2>/dev/null \
+                    | jq -r '.[] | select(.enabled == true) | select(.raw_id | startswith("'"${version_prefix}"'")) | .raw_id' \
+                    | sort -V | tail -n1
+            fi
+            ;;
+        *)
+            log "ERROR: Unsupported cluster type: ${type}"
+            return 1
+            ;;
+    esac
 }
 
 # Provision a cluster based on its type
@@ -231,13 +882,21 @@ provision_cluster() {
     local compute_nodes="$6" machine_type="$7"
     local cluster_json="$8" desired_cm="$9"
 
-    if [[ "${type}" == "osd-gcp" ]]; then
-        provision_gcp_cluster "${name}" "${region}" "${version}" "${channel}" "${compute_nodes}" "${machine_type}"
-    elif [[ "${type}" == "osd-aws" ]]; then
-        provision_osd_aws_cluster "${name}" "${region}" "${version}" "${channel}" "${compute_nodes}" "${machine_type}"
-    else
-        provision_sts_cluster "${name}" "${region}" "${version}" "${channel}" "${compute_nodes}" "${machine_type}" "${cluster_json}" "${desired_cm}"
-    fi
+    case "${type}" in
+        osd-gcp)
+            provision_gcp_cluster "${name}" "${region}" "${version}" "${channel}" "${compute_nodes}" "${machine_type}"
+            ;;
+        osd-aws)
+            provision_osd_aws_cluster "${name}" "${region}" "${version}" "${channel}" "${compute_nodes}" "${machine_type}"
+            ;;
+        classic-sts)
+            provision_sts_cluster "${name}" "${region}" "${version}" "${channel}" "${compute_nodes}" "${machine_type}" "${cluster_json}" "${desired_cm}"
+            ;;
+        *)
+            log "ERROR: Unsupported cluster type: ${type}"
+            return 1
+            ;;
+    esac
 }
 
 provision_gcp_cluster() {
@@ -412,37 +1071,108 @@ delete_cluster() {
     fi
 }
 
-# List available upgrades for a cluster
-list_upgrades() {
-    local cluster_id="$1" type="$2" desired_version="$3"
-    if [[ "${type}" == "osd-gcp" || "${type}" == "osd-aws" ]]; then
-        ocm get "/api/clusters_mgmt/v1/clusters/${cluster_id}" 2>/dev/null \
-            | jq -r --arg desired "${desired_version}" \
-              '.version.available_upgrades[] | select(startswith($desired))' 2>/dev/null \
-            | sort -V | tail -n1
+# Lease clusters are never upgraded in place. A cluster whose desired version
+# changes is replaced (Phase 6): the idle cluster is deleted and the provisioning
+# phase recreates it at the desired version. There is therefore no upgrade
+# listing or scheduling helper here.
+
+# Roll an acquired-but-unapproved retirement back to the status it had before
+# acquisition, recorded in the retirement-original-status annotation. Used when
+# the post-acquisition pool recheck rejects the retirement, and again on a later
+# run if that rollback's write did not land (the lease is still retiring but was
+# never approved). Clearing the approval and original-status annotations returns
+# the lease to a normal state. Nothing else writes a retiring lease, so this
+# replace does not conflict. Best-effort: on failure the lease stays
+# retiring/pending and is retried, and complete_retirement refuses to delete it
+# because it is not approved.
+rollback_retirement() {
+    local acquired_cm="$1" cm_name original_status rollback_cm
+    cm_name=$(echo "${acquired_cm}" | jq -r '.metadata.name')
+    original_status=$(echo "${acquired_cm}" | jq -r '.metadata.annotations["rosa-cluster-lease/retirement-original-status"] // "available"')
+    if [[ "${original_status}" != "available" && "${original_status}" != "error" ]]; then
+        original_status="available"
+    fi
+    rollback_cm=$(echo "${acquired_cm}" | jq --arg status "${original_status}" '
+        .metadata.labels["rosa-cluster-lease/status"] = $status
+        | del(.metadata.annotations["rosa-cluster-lease/retiring-at"])
+        | del(.metadata.annotations["rosa-cluster-lease/retirement-approval"])
+        | del(.metadata.annotations["rosa-cluster-lease/retirement-original-status"])
+    ')
+    if echo "${rollback_cm}" | lease_oc replace -n "${LEASE_NAMESPACE}" -f - >/dev/null 2>&1; then
+        log "${cm_name}: rolled back unapproved retirement to ${original_status}"
+        return 0
+    fi
+    log "ERROR: ${cm_name}: failed to roll back retirement; it stays retiring (unapproved) and will be retried"
+    return 1
+}
+
+# Finish deletion for a lease that the caller has already confirmed is in the
+# retiring state. Callers must apply the dry-run guard before invoking this.
+# A retirement is deleted only once it is approved (retirement-approval=committed).
+# Acquisition records approval separately -- committed immediately for a plainly
+# undesired cluster, or after the post-acquisition recheck passes for an
+# autoscaling scale-down -- so a lease that was acquired but whose rejection
+# rollback failed is rolled back here instead of deleted. Safety against a
+# concurrent checkout comes from the acquisition CAS (available -> retiring) plus
+# that recheck.
+complete_retirement() {
+    local actual_cm="$1"
+    local cm_name cluster_id cluster_ocm_env cluster_type approval
+
+    cm_name=$(echo "${actual_cm}" | jq -r '.metadata.name')
+    approval=$(echo "${actual_cm}" | jq -r '.metadata.annotations["rosa-cluster-lease/retirement-approval"] // "pending"')
+    if [[ "${approval}" != "committed" ]]; then
+        log "WARNING: ${cm_name}: retirement not approved (${approval}); rolling it back instead of deleting"
+        rollback_retirement "${actual_cm}" || true
+        return 1
+    fi
+    cluster_id=$(echo "${actual_cm}" | jq -r '.data["cluster-id"]')
+    cluster_ocm_env=$(echo "${actual_cm}" | jq -r '.data["ocm-env"] // "staging"')
+    cluster_type=$(echo "${actual_cm}" | jq -r '.metadata.labels["rosa-cluster-lease/type"] // "classic-sts"')
+
+    echo "DECOMMISSION: ${cm_name}" >> "${REPORT}"
+    ocm_ensure_env "${cluster_ocm_env}"
+    ocm_check_cluster "${cluster_id}" "${cluster_ocm_env}"
+    if [[ "${OCM_CHECK_RESULT}" == "not-found" ]]; then
+        log "${cm_name}: cluster ${cluster_id} is already absent from OCM; removing the lease only"
+    elif ! delete_cluster "${cluster_id}" "${cluster_type}"; then
+        log "WARNING: Failed to decommission ${cm_name}; leaving it in retiring state for retry"
+        echo "DECOMMISSION PENDING: ${cm_name} (delete failed)" >> "${REPORT}"
+        return 1
+    fi
+    if lease_oc delete configmap "${cm_name}" -n "${LEASE_NAMESPACE}"; then
+        log "Decommissioned ${cm_name}"
     else
-        rosa list upgrades -c "${cluster_id}" -o json 2>/dev/null \
-            | jq -r --arg desired "${desired_version}" \
-              '.[] | select(.version | startswith($desired)) | .version' 2>/dev/null \
-            | sort -V | tail -n1
+        log "WARNING: Cluster ${cm_name} was deleted but its retiring ConfigMap could not be removed"
+        return 1
     fi
 }
 
-# Schedule an upgrade for a cluster
-schedule_upgrade() {
-    local cluster_id="$1" type="$2" target_version="$3"
-    local next_run
-    next_run=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-    if [[ "${type}" == "osd-gcp" || "${type}" == "osd-aws" ]]; then
-        echo "{\"version\": \"${target_version}\", \"schedule_type\": \"manual\", \"next_run\": \"${next_run}\"}" \
-            | ocm post "/api/clusters_mgmt/v1/clusters/${cluster_id}/upgrade_policies"
-    else
-        rosa upgrade cluster -c "${cluster_id}" \
-            --version "${target_version}" \
-            --schedule-date "$(date -u +%Y-%m-%d)" \
-            --schedule-time "$(date -u +%H:%M)" \
-            -y
+# Complete any lease already acquired for retirement by an earlier run, without
+# acquiring new ones. Used on the error path where the desired state could not be
+# built: in-flight retirements must still be finished so a lease is never left
+# stuck in the retiring state.
+complete_inflight_retirements() {
+    local retiring_cms retiring_count actual_cm cm_name i
+
+    if ! retiring_cms=$(lease_oc get configmap -n "${LEASE_NAMESPACE}" \
+        -l "rosa-cluster-lease/managed=true,rosa-cluster-lease/status=retiring" -o json 2>/dev/null); then
+        log "ERROR: Cannot list in-flight retirements to complete"
+        return 1
     fi
+    retiring_count=$(echo "${retiring_cms}" | jq '.items | length')
+    log "Completing ${retiring_count} in-flight retirement(s) without acquiring new ones"
+    if (( retiring_count == 0 )); then
+        return 0
+    fi
+    for i in $(seq 0 $((retiring_count - 1))); do
+        actual_cm=$(echo "${retiring_cms}" | jq ".items[${i}]")
+        cm_name=$(echo "${actual_cm}" | jq -r '.metadata.name')
+        if dry_run_guard "Would retry decommission ${cm_name}"; then
+            continue
+        fi
+        complete_retirement "${actual_cm}" || true
+    done
 }
 
 ocm_authenticate || exit $?
@@ -466,62 +1196,117 @@ log "Phase 1: Reading desired state"
 DESIRED_CM=$(lease_oc get configmap rosa-cluster-lease-config -n "${LEASE_NAMESPACE}" -o json 2>/dev/null || echo "")
 if [[ -z "${DESIRED_CM}" ]]; then
     log "ERROR: rosa-cluster-lease-config ConfigMap not found in ${LEASE_NAMESPACE}"
-    log "Create it with a 'desired-clusters' data key containing YAML cluster definitions"
+    log "Create it with autoscaling-enabled and desired-clusters"
     exit 1
 fi
 
-if ! DESIRED_YAML=$(echo "${DESIRED_CM}" | jq -er '.data["desired-clusters"]'); then
-    log "ERROR: desired-clusters key missing from rosa-cluster-lease-config"
+CONFIG_AUTOSCALING_ENABLED=$(echo "${DESIRED_CM}" | jq -r '.data["autoscaling-enabled"] // "false"')
+if [[ -z "${AUTOSCALING_ENABLED}" ]]; then
+    AUTOSCALING_ENABLED=${CONFIG_AUTOSCALING_ENABLED}
+fi
+if [[ "${AUTOSCALING_ENABLED}" != "true" && "${AUTOSCALING_ENABLED}" != "false" ]]; then
+    log "ERROR: AUTOSCALING_ENABLED must be true or false, got: ${AUTOSCALING_ENABLED}"
     exit 1
 fi
-
-if ! DESIRED_NAMES=$(echo "${DESIRED_YAML}" | python3 -c "
-import sys, json, re
-
-def parse_yaml_list(text):
-    clusters, current = [], {}
-    for line in text.strip().split('\n'):
-        m = re.match(r'\s*-\s+([\w][\w-]*):\s*(.*)', line)
-        if m:
-            if current: clusters.append(current)
-            current = {m.group(1): m.group(2).strip().strip('\"')}
-            continue
-        m = re.match(r'\s+([\w][\w-]*):\s*(.*)', line)
-        if m:
-            current[m.group(1)] = m.group(2).strip().strip('\"')
-        elif line.strip() and not line.lstrip().startswith('#'):
-            raise ValueError(f'Unexpected line: {line!r}')
-    if current: clusters.append(current)
-    return clusters
-
-for c in parse_yaml_list(sys.stdin.read()):
-    print(json.dumps(c))
-"); then
-    log "ERROR: Failed to parse desired-clusters YAML"
-    exit 1
+# Separate validation from calculation: Phase 1 parses and fully validates the
+# desired configuration (static names, or autoscaling pool policies) so a
+# malformed config aborts the run here, before any destructive phase. Only the
+# capacity calculation, which needs the post-reconciliation inventory, is
+# deferred to the "Select desired state" phase below.
+if [[ "${AUTOSCALING_ENABLED}" == "true" ]]; then
+    log "Autoscaling mode enabled"
+    AUTOSCALING_CM=$(lease_oc get configmap rosa-cluster-lease-autoscaling-config -n "${LEASE_NAMESPACE}" -o json 2>/dev/null || echo "")
+    if [[ -z "${AUTOSCALING_CM}" ]]; then
+        log "ERROR: rosa-cluster-lease-autoscaling-config ConfigMap not found in ${LEASE_NAMESPACE}"
+        exit 1
+    fi
+    if ! AUTOSCALING_YAML=$(echo "${AUTOSCALING_CM}" | jq -er '.data["autoscaling-pools"]'); then
+        log "ERROR: autoscaling-pools key missing from rosa-cluster-lease-autoscaling-config"
+        exit 1
+    fi
+    if ! AUTOSCALING_POOLS=$(echo "${AUTOSCALING_YAML}" | parse_yaml_list); then
+        log "ERROR: Failed to parse autoscaling-pools YAML"
+        exit 1
+    fi
+    # Validate the pool policies now, before any destructive phase. Only the
+    # capacity calculation that consumes them is deferred to Phase 5.5.
+    if ! validate_autoscaling_pools "${AUTOSCALING_POOLS}"; then
+        log "ERROR: Invalid autoscaling pool configuration; refusing to reconcile"
+        exit 1
+    fi
+    probe_metrics_available
+else
+    log "Static mode enabled"
+    if ! DESIRED_YAML=$(echo "${DESIRED_CM}" | jq -er '.data["desired-clusters"]'); then
+        log "ERROR: desired-clusters key missing from rosa-cluster-lease-config"
+        exit 1
+    fi
+    # The static desired list is inventory-independent, so parse, default, and
+    # validate it now, before any destructive phase. The name checks below are a
+    # safety requirement, not cosmetics: an entry with a missing, malformed, or
+    # misspelled name (e.g. "nmae:") would drop the real cluster from the desired
+    # set, and Phase 7 would then retire and delete it.
+    if ! DESIRED_NAMES=$(echo "${DESIRED_YAML}" | parse_yaml_list); then
+        log "ERROR: Failed to parse desired-clusters YAML"
+        exit 1
+    fi
+    if ! DESIRED_NAMES=$(echo "${DESIRED_NAMES}" | jq -c '.type = (.type // "classic-sts")'); then
+        log "ERROR: Failed to apply static desired-cluster defaults"
+        exit 1
+    fi
+    DESIRED_COUNT=$(echo "${DESIRED_NAMES}" | jq -s 'length')
+    if [[ "${DESIRED_COUNT}" -eq 0 ]]; then
+        log "ERROR: Selected desired state is empty, refusing to reconcile (would decommission all clusters)"
+        exit 1
+    fi
+    if ! echo "${DESIRED_NAMES}" | jq -s -e 'all(.[]; type == "object")' >/dev/null 2>&1; then
+        log "ERROR: desired-clusters contains a non-object entry"
+        exit 1
+    fi
+    # Every entry must carry a valid, DNS-label-shaped cluster name (the same
+    # name shape the autoscaling name-prefix uses). A missing or non-string name
+    # fails the type guard first, so test() is never evaluated on a non-string.
+    if ! echo "${DESIRED_NAMES}" | jq -s -e '
+        all(.[]; (.name | type == "string")
+            and (.name | test("^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"))
+            and (.name | length <= 59))
+    ' >/dev/null 2>&1; then
+        log "ERROR: desired-clusters has an entry with a missing or invalid name"
+        exit 1
+    fi
+    if [[ $(echo "${DESIRED_NAMES}" | jq -s '[group_by(.name)[] | select(length > 1)] | length') -ne 0 ]]; then
+        log "ERROR: desired-clusters contains duplicate names"
+        exit 1
+    fi
+    if ! echo "${DESIRED_NAMES}" | jq -s -e '
+        all(.[]; .type == "classic-sts" or .type == "osd-aws" or .type == "osd-gcp")
+    ' >/dev/null; then
+        log "ERROR: Selected desired state contains an unsupported cluster type"
+        exit 1
+    fi
+    log "Static desired clusters: ${DESIRED_COUNT}"
 fi
-
-DESIRED_COUNT=$(echo "${DESIRED_NAMES}" | grep -c '{' || echo "0")
-if [[ "${DESIRED_COUNT}" -eq 0 ]]; then
-    log "ERROR: desired-clusters is empty, refusing to reconcile (would decommission all clusters)"
-    exit 1
-fi
-log "Desired clusters: ${DESIRED_COUNT}"
 
 # ---------------------------------------------------------------
 # Phase 2: Read actual state
 # ---------------------------------------------------------------
 log "Phase 2: Reading actual state"
 
-ACTUAL_CMS=$(lease_oc get configmap -n "${LEASE_NAMESPACE}" -l "rosa-cluster-lease/managed=true" -o json 2>/dev/null || echo '{"items":[]}')
+if ! ACTUAL_CMS=$(lease_oc get configmap -n "${LEASE_NAMESPACE}" -l "rosa-cluster-lease/managed=true" -o json 2>/dev/null); then
+    log "ERROR: Cannot read the current lease inventory; refusing to provision from an empty fallback"
+    exit 1
+fi
 ACTUAL_COUNT=$(echo "${ACTUAL_CMS}" | jq '.items | length')
 log "Actual clusters: ${ACTUAL_COUNT}"
+report_pool_status "${ACTUAL_CMS}" || true
 
 # ---------------------------------------------------------------
-# Phase 3: Provision missing clusters
+# provision_missing_clusters: provision any desired cluster that has no lease
+# ConfigMap yet (new pool members, and autoscaling scale-up). Defined here but
+# invoked from the "Provision" phase, after the desired state is selected on the
+# reconciled inventory.
 # ---------------------------------------------------------------
-log "Phase 3: Checking for missing clusters"
-
+provision_missing_clusters() {
 while IFS= read -r cluster_json; do
     [[ -z "${cluster_json}" ]] && continue
 
@@ -540,7 +1325,7 @@ while IFS= read -r cluster_json; do
     MACHINE_TYPE=$(echo "${cluster_json}" | jq -r '.["machine-type"] // "m5.xlarge"')
 
     # Check if cluster already tracked in lease inventory
-    EXISTING=$(echo "${ACTUAL_CMS}" | jq -r ".items[] | select(.metadata.name == \"${NAME}\") | .metadata.name" 2>/dev/null || true)
+    EXISTING=$(echo "${ACTUAL_CMS}" | jq -r --arg name "${NAME}" '.items[] | select(.metadata.name == $name) | .metadata.name' 2>/dev/null || true)
     if [[ -n "${EXISTING}" ]]; then
         continue
     fi
@@ -564,6 +1349,15 @@ while IFS= read -r cluster_json; do
             ACTUAL_VERSION=$(echo "${OCM_CLUSTER_JSON}" | jq -r '.openshift_version // ""')
             VERSION_LABEL=$(echo "${ACTUAL_VERSION}" | cut -d. -f1,2)
             CLUSTER_HREF=$(echo "${OCM_CLUSTER_JSON}" | jq -r '.href // empty')
+            # Admission gate for adopted ready clusters: don't expose before RBAC
+            if ! admit_cluster "${OCM_CLUSTER_ID}" "${ENV}"; then
+                log "ADMISSION PENDING: ${NAME} ready in OCM but RBAC not ready; registering as provisioning"
+                if ! dry_run_guard "Would register ${NAME} as provisioning (admission pending)"; then
+                    register_lease "${NAME}" "provisioning" "${OCM_CLUSTER_ID}" "${TYPE}" "${ENV}" "${REGION}" "${VERSION}"
+                fi
+                echo "PROVISIONING: ${NAME} (admission pending)" >> "${REPORT}"
+                continue
+            fi
             log "REGISTER: ${NAME} is ready, registering in lease inventory"
             if ! dry_run_guard "Would register ${NAME}"; then
                 register_lease "${NAME}" "available" "${OCM_CLUSTER_ID}" "${TYPE}" "${ENV}" "${REGION}" "${VERSION_LABEL}" "${API_URL}" "${ACTUAL_VERSION}"
@@ -678,6 +1472,13 @@ while IFS= read -r cluster_json; do
         continue
     fi
 
+    # Newly provisioned cluster: require admission before exposing as available
+    if ! admit_cluster "${CLUSTER_ID}" "${ENV}"; then
+        log "ADMISSION PENDING: ${NAME} ready but RBAC not ready; registering as provisioning for next run"
+        register_lease "${NAME}" "provisioning" "${CLUSTER_ID}" "${TYPE}" "${ENV}" "${REGION}" "${VERSION}"
+        echo "PROVISIONING: ${NAME} (admission pending)" >> "${REPORT}"
+        continue
+    fi
     register_lease "${NAME}" "available" "${CLUSTER_ID}" "${TYPE}" "${ENV}" "${REGION}" "${VERSION_LABEL}" "${API_URL}" "${ACTUAL_VERSION}"
     log "Registered ${NAME} (${CLUSTER_ID}) in lease inventory"
 
@@ -694,13 +1495,16 @@ while IFS= read -r cluster_json; do
         fi
     fi
 done < <(echo "${DESIRED_NAMES}")
+}
 
 # ---------------------------------------------------------------
 # Phase 4: Health check existing clusters
 # ---------------------------------------------------------------
 log "Phase 4: Health checking existing clusters"
 
-# Re-read actual state (may have changed from provisioning)
+# Re-read actual state so health acts on the current inventory. Health,
+# refresh, and replacement run before the desired-state selection and
+# provisioning, so this is the first phase to reconcile existing clusters.
 ACTUAL_CMS=$(lease_oc get configmap -n "${LEASE_NAMESPACE}" -l "rosa-cluster-lease/managed=true" -o json 2>/dev/null || echo '{"items":[]}')
 ACTUAL_COUNT=$(echo "${ACTUAL_CMS}" | jq '.items | length')
 
@@ -708,9 +1512,9 @@ ACTUAL_COUNT=$(echo "${ACTUAL_CMS}" | jq '.items | length')
 #   HEALTHY       clusters the run leaves usable: available ones that passed
 #                 every check below, in-use ones OCM reports ready, clusters
 #                 that finished installing during the run, and clusters
-#                 restored from error. Also maintenance clusters (upgrading or
-#                 being refreshed), unconditionally: they are not leasable, but
-#                 folding them into HEALTHY is pre-existing behaviour this
+#                 restored from error. Also maintenance clusters (being
+#                 refreshed or replaced), unconditionally: they are not leasable,
+#                 but folding them into HEALTHY is pre-existing behaviour this
 #                 change does not alter.
 #   PROVISIONING  clusters OCM is still building (pending/installing/waiting),
 #                 counted apart from HEALTHY so in-flight capacity is not
@@ -813,17 +1617,18 @@ for i in $(seq 0 $((ACTUAL_COUNT - 1))); do
                 log "STALE LEASE: ${CM_NAME} held by ${HOLDER} for ${LEASE_HOURS}h"
 
                 if ! dry_run_guard "Would release stale lease on ${CM_NAME}"; then
-                    lease_oc patch configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}" --type merge -p '{
-                        "metadata": {
-                            "labels": { "rosa-cluster-lease/status": "available" },
-                            "annotations": {
-                                "rosa-cluster-lease/holder": "",
-                                "rosa-cluster-lease/build-id": "",
-                                "rosa-cluster-lease/released-at": "'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'",
-                                "rosa-cluster-lease/recovered-by": "controller"
-                            }
-                        }
-                    }' || true
+                    RELEASED_CM=$(echo "${CM}" | jq --arg released_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+                        .metadata.labels["rosa-cluster-lease/status"] = "available"
+                        | .metadata.annotations["rosa-cluster-lease/holder"] = ""
+                        | .metadata.annotations["rosa-cluster-lease/build-id"] = ""
+                        | .metadata.annotations["rosa-cluster-lease/released-at"] = $released_at
+                        | .metadata.annotations["rosa-cluster-lease/recovered-by"] = "controller"
+                    ')
+                    if ! cas_replace_lease "${RELEASED_CM}"; then
+                        log "${CM_NAME}: stale-lease recovery conflicted with a newer lease update; skipping"
+                        echo "SKIPPED: ${CM_NAME} (lease changed during stale recovery)" >> "${REPORT}"
+                        continue
+                    fi
                 fi
                 RECOVERED=$((RECOVERED + 1))
                 echo "RECOVERED: ${CM_NAME} (stale ${LEASE_HOURS}h)" >> "${REPORT}"
@@ -874,6 +1679,15 @@ for i in $(seq 0 $((ACTUAL_COUNT - 1))); do
                 echo "SKIPPED: ${CM_NAME} (ready, incomplete cluster data)" >> "${REPORT}"
                 continue
             fi
+            # Admission gate: don't expose to checkout before dedicated-admins
+            # RBAC has propagated. A provisioning lease that is ready in OCM but
+            # not yet admitted stays provisioning for next run.
+            if ! admit_cluster "${CLUSTER_ID}" "$(echo "${CM}" | jq -r '.data["ocm-env"] // "staging"')"; then
+                log "ADMISSION PENDING: ${CM_NAME} ready in OCM but RBAC not yet propagated; keeping provisioning"
+                echo "ADMISSION PENDING: ${CM_NAME} (RBAC not ready)" >> "${REPORT}"
+                HEALTHY=$((HEALTHY + 1))
+                continue
+            fi
             if dry_run_guard "Would mark ${CM_NAME} as available"; then
                 echo "DRY RUN: ${CM_NAME} (ready, would mark available)" >> "${REPORT}"
             elif lease_oc patch configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}" --type merge -p "$(jq -n \
@@ -917,29 +1731,33 @@ for i in $(seq 0 $((ACTUAL_COUNT - 1))); do
         continue
     fi
 
-    # Check if maintenance (upgrade) has completed
+    # A cluster is only ever marked maintenance transiently, while this
+    # controller deletes it for refresh or version replacement. A prior run may
+    # have crashed mid-operation, so reconcile the lease against OCM:
+    #   - ready       -> the cluster was never deleted; restore it to available.
+    #   - not-found   -> the cluster was deleted but its ConfigMap was not;
+    #                    remove the orphaned record so provisioning can recreate
+    #                    it. Left in place it blocks provisioning (the name still
+    #                    exists) and is picked up by neither version replacement
+    #                    (acts on available) nor retirement (acquires
+    #                    available/error).
+    #   - unreachable or still uninstalling -> leave it for a later run.
     if [[ "${STATUS}" == "maintenance" ]]; then
-        UPGRADE_TARGET=$(echo "${CM}" | jq -r '.metadata.annotations["rosa-cluster-lease/upgrade-target"] // ""')
         ocm_check_cluster "${CLUSTER_ID}" "$(echo "${CM}" | jq -r '.data["ocm-env"] // "staging"')"
-        CURRENT_VERSION=$(echo "${OCM_CHECK_RESPONSE}" | jq -r '.openshift_version // ""' 2>/dev/null || true)
-
-        if [[ "${OCM_CHECK_STATUS}" == "ready" && -n "${UPGRADE_TARGET}" && "${CURRENT_VERSION}" == "${UPGRADE_TARGET}" ]]; then
-            log "UPGRADE COMPLETE: ${CM_NAME} upgraded to ${CURRENT_VERSION}"
-            VERSION_LABEL=$(echo "${CURRENT_VERSION}" | cut -d. -f1,2)
-            if ! dry_run_guard "Would restore ${CM_NAME} to available"; then
-                lease_oc patch configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}" --type merge -p '{
-                    "metadata": {
-                        "labels": { "rosa-cluster-lease/status": "available", "rosa-cluster-lease/version": "'"${VERSION_LABEL}"'" },
-                        "annotations": { "rosa-cluster-lease/upgrade-target": "" }
-                    },
-                    "data": { "version": "'"${CURRENT_VERSION}"'" }
-                }' || true
+        if [[ "${OCM_CHECK_RESULT}" == "not-found" ]]; then
+            log "MAINTENANCE RECOVERY: ${CM_NAME} cluster is gone from OCM; removing the orphaned maintenance record"
+            if dry_run_guard "Would delete orphaned maintenance ConfigMap ${CM_NAME}"; then
+                echo "MAINTENANCE RECOVERY: ${CM_NAME} (orphaned, would remove)" >> "${REPORT}"
+            elif lease_oc delete configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}"; then
+                echo "MAINTENANCE RECOVERY: ${CM_NAME} (orphaned record removed, will reprovision)" >> "${REPORT}"
+            else
+                log "WARNING: Failed to delete orphaned maintenance ConfigMap ${CM_NAME}"
+                echo "MAINTENANCE RECOVERY: ${CM_NAME} (orphaned, delete failed)" >> "${REPORT}"
             fi
-            echo "UPGRADE COMPLETE: ${CM_NAME} -> ${CURRENT_VERSION}" >> "${REPORT}"
-        elif [[ "${OCM_CHECK_STATUS}" == "ready" && -z "${UPGRADE_TARGET}" ]]; then
-            log "REFRESH RECOVERY: ${CM_NAME} is ready in OCM but stuck in maintenance (no upgrade target), restoring to available"
+        elif [[ "${OCM_CHECK_STATUS}" == "ready" ]]; then
             CURRENT_VERSION=$(echo "${OCM_CHECK_RESPONSE}" | jq -r '.openshift_version // ""' 2>/dev/null || true)
             VERSION_LABEL=$(echo "${CURRENT_VERSION}" | cut -d. -f1,2)
+            log "MAINTENANCE RECOVERY: ${CM_NAME} is ready in OCM but stuck in maintenance, restoring to available"
             if ! dry_run_guard "Would restore ${CM_NAME} to available"; then
                 if lease_oc patch configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}" --type merge -p '{
                     "metadata": {
@@ -947,15 +1765,22 @@ for i in $(seq 0 $((ACTUAL_COUNT - 1))); do
                     },
                     "data": { "version": "'"${CURRENT_VERSION}"'" }
                 }'; then
-                    echo "REFRESH RECOVERY: ${CM_NAME} (restored to available)" >> "${REPORT}"
+                    echo "MAINTENANCE RECOVERY: ${CM_NAME} (restored to available)" >> "${REPORT}"
                 else
-                    log "ERROR: Failed to restore ${CM_NAME} to available after refresh recovery"
+                    log "ERROR: Failed to restore ${CM_NAME} to available after maintenance recovery"
                 fi
             else
-                echo "REFRESH RECOVERY: ${CM_NAME} (would restore to available, dry-run)" >> "${REPORT}"
+                echo "MAINTENANCE RECOVERY: ${CM_NAME} (would restore to available, dry-run)" >> "${REPORT}"
             fi
         fi
         HEALTHY=$((HEALTHY + 1))
+        continue
+    fi
+
+    # Retirement is owned by Phase 7. Keep the lease unavailable and avoid
+    # health reconciliation changing its status while deletion is retried.
+    if [[ "${STATUS}" == "retiring" ]]; then
+        echo "RETIRING: ${CM_NAME} (deletion pending)" >> "${REPORT}"
         continue
     fi
 
@@ -971,12 +1796,14 @@ for i in $(seq 0 $((ACTUAL_COUNT - 1))); do
     if [[ "${OCM_CHECK_RESULT}" == "not-found" ]]; then
         log "UNHEALTHY: ${CM_NAME} no longer exists in OCM (deleted or expired)"
         if [[ "${STATUS}" != "error" ]] && ! dry_run_guard "Would mark ${CM_NAME} as error"; then
-            lease_oc patch configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}" --type merge -p '{
-                "metadata": {
-                    "labels": { "rosa-cluster-lease/status": "error" },
-                    "annotations": { "rosa-cluster-lease/error-reason": "Cluster deleted from OCM", "rosa-cluster-lease/error-at": "'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'" }
-                }
-            }' || true
+            ERROR_CM=$(echo "${CM}" | jq --arg error_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+                .metadata.labels["rosa-cluster-lease/status"] = "error"
+                | .metadata.annotations["rosa-cluster-lease/error-reason"] = "Cluster deleted from OCM"
+                | .metadata.annotations["rosa-cluster-lease/error-at"] = $error_at
+            ')
+            if ! cas_replace_lease "${ERROR_CM}"; then
+                log "${CM_NAME}: error transition conflicted with a newer lease update; leaving it unchanged"
+            fi
         fi
         UNHEALTHY=$((UNHEALTHY + 1))
         echo "UNHEALTHY: ${CM_NAME} (deleted from OCM)" >> "${REPORT}"
@@ -986,12 +1813,14 @@ for i in $(seq 0 $((ACTUAL_COUNT - 1))); do
     if [[ "${OCM_CHECK_STATUS}" != "ready" ]]; then
         log "UNHEALTHY: ${CM_NAME} OCM status is ${OCM_CHECK_STATUS}"
         if [[ "${STATUS}" != "error" ]] && ! dry_run_guard "Would mark ${CM_NAME} as error"; then
-            lease_oc patch configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}" --type merge -p '{
-                "metadata": {
-                    "labels": { "rosa-cluster-lease/status": "error" },
-                    "annotations": { "rosa-cluster-lease/error-reason": "OCM status: '"${OCM_CHECK_STATUS}"'", "rosa-cluster-lease/error-at": "'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'" }
-                }
-            }' || true
+            ERROR_CM=$(echo "${CM}" | jq --arg reason "OCM status: ${OCM_CHECK_STATUS}" --arg error_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+                .metadata.labels["rosa-cluster-lease/status"] = "error"
+                | .metadata.annotations["rosa-cluster-lease/error-reason"] = $reason
+                | .metadata.annotations["rosa-cluster-lease/error-at"] = $error_at
+            ')
+            if ! cas_replace_lease "${ERROR_CM}"; then
+                log "${CM_NAME}: error transition conflicted with a newer lease update; leaving it unchanged"
+            fi
         fi
         UNHEALTHY=$((UNHEALTHY + 1))
         echo "UNHEALTHY: ${CM_NAME} (OCM: ${OCM_CHECK_STATUS})" >> "${REPORT}"
@@ -1057,12 +1886,14 @@ for i in $(seq 0 $((ACTUAL_COUNT - 1))); do
 
     if [[ "${RBAC_CHECK_FAILED}" == "true" ]]; then
         if [[ "${STATUS}" != "error" ]] && ! dry_run_guard "Would mark ${CM_NAME} as error (RBAC)"; then
-            lease_oc patch configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}" --type merge -p '{
-                "metadata": {
-                    "labels": { "rosa-cluster-lease/status": "error" },
-                    "annotations": { "rosa-cluster-lease/error-reason": "RBAC: dedicated-admins permissions not functional", "rosa-cluster-lease/error-at": "'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'" }
-                }
-            }'
+            ERROR_CM=$(echo "${CM}" | jq --arg error_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+                .metadata.labels["rosa-cluster-lease/status"] = "error"
+                | .metadata.annotations["rosa-cluster-lease/error-reason"] = "RBAC: dedicated-admins permissions not functional"
+                | .metadata.annotations["rosa-cluster-lease/error-at"] = $error_at
+            ')
+            if ! cas_replace_lease "${ERROR_CM}"; then
+                log "${CM_NAME}: RBAC error transition conflicted with a newer lease update; leaving it unchanged"
+            fi
         fi
         UNHEALTHY=$((UNHEALTHY + 1))
         echo "UNHEALTHY: ${CM_NAME} (RBAC: dedicated-admins broken)" >> "${REPORT}"
@@ -1074,6 +1905,9 @@ for i in $(seq 0 $((ACTUAL_COUNT - 1))); do
     PKO_KUBECONFIG=$(mktemp)
     trap 'rm -f "${PKO_KUBECONFIG}"' EXIT
     PKO_CHECK_FAILED=false
+    # Whether this iteration actually observed ClusterPackage health. Only a
+    # conclusive read may clear a ClusterPackage error in the restore branch.
+    PKO_CHECK_CONCLUSIVE=false
     if ocm get "/api/clusters_mgmt/v1/clusters/${CLUSTER_ID}/credentials" 2>/dev/null \
         | jq -r '.kubeconfig // empty' > "${PKO_KUBECONFIG}" 2>/dev/null \
         && [[ -s "${PKO_KUBECONFIG}" ]]; then
@@ -1108,30 +1942,65 @@ for i in $(seq 0 $((ACTUAL_COUNT - 1))); do
             done <<< "${STUCK_PKGS}"
         fi
 
-        # ClusterPackage Available check: detect any ClusterPackage with Available != True.
-        # This catches degraded CPs that the "refusing adoption" check above does not cover,
-        # matching the health check's ClusterPackage backstop stamp format.
-        if [[ "${PKO_CHECK_FAILED}" != "true" ]]; then
-            DEGRADED_CP=$(oc get clusterpackage -l "hive.openshift.io/managed=true" \
-                -o json --kubeconfig="${PKO_KUBECONFIG}" 2>/dev/null \
-                | jq -r '.items[] |
+        # ClusterPackage check: a lease must carry the full expected managed
+        # operator set, each Available. This enforces both the expected set
+        # (missing packages) and health (present but not Available), taking over
+        # the quarantine the report-only health job no longer performs. The error
+        # reason uses the health job's "missing:<name> degraded:<name>" format.
+        if [[ "${PKO_CHECK_FAILED}" != "true" ]] \
+            && CP_LIST_JSON=$(oc get clusterpackage -l "hive.openshift.io/managed=true" \
+                -o json --kubeconfig="${PKO_KUBECONFIG}" 2>/dev/null) \
+            && [[ -n "${CP_LIST_JSON}" ]]; then
+            # A successful list is proof ClusterPackage health was observed this
+            # run, which is what lets the restore branch clear a ClusterPackage
+            # error below.
+            PKO_CHECK_CONCLUSIVE=true
+
+            # Expected package set: per-type override, then generic override, then
+            # the built-in default.
+            CLUSTER_TYPE_LABEL=$(echo "${CM}" | jq -r '.metadata.labels["rosa-cluster-lease/type"] // "classic-sts"')
+            # Resolve the expected set from the config snapshot already loaded in
+            # Phase 1 (DESIRED_CM), not a fresh read: a transient reread failure
+            # must not silently drop a configured override and fall back to the
+            # built-in default, which could error a cluster for a package it was
+            # configured not to need. Per-type override, then generic, then default.
+            EXPECTED_CPS=$(echo "${DESIRED_CM}" | jq -r --arg key "expected-clusterpackages-${CLUSTER_TYPE_LABEL}" '.data[$key] // .data["expected-clusterpackages"] // ""')
+            if [[ -z "${EXPECTED_CPS}" ]]; then
+                EXPECTED_CPS="${CP_KNOWN_PACKAGES}"
+            fi
+
+            CP_ISSUES=""
+            ACTUAL_CP_NAMES=$(echo "${CP_LIST_JSON}" | jq -r '.items[].metadata.name' 2>/dev/null | sort) || ACTUAL_CP_NAMES=""
+            for expected_cp in ${EXPECTED_CPS}; do
+                if ! echo "${ACTUAL_CP_NAMES}" | grep -qx "${expected_cp}"; then
+                    CP_ISSUES="${CP_ISSUES}missing:${expected_cp} "
+                fi
+            done
+            DEGRADED_CP=$(echo "${CP_LIST_JSON}" | jq -r '.items[] |
                     select(any(.status.conditions[]?;
                         .type == "Available" and .status == "True") | not) |
                     .metadata.name' 2>/dev/null | head -n1) || true
             if [[ -n "${DEGRADED_CP}" ]]; then
-                log "UNHEALTHY: ${CM_NAME} ClusterPackage ${DEGRADED_CP} has Available != True"
-                if [[ "${STATUS}" != "error" ]] && ! dry_run_guard "Would mark ${CM_NAME} as error (ClusterPackage degraded)"; then
-                    lease_oc patch configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}" --type merge -p '{
-                        "metadata": {
-                            "labels": { "rosa-cluster-lease/status": "error" },
-                            "annotations": { "rosa-cluster-lease/error-reason": "ClusterPackage: degraded:'"${DEGRADED_CP}"'", "rosa-cluster-lease/error-at": "'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'" }
-                        }
-                    }'
+                CP_ISSUES="${CP_ISSUES}degraded:${DEGRADED_CP} "
+            fi
+
+            if [[ -n "${CP_ISSUES}" ]]; then
+                CP_ISSUES="${CP_ISSUES% }"
+                log "UNHEALTHY: ${CM_NAME} ClusterPackage issues: ${CP_ISSUES}"
+                if [[ "${STATUS}" != "error" ]] && ! dry_run_guard "Would mark ${CM_NAME} as error (ClusterPackage)"; then
+                    ERROR_CM=$(echo "${CM}" | jq --arg reason "ClusterPackage: ${CP_ISSUES}" --arg error_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+                        .metadata.labels["rosa-cluster-lease/status"] = "error"
+                        | .metadata.annotations["rosa-cluster-lease/error-reason"] = $reason
+                        | .metadata.annotations["rosa-cluster-lease/error-at"] = $error_at
+                    ')
+                    if ! cas_replace_lease "${ERROR_CM}"; then
+                        log "${CM_NAME}: ClusterPackage error transition conflicted with a newer lease update; leaving it unchanged"
+                    fi
                 fi
                 rm -f "${PKO_KUBECONFIG}"
                 trap - EXIT
                 UNHEALTHY=$((UNHEALTHY + 1))
-                echo "UNHEALTHY: ${CM_NAME} (ClusterPackage: degraded:${DEGRADED_CP})" >> "${REPORT}"
+                echo "UNHEALTHY: ${CM_NAME} (ClusterPackage: ${CP_ISSUES})" >> "${REPORT}"
                 continue
             fi
         fi
@@ -1143,38 +2012,50 @@ for i in $(seq 0 $((ACTUAL_COUNT - 1))); do
 
     if [[ "${PKO_CHECK_FAILED}" == "true" ]]; then
         if [[ "${STATUS}" != "error" ]] && ! dry_run_guard "Would mark ${CM_NAME} as error (PKO)"; then
-            lease_oc patch configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}" --type merge -p '{
-                "metadata": {
-                    "labels": { "rosa-cluster-lease/status": "error" },
-                    "annotations": { "rosa-cluster-lease/error-reason": "PKO: CRD ownership repair failed", "rosa-cluster-lease/error-at": "'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'" }
-                }
-            }'
+            ERROR_CM=$(echo "${CM}" | jq --arg error_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+                .metadata.labels["rosa-cluster-lease/status"] = "error"
+                | .metadata.annotations["rosa-cluster-lease/error-reason"] = "PKO: CRD ownership repair failed"
+                | .metadata.annotations["rosa-cluster-lease/error-at"] = $error_at
+            ')
+            if ! cas_replace_lease "${ERROR_CM}"; then
+                log "${CM_NAME}: PKO error transition conflicted with a newer lease update; leaving it unchanged"
+            fi
         fi
         UNHEALTHY=$((UNHEALTHY + 1))
         echo "UNHEALTHY: ${CM_NAME} (PKO: CRD ownership repair failed)" >> "${REPORT}"
         continue
     fi
 
-    # Restore clusters that recovered from error
+    # Restore clusters that recovered from error. The controller owns recovery
+    # now (the health job is report-only), so ClusterPackage errors are restored
+    # here too -- but only when this run's ClusterPackage read was conclusive and
+    # found no degraded package. An inconclusive read (kubeconfig or list
+    # unavailable) retains the error rather than handing a possibly-broken
+    # cluster to checkout. The restore is a CAS replace so it cancels instead of
+    # clobbering a concurrent lease update.
     if [[ "${STATUS}" == "error" ]]; then
         ERROR_REASON=$(echo "${CM}" | jq -r '.metadata.annotations["rosa-cluster-lease/error-reason"] // ""')
-        if [[ "${ERROR_REASON}" == ClusterPackage:* ]]; then
-            log "SKIPPING RESTORE: ${CM_NAME} has health-check ClusterPackage error-reason, deferring to health check for recovery"
-            echo "SKIPPED RESTORE: ${CM_NAME} (error-reason: ${ERROR_REASON})" >> "${REPORT}"
+        if [[ "${ERROR_REASON}" == ClusterPackage:* && "${PKO_CHECK_CONCLUSIVE}" != "true" ]]; then
+            log "SKIPPING RESTORE: ${CM_NAME} ClusterPackage recovery unconfirmed (inconclusive read), retaining error"
+            echo "SKIPPED RESTORE: ${CM_NAME} (ClusterPackage read inconclusive)" >> "${REPORT}"
             UNHEALTHY=$((UNHEALTHY + 1))
             continue
-        else
-            log "RESTORED: ${CM_NAME} is healthy again"
-            if ! dry_run_guard "Would restore ${CM_NAME} to available"; then
-                lease_oc patch configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}" --type merge -p '{
-                    "metadata": {
-                        "labels": { "rosa-cluster-lease/status": "available" },
-                        "annotations": { "rosa-cluster-lease/error-reason": "", "rosa-cluster-lease/error-at": "" }
-                    }
-                }' || true
-            fi
-            echo "RESTORED: ${CM_NAME}" >> "${REPORT}"
         fi
+        log "RESTORED: ${CM_NAME} is healthy again"
+        if ! dry_run_guard "Would restore ${CM_NAME} to available"; then
+            RESTORED_CM=$(echo "${CM}" | jq '
+                .metadata.labels["rosa-cluster-lease/status"] = "available"
+                | .metadata.annotations["rosa-cluster-lease/error-reason"] = ""
+                | .metadata.annotations["rosa-cluster-lease/error-at"] = ""
+            ')
+            if ! cas_replace_lease "${RESTORED_CM}"; then
+                log "${CM_NAME}: restore conflicted with a newer lease update; leaving it unchanged"
+                echo "RESTORE SKIPPED: ${CM_NAME} (lease changed during restore)" >> "${REPORT}"
+                UNHEALTHY=$((UNHEALTHY + 1))
+                continue
+            fi
+        fi
+        echo "RESTORED: ${CM_NAME}" >> "${REPORT}"
     fi
 
     HEALTHY=$((HEALTHY + 1))
@@ -1238,16 +2119,19 @@ else
                 CLUSTER_TYPE=$(echo "${CM}" | jq -r '.metadata.labels["rosa-cluster-lease/type"] // "classic-sts"')
                 ocm_ensure_env "${CLUSTER_OCM_ENV}"
 
-                lease_oc patch configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}" --type merge -p '{
-                    "metadata": { "labels": { "rosa-cluster-lease/status": "maintenance" } }
-                }'
+                # Acquire with CAS so a checkout that claimed this cluster after
+                # the list wins and we never delete a cluster that is in use.
+                MAINT_CM=$(echo "${CM}" | jq '.metadata.labels["rosa-cluster-lease/status"] = "maintenance"')
+                if ! cas_replace_lease "${MAINT_CM}"; then
+                    log "${CM_NAME}: refresh acquisition conflicted; leaving the current lease holder untouched"
+                    continue
+                fi
                 if ! delete_cluster "${CLUSTER_ID}" "${CLUSTER_TYPE}"; then
-                    log "WARNING: delete_cluster failed for ${CM_NAME}, restoring to available"
-                    if ! lease_oc patch configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}" --type merge -p '{
-                        "metadata": { "labels": { "rosa-cluster-lease/status": "available" } }
-                    }'; then
-                        log "ERROR: Failed to restore ${CM_NAME} to available after delete failure"
-                    fi
+                    # Deletion may have been submitted but not confirmed; leave the
+                    # lease in maintenance so checkout cannot claim a cluster that is
+                    # being deleted. The Phase 4 maintenance-recovery reconciles it
+                    # next run (restore if still ready, remove the orphan if gone).
+                    log "WARNING: ${CM_NAME}: delete_cluster did not confirm removal; leaving it in maintenance for reconciliation"
                     continue
                 fi
                 lease_oc delete configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}"
@@ -1313,16 +2197,75 @@ for i in $(seq 0 $((ERROR_COUNT - 1))); do
 done
 
 # ---------------------------------------------------------------
-# Phase 6: Version upgrades
+# Phase 5.5: Calculate the desired state on the reconciled inventory
 # ---------------------------------------------------------------
-log "Phase 6: Checking for version upgrades"
+# Health, refresh, and replacement above have settled cluster statuses for this
+# run. For autoscaling, compute the scale decision now, against a fresh snapshot,
+# so usable capacity is counted after reconciliation instead of before it -- this
+# keeps a soon-to-recover error cluster from being miscounted as lost capacity
+# and triggering a spurious scale-up. The configuration was already parsed and
+# validated in Phase 1 (static desired names are fully resolved there), so only
+# the capacity calculation happens here.
+log "Phase 5.5: Selecting desired state on the reconciled inventory"
+
+if ! ACTUAL_CMS=$(lease_oc get configmap -n "${LEASE_NAMESPACE}" -l "rosa-cluster-lease/managed=true" -o json 2>/dev/null); then
+    log "ERROR: Cannot read the reconciled lease inventory; refusing to select desired state"
+    exit 1
+fi
+ACTUAL_COUNT=$(echo "${ACTUAL_CMS}" | jq '.items | length')
+log "Reconciled inventory: ${ACTUAL_COUNT} cluster(s)"
+
+if [[ "${AUTOSCALING_ENABLED}" == "true" ]]; then
+    if ! DESIRED_NAMES=$(build_autoscaling_desired "${AUTOSCALING_POOLS}" "${ACTUAL_CMS}"); then
+        log "ERROR: Failed to build autoscaled desired state; refusing to acquire new retirements"
+        if ! complete_inflight_retirements; then
+            log "ERROR: Failed to complete in-flight retirements"
+        fi
+        exit 1
+    fi
+    DESIRED_COUNT=$(echo "${DESIRED_NAMES}" | jq -s 'length')
+    if [[ "${DESIRED_COUNT}" -eq 0 ]]; then
+        log "ERROR: Selected desired state is empty, refusing to reconcile (would decommission all clusters)"
+        exit 1
+    fi
+    if ! echo "${DESIRED_NAMES}" | jq -s -e '
+        all(.[]; .type == "classic-sts" or .type == "osd-aws" or .type == "osd-gcp")
+    ' >/dev/null; then
+        log "ERROR: Selected desired state contains an unsupported cluster type"
+        exit 1
+    fi
+    log "Desired clusters: ${DESIRED_COUNT} (autoscaled)"
+else
+    # Static DESIRED_NAMES was parsed, defaulted, and validated in Phase 1.
+    log "Desired clusters: ${DESIRED_COUNT} (static)"
+fi
+
+# ---------------------------------------------------------------
+# Phase 5.6: Provision missing clusters / enact scale-up
+# ---------------------------------------------------------------
+log "Phase 5.6: Checking for missing clusters"
+provision_missing_clusters
+
+# ---------------------------------------------------------------
+# Phase 6: Replace clusters whose desired version changed
+# ---------------------------------------------------------------
+# Lease clusters are never upgraded in place. When a desired cluster's minor
+# version no longer matches the running cluster, the idle (available) cluster is
+# deleted here so the provisioning phase recreates it at the desired version on
+# the next reconcile. In-use clusters keep running and are replaced on a later
+# run once they are released.
+log "Phase 6: Checking for clusters to replace on version change"
+
+# Bound how many clusters version replacement deletes per run (shared concept
+# with refresh), so a pool whose idle leases are all on the old version is not
+# emptied in a single reconcile.
+VERSION_REPLACE_COUNT=0
 
 while IFS= read -r cluster_json; do
     [[ -z "${cluster_json}" ]] && continue
 
     NAME=$(echo "${cluster_json}" | jq -r '.name')
     DESIRED_VERSION=$(echo "${cluster_json}" | jq -r '.version // ""')
-    CHANNEL=$(echo "${cluster_json}" | jq -r '.["channel-group"] // "stable"')
 
     [[ -z "${DESIRED_VERSION}" ]] && continue
 
@@ -1336,49 +2279,107 @@ while IFS= read -r cluster_json; do
 
     [[ -z "${ACTUAL_VERSION}" ]] && continue
 
-    # Only upgrade available clusters
+    # Only replace idle (available) clusters; in-use ones are replaced after release.
     if [[ "${STATUS}" != "available" ]]; then
         continue
     fi
 
-    # Check if actual version is older than desired
+    # Replace only when the running version differs from the desired one. The
+    # desired value is normally a minor ("4.22"), matched against the running
+    # minor; it may also be pinned to a full patch version ("4.22.18"), so match
+    # the full running version too. Otherwise a cluster already on that exact patch
+    # would be needlessly deleted and recreated every run.
     ACTUAL_MINOR=$(echo "${ACTUAL_VERSION}" | cut -d. -f1,2)
-    if [[ "${ACTUAL_MINOR}" == "${DESIRED_VERSION}" ]]; then
+    if [[ "${ACTUAL_MINOR}" == "${DESIRED_VERSION}" || "${ACTUAL_VERSION}" == "${DESIRED_VERSION}" ]]; then
         continue
     fi
 
-    # Resolve target version
+    CHANNEL=$(echo "${cluster_json}" | jq -r '.["channel-group"] // "stable"')
     CLUSTER_OCM_ENV=$(echo "${ACTUAL_CM}" | jq -r '.data["ocm-env"] // "staging"')
+    CLUSTER_TYPE=$(echo "${ACTUAL_CM}" | jq -r '.metadata.labels["rosa-cluster-lease/type"] // "classic-sts"')
     ocm_ensure_env "${CLUSTER_OCM_ENV}"
 
-    CLUSTER_TYPE=$(echo "${ACTUAL_CM}" | jq -r '.metadata.labels["rosa-cluster-lease/type"] // "classic-sts"')
-    TARGET_VERSION=$(list_upgrades "${CLUSTER_ID}" "${CLUSTER_TYPE}" "${DESIRED_VERSION}")
-
-    if [[ -z "${TARGET_VERSION}" ]]; then
+    # Confirm the desired version is actually provisionable -- with the same type,
+    # channel, and OCM environment provisioning will use -- BEFORE deleting the
+    # current cluster. A nonexistent desired version (a typo, or one not yet in
+    # the channel) would otherwise delete a healthy lease that the next run cannot
+    # recreate, leaving the pool permanently short.
+    if [[ -z "$(resolve_version "${CLUSTER_TYPE}" "${DESIRED_VERSION}" "${CHANNEL}")" ]]; then
+        log "WARNING: ${NAME}: desired version ${DESIRED_VERSION} (${CHANNEL}) is not provisionable for ${CLUSTER_TYPE}; keeping the current cluster available"
+        echo "VERSION REPLACE DEFERRED: ${NAME} (${DESIRED_VERSION} not provisionable)" >> "${REPORT}"
         continue
     fi
 
-    log "UPGRADE: ${NAME} from ${ACTUAL_VERSION} to ${TARGET_VERSION}"
-    echo "UPGRADE: ${NAME} ${ACTUAL_VERSION} -> ${TARGET_VERSION}" >> "${REPORT}"
-
-    if dry_run_guard "Would upgrade ${NAME} to ${TARGET_VERSION}"; then
+    # Never empty a pool for version replacement: stagger deletions per run and
+    # keep at least the pool floor usable (the autoscaling minimum, or 1 in static
+    # mode). Provisioning only recreates missing names on a later reconcile, so
+    # deleting every idle lease at once would fail checkouts until then.
+    if (( VERSION_REPLACE_COUNT >= MAX_REFRESH_PER_RUN )); then
+        log "${NAME}: version replacement deferred; per-run limit ${MAX_REFRESH_PER_RUN} reached"
+        echo "VERSION REPLACE DEFERRED: ${NAME} (per-run limit)" >> "${REPORT}"
+        continue
+    fi
+    POOL_ENV=$(echo "${ACTUAL_CM}" | jq -r '.metadata.labels["rosa-cluster-lease/env"] // ""')
+    VERSION_REPLACE_FLOOR=1
+    if [[ "${AUTOSCALING_ENABLED}" == "true" ]]; then
+        VERSION_REPLACE_FLOOR=$(echo "${AUTOSCALING_POOLS}" | jq -sr --arg type "${CLUSTER_TYPE}" --arg env "${POOL_ENV}" '[.[] | select(.type == $type and .env == $env)][0]["min-replicas"] // "1"')
+        [[ "${VERSION_REPLACE_FLOOR}" =~ ^[1-9][0-9]?$ ]] || VERSION_REPLACE_FLOOR=1
+    fi
+    if ! LIVE_POOL_CMS=$(lease_oc get configmap -n "${LEASE_NAMESPACE}" -l "rosa-cluster-lease/managed=true" -o json 2>/dev/null); then
+        log "WARNING: ${NAME}: cannot refresh ${CLUSTER_TYPE}/${POOL_ENV} membership; deferring version replacement"
+        continue
+    fi
+    LIVE_USABLE=$(echo "${LIVE_POOL_CMS}" | jq --arg type "${CLUSTER_TYPE}" --arg env "${POOL_ENV}" '
+        [.items[] | select(
+            .metadata.labels["rosa-cluster-lease/type"] == $type
+            and .metadata.labels["rosa-cluster-lease/env"] == $env
+            and (
+                .metadata.labels["rosa-cluster-lease/status"] == "available"
+                or .metadata.labels["rosa-cluster-lease/status"] == "in-use"
+            )
+        )] | length
+    ')
+    # Single-lease pools need progress: allow replacement even at floor (1->0
+    # briefly) to avoid deadlock where provisioning skips existing name and
+    # replacement is forever deferred. Next run provisions the new version.
+    if (( LIVE_USABLE < VERSION_REPLACE_FLOOR )) || (( LIVE_USABLE == VERSION_REPLACE_FLOOR && LIVE_USABLE > 1 )); then
+        log "${NAME}: version replacement deferred; ${CLUSTER_TYPE}/${POOL_ENV} has ${LIVE_USABLE} usable, floor ${VERSION_REPLACE_FLOOR}"
+        echo "VERSION REPLACE DEFERRED: ${NAME} (would drop ${CLUSTER_TYPE}/${POOL_ENV} below ${VERSION_REPLACE_FLOOR} usable)" >> "${REPORT}"
         continue
     fi
 
-    # Mark as maintenance during upgrade
-    lease_oc patch configmap "${NAME}" -n "${LEASE_NAMESPACE}" --type merge -p '{
-        "metadata": {
-            "labels": { "rosa-cluster-lease/status": "maintenance" },
-            "annotations": { "rosa-cluster-lease/upgrade-target": "'"${TARGET_VERSION}"'" }
-        }
-    }' || true
+    log "VERSION REPLACE: ${NAME} running ${ACTUAL_VERSION} (minor ${ACTUAL_MINOR}) != desired ${DESIRED_VERSION}, deleting for replacement"
+    echo "VERSION REPLACE: ${NAME} ${ACTUAL_MINOR} -> ${DESIRED_VERSION}" >> "${REPORT}"
 
-    schedule_upgrade "${CLUSTER_ID}" "${CLUSTER_TYPE}" "${TARGET_VERSION}" 2>/dev/null || {
-            log "WARNING: Failed to schedule upgrade for ${NAME}"
-            lease_oc patch configmap "${NAME}" -n "${LEASE_NAMESPACE}" --type merge -p '{
-                "metadata": { "labels": { "rosa-cluster-lease/status": "available" } }
-            }' || true
-        }
+    if dry_run_guard "Would delete ${NAME} for version replacement"; then
+        continue
+    fi
+
+    # Acquire with CAS so a checkout that claimed this cluster after we read it
+    # wins and we never delete a cluster that is in use.
+    MAINT_CM=$(echo "${ACTUAL_CM}" | jq '.metadata.labels["rosa-cluster-lease/status"] = "maintenance"')
+    if ! cas_replace_lease "${MAINT_CM}"; then
+        log "${NAME}: version-replacement acquisition conflicted; leaving the current lease holder untouched"
+        continue
+    fi
+
+    ocm_check_cluster "${CLUSTER_ID}" "${CLUSTER_OCM_ENV}"
+    if [[ "${OCM_CHECK_RESULT}" == "not-found" ]]; then
+        log "${NAME}: cluster already deleted from OCM, skipping delete_cluster"
+    elif ! delete_cluster "${CLUSTER_ID}" "${CLUSTER_TYPE}"; then
+        # The deletion may have been submitted but not confirmed within the polling
+        # budget. Leave the lease in maintenance rather than returning it to
+        # available, so checkout cannot claim a cluster that is being deleted. The
+        # Phase 4 maintenance-recovery reconciles it next run: restore it if OCM
+        # still reports it ready, or remove the orphan once the cluster is gone.
+        log "WARNING: ${NAME}: delete_cluster did not confirm removal; leaving it in maintenance for reconciliation"
+        echo "VERSION REPLACE PENDING: ${NAME} (deletion unconfirmed)" >> "${REPORT}"
+        continue
+    fi
+
+    lease_oc delete configmap "${NAME}" -n "${LEASE_NAMESPACE}"
+    VERSION_REPLACE_COUNT=$((VERSION_REPLACE_COUNT + 1))
+    log "Deleted ${NAME} for version replacement. Replacement will be provisioned on next reconcile."
 done < <(echo "${DESIRED_NAMES}")
 
 # ---------------------------------------------------------------
@@ -1390,36 +2391,250 @@ ACTUAL_CMS=$(lease_oc get configmap -n "${LEASE_NAMESPACE}" -l "rosa-cluster-lea
 ACTUAL_COUNT=$(echo "${ACTUAL_CMS}" | jq '.items | length')
 
 for i in $(seq 0 $((ACTUAL_COUNT - 1))); do
-    CM_NAME=$(echo "${ACTUAL_CMS}" | jq -r ".items[${i}].metadata.name")
-    STATUS=$(echo "${ACTUAL_CMS}" | jq -r ".items[${i}].metadata.labels[\"rosa-cluster-lease/status\"]")
+    ACTUAL_CM=$(echo "${ACTUAL_CMS}" | jq ".items[${i}]")
+    CM_NAME=$(echo "${ACTUAL_CM}" | jq -r '.metadata.name')
+    STATUS=$(echo "${ACTUAL_CM}" | jq -r '.metadata.labels["rosa-cluster-lease/status"]')
 
     # Check if this cluster is still desired
-    IS_DESIRED=$(echo "${DESIRED_NAMES}" | jq -r "select(.name == \"${CM_NAME}\") | .name" 2>/dev/null || true)
-    if [[ -n "${IS_DESIRED}" ]]; then
+    IS_DESIRED=$(echo "${DESIRED_NAMES}" | jq -r --arg name "${CM_NAME}" 'select(.name == $name) | .name' 2>/dev/null || true)
+    if [[ -n "${IS_DESIRED}" && "${STATUS}" != "retiring" ]]; then
         continue
     fi
 
-    # Only decommission available clusters (wait for in-use to finish)
-    if [[ "${STATUS}" != "available" && "${STATUS}" != "error" ]]; then
+    # Only acquire available/error clusters for retirement. A retiring cluster
+    # was acquired by an earlier run whose deletion needs to be retried.
+    if [[ "${STATUS}" != "available" && "${STATUS}" != "error" && "${STATUS}" != "retiring" ]]; then
         log "${CM_NAME}: not in desired state but status is ${STATUS}, waiting"
         continue
     fi
 
-    CLUSTER_ID=$(echo "${ACTUAL_CMS}" | jq -r ".items[${i}].data[\"cluster-id\"]")
-    log "DECOMMISSION: ${CM_NAME} (${CLUSTER_ID}) no longer in desired state"
-    echo "DECOMMISSION: ${CM_NAME}" >> "${REPORT}"
+    # A refresh earlier in this run may have removed a member after the
+    # autoscaling plan was built. Recount before acquiring a new retirement so
+    # sequential retirements cannot reduce the live pool below its minimum.
+    if [[ "${AUTOSCALING_ENABLED}" == "true" && "${STATUS}" != "retiring" ]]; then
+        POOL_TYPE=$(echo "${ACTUAL_CM}" | jq -r '.metadata.labels["rosa-cluster-lease/type"] // ""')
+        POOL_ENV=$(echo "${ACTUAL_CM}" | jq -r '.metadata.labels["rosa-cluster-lease/env"] // ""')
+        POOL_MIN=$(echo "${AUTOSCALING_POOLS}" | jq -sr --arg type "${POOL_TYPE}" --arg env "${POOL_ENV}" '
+            [.[] | select(.type == $type and .env == $env)][0]["min-replicas"] // empty
+        ')
+        if [[ ! "${POOL_MIN}" =~ ^[1-9][0-9]?$ ]]; then
+            log "WARNING: Cannot determine autoscaling minimum for ${POOL_TYPE}/${POOL_ENV}; deferring retirement of ${CM_NAME}"
+            continue
+        fi
+        if ! LIVE_POOL_CMS=$(lease_oc get configmap -n "${LEASE_NAMESPACE}" -l "rosa-cluster-lease/managed=true" -o json 2>/dev/null); then
+            log "WARNING: Cannot refresh ${POOL_TYPE}/${POOL_ENV} membership; deferring retirement of ${CM_NAME}"
+            continue
+        fi
+        LIVE_POOL_COUNT=$(echo "${LIVE_POOL_CMS}" | jq --arg type "${POOL_TYPE}" --arg env "${POOL_ENV}" '
+            [.items[] | select(
+                .metadata.labels["rosa-cluster-lease/type"] == $type
+                and .metadata.labels["rosa-cluster-lease/env"] == $env
+                and .metadata.labels["rosa-cluster-lease/status"] != "retiring"
+            )] | length
+        ')
+        if (( LIVE_POOL_COUNT <= POOL_MIN )); then
+            log "${CM_NAME}: retirement deferred; ${POOL_TYPE}/${POOL_ENV} has ${LIVE_POOL_COUNT} non-retiring member(s), minimum is ${POOL_MIN}"
+            continue
+        fi
+        LIVE_USABLE_COUNT=$(echo "${LIVE_POOL_CMS}" | jq --arg type "${POOL_TYPE}" --arg env "${POOL_ENV}" '
+            [.items[] | select(
+                .metadata.labels["rosa-cluster-lease/type"] == $type
+                and .metadata.labels["rosa-cluster-lease/env"] == $env
+                and (
+                    .metadata.labels["rosa-cluster-lease/status"] == "available"
+                    or .metadata.labels["rosa-cluster-lease/status"] == "in-use"
+                )
+            )] | length
+        ')
+        if (( LIVE_USABLE_COUNT == 0 )); then
+            log "${CM_NAME}: retirement deferred; ${POOL_TYPE}/${POOL_ENV} has no usable members"
+            continue
+        fi
+        if [[ "${STATUS}" == "available" ]] && (( LIVE_USABLE_COUNT <= 1 )); then
+            log "${CM_NAME}: retirement deferred; it is the last usable member of ${POOL_TYPE}/${POOL_ENV}"
+            continue
+        fi
+
+        POOL_SCALE_DOWN_BY_UTILIZATION=$(echo "${DESIRED_NAMES}" | jq -sr --arg type "${POOL_TYPE}" --arg env "${POOL_ENV}" '
+            [.[] | select(.type == $type and .env == $env)][0]["_autoscaling-scale-down-by-utilization"] // false
+        ')
+        POOL_DOWN_THRESHOLD=$(echo "${DESIRED_NAMES}" | jq -sr --arg type "${POOL_TYPE}" --arg env "${POOL_ENV}" '
+            [.[] | select(.type == $type and .env == $env)][0]["_autoscaling-down-threshold"] // empty
+        ')
+        if [[ "${POOL_SCALE_DOWN_BY_UTILIZATION}" == "true" ]]; then
+            if [[ ! "${POOL_DOWN_THRESHOLD}" =~ ^(0|[1-9][0-9]?)$ ]]; then
+                log "WARNING: Cannot determine the scale-down threshold for ${POOL_TYPE}/${POOL_ENV}; deferring retirement of ${CM_NAME}"
+                continue
+            fi
+            LIVE_IN_USE_COUNT=$(echo "${LIVE_POOL_CMS}" | jq --arg type "${POOL_TYPE}" --arg env "${POOL_ENV}" '
+                [.items[] | select(
+                    .metadata.labels["rosa-cluster-lease/type"] == $type
+                    and .metadata.labels["rosa-cluster-lease/env"] == $env
+                    and .metadata.labels["rosa-cluster-lease/status"] == "in-use"
+                )] | length
+            ')
+            LIVE_UTILIZATION=$(awk -v used="${LIVE_IN_USE_COUNT}" -v capacity="${LIVE_USABLE_COUNT}" 'BEGIN { printf "%.6f", 100 * used / capacity }')
+            if ! float_less_or_equal "${LIVE_UTILIZATION}" "${POOL_DOWN_THRESHOLD}"; then
+                log "${CM_NAME}: utilization-based retirement deferred; refreshed utilization ${LIVE_UTILIZATION}% exceeds ${POOL_DOWN_THRESHOLD}%"
+                continue
+            fi
+        fi
+    elif [[ "${STATUS}" != "retiring" ]]; then
+        # Static mode: still protect the last usable lease. Refresh may have
+        # deleted an available lease earlier in this run; without this guard
+        # Phase 7 could retire the last remaining available and empty the pool.
+        POOL_TYPE=$(echo "${ACTUAL_CM}" | jq -r '.metadata.labels["rosa-cluster-lease/type"] // ""')
+        POOL_ENV=$(echo "${ACTUAL_CM}" | jq -r '.metadata.labels["rosa-cluster-lease/env"] // ""')
+        if ! LIVE_POOL_CMS=$(lease_oc get configmap -n "${LEASE_NAMESPACE}" -l "rosa-cluster-lease/managed=true" -o json 2>/dev/null); then
+            log "WARNING: Cannot refresh ${POOL_TYPE}/${POOL_ENV} membership; deferring retirement of ${CM_NAME}"
+            continue
+        fi
+        LIVE_USABLE_COUNT=$(echo "${LIVE_POOL_CMS}" | jq --arg type "${POOL_TYPE}" --arg env "${POOL_ENV}" '
+            [.items[] | select(
+                .metadata.labels["rosa-cluster-lease/type"] == $type
+                and .metadata.labels["rosa-cluster-lease/env"] == $env
+                and (
+                    .metadata.labels["rosa-cluster-lease/status"] == "available"
+                    or .metadata.labels["rosa-cluster-lease/status"] == "in-use"
+                )
+            )] | length
+        ')
+        if (( LIVE_USABLE_COUNT == 0 )); then
+            log "${CM_NAME}: retirement deferred; ${POOL_TYPE}/${POOL_ENV} has no usable members"
+            continue
+        fi
+        if [[ "${STATUS}" == "available" ]] && (( LIVE_USABLE_COUNT <= 1 )); then
+            log "${CM_NAME}: retirement deferred; it is the last usable member of ${POOL_TYPE}/${POOL_ENV}"
+            continue
+        fi
+    else
+        # Static mode (including retiring leases, which skip the autoscaling
+        # branch): ensure we don't retire a substitute before the intended static
+        # leases are present. This else must set its own pool vars — retiring
+        # leases don't run the autoscaling branch that sets POOL_TYPE/ENV.
+        POOL_TYPE=$(echo "${ACTUAL_CM}" | jq -r '.metadata.labels["rosa-cluster-lease/type"] // ""')
+        POOL_ENV=$(echo "${ACTUAL_CM}" | jq -r '.metadata.labels["rosa-cluster-lease/env"] // ""')
+        if ! LIVE_POOL_CMS=$(lease_oc get configmap -n "${LEASE_NAMESPACE}" -l "rosa-cluster-lease/managed=true" -o json 2>/dev/null); then
+            log "WARNING: Cannot refresh ${POOL_TYPE}/${POOL_ENV} membership; deferring retirement of ${CM_NAME}"
+            continue
+        fi
+        DESIRED_POOL_SIZE=$(echo "${DESIRED_NAMES}" | jq -sr --arg type "${POOL_TYPE}" --arg env "${POOL_ENV}" '[.[] | select(.type == $type and .env == $env)] | length')
+        LIVE_POOL_SIZE=$(echo "${LIVE_POOL_CMS}" | jq --arg type "${POOL_TYPE}" --arg env "${POOL_ENV}" '[.items[] | select(.metadata.labels["rosa-cluster-lease/type"] == $type and .metadata.labels["rosa-cluster-lease/env"] == $env and .metadata.labels["rosa-cluster-lease/status"] != "retiring")] | length')
+        if (( LIVE_POOL_SIZE < DESIRED_POOL_SIZE )); then
+            log "${CM_NAME}: retirement deferred; static ${POOL_TYPE}/${POOL_ENV} has ${LIVE_POOL_SIZE}/${DESIRED_POOL_SIZE} (need substitute until capacity restored)"
+            continue
+        fi
+    fi
+
+    CLUSTER_ID=$(echo "${ACTUAL_CM}" | jq -r '.data["cluster-id"]')
+    log "DECOMMISSION CANDIDATE: ${CM_NAME} (${CLUSTER_ID}) no longer in desired state"
 
     if dry_run_guard "Would decommission ${CM_NAME}"; then
         continue
     fi
 
-    CLUSTER_OCM_ENV=$(echo "${ACTUAL_CMS}" | jq -r ".items[${i}].data[\"ocm-env\"] // \"staging\"")
-    CLUSTER_TYPE=$(echo "${ACTUAL_CMS}" | jq -r ".items[${i}].metadata.labels[\"rosa-cluster-lease/type\"] // \"classic-sts\"")
-    ocm_ensure_env "${CLUSTER_OCM_ENV}"
+    if [[ "${STATUS}" != "retiring" ]]; then
+        RETIRING_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+        # Acquire the lease as retiring, recording approval to delete separately. A
+        # plainly undesired cluster is approved immediately; an autoscaling
+        # scale-down stays "pending" until the post-acquisition recheck approves
+        # it. complete_retirement deletes only an approved (committed) lease, so a
+        # pending lease left behind by a failed rollback is rolled back on a later
+        # run rather than deleted. retirement-original-status lets a later run roll
+        # back to the right state.
+        if [[ "${AUTOSCALING_ENABLED}" == "true" ]]; then
+            RETIRING_CM=$(echo "${ACTUAL_CM}" | jq --arg retiring_at "${RETIRING_AT}" --arg original_status "${STATUS}" '
+                .metadata.labels["rosa-cluster-lease/status"] = "retiring"
+                | .metadata.annotations["rosa-cluster-lease/retiring-at"] = $retiring_at
+                | .metadata.annotations["rosa-cluster-lease/retirement-approval"] = "pending"
+                | .metadata.annotations["rosa-cluster-lease/retirement-original-status"] = $original_status
+            ')
+        else
+            RETIRING_CM=$(echo "${ACTUAL_CM}" | jq --arg retiring_at "${RETIRING_AT}" '
+                .metadata.labels["rosa-cluster-lease/status"] = "retiring"
+                | .metadata.annotations["rosa-cluster-lease/retiring-at"] = $retiring_at
+                | .metadata.annotations["rosa-cluster-lease/retirement-approval"] = "committed"
+            ')
+        fi
+        # replace uses the resourceVersion from ACTUAL_CM. If checkout claimed the
+        # lease after our list, this conflicts and acquisition is skipped. This CAS
+        # protects the candidate itself, but not the rest of the pool: the
+        # pre-acquire counts were read before the CAS, and a checkout can claim a
+        # *peer* in between. The post-acquisition recheck below re-reads the pool
+        # once the candidate is out of it (retiring) and only approves the
+        # retirement if shrinking is still safe.
+        if ! ACTUAL_CM=$(echo "${RETIRING_CM}" | lease_oc replace -n "${LEASE_NAMESPACE}" -f - -o json 2>/dev/null); then
+            log "${CM_NAME}: retirement acquisition conflicted; leaving the current lease holder untouched"
+            continue
+        fi
 
-    delete_cluster "${CLUSTER_ID}" "${CLUSTER_TYPE}" || true
-    lease_oc delete configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}" || true
-    log "Decommissioned ${CM_NAME}"
+        if [[ "${AUTOSCALING_ENABLED}" == "true" ]]; then
+            if ! POST_POOL_CMS=$(lease_oc get configmap -n "${LEASE_NAMESPACE}" -l "rosa-cluster-lease/managed=true" -o json 2>/dev/null); then
+                log "WARNING: ${CM_NAME}: cannot recheck ${POOL_TYPE}/${POOL_ENV} after acquisition; rolling back"
+                rollback_retirement "${ACTUAL_CM}" || true
+                continue
+            fi
+            POST_USABLE_COUNT=$(echo "${POST_POOL_CMS}" | jq --arg type "${POOL_TYPE}" --arg env "${POOL_ENV}" '
+                [.items[] | select(
+                    .metadata.labels["rosa-cluster-lease/type"] == $type
+                    and .metadata.labels["rosa-cluster-lease/env"] == $env
+                    and (
+                        .metadata.labels["rosa-cluster-lease/status"] == "available"
+                        or .metadata.labels["rosa-cluster-lease/status"] == "in-use"
+                    )
+                )] | length
+            ')
+            if (( POST_USABLE_COUNT == 0 )); then
+                log "${CM_NAME}: retirement rolled back; ${POOL_TYPE}/${POOL_ENV} has no usable members after acquisition"
+                rollback_retirement "${ACTUAL_CM}" || true
+                continue
+            fi
+            if [[ "${POOL_SCALE_DOWN_BY_UTILIZATION}" == "true" ]]; then
+                # Refresh the windowed peak that authorized the scale-down. A long
+                # provisioning phase can stale that value; re-queried peak prevents
+                # retiring when recent checkouts raised utilization.
+                POOL_DOWN_WINDOW=$(echo "${AUTOSCALING_POOLS}" | jq -sr --arg type "${POOL_TYPE}" --arg env "${POOL_ENV}" '[.[] | select(.type == $type and .env == $env)][0]["scale-down-window"] // "6h"')
+                if peak=$(query_pool_utilization "${POOL_TYPE}" "${POOL_ENV}" "${POOL_DOWN_WINDOW}" 2>/dev/null); then
+                    if ! float_less_or_equal "${peak}" "${POOL_DOWN_THRESHOLD}"; then
+                        log "${CM_NAME}: retirement rolled back; windowed peak ${peak}% exceeds ${POOL_DOWN_THRESHOLD}% after acquisition"
+                        rollback_retirement "${ACTUAL_CM}" || true
+                        continue
+                    fi
+                else
+                    log "WARNING: ${CM_NAME}: down-window peak unavailable; deferring retirement"
+                    rollback_retirement "${ACTUAL_CM}" || true
+                    continue
+                fi
+                POST_IN_USE_COUNT=$(echo "${POST_POOL_CMS}" | jq --arg type "${POOL_TYPE}" --arg env "${POOL_ENV}" '
+                    [.items[] | select(
+                        .metadata.labels["rosa-cluster-lease/type"] == $type
+                        and .metadata.labels["rosa-cluster-lease/env"] == $env
+                        and .metadata.labels["rosa-cluster-lease/status"] == "in-use"
+                    )] | length
+                ')
+                POST_UTILIZATION=$(awk -v used="${POST_IN_USE_COUNT}" -v capacity="${POST_USABLE_COUNT}" 'BEGIN { printf "%.6f", 100 * used / capacity }')
+                if ! float_less_or_equal "${POST_UTILIZATION}" "${POOL_DOWN_THRESHOLD}"; then
+                    log "${CM_NAME}: retirement rolled back; utilization ${POST_UTILIZATION}% exceeds ${POOL_DOWN_THRESHOLD}% after acquisition"
+                    rollback_retirement "${ACTUAL_CM}" || true
+                    continue
+                fi
+            fi
+            # Recheck passed: record approval durably before any cloud deletion, so
+            # a crash between here and deletion resumes the approved deletion
+            # instead of re-planning, and a rejected acquisition is never deleted.
+            APPROVED_CM=$(echo "${ACTUAL_CM}" | jq '
+                .metadata.annotations["rosa-cluster-lease/retirement-approval"] = "committed"
+            ')
+            if ! ACTUAL_CM=$(echo "${APPROVED_CM}" | lease_oc replace -n "${LEASE_NAMESPACE}" -f - -o json 2>/dev/null); then
+                log "WARNING: ${CM_NAME}: could not record retirement approval; rolling back"
+                rollback_retirement "${ACTUAL_CM}" || true
+                continue
+            fi
+        fi
+        log "${CM_NAME}: acquired for retirement"
+    fi
+
+    complete_retirement "${ACTUAL_CM}" || true
 done
 
 # ---------------------------------------------------------------
