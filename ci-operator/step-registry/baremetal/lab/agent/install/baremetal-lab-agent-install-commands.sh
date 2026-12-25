@@ -267,3 +267,5 @@ touch  "${SHARED_DIR}/success"
 
 echo "Ensure that all the cluster operators remain stable and ready until OCPBUGS-18658 is fixed."
 oc adm wait-for-stable-cluster --minimum-stable-period=1m --timeout=60m
+
+oc get idms image-digest-mirror -o yaml > "${ARTIFACT_DIR}/image-digest-mirror.yaml"
