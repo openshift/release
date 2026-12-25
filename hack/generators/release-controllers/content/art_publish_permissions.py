@@ -434,13 +434,22 @@ in 3.11).''')
             }], comment='Allow ART to read jobs, pods, and pod logs in the CI jobs namespace')
 
             for major_minor in config.releases:
+                # Private numeric streams follow their public counterparts so
+                # openshift-priv jobs keep resolving components after ART
+                # stops syncing private release branches (DPTP-5678 / ART-27410).
+                stream_metadata = {
+                    'name': major_minor,
+                    'namespace': f'ocp{config.get_suffix(arch, private)}'
+                }
+                if private:
+                    public_ns = f'ocp{config.get_arch_suffix(arch)}'
+                    stream_metadata['annotations'] = {
+                        'com.redhat.testplatform.openshift/base': f'{public_ns}:{major_minor}'
+                    }
                 gendoc.append({
                     'apiVersion': 'image.openshift.io/v1',
                     'kind': 'ImageStream',
-                    'metadata': {
-                        'name': major_minor,
-                        'namespace': f'ocp{config.get_suffix(arch, private)}'
-                    }
+                    'metadata': stream_metadata
                 })
                 gendoc.append({
                     'apiVersion': 'image.openshift.io/v1',
