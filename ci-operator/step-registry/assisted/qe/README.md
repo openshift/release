@@ -15,9 +15,8 @@ ci-operator/config/openshift/assisted-test-infra/
   openshift-assisted-test-infra-master__qe.yaml   # saas-api-sanity job
 ci-operator/step-registry/assisted/qe/
   assisted-qe-workflow.yaml                     # shared host lifecycle (unused)
-  assisted-qe-regression-workflow.yaml          # API regression workflow this job runs
   setup/                                       # SSH, workspace, secrets, helpers
-  regression/                                   # clone repos, build image, run API tests
+  regression/                                   # API regression workflow + ref + commands
   gather/                                      # sanitized JUnit + Datahub S3 upload
   release/                                     # stop processes, archive, remove credentials
 hack/test_assisted_qe.py                       # offline tests of the step contracts

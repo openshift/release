@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
+import shutil
 
 
 ROOT = Path(__file__).resolve().parents[1] / "ci-operator/step-registry/assisted/qe"
@@ -30,9 +31,8 @@ def heredoc(text, delimiter):
 
 class MigrationTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.work = Path(self.tmp.name)
+        self.work = Path(tempfile.mkdtemp(prefix="assisted-qe-"))
+        self.addCleanup(shutil.rmtree, self.work, True)
         self.reports = self.work / "reports"
         self.reports.mkdir()
 
@@ -40,26 +40,26 @@ class MigrationTests(unittest.TestCase):
         (self.work / "test.sh").write_text("sleep 30\n")
         result = subprocess.run(["bash", "-s", "--", str(self.work), "test", "0.2s"],
                                 input=heredoc(script("setup"), "SUPERVISOR"),
-                                text=True, capture_output=True, timeout=10)
+                                text=True, capture_output=True, timeout=10, check=False)
         self.assertEqual(result.returncode, 124, result.stderr)
         self.assertFalse((self.work / "active.pid").exists())
 
     def test_post_stops_disconnected_remote_phase(self):
         phase = self.work / "test.sh"
         phase.write_text("sleep 30\n")
-        process = subprocess.Popen(["timeout", "60", "bash", str(phase)], start_new_session=True)
-        (self.work / "active.pid").write_text(str(process.pid) + "\n")
-        try:
-            result = subprocess.run(["bash", "-s", "--", str(self.work)],
-                                    input='sudo() { shift; command "$@"; }\n' + heredoc(script("setup"), "STOP"),
-                                    text=True, capture_output=True, timeout=10)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIsNotNone(process.poll())
-            self.assertFalse((self.work / "active.pid").exists())
-        finally:
-            if process.poll() is None:
-                os.killpg(process.pid, 9)
-            process.wait()
+        with subprocess.Popen(["timeout", "60", "bash", str(phase)], start_new_session=True) as process:
+            (self.work / "active.pid").write_text(str(process.pid) + "\n")
+            try:
+                result = subprocess.run(["bash", "-s", "--", str(self.work)],
+                                        input='sudo() { shift; command "$@"; }\n' + heredoc(script("setup"), "STOP"),
+                                        text=True, capture_output=True, timeout=10, check=False)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIsNotNone(process.poll())
+                self.assertFalse((self.work / "active.pid").exists())
+            finally:
+                if process.poll() is None:
+                    os.killpg(process.pid, 9)
+                process.wait()
 
     def test_shell_syntax_including_embedded_scripts(self):
         for path in ROOT.rglob('*-commands.sh'):
@@ -68,12 +68,12 @@ class MigrationTests(unittest.TestCase):
             for marker in ("HELPER", "REMOTE", "SUPERVISOR", "STOP", "ENVIRONMENT"):
                 snippets.extend(re.findall(r"<<'" + marker + r"'[^\n]*\n(.*?)\n" + marker + r"\n", code, re.S))
             for snippet in snippets:
-                result = subprocess.run(["bash", "-n"], input=snippet, text=True, capture_output=True)
+                result = subprocess.run(["bash", "-n"], input=snippet, text=True, capture_output=True, check=False)
                 self.assertEqual(result.returncode, 0, f"{path}: {result.stderr}")
 
     def result_helpers(self):
         namespace = {'__name__': 'test_helpers'}
-        exec(heredoc(script('setup'), 'PYTHON'), namespace)
+        exec(heredoc(script('setup'), 'PYTHON'), namespace)  # pylint: disable=exec-used
         (self.work / 'results').mkdir(exist_ok=True)
         return namespace
 
@@ -119,11 +119,12 @@ class MigrationTests(unittest.TestCase):
         env = dict(os.environ, SHARED_DIR=str(self.work), PROFILE_NAME=value)
         result = subprocess.run(['bash', '-euo', 'pipefail', '-s'], text=True, capture_output=True, env=env,
             input='qe_ssh() { cat > "$SHARED_DIR/transport.env"; }\n' + function +
-                  '\nqe_export PROFILE_NAME\nsource "$SHARED_DIR/transport.env"\nprintf "%s" "$PROFILE_NAME"\n')
+                  '\nqe_export PROFILE_NAME\nsource "$SHARED_DIR/transport.env"\nprintf "%s" "$PROFILE_NAME"\n',
+            check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, value)
         result = subprocess.run(['bash', '-euo', 'pipefail', '-s'], text=True, capture_output=True, env=env,
-            input='qe_ssh() { exit 99; }\n' + function + '\nqe_export WORKSPACE\n')
+            input='qe_ssh() { exit 99; }\n' + function + '\nqe_export WORKSPACE\n', check=False)
         self.assertEqual(result.returncode, 1)
 
     def test_release_removes_credentials_even_if_archiving_fails(self):
@@ -135,11 +136,11 @@ class MigrationTests(unittest.TestCase):
         blocks = re.findall(r"<<'REMOTE'[^\n]*\n(.*?)\nREMOTE\n", script('release'), re.S)
         # Redirect only the archive path to this test's temp directory. The real
         # cleanup trap runs, while sudo/copy failure is simulated without privilege.
-        archive = str(Path(self.tmp.name) / 'archive')
+        archive = str(self.work / 'archive')
         code = blocks[-1].replace('archive="$HOME/prow-assisted-qe/artifacts/${work##*/}"',
                                   'archive=' + archive)
         result = subprocess.run(['bash', '-s', '--', str(self.work)],
-                                input='sudo() { return 1; }\n' + code, text=True, capture_output=True)
+                                input='sudo() { return 1; }\n' + code, text=True, capture_output=True, check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(self.work.exists())
 
