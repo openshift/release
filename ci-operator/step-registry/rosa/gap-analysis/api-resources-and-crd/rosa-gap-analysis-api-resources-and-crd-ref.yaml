@@ -24,6 +24,17 @@ ref:
   - name: OPENSHIFT_VERSION
     default: ""
     documentation: Requested OpenShift minor version (e.g. 4.21).
+  - name: CAPTURE_HCP_CONDITION_SUMMARY
+    default: "false"
+    documentation: |-
+      Opt-in. When "true" and HOSTED_CP is "true", also write a condition
+      summary for this job's HostedCluster, HostedControlPlane and NodePools
+      to ARTIFACT_DIR/hcp-conditions/ before deprovision, read from this job's
+      own namespace on the management cluster using the hs-mc.kubeconfig the
+      workflow already provisioned. Ignored for Classic and OSD GCP. Off by
+      default so that only workflows whose post phase destroys these resources
+      before the rosa-gather-hcp-cr-status collector runs pay for the extra
+      reads.
   documentation: |-
     Writes a snapshot of live API Resources and CRDs from a provisioned ROSA cluster
     into ARTIFACT_DIR for rosa-gap-analysis Check #9. Runs in the workflow post
@@ -32,3 +43,19 @@ ref:
     OSD GCP: captures the single OSD GCP cluster (no HCP/management plane).
     HCP: captures the hosted/guest cluster (customer data plane) and the
     management cluster (Red Hat control plane) under ARTIFACT_DIR/management/.
+    When CAPTURE_HCP_CONDITION_SUMMARY is "true" on an HCP job, it additionally
+    writes ARTIFACT_DIR/hcp-conditions/ with a condition summary for this job's
+    HostedCluster, HostedControlPlane and NodePools. Every read is scoped to
+    this job's own management-cluster namespace, ocm-<OCM_LOGIN_ENV>-<cluster-id>,
+    and to the control plane namespace underneath it; the step never lists
+    across namespaces. It reuses the hs-mc.kubeconfig the workflow already
+    provisioned and makes no OCM call, fetches no credential and adds no
+    privilege. Only condition type, status, reason and transition timestamp are
+    published, and type and reason are emitted only when the observed string is
+    exactly one of the public HyperShift API literals the step lists; anything
+    else becomes "Unlisted", so a value that merely looks like a token is never
+    published. The capture does not depend on the hosted/guest kubeconfig, is
+    best effort with bounded per-request timeouts, and fails closed: when the
+    provisioned management access, identity or an unambiguous target for this
+    job is missing it writes only hcp-conditions/collection-status.txt and no
+    condition data.
