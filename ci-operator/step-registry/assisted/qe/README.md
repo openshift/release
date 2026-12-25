@@ -12,7 +12,7 @@ Terraform controller.
 
 ```text
 ci-operator/config/openshift/assisted-test-infra/
-  openshift-assisted-test-infra-master__qe.yaml   # saas-api-regression0 job
+  openshift-assisted-test-infra-master__qe.yaml   # saas-api-sanity job
 ci-operator/step-registry/assisted/qe/
   assisted-qe-workflow.yaml                     # shared host lifecycle (unused)
   assisted-qe-regression-workflow.yaml          # API regression workflow this job runs
@@ -32,9 +32,9 @@ pull secret from the OCM offline token (the same
 `accounts_mgmt/v1/access_token` exchange the Jenkins pipeline uses) and runs
 `make test_parallel` against `api_tests` with the pytest marker passed as
 `ASSISTED_TEST_INFRA_MARKER`. The step is marker-agnostic; the
-`saas-api-regression0` job binds `regression0` the same way Jenkins binds
+`saas-api-sanity` job binds `sanity` the same way Jenkins binds
 `ASSISTED_TEST_INFRA_MARKER` to its API jobs. A second job with a different
-marker (e.g. `sanity`) only needs new `steps.env` values in
+marker (e.g. `regression0`) only needs new `steps.env` values in
 `openshift-assisted-test-infra-master__qe.yaml`.
 
 ## Job parameters
@@ -44,7 +44,7 @@ on the step ref):
 
 | Param | Default (ref) | Used for |
 | --- | --- | --- |
-| `ASSISTED_TEST_INFRA_MARKER` | `regression0` | `pytest -m` marker selecting the test group |
+| `ASSISTED_TEST_INFRA_MARKER` | `sanity` | `pytest -m` marker selecting the test group |
 | `ASSISTED_FUNCTIONAL_API_TESTS_PARALLEL` | `3` | `pytest -n` worker count |
 | `ASSISTED_API_ENDPOINT` | `https://api.stage.openshift.com` | Assisted service endpoint (`OCM_BASE_URL`) |
 | `ASSISTED_TEST_INFRA_BRANCH` | `master` | Branch of assisted-test-infra cloned on the host |
@@ -53,7 +53,7 @@ on the step ref):
 | `MASTER_DISK_SIZE` / `WORKER_DISK_SIZE` | `120` / `120` | Disk size in GB (converted to bytes for assisted-test-infra) |
 | `MASTER_MEMORY` / `WORKER_MEMORY` | `32768` / `16384` | Memory in MB |
 | `MASTER_VCPUS` / `WORKER_VCPUS` | `16` / `8` | vCPUs |
-| `PROFILE_NAME` | `saas-api-regression0` | Jenkins-profile-style job identifier, carried into the host environment |
+| `PROFILE_NAME` | `saas-api-sanity` | Jenkins-profile-style job identifier, carried into the host environment |
 | `QE_OCP_VERSION` | `5.0` (setup ref) | OpenShift version used by the tests (`releases.latest`) |
 | `QE_PREPARE_TIMEOUT` / `QE_TEST_TIMEOUT` | `95m` / `710m` | Host-side deadlines for the prepare and pytest phases |
 
@@ -99,8 +99,8 @@ original JUnit stay internal; public artifacts carry case statuses only.
 
 ## Schedule
 
-`saas-api-regression0` runs Wednesday 06:00 UTC and is `disable_rehearsal: true`
-until proven by a manual trigger of the `assisted-qe-regression` workflow.
+`saas-api-sanity` runs Wednesday 06:00 UTC. `disable_rehearsal` is intentionally
+not set so a PR touching this config rehearses the job (or comment `/rehearse`).
 
 ## Validation
 
@@ -112,5 +112,4 @@ git diff --check
 These checks validate configuration, parameter transfer, remote timeouts,
 cancellation, credential removal and JUnit handling without contacting the lab.
 No live lab run has been performed yet; the rehearsal is the Prow trigger of
-the `saas-api-regression0` periodic (disabled for rehearsals,
-`disable_rehearsal: true`).
+the `saas-api-sanity` periodic on the PR that carries this change.
