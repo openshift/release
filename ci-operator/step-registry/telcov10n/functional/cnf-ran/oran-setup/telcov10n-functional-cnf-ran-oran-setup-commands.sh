@@ -78,14 +78,14 @@ ORAN_POLICIES_REPO_BRANCH="${ORAN_POLICIES_REPO_BRANCH:-$ORAN_CLUSTERS_REPO_BRAN
 ORAN_CLUSTERS_REPO_PATH="${ORAN_CLUSTERS_REPO_PATH:-clustertemplates/${VERSION}}"
 ORAN_POLICIES_REPO_PATH="${ORAN_POLICIES_REPO_PATH:-policytemplates/${VERSION}}"
 
-# The Keycloak "oran" realm export is Vault-sourced (client secrets + realm
+# The Keycloak "oran" realm export comes from GSM (client secrets + realm
 # signing keys) and mounted read-only. Ansible's file lookup reads it on the
 # controller (this pod), so pass the mounted path straight through. Do not print
 # its contents.
 ORAN_REALM_JSON_FILE="/var/oran-secrets/oran-realm.json"
 if [[ ! -s "${ORAN_REALM_JSON_FILE}" ]]; then
   echo "ERROR: O-RAN realm export not found at ${ORAN_REALM_JSON_FILE}."
-  echo "It must be provided by the telcov10n-oran-mtls-oauth Vault secret (key oran-realm.json)."
+  echo "It must be provided by the GSM group teams/ran/clusters/kni-qe-129/oran-mtls-oauth (field oran-realm-json)."
   exit 1
 fi
 
