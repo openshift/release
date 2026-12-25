@@ -42,8 +42,13 @@ workflow:
                 override:
                   <yaml-fragment-with-IMAGE_REPO-and-IMAGE_TAG-placeholders>
 
-    For chart changes in the component PR, include
-    `seaplane.source.targetRevision: PR_SOURCE_SHA` in the override.
+    Vendored helm charts follow the image override. The provision step
+    runs ci/ephemeral-provider from the cloned rosa-seaplane checkout.
+    When `target` is a wrapper chart whose Chart.sources.yaml repository
+    is the component repo under test, that provider rebuilds the chart
+    .tgz from the PR head and updates its SHA. An OCI chart source is
+    retargeted to oci://IMAGE_REPO at IMAGE_TAG. No extra override key
+    is required. See ci/adding-component-pre-merge.md in rosa-seaplane.
 
     E2E_SUITES selects suites (default: api zoa rosa-cli monitoring
     lifecycle); pick the subset a repo's changes can affect.
