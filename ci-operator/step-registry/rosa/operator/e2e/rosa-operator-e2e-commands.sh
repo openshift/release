@@ -4,6 +4,181 @@ set -o nounset
 set -o errexit
 set -o pipefail
 
+# Append a note explaining why the Prometheus section of the artifact is absent.
+scrape_diagnostics_skip() {
+    local out="$1"
+    local reason="$2"
+    {
+        echo
+        echo "=== prometheus ==="
+        echo "skipped: ${reason}"
+    } >> "${out}"
+}
+
+# Fetch one Prometheus API URL into a file and echo the HTTP status.
+#
+# The bearer token is handed to curl through a config on stdin, so it never
+# reaches the process arguments. curl runs silent with its stderr discarded so
+# that a transport failure cannot write the route hostname into a publicly
+# retained artifact; the status reported here stands in for the message.
+#
+# The caller passes --cacert, so curl verifies the route's serving chain and
+# hostname. curl only sends the Authorization header after the TLS handshake
+# completes, so a server that cannot be verified never receives the token: the
+# handshake aborts first and this reports the curl exit code instead. There is
+# deliberately no insecure fallback.
+scrape_diagnostics_fetch() {
+    local token="$1"
+    local dest="$2"
+    shift 2
+    local status rc
+
+    # Truncate first. curl does not touch the -o destination until a body
+    # arrives, so a fetch that fails before then would leave the previous
+    # response in place and the caller would report it as this query's answer.
+    : > "${dest}" || true
+
+    if status=$(printf 'header = "Authorization: Bearer %s"\n' "${token}" \
+        | curl -s --max-time 30 --max-filesize 25M -K - -o "${dest}" -w '%{http_code}' "$@" 2>/dev/null); then
+        echo "${status}"
+    else
+        # curl still reports a status on --max-time and --max-filesize aborts,
+        # so keep it alongside the exit code rather than flattening both to one
+        # indistinguishable error.
+        rc=$?
+        echo "${status:-000} (curl exit ${rc})"
+    fi
+}
+
+# Record why Prometheus was not scraping the operator.
+#
+# Operator e2e suites that assert on `up{job="<operator>"}` report that a scrape
+# failed but never why, and they read only the first series. A pod replaced
+# shortly before the suite ran -- on the workflows that run rosa-operator-install,
+# for example when it recovers an image pull by patching the ServiceAccount and
+# deleting the pod -- leaves its old target in Prometheus for the staleness
+# window, so `up` can hold both a stale 0 and a healthy 1. Telling that apart
+# from an exporter that is genuinely down needs the scrape context below, none
+# of which reaches the artifacts today.
+#
+# The namespace-local part is collected for every operator. Querying Prometheus
+# is opt-in through COLLECT_PROMETHEUS_DIAGNOSTICS because this ref also runs
+# against fleet management clusters, whose scrape targets describe hosted
+# control planes that are outside this step's scope. Where it is enabled, the
+# openshift-monitoring prometheus-k8s route is read with a 10 minute token
+# minted for the prometheus-k8s ServiceAccount; the token is never logged,
+# written to the artifact, or passed in a command line.
+#
+# The route is reencrypt-terminated by the default router and carries no
+# per-route certificate, so the CA that verifies it is the managed ingress
+# bundle in openshift-config-managed/default-ingress-cert. That bundle is read
+# before the token is minted: without it this cannot tell the real route from
+# an impersonator, so it skips rather than mint a credential it has no way to
+# send safely. The step's own trust store is not a substitute -- a cluster
+# whose ingress certificate is privately issued would not be in it.
+collect_scrape_diagnostics() {
+    local ns="$1"
+    local kube_cmd="$2"
+    local out="${ARTIFACT_DIR}/prometheus-scrape-diagnostics.txt"
+    local prom_ns="openshift-monitoring"
+    local prom_host prom_ca prom_token resp http_status
+
+    # Truncate once: on a timed-out job both the TERM and the EXIT trap fire.
+    : > "${out}"
+
+    {
+        echo "=== pods in ${ns} ==="
+        ${kube_cmd} get pods -n "${ns}" --request-timeout=30s -o wide || true
+
+        echo
+        echo "=== endpointslices in ${ns} (ready=false means Prometheus scrapes a pod that cannot serve) ==="
+        ${kube_cmd} get endpointslice -n "${ns}" --request-timeout=30s -o jsonpath='{range .items[*]}{"slice="}{.metadata.name}{" service="}{.metadata.labels.kubernetes\.io/service-name}{" ports="}{.ports[*].port}{"\n"}{range .endpoints[*]}{"  pod="}{.targetRef.name}{" ready="}{.conditions.ready}{" addresses="}{.addresses}{"\n"}{end}{end}' || true
+
+        echo
+        echo "=== servicemonitors in ${ns} ==="
+        ${kube_cmd} get servicemonitor -n "${ns}" --request-timeout=30s || true
+    } >> "${out}" 2>&1
+
+    if [[ "${COLLECT_PROMETHEUS_DIAGNOSTICS:-}" != "true" ]]; then
+        scrape_diagnostics_skip "${out}" "COLLECT_PROMETHEUS_DIAGNOSTICS is not \"true\""
+        return 0
+    fi
+    if ! command -v curl &>/dev/null; then
+        scrape_diagnostics_skip "${out}" "curl is not available in this image"
+        return 0
+    fi
+    if ! command -v jq &>/dev/null; then
+        scrape_diagnostics_skip "${out}" "jq is not available in this image"
+        return 0
+    fi
+
+    prom_host=$(${kube_cmd} get route prometheus-k8s -n "${prom_ns}" --request-timeout=30s -o jsonpath='{.spec.host}' 2>/dev/null || true)
+    if [[ -z "${prom_host}" ]]; then
+        scrape_diagnostics_skip "${out}" "no ${prom_ns}/prometheus-k8s route on this cluster"
+        return 0
+    fi
+
+    # Trust before credential: read the router CA first, so a cluster that
+    # cannot supply one costs nothing more than a skipped section.
+    prom_ca=$(mktemp)
+    ${kube_cmd} get configmap default-ingress-cert -n openshift-config-managed \
+        --request-timeout=30s -o jsonpath='{.data.ca-bundle\.crt}' > "${prom_ca}" 2>/dev/null || true
+    if [[ ! -s "${prom_ca}" ]]; then
+        rm -f "${prom_ca}"
+        scrape_diagnostics_skip "${out}" "no openshift-config-managed/default-ingress-cert bundle to verify the ${prom_ns}/prometheus-k8s route"
+        return 0
+    fi
+
+    prom_token=$(${kube_cmd} create token prometheus-k8s -n "${prom_ns}" --request-timeout=30s --duration=10m 2>/dev/null || true)
+    if [[ -z "${prom_token}" ]]; then
+        rm -f "${prom_ca}"
+        scrape_diagnostics_skip "${out}" "could not request a token for ${prom_ns}/prometheus-k8s"
+        return 0
+    fi
+    resp=$(mktemp)
+
+    http_status=$(scrape_diagnostics_fetch "${prom_token}" "${resp}" --cacert "${prom_ca}" \
+        -G "https://${prom_host}/api/v1/query" --data-urlencode "query=up{namespace=\"${ns}\"}")
+    {
+        echo
+        echo "=== up series in ${ns} (every series, so a stale target is distinguishable from a down exporter) ==="
+        echo "http_status=${http_status}"
+        if [[ ! -s "${resp}" ]]; then
+            echo "empty response body"
+        else
+            jq -r --arg ns "${ns}" '
+                if .status != "success" then "query failed: \(.error // .message // "unknown error")"
+                elif ((.data.result // []) | length) == 0 then "no up series for namespace \($ns)"
+                else .data.result[]
+                    | "value=\(.value[1]) job=\(.metric.job // "-") service=\(.metric.service // "-") pod=\(.metric.pod // "-") endpoint=\(.metric.endpoint // "-") instance=\(.metric.instance // "-")"
+                end' "${resp}" || true
+        fi
+    } >> "${out}" 2>&1
+
+    http_status=$(scrape_diagnostics_fetch "${prom_token}" "${resp}" --cacert "${prom_ca}" \
+        "https://${prom_host}/api/v1/targets?state=active")
+    {
+        echo
+        echo "=== active scrape targets in ${ns} ==="
+        echo "http_status=${http_status}"
+        if [[ ! -s "${resp}" ]]; then
+            echo "empty response body"
+        else
+            jq -r --arg ns "${ns}" '
+                if .status != "success" then "targets query failed: \(.error // .message // "unknown error")"
+                else
+                    [.data.activeTargets[]? | select(.labels.namespace == $ns)] as $targets
+                    | if ($targets | length) == 0 then "no active scrape targets for namespace \($ns)"
+                      else $targets[]
+                          | "pool=\(.scrapePool) url=\(.scrapeUrl) health=\(.health) pod=\(.labels.pod // "-") lastScrape=\(.lastScrape) duration=\(.lastScrapeDuration) lastError=\(.lastError // "")"
+                      end
+                end' "${resp}" || true
+        fi
+    } >> "${out}" 2>&1
+
+    rm -f "${resp}" "${prom_ca}"
+}
+
 collect_operator_logs() {
     local ns="${OPERATOR_NAMESPACE:-openshift-${OPERATOR_NAME}}"
     local kube_cmd
@@ -21,6 +196,7 @@ collect_operator_logs() {
         done
         ${kube_cmd} get events -n "${ns}" --sort-by='.lastTimestamp' \
             > "${ARTIFACT_DIR}/operator-namespace-events.txt" 2>&1 || true
+        collect_scrape_diagnostics "${ns}" "${kube_cmd}" || true
     fi
 }
 
