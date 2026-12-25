@@ -3603,6 +3603,33 @@ periodics:
     containers:
     - command:
       - hack/manage_mabc_builds.sh
+      - clusters/build-clusters/build10/supplemental-ci-images
+      image: quay-proxy.ci.openshift.org/openshift/ci:ocp_cli-jq_latest
+      imagePullPolicy: Always
+      name: ""
+      resources:
+        requests:
+          cpu: 100m
+    nodeSelector:
+      kubernetes.io/arch: amd64
+    serviceAccountName: mabc-updater
+- agent: kubernetes
+  cluster: build11
+  cron: '@daily'
+  decorate: true
+  extra_refs:
+  - base_ref: main
+    org: openshift
+    repo: release
+  labels:
+    ci-operator.openshift.io/cluster: build11
+    ci.openshift.io/role: infra
+  name: periodic-trigger-mabc-ci-tools-build-root
+  spec:
+    containers:
+    - command:
+      - hack/manage_mabc_builds.sh
+      - clusters/build-clusters/build11/supplemental-ci-images
       image: quay-proxy.ci.openshift.org/openshift/ci:ocp_cli-jq_latest
       imagePullPolicy: Always
       name: ""
