@@ -70,40 +70,55 @@ fi
 
 find "${registry_dir}" -name "*.sh" -print0 | xargs -0 -n1 shellcheck -S warning
 
-# The downstream-sync behavioral tests intentionally live outside the step
-# registry because registry validation only accepts registered step files.
-downstream_sync_test_path="hack/tests/github-downstream-sync-commands_test.sh"
-downstream_sync_test="${base_dir}/${downstream_sync_test_path}"
-downstream_sync_test_dir="${base_dir}/hack/tests"
-created_downstream_sync_test=false
-created_downstream_sync_test_dir=false
+# Behavioral tests for step-registry scripts intentionally live outside the step
+# registry because registry validation only accepts registered step files. Every
+# hack/tests/*_test.sh is shellchecked and run here.
+tests_dir_rel="hack/tests"
+tests_dir="${base_dir}/${tests_dir_rel}"
+created_tests=""
+created_tests_dir=false
 
-cleanup_downstream_sync_test() {
-  if [[ "${created_downstream_sync_test}" == true ]]; then
-    rm -f "${downstream_sync_test}"
-  fi
-  if [[ "${created_downstream_sync_test_dir}" == true ]]; then
-    rmdir "${downstream_sync_test_dir}" 2>/dev/null || true
+cleanup_materialized_tests() {
+  local created
+  while IFS= read -r created; do
+    [[ -n "${created}" ]] || continue
+    rm -f "${created}"
+  done <<< "${created_tests}"
+  if [[ "${created_tests_dir}" == true ]]; then
+    rmdir "${tests_dir}" 2>/dev/null || true
   fi
 }
-trap cleanup_downstream_sync_test EXIT
+trap cleanup_materialized_tests EXIT
 
-if ! git -C "${base_dir}" cat-file -e "HEAD:${downstream_sync_test_path}"; then
-  echo "ERROR: ${downstream_sync_test_path} does not exist in HEAD" >&2
+# Read the list from HEAD rather than from disk, so a sparse checkout that left
+# the tests out is still a complete run rather than a quietly empty one.
+# `|| true` keeps errexit and pipefail from exiting on an empty grep or an
+# absent directory, so the explicit error below is what a maintainer sees.
+test_names=$(git -C "${base_dir}" ls-tree --name-only "HEAD:${tests_dir_rel}" 2>/dev/null | grep -E '_test\.sh$' | sort || true)
+if [[ -z "${test_names}" ]]; then
+  echo "ERROR: no ${tests_dir_rel}/*_test.sh exists in HEAD" >&2
   exit 1
 fi
 
-# Prow derives sparse-checkout paths from the base branch configuration, so a
-# test added by the PR can exist in HEAD while still being absent from disk.
-if [[ ! -e "${downstream_sync_test}" ]]; then
-  if [[ ! -d "${downstream_sync_test_dir}" ]]; then
-    mkdir -p "${downstream_sync_test_dir}"
-    created_downstream_sync_test_dir=true
+while IFS= read -r test_name; do
+  [[ -n "${test_name}" ]] || continue
+  test_path="${tests_dir}/${test_name}"
+  # Prow derives sparse-checkout paths from the base branch configuration, so a
+  # test added by the PR can exist in HEAD while still being absent from disk.
+  if [[ ! -e "${test_path}" ]]; then
+    if [[ ! -d "${tests_dir}" ]]; then
+      mkdir -p "${tests_dir}"
+      created_tests_dir=true
+    fi
+    # Record the path before creating it: the redirection creates the file, so
+    # a failing `git show` must not leave an unregistered file behind.
+    created_tests="${created_tests}${test_path}"$'\n'
+    git -C "${base_dir}" show "HEAD:${tests_dir_rel}/${test_name}" > "${test_path}"
+    chmod 0755 "${test_path}"
   fi
-  created_downstream_sync_test=true
-  git -C "${base_dir}" show "HEAD:${downstream_sync_test_path}" > "${downstream_sync_test}"
-  chmod 0755 "${downstream_sync_test}"
-fi
 
-shellcheck -S warning "${downstream_sync_test}"
-"${downstream_sync_test}"
+  echo "Running ${tests_dir_rel}/${test_name}"
+  shellcheck -S warning "${test_path}"
+  # The loop reads its list from stdin, so give each test its own.
+  "${test_path}" < /dev/null
+done <<< "${test_names}"
