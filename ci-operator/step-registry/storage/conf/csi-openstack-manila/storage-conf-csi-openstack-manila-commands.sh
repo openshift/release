@@ -25,6 +25,11 @@ if [[ -z "${MANILA_SHARE_NETWORK_ID:-}" && -f "${SHARED_DIR}/OPENSTACK_SHARE_NET
     MANILA_SHARE_NETWORK_ID="$(<"${SHARED_DIR}/OPENSTACK_SHARE_NETWORK_ID")"
 fi
 
+# A job-owned network takes precedence over legacy job/provider settings.
+if [[ -s "${SHARED_DIR}/MANILA_CREATED_SHARE_NETWORK_ID" ]]; then
+    MANILA_SHARE_NETWORK_ID="$(<"${SHARED_DIR}/MANILA_CREATED_SHARE_NETWORK_ID")"
+fi
+
 # For DHSS=true environments (driver_handles_share_servers=true), we need to create
 # a new StorageClass with the shareNetworkID parameter. StorageClass parameters are
 # immutable, so we can't patch the existing csi-manila-default StorageClass.
