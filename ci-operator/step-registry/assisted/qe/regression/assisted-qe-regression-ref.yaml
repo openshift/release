@@ -1,0 +1,75 @@
+ref:
+  from: dev-scripts
+  commands: assisted-qe-regression-commands.sh
+  timeout: 13h
+  grace_period: 2m
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  credentials:
+  - collection: edge-group
+    group: assisted-installer-ci-qe
+    field: ssh_private_key
+    as: ssh-privatekey
+    mount_path: /var/run/assisted-qe
+  - collection: edge-group
+    group: assisted-installer-ci-qe
+    field: ocm_offline_token
+    as: ocm-offline-token
+    mount_path: /var/run/assisted-qe-vault/ocm-offline-token
+  - collection: edge-group
+    group: assisted-installer-ci-qe
+    field: second_ocm_offline_token
+    as: second-ocm-offline-token
+    mount_path: /var/run/assisted-qe-vault/second-ocm-offline-token
+  as: assisted-qe-regression
+  env:
+  - name: QE_PREPARE_TIMEOUT
+    default: 95m
+    documentation: Host-side clone and image-build deadline.
+  - name: QE_TEST_TIMEOUT
+    default: 710m
+    documentation: Host-side pytest deadline. Keep below the step timeout and within the whole-job budget.
+  - name: ASSISTED_TEST_INFRA_MARKER
+    default: sanity
+    documentation: Pytest marker selecting the API test group (e.g. regression0, sanity). Passed to -m.
+  - name: ASSISTED_FUNCTIONAL_API_TESTS_PARALLEL
+    default: '3'
+    documentation: Number of parallel pytest workers (-n).
+  - name: ASSISTED_API_ENDPOINT
+    default: https://api.stage.openshift.com
+    documentation: Assisted service endpoint the API tests exercise.
+  - name: ASSISTED_TEST_INFRA_BRANCH
+    default: master
+    documentation: Branch of assisted-test-infra cloned on the host.
+  - name: KNI_ASSISTED_INSTALLER_AUTO_BRANCH
+    default: master
+    documentation: Branch of kni-assisted-installer-auto cloned on the host.
+  - name: BASE_DOMAIN
+    default: qe.lab.redhat.com
+    documentation: Lab DNS base domain used by the test cluster.
+  - name: PROFILE_NAME
+    default: saas-api-sanity
+    documentation: Jenkins-profile-style job identifier, carried into the host environment for parity.
+  - name: MASTER_DISK_SIZE
+    default: '120'
+    documentation: Master disk size in GB (converted to bytes for assisted-test-infra).
+  - name: WORKER_DISK_SIZE
+    default: '120'
+    documentation: Worker disk size in GB (converted to bytes for assisted-test-infra).
+  - name: MASTER_MEMORY
+    default: '32768'
+    documentation: Master memory in MB.
+  - name: WORKER_MEMORY
+    default: '16384'
+    documentation: Worker memory in MB.
+  - name: MASTER_VCPUS
+    default: '16'
+    documentation: Master vCPUs.
+  - name: WORKER_VCPUS
+    default: '8'
+    documentation: Worker vCPUs.
+  documentation: Clone assisted-test-infra and kni-assisted-installer-auto, build the skipper image,
+    derive pull secrets from the OCM offline tokens and run the assisted-test-infra API tests
+    for the marker selected via ASSISTED_TEST_INFRA_MARKER.

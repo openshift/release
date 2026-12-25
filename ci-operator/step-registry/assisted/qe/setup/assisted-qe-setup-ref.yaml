@@ -1,0 +1,34 @@
+ref:
+  from: dev-scripts
+  commands: assisted-qe-setup-commands.sh
+  timeout: 15m
+  grace_period: 2m
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  dependencies:
+  - name: "release:latest"
+    env: RELEASE_IMAGE_LATEST
+  credentials:
+  - collection: edge-group
+    group: assisted-installer-ci-qe
+    field: ssh_private_key
+    as: ssh-privatekey
+    mount_path: /var/run/assisted-qe
+  - collection: edge-group
+    group: assisted-installer-ci-qe
+    field: seal53
+    as: seal53
+    mount_path: /var/run/assisted-qe-host-mappings/seal53
+  as: assisted-qe-setup
+  env:
+  - name: QE_OCP_VERSION
+    default: '5.0'
+    documentation: OpenShift major.minor matching releases.latest.
+  - name: QE_SSH_USER
+    default: kni
+    documentation: SSH login with /home/<user>, noninteractive sudo and host prerequisites.
+  documentation: Resolve the Boskos lease ID through the Prow host mapping secret, allocate a private
+    workspace on that host, and install the shared SSH and result helpers. Only seal53 (sealusa53)
+    is supported by this workflow; other leases fail fast.

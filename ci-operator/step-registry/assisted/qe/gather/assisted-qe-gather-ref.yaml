@@ -1,0 +1,34 @@
+ref:
+  from: dev-scripts
+  commands: assisted-qe-gather-commands.sh
+  timeout: 35m
+  grace_period: 2m
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  credentials:
+  - collection: edge-group
+    group: assisted-installer-ci-qe
+    field: ssh_private_key
+    as: ssh-privatekey
+    mount_path: /var/run/assisted-qe
+  - collection: edge-group
+    group: assisted-installer-ci-qe
+    field: datahub_s3_access_key
+    as: datahub-s3-access-key
+    mount_path: /var/run/assisted-qe-vault/datahub-s3-access-key
+  - collection: edge-group
+    group: assisted-installer-ci-qe
+    field: datahub_s3_secret_key
+    as: datahub-s3-secret-key
+    mount_path: /var/run/assisted-qe-vault/datahub-s3-secret-key
+  as: assisted-qe-gather
+  env:
+  - name: QE_GATHER_TIMEOUT
+    default: 10m
+    documentation: Host-side artifact processing deadline.
+  - name: QE_DATAHUB_UPLOAD_TIMEOUT
+    default: 15m
+    documentation: Host-side upload deadline for detailed logs and original JUnit. Best effort.
+  documentation: Publish sanitized JUnit to Prow; upload detailed logs and results to internal Datahub and publish its link.
