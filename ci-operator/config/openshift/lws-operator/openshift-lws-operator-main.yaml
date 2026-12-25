@@ -1,14 +1,11 @@
-base_images:
-  kubernetes-sigs-lws:
-    name: "5.2"
-    namespace: ocp
-    tag: kubernetes-sigs-lws
 build_root:
   from_repository: true
 images:
   items:
   - dockerfile_path: Dockerfile.ci
     to: lws-operator
+  - dockerfile_path: Dockerfile.ci.lws
+    to: lws-operand
 promotion:
   to:
   - name: "5.2"
@@ -62,7 +59,7 @@ tests:
       commands: make test-e2e-operand
       dependencies:
       - env: RELATED_IMAGE_OPERAND_IMAGE
-        name: pipeline:kubernetes-sigs-lws
+        name: lws-operand
       - env: OPERATOR_IMAGE
         name: lws-operator
       from: src
@@ -83,7 +80,7 @@ tests:
       commands: make test-e2e-operand-was
       dependencies:
       - env: RELATED_IMAGE_OPERAND_IMAGE
-        name: pipeline:kubernetes-sigs-lws
+        name: lws-operand
       - env: OPERATOR_IMAGE
         name: lws-operator
       from: src
@@ -113,7 +110,7 @@ tests:
         echo "$RELATED_IMAGE_OPERAND_IMAGE" > "${SHARED_DIR}/operand-image"
       dependencies:
       - env: RELATED_IMAGE_OPERAND_IMAGE
-        name: pipeline:kubernetes-sigs-lws
+        name: lws-operand
       from: src
       resources:
         requests:
