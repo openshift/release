@@ -41,7 +41,17 @@ run_tls_scan() {
   if [[ -n "${SCANNER_NAMESPACE:-}" ]]; then
       OWNS_NAMESPACE=false
   fi
-  local SCANNER_IMAGE="${PULL_SPEC_TLS_SCANNER_TOOL}"
+  # Prefer an explicit override, then an in-cluster build handoff from
+  # tls-scanner-build-in-cluster (${SHARED_DIR}/tls-scanner-image), then the
+  # CI dependency pullspec.
+  if [[ -z "${TLS_SCANNER_IMAGE:-}" && -f "${SHARED_DIR}/tls-scanner-image" ]]; then
+    TLS_SCANNER_IMAGE="$(<"${SHARED_DIR}/tls-scanner-image")"
+  fi
+  local SCANNER_IMAGE="${TLS_SCANNER_IMAGE:-${PULL_SPEC_TLS_SCANNER_TOOL}}"
+  if [[ -z "${SCANNER_IMAGE}" ]]; then
+    echo "ERROR: no scanner image: set TLS_SCANNER_IMAGE, provide SHARED_DIR/tls-scanner-image, or depend on tls-scanner-tool" >&2
+    exit 1
+  fi
   local ARTIFACT_DIR="${ARTIFACT_DIR:-/tmp/artifacts}"
 
   if [[ -n "${TLS_SCANNER_CLUSTER_LABEL:-}" ]]; then

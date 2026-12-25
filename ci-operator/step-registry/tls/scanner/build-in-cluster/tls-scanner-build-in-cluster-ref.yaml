@@ -1,0 +1,53 @@
+ref:
+  as: tls-scanner-build-in-cluster
+  from: cli
+  commands: tls-scanner-build-in-cluster-commands.sh
+  env:
+  - name: ARCH
+    default: ""
+    documentation: |-
+      Cluster architecture hint (e.g. s390x). Used as TARGETARCH when
+      TLS_SCANNER_TARGETARCH is unset. Libvirt IBM Z jobs set ARCH=s390x.
+  - name: TLS_SCANNER_TARGETARCH
+    default: ""
+    documentation: |-
+      Explicit image/go/oc architecture (amd64, arm64, s390x, ppc64le).
+      Overrides ARCH when set.
+  - name: TLS_SCANNER_GIT_URI
+    default: https://github.com/openshift/tls-scanner.git
+    documentation: Git repository URL used as the BuildConfig source.
+  - name: TLS_SCANNER_GIT_REF
+    default: main
+    documentation: Git ref/branch/tag to build.
+  - name: TLS_SCANNER_GO_VERSION
+    default: "1.25.0"
+    documentation: Official Go toolchain version downloaded from go.dev (linux-<arch>).
+  - name: TLS_SCANNER_TESTSSL_VERSION
+    default: "3.2.2"
+    documentation: testssl.sh release version installed into the scanner image.
+  - name: TLS_SCANNER_BUILD_NAMESPACE
+    default: tls-scanner-build
+    documentation: Namespace for BuildConfig, ImageStream, and build pods.
+  - name: TLS_SCANNER_IMAGESTREAM_NAME
+    default: tls-scanner-tool
+    documentation: ImageStream name for the built scanner image.
+  - name: TLS_SCANNER_IMAGESTREAM_TAG
+    default: latest
+    documentation: ImageStream tag for the built scanner image.
+  - name: TLS_SCANNER_BUILD_TIMEOUT
+    default: 75m
+    documentation: Reserved for documentation; oc start-build --wait uses the step timeout.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  timeout: 1h30m0s
+  grace_period: 5m0s
+  documentation: |-
+    Builds tls-scanner-tool on the DUT OpenShift cluster with a Docker
+    BuildConfig so the image matches the cluster architecture (for example
+    s390x) without requiring a multi-arch promote from the CI build farm.
+
+    Uses UBI9 plus the official Go tarball from go.dev (not registry.ci.openshift.org
+    builder images). Writes the in-cluster pullspec to
+    $SHARED_DIR/tls-scanner-image for tls-scanner-run.
