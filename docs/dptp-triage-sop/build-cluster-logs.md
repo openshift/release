@@ -1,10 +1,15 @@
 # Build cluster logs
 
-Build cluster logs can be viewed in the [Observatorium Grafana](https://grafana-loki.ci.openshift.org/explore?orgId=1&left=%5B%22now-1h%22,%22now%22,%22Observatorium%22,%7B%7D%5D).
+Build cluster service logs are forwarded by the per-cluster
+`ClusterLogForwarder` under `clusters/build-clusters/<cluster>/cluster-log-forwarder/`
+(Splunk and/or CloudWatch). That replaced the old Observatorium promtail DaemonSets
+on build01/build02/build04, which were removed after the `dptp` Observatorium push
+path started returning 404 and flooded `#alerts-testplatform-build-farms` with
+`promtail-dropping-data`.
 
-Keep in mind to open it in a private window and log in with your Loki SSO credentials, the default SSO credentials will not give you access.
-
-A typical query looks something like this:
+Historical Observatorium queries may still work in
+[Observatorium Grafana](https://grafana-loki.ci.openshift.org/explore?orgId=1&left=%5B%22now-1h%22,%22now%22,%22Observatorium%22,%7B%7D%5D)
+(use a private window and Loki SSO credentials; the default SSO login will not work):
 
 ```
 {cluster_name="build01"}|unpack|app="openshift-controller-manager"
