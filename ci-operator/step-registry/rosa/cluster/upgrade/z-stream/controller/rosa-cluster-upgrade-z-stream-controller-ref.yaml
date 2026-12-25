@@ -14,14 +14,17 @@ ref:
     mount_path: /etc/rosa-z-stream-upgrade-controller
   env:
   - name: SUPPORTED_STREAMS
-    default: 4.19 4.20 4.21 4.22 5.0
+    default: 4.20 4.21 4.22 5.0
     documentation: Space-separated OCP Y-streams reconciled independently by the controller.
   - name: OCM_LOGIN_ENV
     default: staging
     documentation: ROSA environment whose HCP version catalog is queried.
   - name: CHANNEL_GROUP
     default: stable
-    documentation: ROSA version channel whose HCP versions are considered.
+    documentation: ROSA channel group for discovering and provisioning the source HCP patch.
+  - name: TARGET_CHANNEL_GROUP
+    default: candidate
+    documentation: ROSA channel group for discovering the target HCP patch and selecting the worker's upgrade channel.
   - name: Z_STREAM_RELEASE_MAX_AGE_SECONDS
     default: "86400"
     documentation: Only releases younger than this age are eligible for a new worker job.
@@ -34,17 +37,18 @@ ref:
   - name: PROW_NAMESPACE
     default: ci
     documentation: Namespace containing ProwJob resources.
-  - name: WORKER_TARGET
-    default: rosa-hcp-z-stream-upgrade-worker
-    documentation: Generic ci-operator target used for dynamically created worker jobs.
+  - name: WORKER_TARGET_PREFIX
+    default: rosa-hcp-z-stream-upgrade
+    documentation: Prefix for ci-operator worker targets. The controller appends the Y-stream with a hyphen, such as 4-22.
   - name: MAX_TRIGGERS_PER_RUN
     default: "5"
     documentation: Maximum number of new worker jobs created by one reconciliation.
   documentation: |-
     Reconciles every supported OCP Y-stream against the release controller and
-    the ROSA HCP stable catalog. For each accepted release younger than 24 hours,
-    it selects the immediately preceding patch and verifies that ROSA advertises
-    the exact source-to-target upgrade. It then clones its generated ProwJob as
-    one generic worker target and injects the Y-stream, source and target through
-    ci-operator multi-stage parameters. A deterministic ProwJob name makes
-    reconciliation idempotent without a database or artifact-history lookup.
+    the ROSA HCP source and target catalogs. For each accepted release younger
+    than 24 hours that is available in the target catalog, it selects the newest
+    older patch in the same Y-stream from the source catalog. The controller
+    passes the exact versions and both channels to the worker, which checks the
+    advertised upgrade path on the provisioned cluster. A deterministic ProwJob
+    name makes reconciliation idempotent without a database or artifact-history
+    lookup.
