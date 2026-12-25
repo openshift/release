@@ -19,7 +19,7 @@ KUBECONFIG="" oc registry login
 # Print cv, failed node, co, mcp information for debug purpose
 function debug() {
     if (( FRC != 0 )); then
-        if [[ -n "${TARGET_MINOR_VERSION}" ]] && [[ "${TARGET_MINOR_VERSION}" -ge "16" ]] ; then
+        if [[ -n "${TARGET_MINOR_VERSION}" ]] && { [[ "${TARGET_MAJOR_VERSION}" -gt "4" ]] || [[ "${TARGET_MINOR_VERSION}" -ge "16" ]]; } ; then
             echo -e "\n# oc adm upgrade status\n"
             env OC_ENABLE_CMD_UPGRADE_STATUS='true' oc adm upgrade status --details=all || true 
         fi
@@ -190,10 +190,12 @@ function update_cloud_credentials_oidc(){
 
 # Add cloudcredential.openshift.io/upgradeable-to: <version_number> to cloudcredential cluster when cco mode is manual
 function cco_annotation(){
-    local source_version="${1}" target_version="${2}" source_minor_version target_minor_version
+    local source_version="${1}" target_version="${2}" source_major_version target_major_version source_minor_version target_minor_version
+    source_major_version="$(echo "$source_version" | cut -f1 -d.)"
+    target_major_version="$(echo "$target_version" | cut -f1 -d.)"
     source_minor_version="$(echo "$source_version" | cut -f2 -d.)"
     target_minor_version="$(echo "$target_version" | cut -f2 -d.)"
-    if (( source_minor_version == target_minor_version )) || (( source_minor_version < 8 )); then
+    if { (( source_major_version == target_major_version )) && (( source_minor_version == target_minor_version )); } || { (( source_major_version == 4 )) && (( source_minor_version < 8 )); }; then
         echo "CCO annotation change is not required in either z-stream upgrade or 4.7 and earlier" && return
     fi
 
@@ -202,10 +204,10 @@ function cco_annotation(){
     if [[ ${cco_mode} == "Manual" ]]; then
         echo "CCO annotation change is required in Manual mode"
     elif [[ -z "${cco_mode}" || ${cco_mode} == "Mint" ]]; then
-        if [[ "${source_minor_version}" == "14" && ${platform} == "GCP" ]] ; then
+        if [[ "${source_major_version}" == "4" && "${source_minor_version}" == "14" && ${platform} == "GCP" ]] ; then
             echo "CCO annotation change is required in default or Mint mode on 4.14 GCP cluster"
         else
-            echo "CCO annotation change is not required in default or Mint mode on 4.${source_minor_version} ${platform} cluster"
+            echo "CCO annotation change is not required in default or Mint mode on ${source_major_version}.${source_minor_version} ${platform} cluster"
             return 0
         fi
     else
@@ -439,12 +441,12 @@ function rhel_upgrade(){
 }
 
 # Extract oc binary which is supposed to be identical with target release
-# Default oc on OCP 4.16 not support OpenSSL 1.x
+# Default oc from OCP 4.16 on (including any later major) does not support OpenSSL 1.x
 function extract_oc(){
     echo -e "Extracting oc\n"
     local retry=5 tmp_oc="/tmp/client-2" binary='oc'
     mkdir -p ${tmp_oc}
-    if (( TARGET_MINOR_VERSION > 15 )) && (openssl version | grep -q "OpenSSL 1") ; then
+    if (( TARGET_MAJOR_VERSION > 4 || TARGET_MINOR_VERSION > 15 )) && (openssl version | grep -q "OpenSSL 1") ; then
         binary='oc.rhel8'
     fi
     while ! (env "NO_PROXY=*" "no_proxy=*" oc adm release extract -a "${CLUSTER_PROFILE_DIR}/pull-secret" --command=${binary} --to=${tmp_oc} ${TARGET});
@@ -775,17 +777,19 @@ function check_signed() {
 
 # Check if admin ack is required before upgrade
 function admin_ack() {
-    local source_version="${1}" target_version="${2}" source_minor_version target_minor_version
+    local source_version="${1}" target_version="${2}" source_major_version target_major_version source_minor_version target_minor_version
+    source_major_version="$(echo "$source_version" | cut -f1 -d.)"
+    target_major_version="$(echo "$target_version" | cut -f1 -d.)"
     source_minor_version="$(echo "$source_version" | cut -f2 -d.)"
     target_minor_version="$(echo "$target_version" | cut -f2 -d.)"
 
-    if (( source_minor_version == target_minor_version )) || (( source_minor_version < 8 )); then
+    if { (( source_major_version == target_major_version )) && (( source_minor_version == target_minor_version )); } || { (( source_major_version == 4 )) && (( source_minor_version < 8 )); }; then
         echo "Admin ack is not required in either z-stream upgrade or 4.7 and earlier" && return
     fi
 
     local out; out="$(oc -n openshift-config-managed get configmap admin-gates -o json | jq -r ".data")"
     echo -e "All admin acks:\n${out}"
-    if [[ ${out} != *"ack-4.${source_minor_version}"* ]]; then
+    if [[ ${out} != *"ack-${source_major_version}.${source_minor_version}"* ]]; then
         echo "Admin ack not required: ${out}" && return
     fi
 
@@ -797,7 +801,7 @@ function admin_ack() {
     for ack in ${ack_data};
     do
         # e.g.: ack-4.12-kube-1.26-api-removals-in-4.13
-        if [[ "${ack}" == *"ack-4.${source_minor_version}"* ]]
+        if [[ "${ack}" == *"ack-${source_major_version}.${source_minor_version}"* ]]
         then
             echo "Admin ack patch data is: ${ack}"
             oc -n openshift-config patch configmap admin-acks --patch '{"data":{"'"${ack}"'": "true"}}' --type=merge
@@ -861,8 +865,8 @@ function check_upgrade_status() {
     oc adm upgrade || true
     # log oc adm upgrade (excluding garbage messages)
     stat_cmd="oc adm upgrade | grep -vE 'Upstream is unset|Upstream: https|available channels|No updates available|^$'"
-    # if available (version 4.16+) log "upgrade status" instead
-    if [[ -n "${TARGET_MINOR_VERSION}" ]] && [[ "${TARGET_MINOR_VERSION}" -ge "16" ]] ; then
+    # if available (version 4.16+, including any later major) log "upgrade status" instead
+    if [[ -n "${TARGET_MINOR_VERSION}" ]] && { [[ "${TARGET_MAJOR_VERSION}" -gt "4" ]] || [[ "${TARGET_MINOR_VERSION}" -ge "16" ]]; } ; then
         stat_cmd="env OC_ENABLE_CMD_UPGRADE_STATUS=true oc adm upgrade status 2>&1 | grep -vE 'no token is currently in use|for additional description and links'"
     fi
     while (( wait_upgrade > 0 )); do
@@ -1158,6 +1162,7 @@ if [[ -f "${SHARED_DIR}/proxy-conf.sh" ]]; then
     source "${SHARED_DIR}/proxy-conf.sh"
 fi
 
+export TARGET_MAJOR_VERSION=""
 export TARGET_MINOR_VERSION=""
 
 # upgrade-edge file expects a comma separated releases list like target_release1,target_release2,...
@@ -1185,17 +1190,20 @@ for target in "${TARGET_RELEASES[@]}"; do
     (( index += 1 ))
     export TARGET="${target}"
     TARGET_VERSION="$(env "NO_PROXY=*" "no_proxy=*" oc adm release info "${TARGET}" --output=json | jq -r '.metadata.version')"
+    TARGET_MAJOR_VERSION="$(echo "${TARGET_VERSION}" | cut -f1 -d.)"
     TARGET_MINOR_VERSION="$(echo "${TARGET_VERSION}" | cut -f2 -d.)"
     export TARGET_VERSION
     extract_oc
 
     SOURCE_VERSION="$(oc get clusterversion --no-headers | awk '{print $2}')"
+    SOURCE_MAJOR_VERSION="$(echo "${SOURCE_VERSION}" | cut -f1 -d.)"
     SOURCE_MINOR_VERSION="$(echo "${SOURCE_VERSION}" | cut -f2 -d.)"
     export SOURCE_VERSION
+    export SOURCE_MAJOR_VERSION
     export SOURCE_MINOR_VERSION
-    echo -e "Source release version is: ${SOURCE_VERSION}\nSource minor version is: ${SOURCE_MINOR_VERSION}"
+    echo -e "Source release version is: ${SOURCE_VERSION}\nSource major version is: ${SOURCE_MAJOR_VERSION}\nSource minor version is: ${SOURCE_MINOR_VERSION}"
 
-    echo -e "Target release version is: ${TARGET_VERSION}\nTarget minor version is: ${TARGET_MINOR_VERSION}"
+    echo -e "Target release version is: ${TARGET_VERSION}\nTarget major version is: ${TARGET_MAJOR_VERSION}\nTarget minor version is: ${TARGET_MINOR_VERSION}"
 
     export FORCE_UPDATE="false"
     if ! check_signed "${TARGET}"; then
@@ -1219,7 +1227,7 @@ for target in "${TARGET_RELEASES[@]}"; do
         PLATFORM=$(oc get infrastructure cluster -o jsonpath='{.status.platformStatus.type}')
 
         # Check all conditions
-        if [[ "${TARGET_MINOR_VERSION}" == "19" ]] && [[ "${PLATFORM}" =~ ^(AWS|GCP)$ ]]; then
+        if [[ "${TARGET_MAJOR_VERSION}" == "4" ]] && [[ "${TARGET_MINOR_VERSION}" == "19" ]] && [[ "${PLATFORM}" =~ ^(AWS|GCP)$ ]]; then
             disable_boot_image_update
         else
             echo "Skipping boot image update disablement."
@@ -1228,7 +1236,8 @@ for target in "${TARGET_RELEASES[@]}"; do
     upgrade
     check_upgrade_status
 
-    if [[ "${TARGET_MINOR_VERSION}" -lt "19" ]] && [[ $(oc get nodes -l node.openshift.io/os_id=rhel) != "" ]]; then
+    # Only perform RHEL worker upgrade for OCP 4.18 and below (RHEL workers support removed in 4.19+)
+    if [[ "${TARGET_MAJOR_VERSION}" -eq "4" ]] && [[ "${TARGET_MINOR_VERSION}" -lt "19" ]] && [[ $(oc get nodes -l node.openshift.io/os_id=rhel) != "" ]]; then
         echo "Found rhel worker..."
         run_command "oc get node -owide"
         if [[ $(oc get machineconfigpools worker -ojson | jq -r '.spec.paused') == "true" ]]; then
@@ -1247,7 +1256,7 @@ for target in "${TARGET_RELEASES[@]}"; do
     check_history
     health_check
     currentPlugin=$(oc get network.config.openshift.io cluster -o jsonpath='{.status.networkType}')
-    if [[ ${TARGET_MINOR_VERSION} == "16" && ${currentPlugin} == "OpenShiftSDN" ]]; then
+    if [[ ${TARGET_MAJOR_VERSION} == "4" && ${TARGET_MINOR_VERSION} == "16" && ${currentPlugin} == "OpenShiftSDN" ]]; then
 	echo "The cluster is running version 4.16 with OpenShift SDN, and it needs to be migrated to OVN before upgrading"
 	sdn2ovn
 	health_check
@@ -1256,7 +1265,7 @@ for target in "${TARGET_RELEASES[@]}"; do
     run_command "oc get -o json nodes.config.openshift.io cluster | jq -r .spec.cgroupMode"
     # From OCP 4.19, we do not support cgroupmode v1
     # So update the 'cgroupMode' in the 'cluster' object of nodes.config.openshift.io resource type to 'v2'
-    if [[ "${TARGET_MINOR_VERSION}" -eq "18" ]] && [[ "$(oc get -o json nodes.config.openshift.io cluster | jq -r .spec.cgroupMode)" == "v1" ]]; then
+    if [[ "${TARGET_MAJOR_VERSION}" -eq "4" ]] && [[ "${TARGET_MINOR_VERSION}" -eq "18" ]] && [[ "$(oc get -o json nodes.config.openshift.io cluster | jq -r .spec.cgroupMode)" == "v1" ]]; then
         run_command "oc patch --type=merge --patch='{\"spec\":{\"cgroupMode\":\"v2\"}}' nodes.config.openshift.io cluster"
         echo "New cgroupMode:"
         run_command "oc get -o json nodes.config.openshift.io cluster | jq -r .spec"
@@ -1268,7 +1277,7 @@ for target in "${TARGET_RELEASES[@]}"; do
 	echo "Start e2e test..."
 	test_log_dir="${ARTIFACT_DIR}/test-logs"
         mkdir -p ${test_log_dir}
-        run_upgrade_e2e "${index}" &>> "${test_log_dir}/4.${TARGET_MINOR_VERSION}-e2e-log.txt" || true
+        run_upgrade_e2e "${index}" &>> "${test_log_dir}/${TARGET_MAJOR_VERSION}.${TARGET_MINOR_VERSION}-e2e-log.txt" || true
 	echo "End e2e test..."
     fi
 done
