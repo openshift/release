@@ -14,7 +14,8 @@ Terraform controller.
 ci-operator/config/openshift/assisted-test-infra/
   openshift-assisted-test-infra-master__qe.yaml   # saas-api-regression0 job
 ci-operator/step-registry/assisted/qe/
-  assisted-qe-workflow.yaml                     # shared host lifecycle
+  assisted-qe-workflow.yaml                     # shared host lifecycle (unused)
+  assisted-qe-regression-workflow.yaml          # API regression workflow this job runs
   setup/                                       # SSH, workspace, secrets, helpers
   regression/                                   # clone repos, build image, run API tests
   gather/                                      # sanitized JUnit + Datahub S3 upload
