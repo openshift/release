@@ -4,7 +4,160 @@ set -o nounset
 set -o errexit
 set -o pipefail
 
+# ──────────────────────────────────────────────────────────────────────
+# Diagnostics-only: sanitized required-CR / CRD ownership snapshot.
+# ──────────────────────────────────────────────────────────────────────
+# Writes a bounded snapshot of the configured required CRs
+# (OPERATOR_REQUIRED_CRS) and operator CRDs (OPERATOR_CRDS) into
+# ARTIFACT_DIR.  One snapshot is taken before this step touches the
+# ClusterPackage, its ClusterObjectSets or the CRDs, and one from the
+# exit trap, so a "required CR not found" failure can be attributed
+# instead of guessed: either the CR was already absent beforehand, or it
+# disappeared across the swap.  This function only reads and reports: it
+# does not mutate cluster state and does not change the pass/fail
+# outcome of any gate.  It does add a few serial API calls, so it is not
+# timing-neutral; every call is given a short --request-timeout because
+# the exit-trap path has to finish inside the ref's grace period.
+#
+# Sensitive-data handling (see AGENTS.md, "Security Best Practices for
+# Step Registry Scripts"): every emitted field comes either from an
+# explicit jq projection or from a names-only jsonpath list that is
+# capped below, so the artifact carries only existence, identity and
+# ownership metadata.  Whole objects are read into memory, but specs,
+# status payloads, Secrets, pull/token/config data and arbitrary
+# annotation or label values are never written out, and oc stderr is
+# discarded so a connection failure cannot leak the API server URL.
+#
+# Hive SyncSet/ClusterSync status is intentionally NOT collected: those
+# are Hive management-cluster resources, and this step only holds the
+# target-cluster kubeconfig from SHARED_DIR (the ref declares no other
+# credentials).  The hive.openshift.io/managed label recorded below is
+# the only Hive signal reachable with the step's existing access, and it
+# is the same label the backup/restore logic already relies on.
+capture_required_cr_state() {
+    local phase="${1:-unknown}"
+    [[ -n "${ARTIFACT_DIR:-}" ]] || return 0
+
+    # Upper bound on how many Hive-managed instance names are listed per
+    # resource type, so the artifact stays small on busy clusters.
+    local name_cap=50
+    local snapshot="${ARTIFACT_DIR}/required-cr-state-${phase}.txt"
+
+    {
+        echo "phase: ${phase}"
+        echo "timestamp: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        echo "OPERATOR_REQUIRED_CRS: ${OPERATOR_REQUIRED_CRS:-<unset>}"
+        echo "OPERATOR_CRDS: ${OPERATOR_CRDS:-<unset>}"
+        echo ""
+        echo "## required CRs"
+        if [[ -z "${OPERATOR_REQUIRED_CRS:-}" ]]; then
+            echo "(none configured)"
+        else
+            local required_entries entry resource_type remainder cr_name cr_namespace
+            local ns_flag cr_json managed_names managed_count
+            IFS=',' read -ra required_entries <<< "${OPERATOR_REQUIRED_CRS}"
+            for entry in "${required_entries[@]}"; do
+                entry=$(echo "${entry}" | xargs)
+                [[ -n "${entry}" ]] || continue
+
+                # Same "plural.group/name[/namespace]" format documented
+                # on OPERATOR_REQUIRED_CRS in rosa-operator-install-ref.yaml
+                # and parsed by the handoff gate further below.
+                resource_type="${entry%%/*}"
+                remainder="${entry#*/}"
+                cr_name="${remainder%%/*}"
+                cr_namespace=""
+                if [[ "${remainder}" == */* ]]; then
+                    cr_namespace="${remainder#*/}"
+                fi
+                ns_flag=""
+                if [[ -n "${cr_namespace}" ]]; then
+                    ns_flag="-n ${cr_namespace}"
+                fi
+
+                echo "- entry: ${entry}"
+                echo "  resource: ${resource_type}"
+                echo "  name: ${cr_name}"
+                echo "  namespace: ${cr_namespace:-<cluster-scoped>}"
+                # shellcheck disable=SC2086
+                if cr_json=$(oc get "${resource_type}" "${cr_name}" ${ns_flag} \
+                    --request-timeout=10s -o json 2>/dev/null); then
+                    echo "  exists: true"
+                    echo "${cr_json}" | jq -r '
+                        "  uid: \(.metadata.uid // "<none>")",
+                        "  resourceVersion: \(.metadata.resourceVersion // "<none>")",
+                        "  generation: \(.metadata.generation // "<none>")",
+                        "  creationTimestamp: \(.metadata.creationTimestamp // "<none>")",
+                        "  deletionTimestamp: \(.metadata.deletionTimestamp // "<none>")",
+                        "  label hive.openshift.io/managed: \((.metadata.labels // {})["hive.openshift.io/managed"] // "<absent>")",
+                        "  label package-operator.run/instance: \((.metadata.labels // {})["package-operator.run/instance"] // "<absent>")",
+                        "  ownerReferences: \((.metadata.ownerReferences // []) | if length == 0 then "<none>" else map("\(.kind)/\(.name)(controller=\(.controller // false))") | join(", ") end)"
+                    ' 2>/dev/null
+                else
+                    echo "  exists: false"
+                fi
+
+                # Names only (capped) of the Hive-managed instances of the
+                # same resource type, so the snapshot shows whether the
+                # required CR belongs to that set at all.  Queried with
+                # the same label selector and across all namespaces, like
+                # the backup/restore logic below, so the two cannot
+                # disagree about scope.
+                managed_names=$(oc get "${resource_type}" -A \
+                    -l hive.openshift.io/managed=true --request-timeout=10s \
+                    -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{"\n"}{end}' 2>/dev/null | sort)
+                managed_count=$(printf '%s\n' "${managed_names}" | grep -c '[^[:space:]]' || true)
+                echo "  hive-managed instances of ${resource_type} (all namespaces, as namespace/name): ${managed_count:-0}"
+                if [[ -n "${managed_names}" ]]; then
+                    printf '%s\n' "${managed_names}" | head -n "${name_cap}" | sed 's/^/    - /'
+                    if [[ "${managed_count:-0}" -gt "${name_cap}" ]]; then
+                        echo "    ... (${managed_count} total, list capped at ${name_cap})"
+                    fi
+                fi
+            done
+        fi
+
+        echo ""
+        echo "## operator CRDs"
+        if [[ -z "${OPERATOR_CRDS:-}" ]]; then
+            echo "(none configured)"
+        else
+            local crd_entries crd crd_json
+            IFS=',' read -ra crd_entries <<< "${OPERATOR_CRDS}"
+            for crd in "${crd_entries[@]}"; do
+                crd=$(echo "${crd}" | xargs)
+                [[ -n "${crd}" ]] || continue
+
+                echo "- crd: ${crd}"
+                if crd_json=$(oc get crd "${crd}" --request-timeout=10s -o json 2>/dev/null); then
+                    echo "  exists: true"
+                    echo "${crd_json}" | jq -r '
+                        "  uid: \(.metadata.uid // "<none>")",
+                        "  creationTimestamp: \(.metadata.creationTimestamp // "<none>")",
+                        "  deletionTimestamp: \(.metadata.deletionTimestamp // "<none>")",
+                        "  label package-operator.run/instance: \((.metadata.labels // {})["package-operator.run/instance"] // "<absent>")",
+                        "  annotation package-operator.run/revision: \((.metadata.annotations // {})["package-operator.run/revision"] // "<absent>")",
+                        "  ownerReferences: \((.metadata.ownerReferences // []) | if length == 0 then "<none>" else map("\(.kind)/\(.name)(controller=\(.controller // false))") | join(", ") end)",
+                        ((.status.conditions // [])
+                            | map(select(.type == "Established" or .type == "NamesAccepted" or .type == "Terminating"))
+                            | if length == 0 then ["  conditions: <none of Established/NamesAccepted/Terminating>"]
+                              else map("  condition \(.type): \(.status) (reason=\(.reason // "<none>"), lastTransitionTime=\(.lastTransitionTime // "<none>"))")
+                              end)[]
+                    ' 2>/dev/null
+                else
+                    echo "  exists: false"
+                fi
+            done
+        fi
+    } > "${snapshot}" || true
+}
+
 collect_operator_logs() {
+    # Taken first, so the required-CR / CRD state is sampled as close as
+    # possible to the moment of failure.  Pairs with the pre-swap
+    # snapshot written before the ClusterPackage swap.
+    capture_required_cr_state "exit" || true
+
     local ns="${OPERATOR_NAMESPACE:-openshift-${OPERATOR_NAME:-unknown}}"
     if [[ -n "${ARTIFACT_DIR:-}" ]] && oc get namespace "${ns}" &>/dev/null; then
         for deploy in $(oc get deployment -n "${ns}" --no-headers -o custom-columns=':metadata.name' 2>/dev/null || true); do
@@ -196,6 +349,13 @@ if [[ -s /tmp/ci-registry-creds.json ]]; then
 else
     log "WARNING: Could not get CI registry credentials, PKO may fail to pull images"
 fi
+
+# Diagnostics-only snapshot of the configured required CRs and operator
+# CRDs as they are found before this step touches the ClusterPackage, its
+# ClusterObjectSets, or the CRDs. Paired with the snapshot the exit trap
+# writes, it distinguishes "the required CR was never on this cluster"
+# from "the ClusterPackage swap removed it".
+capture_required_cr_state "pre-swap" || true
 
 # Save Hive/MCC-managed CR instances before removing the ClusterPackage.
 # On managed clusters, Hive SyncSets deploy CRs (RouteMonitors, etc.) that
@@ -624,6 +784,7 @@ if [[ -n "${OPERATOR_REQUIRED_CRS:-}" ]]; then
             log "ERROR: Required CR ${CR_NAME} (${RESOURCE_TYPE})${NS_DISPLAY} not found after 120s"
             log "ERROR: This CR is expected to be deployed by Hive SyncSet. The ClusterPackage swap may have cascade-deleted it."
             log "ERROR: Check whether CRD ownerReferences were properly cleared before ClusterPackage deletion."
+            log "ERROR: Compare required-cr-state-pre-swap.txt and required-cr-state-exit.txt in the artifact directory to see whether this CR existed before the ClusterPackage swap."
             exit 1
         fi
     done
