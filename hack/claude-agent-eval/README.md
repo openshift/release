@@ -247,7 +247,9 @@ index. HTML reports retain the `-summary.html` suffix for Prow display.
 `evals-summary.json` is the agent-readable summary (`schema_version: 1`). It
 contains the overall `status`, counts (`selected`, `passed`, `failed`, `not_run`),
 runner/reporting `errors`, and an `evals` array with each config, artifact name,
-run ID, status, failure, directory, and available artifact paths. Paths are raw
+run ID, status, failure, directory, available artifact paths, and `warnings`: the
+deduplicated Python warnings the harness emitted while loading the config (empty
+when none; also printed as `WARN` lines). Warnings never change a status. Paths are raw
 paths relative to the summary directory, not URLs. Missing run IDs, failures,
 and directories are `null`; missing files are omitted. Status is `failed` when
 any eval or runner/reporting error fails, `not_run` while selected evals remain

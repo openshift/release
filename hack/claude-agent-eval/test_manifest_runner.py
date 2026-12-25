@@ -75,7 +75,7 @@ if "clone" in args:  # The runner's only clone is the harness release.
         package.mkdir(parents=True)
         (package / "__init__.py").write_text("")
         (package / "config.py").write_text("""from pathlib import Path
-import os, time
+import json, os, time, warnings
 class EvalConfig:
     def __init__(self, raw, chain):  # Paths resolve from the chain root, as in the harness.
         self.models = type('Models', (), {'skill': (raw.get('models') or {}).get('skill')})()
@@ -91,7 +91,9 @@ class EvalConfig:
         path = Path(value)
         return path if path.is_absolute() else self.base / path
     @classmethod
-    def from_yaml(cls, path):
+    def from_yaml(cls, path):  # CONFIG_WARNINGS stands in for harness deprecation warnings.
+        for message in json.loads(os.environ.get('CONFIG_WARNINGS', '[]')):
+            warnings.warn(message, DeprecationWarning)
         return cls(*load_raw(path))
 def load_raw(path):
     import yaml
@@ -852,6 +854,39 @@ class CaseSelectionTests(Fixture):
         self.assertEqual(self.junit().attrib["tests"], "2")
 
 
+class ConfigWarningTests(Fixture):
+    """Harness config warnings are reported without changing any verdict."""
+
+    def test_warnings_reach_the_summary_build_log_and_index_without_failing(self):
+        self.change_skill()
+        result = self.run_step(CONFIG_WARNINGS=json.dumps(
+            ["models.judge is deprecated <use judges>", "models.judge is deprecated <use judges>", "other"]))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        expected = ["DeprecationWarning: models.judge is deprecated <use judges>", "DeprecationWarning: other"]
+        summary = json.loads((self.artifacts / "evals-summary.json").read_text())
+        self.assertEqual((summary["schema_version"], summary["status"], summary["errors"]), (1, "passed", []))
+        self.assertEqual(summary["evals"][0]["status"], "passed")
+        self.assertEqual(summary["evals"][0]["warnings"], expected)
+        for warning in expected:
+            self.assertEqual(result.stdout.count(f"WARN {self.entry['config']}: {warning}\n"), 1, result.stdout)
+        log = (self.eval_artifacts() / "config-resolution.log").read_text()
+        self.assertEqual(log.count("models.judge is deprecated <use judges>"), 2, log)
+        self.assertEqual(self.junit().attrib["failures"], "0")
+        html = self.index()
+        self.assertIn('class="warnings"', html)
+        self.assertIn("models.judge is deprecated &lt;use judges&gt;", html)
+        self.assertIn('<span class="meta-label">Warnings</span>2</span>', html)
+
+    def test_without_warnings_every_eval_has_an_empty_list(self):
+        self.change_skill()
+        result = self.run_step()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        summary = json.loads((self.artifacts / "evals-summary.json").read_text())
+        self.assertEqual(summary["evals"][0]["warnings"], [])
+        self.assertNotIn("WARN ", result.stdout)
+        self.assertNotIn('class="warnings"', self.index())
+
+
 class RunDirectoryTests(Fixture):
     def test_run_alias_preserves_reports_and_archive_contents(self):
         self.change_skill()
@@ -1189,6 +1224,7 @@ class SummaryTests(Fixture):
                          {"claude-eval.log": "evals/a/claude-eval.log"})
         self.assertIsNone(summary["evals"][1]["run_id"])
         self.assertIsNone(summary["evals"][1]["artifact_dir"])
+        self.assertEqual([entry["warnings"] for entry in summary["evals"]], [[], []])
         self.assertEqual(runner.summary_data(self.artifacts, [], [])["status"], "no_evals")
         self.assertEqual(runner.summary_data(self.artifacts, [], ["bad config"])["status"], "failed")
         self.assertEqual(runner.summary_data(self.artifacts, entries[1:], [])["status"], "not_run")
@@ -1226,6 +1262,35 @@ class SummaryTests(Fixture):
             report.artifact_link("../outside.log", "log")
         with self.assertRaises(ValueError):
             report.render_report({**summary, "schema_version": 2})
+
+    def test_html_escapes_warnings_and_counts_them_in_the_header(self):
+        self.artifacts.mkdir()
+        entries = [{"config": "evals/a.yaml", "name": "a", "run_id": "run-a", "status": "passed", "failure": "",
+                    "warnings": ["UserWarning: <script>alert(1)</script>", "DeprecationWarning: old & key"]},
+                   {"config": "evals/b.yaml", "name": "b", "run_id": "run-b", "status": "passed", "failure": "",
+                    "warnings": ["DeprecationWarning: other"]}]
+        summary = runner.summary_data(self.artifacts, entries, [])
+        self.assertEqual(summary["status"], "passed")
+        html = report.render_report(summary)
+        self.assertIn("UserWarning: &lt;script&gt;alert(1)&lt;/script&gt;", html)
+        self.assertNotIn("<script>alert(1)", html)
+        self.assertIn("DeprecationWarning: old &amp; key", html)
+        self.assertEqual(html.count('<ul class="warnings">'), 2)
+        self.assertIn('<span class="meta-chip warnings-chip"><span class="meta-label">Warnings</span>3</span>',
+                      html)
+
+    def test_html_omits_warnings_when_empty_or_absent(self):
+        self.artifacts.mkdir()
+        entry = {"config": "evals/a.yaml", "name": "a", "run_id": "run-a", "status": "passed", "failure": ""}
+        summary = runner.summary_data(self.artifacts, [entry], [])
+        legacy = copy.deepcopy(summary)  # A schema v1 summary written before warnings existed.
+        del legacy["evals"][0]["warnings"]
+        for document in (summary, legacy):
+            with self.subTest(warnings="warnings" in document["evals"][0]):
+                html = report.render_report(document)
+                self.assertIn('class="pass">Passed', html)
+                self.assertNotIn('class="warnings', html)
+                self.assertNotIn('meta-label">Warnings', html)
 
 
 class PackagingTests(unittest.TestCase):
