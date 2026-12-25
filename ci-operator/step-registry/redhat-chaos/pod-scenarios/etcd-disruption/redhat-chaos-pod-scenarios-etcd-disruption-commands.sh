@@ -76,4 +76,44 @@ trap collect_artifacts EXIT
 
 set -euxo pipefail; shopt -s inherit_errexit
 
+# ---------------------------------------------------------------------------
+# If the target namespace is an etcd namespace, exclude the current etcd
+# leader from the disruption set. Skipped (without failing) for non-etcd
+# namespaces, since this step is shared among other target namespaces.
+# ---------------------------------------------------------------------------
+if [[ "${TARGET_NAMESPACE:-}" == *etcd* ]]; then
+  ETCD_LEADER_POD=""
+  status_json=""
+  for pod in $(oc get pods -n "$TARGET_NAMESPACE" -l "${POD_LABEL:-k8s-app=etcd}" -o jsonpath='{.items[*].metadata.name}'); do
+    # Query this member's own endpoint; the pod's ETCDCTL_* env vars provide
+    # the client certs. etcdctl >= 3.6 fatals when the ETCDCTL_ENDPOINTS env
+    # var conflicts with the --endpoints flag, so unset it for this exec.
+    # The member whose own member_id matches the reported leader id is the
+    # current leader.
+    pod_ip=$(oc get pod -n "$TARGET_NAMESPACE" "$pod" -o jsonpath='{.status.podIP}' 2>/dev/null || true)
+    status_json=$(oc exec -n "$TARGET_NAMESPACE" "$pod" -c etcd -- \
+      env -u ETCDCTL_ENDPOINTS etcdctl --endpoints="https://${pod_ip}:2379" endpoint status -w json 2>&1 || true)
+    member_id=$(grep -oiE '"member_?id":["0-9]*' <<<"$status_json" | grep -oE '[0-9]+' | head -1)
+    leader_id=$(grep -oiE '"leader":["0-9]*' <<<"$status_json" | grep -oE '[0-9]+' | head -1)
+    if [[ -n "$member_id" && "$member_id" == "$leader_id" ]]; then
+      ETCD_LEADER_POD="$pod"
+      echo "LEADER: $pod"
+      break
+    else
+      echo "not the leader: $pod"
+    fi
+  done
+
+  if [[ -n "$ETCD_LEADER_POD" ]]; then
+    echo "Current etcd leader: $ETCD_LEADER_POD; disrupting only non-leader etcd pods"
+    # Negative lookahead skips the leader pod; krkn-hub switches to the
+    # name-pattern template when POD_LABEL is empty.
+    export NAME_PATTERN="^(?!${ETCD_LEADER_POD//./\\.}$)etcd-.*"
+    export POD_LABEL=""
+    echo "Targeting all etcd pods except the leader with name pattern: $NAME_PATTERN"
+  else
+    echo "WARNING: unable to determine the etcd leader pod (last etcdctl output: '${status_json:-}'); falling back to label selection '$POD_LABEL'"
+  fi
+fi
+
 ./pod-scenarios/prow_run.sh
