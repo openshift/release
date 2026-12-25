@@ -24,7 +24,21 @@ if [[ -n "${MULTISTAGE_PARAM_OVERRIDE_PR_NUMBER:-}" ]]; then
     PR_NUMBER="${MULTISTAGE_PARAM_OVERRIDE_PR_NUMBER}"
 fi
 
-if [[ -n "${PR_NUMBER}" ]]; then
+PLANNING_SELECTION=""
+if [[ -f "${SHARED_DIR}/planning-issue-key" ||
+      -n "${MULTISTAGE_PARAM_OVERRIDE_PLANNING_ISSUE_KEY:-${PLANNING_ISSUE_KEY:-}}" ]]; then
+    # Match the helper emitted by trt-init before sourcing shared shell code.
+    printf '%s  %s\n' 2dd3c1ae36ad7c165f633df50265f3438c5350622c308052bc4285fbbe122558 \
+        "${SHARED_DIR}/planning-review.sh" | sha256sum --check --status || {
+        echo "ERROR: Missing or changed planning review helper." >&2
+        exit 1
+    }
+    # shellcheck source=/dev/null
+    source "${SHARED_DIR}/planning-review.sh"
+    planning_review_init
+    PLANNING_SELECTION=$(planning_select_pr "${PR_NUMBER}")
+    PR_NUM=$(jq -er '.number' <<< "${PLANNING_SELECTION}")
+elif [[ -n "${PR_NUMBER}" ]]; then
     if [[ ! "${PR_NUMBER}" =~ ^[1-9][0-9]*$ ]]; then
         echo "ERROR: PR_NUMBER must be a positive integer."
         exit 1
@@ -72,6 +86,15 @@ if [[ ! "${FORK_REPO}" =~ ^[^/]+/[^/]+$ ]] || \
    [[ "${PR_HEAD_OWNER,,}/${PR_HEAD_REPO,,}" != "${FORK_REPO,,}" ]]; then
     echo "ERROR: PR #${PR_NUM} head repository does not match the configured fork."
     exit 1
+fi
+if [[ -n "${PLANNING_SELECTION}" ]]; then
+    if [[ "${PR_STATE}" != OPEN ||
+          "${PR_HEAD_SHA}" != "$(jq -er '.head' <<< "${PLANNING_SELECTION}")" ||
+          "${PR_BRANCH}" != "$(jq -er '.ref' <<< "${PLANNING_SELECTION}")" ]]; then
+        echo "ERROR: Planning PR changed after selection." >&2
+        exit 1
+    fi
+    planning_pin_document "${PR_NUM}" "${PLANNING_SELECTION}" >/dev/null
 fi
 
 echo "Selected PR #${PR_NUM} (${PR_STATE}) | Branch: ${PR_BRANCH}"
