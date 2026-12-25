@@ -1,0 +1,31 @@
+ref:
+  as: telcov10n-functional-cnf-network-sno-artifacts
+  from_image:
+    namespace: telcov10n-ci
+    name: eco-ci-cd
+    tag: eco-ci-cd
+  commands: telcov10n-functional-cnf-network-sno-artifacts-commands.sh
+  timeout: 30m
+  resources:
+    requests:
+      cpu: 100m
+  env:
+  - name: ANSIBLE_HOST_KEY_CHECKING
+    default: "True"
+    documentation: Require verified SSH host keys for the SNO bastion.
+  - name: ANSIBLE_SSH_ARGS
+    default: "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=/var/sno-ssh/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o ConnectTimeout=30 -o GSSAPIAuthentication=no"
+    documentation: Use the verified bastion host key from the mounted secret.
+  credentials:
+  - namespace: test-credentials
+    name: telcov10n-ansible-group-all
+    mount_path: /var/group_variables/common/all
+  - namespace: test-credentials
+    name: telcov10n-ansible-group-bastions
+    mount_path: /var/group_variables/common/bastions
+  - namespace: test-credentials
+    name: telcov10n-ansible-kni-qe-136-bastion
+    mount_path: /var/host_variables/kni-qe-136/bastion
+  - namespace: test-credentials
+    name: telcov10n-ansible-kni-qe-136-known-hosts
+    mount_path: /var/sno-ssh

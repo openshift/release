@@ -1,0 +1,57 @@
+ref:
+  as: telcov10n-functional-cnf-network-sno-deploy
+  from_image:
+    namespace: telcov10n-ci
+    name: eco-ci-cd
+    tag: eco-ci-cd
+  commands: telcov10n-functional-cnf-network-sno-deploy-commands.sh
+  timeout: 5h
+  resources:
+    requests:
+      cpu: 100m
+  env:
+  - name: CLUSTER_NAME
+    default: kni-qe-136
+    documentation: Dedicated SNO cluster name.
+  - name: VERSION
+    default: "5.0"
+    documentation: OpenShift major.minor release for the latest accepted build.
+  - name: MULTISTAGE_PARAM_OVERRIDE_RELEASE_AGE_MAX_DAYS
+    default: "7"
+    documentation: Maximum age in days of the selected release.
+  - name: DISCONNECTED
+    default: "true"
+    documentation: Run the disconnected ABI installer.
+  - name: SNO_ALLOW_REINSTALL
+    default: "true"
+    documentation: Allow reinstall of an existing SNO.
+  - name: ANSIBLE_HOST_KEY_CHECKING
+    default: "True"
+    documentation: Require verified SSH host keys for the SNO bastion.
+  - name: ANSIBLE_SSH_ARGS
+    default: "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=/var/sno-ssh/known_hosts -o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o ConnectTimeout=30 -o GSSAPIAuthentication=no"
+    documentation: Use the verified bastion host key from the mounted secret.
+  credentials:
+  # Use the same group_vars/host_vars Secret layout as CNF RAN hub-deploy.
+  # The known_hosts Secret must pin the independently verified bastion IP key.
+  - namespace: test-credentials
+    name: telcov10n-ansible-group-all
+    mount_path: /var/group_variables/common/all
+  - namespace: test-credentials
+    name: telcov10n-ansible-group-bastions
+    mount_path: /var/group_variables/common/bastions
+  - namespace: test-credentials
+    name: telcov10n-ansible-group-kni-qe-136-nodes
+    mount_path: /var/group_variables/kni-qe-136/nodes
+  - namespace: test-credentials
+    name: telcov10n-ansible-group-kni-qe-136-masters
+    mount_path: /var/group_variables/kni-qe-136/masters
+  - namespace: test-credentials
+    name: telcov10n-ansible-kni-qe-136-bastion
+    mount_path: /var/host_variables/kni-qe-136/bastion
+  - namespace: test-credentials
+    name: telcov10n-ansible-kni-qe-136-master0
+    mount_path: /var/host_variables/kni-qe-136/master0
+  - namespace: test-credentials
+    name: telcov10n-ansible-kni-qe-136-known-hosts
+    mount_path: /var/sno-ssh
