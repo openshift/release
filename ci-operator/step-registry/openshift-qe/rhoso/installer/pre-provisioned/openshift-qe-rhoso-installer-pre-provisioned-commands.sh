@@ -62,6 +62,7 @@ ceph_admin_user: root
 ceph_admin_password: $password
 ceph_config_local_path: /root/ceph-config
 amphora_image_container_image: $amphora_container_image
+telemetry: false
 quads_api_token: $QUADS_SSO_TOKEN
 quads_hosts:
   $lab: $QUADS_HOST
