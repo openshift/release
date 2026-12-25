@@ -20,7 +20,8 @@ ref:
     default: lvm-catalogsource
   - name: MULTISTAGE_PARAM_OVERRIDE_LVM_INDEX_IMAGE
     documentation: |-
-      The var can be set when using the Gangway API, pass it as:
+      Overrides the catalog image in connected jobs when ZSTREAM_VERSION is
+      empty. To set it using the Gangway API, pass it as:
       "pod_spec_options": {
         "envs": {
           "MULTISTAGE_PARAM_OVERRIDE_LVM_INDEX_IMAGE": "quay.io/example/lvm-index:latest"
@@ -40,11 +41,11 @@ ref:
     default: ""
   - name: ZSTREAM_VERSION
     documentation: |-
-      When set (e.g. "4.18"), resolves the catalog image from the z-stream PR
-      on the release-management branch. Uses PULL_NUMBER (injected by Prow for
-      presubmit jobs) to query the GitHub API for PR files and resolves the
-      Konflux snapshot to a quay.io digest. Only used for z-stream presubmit
-      jobs. When empty (default), existing behavior is unchanged.
+      When set (e.g. "4.18"), requires the digest-pinned LVMS catalog image
+      written to SHARED_DIR/lvms-catalog-image by lvms-resolve-release-images.
+      Disconnected jobs mirror and install the same digest through the Quay
+      proxy, and fail if mirroring fails. When empty (default), existing
+      catalog selection is unchanged.
     default: ""
   credentials:
   - collection: openshift-qe
