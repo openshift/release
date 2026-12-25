@@ -1255,6 +1255,34 @@ tests:
     - chain: workers-scale
     - ref: openshift-qe-node-density-cni
   timeout: 16h0m0s
+- always_run: false
+  as: qe-perfscale-aws-ovn-rds-core-nbdb-regression
+  optional: true
+  steps:
+    cluster_profile: aws-perfscale-qe
+    env:
+      BASE_DOMAIN: qe.devcluster.openshift.com
+      CHURN_CYCLES: "1"
+      CHURN_PERCENT: "10"
+      COMPUTE_NODE_TYPE: m5.xlarge
+      CONTROL_PLANE_INSTANCE_TYPE: m5.4xlarge
+      EXTRA_FLAGS: --gc-metrics=false --gc=true --idle-duration=5m --local-indexing=true
+        --alerting=false
+      ITERATIONS: "1"
+      PROFILE_TYPE: both
+      SRIOV_DPDK_DEVICEPOOL: ""
+      SRIOV_NET_DEVICEPOOL: ""
+      WORKER_REPLICA_COUNT: "5"
+      ZONES_COUNT: "1"
+    post:
+    - chain: ipi-aws-post
+    pre:
+    - chain: ipi-conf-aws
+    - chain: ipi-install
+    test:
+    - ref: workers-scale
+    - ref: openshift-qe-rds-core
+  timeout: 3h0m0s
 zz_generated_metadata:
   branch: release-4.22
   org: openshift
