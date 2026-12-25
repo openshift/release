@@ -13,6 +13,7 @@ workflow:
       - ref: osd-ccs-conf-idp-htpasswd
       - ref: osd-ccs-conf-idp-htpasswd-multi-users
       - ref: osd-ccs-cluster-operators-wait-ready
+      - ref: osd-ccs-cluster-control-plane-mcp-wait-ready
     test:
       - ref: rosa-e2e-test
     post:
@@ -32,6 +33,9 @@ workflow:
         best_effort: true
   documentation: |-
     This workflow provisions a GCP WIF config, creates an OSD GCP WIF cluster,
+    waits for the cluster operators and then, for jobs that opt in, for the
+    control plane MachineConfigPool to have converged on its current desired
+    configuration (disabled by default, no API call while disabled),
     runs the rosa-e2e managed service validation suite, writes rosa-gap-analysis
     snapshots (API/CRDs, alerts, and cluster install health) from the single OSD
     GCP cluster while it is still up, records bounded allow-listed GCP boot
