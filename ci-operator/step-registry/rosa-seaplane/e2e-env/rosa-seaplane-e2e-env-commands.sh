@@ -149,10 +149,6 @@ if [[ -z "${CLUSTER_PREFIX:-}" ]]; then
 fi
 export CLUSTER_PREFIX
 
-# OCP image: resolved by rosa-seaplane-resolve-ocp-image when present.
-if [[ -z "${OCP_IMAGE:-}" && -r "${SHARED_DIR}/ocp-image" ]]; then
-  OCP_IMAGE="$(cat "${SHARED_DIR}/ocp-image")"
-fi
 export OCP_IMAGE="${OCP_IMAGE:-}"
 
 # ---------------------------------------------------------------------------
