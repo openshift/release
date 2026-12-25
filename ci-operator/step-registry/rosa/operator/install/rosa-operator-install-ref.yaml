@@ -60,3 +60,23 @@ ref:
     CRDs to avoid PKO adoption conflicts on managed clusters. Creates the
     test namespace, creates the ClusterPackage CR, and waits for the operator
     deployment to be available. Safe on ephemeral clusters only.
+
+    Artifacts (under rosa-operator-install/artifacts/ in Prow):
+      - <deployment>-logs.txt and operator-namespace-events.txt for the
+        operator namespace
+      - pko-<deployment>-logs.txt and pko-namespace-events.txt for the
+        Package Operator namespace
+      - clusterpackage-dump.yaml, clusterpackage-<name>-dump.yaml and
+        clusterobjectset-list.txt, collected when the step exits
+      - pko-pods-on-pause-timeout.txt, collected when a pause gate times out
+      - rosa-operator-install-package-evidence.txt: a fixed set of key=value
+        lines recording whether a production ClusterPackage was found
+        (present, absent, lookup-error, or not-attempted when the step ended
+        first), whether its backup was written, whether that backup's image
+        has the shape of a CI pipeline image (ci-pipeline, not-recognized,
+        unset, unreadable, absent, or unknown when no backup was examined),
+        and how each ClusterObjectDeployment lookup resolved. The provenance
+        value classifies the reference shape only; it does not establish
+        that an image came from a trusted production build. The file carries
+        no image references, hostnames, object bodies, or command output,
+        and writing it never changes the step outcome.
