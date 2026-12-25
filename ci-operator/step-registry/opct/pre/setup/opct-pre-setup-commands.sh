@@ -38,6 +38,16 @@ if [ "${OPCT_RUN_MODE:-}" == "upgrade" ]; then
     exit 1
   fi
   TARGET_RELEASE_IMAGE="${OPENSHIFT_UPGRADE_RELEASE_IMAGE_OVERRIDE}"
+  # On a disconnected cluster the target payload is unreachable at its
+  # original pullspec: cucushift-upgrade-mirror-images-by-oc-adm mirrors
+  # it to the bastion registry. Point the upgrade at the mirrored
+  # pullspec (same formula the mirroring step uses: bastion host plus
+  # the original repository path, digest preserved).
+  if [ -f "${SHARED_DIR}/mirror_registry_url" ]; then
+    MIRROR_REGISTRY_HOST=$(head -n 1 "${SHARED_DIR}/mirror_registry_url")
+    TARGET_RELEASE_IMAGE="${MIRROR_REGISTRY_HOST}/${OPENSHIFT_UPGRADE_RELEASE_IMAGE_OVERRIDE#*/}"
+    echo "Disconnected upgrade: target image ${TARGET_RELEASE_IMAGE}"
+  fi
 fi
 
 # Object path examples:
