@@ -54,6 +54,17 @@ spec:
         name: '{{.name}}'
         namespace: openshift-gitops
       project: build-clusters-common
+      ignoreDifferences:
+      - group: rbac.authorization.k8s.io
+        kind: ClusterRole
+        name: ci-admins-aggregated
+        jsonPointers:
+        - /rules
+      - kind: ServiceAccount
+        jqPathExpressions:
+        - .imagePullSecrets[]? | select(.name | test("-dockercfg-"))
+        - .secrets[]? | select(.name | test("-dockercfg-|-token-"))
+        - .metadata.annotations["openshift.io/internal-registry-pull-secret-ref"]
       source:
         directory:
           exclude: '{OWNERS,*.md}'
@@ -72,3 +83,4 @@ spec:
         - CreateNamespace=true
         - PruneLast=true
         - ServerSideApply=true
+        - RespectIgnoreDifferences=true
