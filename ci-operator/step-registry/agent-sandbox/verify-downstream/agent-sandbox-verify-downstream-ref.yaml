@@ -1,0 +1,82 @@
+ref:
+  as: agent-sandbox-verify-downstream
+  from: cli
+  timeout: 20m0s
+  grace_period: 5m
+  commands: agent-sandbox-verify-downstream-commands.sh
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  env:
+  - name: AGENT_SANDBOX_VERIFY_DOWNSTREAM
+    default: "true"
+    documentation: |-
+      Whether to verify the downstream-only OpenShift configuration of the
+      deployed agent-sandbox operator. Set to "false" to skip the step.
+  - name: AGENT_SANDBOX_NAMESPACE
+    default: "agent-sandbox-system"
+    documentation: |-
+      Namespace where the agent-sandbox operator is installed.
+  - name: AGENT_SANDBOX_CONTROLLER_DEPLOYMENT
+    default: "agent-sandbox-controller"
+    documentation: |-
+      Name of the controller Deployment created by the operator.
+  - name: AGENT_SANDBOX_ROUTER_DEPLOYMENT
+    default: "sandbox-router"
+    documentation: |-
+      Name of the sandbox-router Deployment created by the operator.
+  - name: AGENT_SANDBOX_VERIFY_ROUTER
+    default: "true"
+    documentation: |-
+      Whether to verify the sandbox-router TLS proxy and secure metrics
+      configuration. Set to "false" when the operator bundle is not expected
+      to deploy the router.
+  - name: AGENT_SANDBOX_REQUIRE_DOWNSTREAM_METRICS
+    default: "false"
+    documentation: |-
+      When "true", fail if the downstream-only metric families
+      (agent_sandbox_stage_latency_ms and the child/template reconcile error
+      counters) are not exposed by the secure metrics endpoint. Leave "false"
+      when the catalog bundle predates those metrics; the check is then
+      informational.
+  - name: AGENT_SANDBOX_VERIFY_TLS_MIN_VERSION
+    default: "true"
+    documentation: |-
+      Whether to assert that the secure endpoints reject TLS versions below
+      the minimum required by the cluster-wide APIServer TLS security profile.
+      Skipped when the profile permits TLS 1.0/1.1 (Old profile).
+  - name: AGENT_SANDBOX_VERIFY_TIMEOUT
+    default: "300"
+    documentation: |-
+      Seconds to wait for the service-ca operator to populate the serving
+      certificate Secrets and the CA bundle ConfigMap.
+  documentation: |-
+    Verifies the downstream-only OpenShift configuration of the agent-sandbox
+    operator after `agent-sandbox-install-operator` has installed it via OLM.
+
+    Assertions:
+    - The Konflux ImageTagMirrorSet and ImageDigestMirrorSet redirect the
+      downstream operator, bundle, and router images to the Konflux registry.
+    - Controller serves metrics over HTTPS on 8443 with the OpenShift
+      service-ca serving certificate (--metrics-secure-serving).
+    - The agent-sandbox-metrics-tls Secret and agent-sandbox-serving-ca
+      ConfigMap are populated by the service-ca operator.
+    - The ServiceMonitor scrapes over HTTPS with the service-ca bundle.
+    - The controller and router NetworkPolicies restrict DNS egress to
+      openshift-dns:5353 and allow metrics scraping only from the monitoring
+      namespaces.
+    - The sandbox-router serves its TLS proxy on 8443 using the
+      sandbox-router-tls serving certificate and serves secure metrics.
+    - Both service accounts can read
+      config.openshift.io/apiservers, which the OpenShift TLS profile
+      watcher requires.
+    - Secure endpoints accept a TLS handshake at the cluster profile minimum
+      and reject the version immediately below it (with a positive control
+      from the same client, so a client-side limitation is skipped rather
+      than reported as a server rejection).
+    - The CSV advertises the downstream OpenShift features.
+    - Optionally, the downstream metrics are exposed on the secure endpoint.
+
+    This step runs after the operator is installed and after workload tests
+    when the caller wants metric assertions to see observed samples.
