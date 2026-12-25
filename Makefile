@@ -154,6 +154,8 @@ acknowledge-critical-fixes-only:
 	$(SKIP_PULL) || $(CONTAINER_ENGINE) pull $(CONTAINER_ENGINE_OPTS) quay.io/openshift/ci-public:ci_tide-config-manager_latest
 	$(CONTAINER_ENGINE) run $(CONTAINER_ENGINE_OPTS) $(CONTAINER_USER) --rm -v "$(CURDIR)/core-services/prow/02_config:/config$(VOLUME_MOUNT_FLAGS)" -v "$(REPOS):/repos$(VOLUME_MOUNT_FLAGS)" quay.io/openshift/ci-public:ci_tide-config-manager_latest --prow-config-dir /config --sharded-prow-config-base-dir /config --lifecycle-phase acknowledge-critical-fixes-only --repos-guarded-by-ack-critical-fixes /repos
 	./hack/tide_query_preset.py apply ocp-branch-development acknowledge-critical-fixes-only
+	# openshift/hypershift main is exempt from the acknowledgement
+	./hack/acknowledge_critical_fixes_exemption.py openshift/hypershift main
 	$(MAKE) prow-config
 
 revert-acknowledge-critical-fixes-only: 
@@ -183,6 +185,10 @@ new-repo:
 .PHONY: test-tls-scanner
 test-tls-scanner:
 	python3 hack/test_tls_scanner.py
+
+.PHONY: test-acknowledge-critical-fixes-exemption
+test-acknowledge-critical-fixes-exemption:
+	python3 hack/test_acknowledge_critical_fixes_exemption.py
 
 # Use the same local config and registry validation as make jobs.
 validate-step-registry: ci-operator-checkconfig
