@@ -44,4 +44,23 @@ ref:
     - Machines, MachineDeployments, MachineHealthChecks (CAPI)
     - Backups, Restores, VolumeSnapshots (Velero)
     - Nodes and CSRs from the guest cluster (if kubeconfig is available)
+    HostedControlPlanes live in the control-plane namespace HyperShift derives
+    from the matched HostedCluster's namespace and name, not in the
+    HostedCluster's own namespace. The step reports that control plane through
+    hostedcontrolplane-conditions.txt rather than by dumping the object:
+    it reads the single HostedControlPlane named after the uniquely matched
+    HostedCluster, in that derived namespace, and writes only fixed structured
+    fields: condition type, status, reason, observedGeneration and
+    lastTransitionTime, capped at 64 conditions (its conditions and emitted
+    counts differ when capped). Condition messages, spec fields, API error
+    text and operator logs are never collected. The raw hostedcontrolplanes.yaml
+    dump keeps its long-standing HostedCluster-namespace target, so no object
+    body is newly exported.
+    The summary is always written and its status field distinguishes:
+    - ok: conditions were collected
+    - empty: the HostedControlPlane reports no conditions
+    - not-found: no HostedControlPlane of that name in the derived namespace
+    - lookup-failed: the read failed, for example denied or timed out
+    - missing-target: no single HostedCluster matched the cluster ID, so no
+      HostedControlPlane was read
     Runs as a best-effort post step; partial failures do not block the job.
