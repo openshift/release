@@ -16,6 +16,22 @@ download_report() {
     echo "Downloading report from artifacts..."
     curl -sSfL --retry 3 --max-time 300 -o "${output_file}" "${report_url}"
     echo "Report downloaded successfully."
+
+    # Spyglass also lists custom-link-*.html pages. Link to the original report
+    # of this run, which keeps all report features, in a new browser tab. A
+    # failure here must not change the result of the step.
+    local link_url
+    if ! link_url="$(jq -rn --arg url "${report_url}" '$url | @html')" ||
+        ! cat > "${ARTIFACT_DIR}/custom-link-${report_name}" <<EOF
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Open the original LVMS CI Doctor report</title></head>
+<body><p><a href="${link_url}" target="_blank" rel="noopener">Open the original LVMS CI Doctor report</a> in a new tab.</p></body>
+</html>
+EOF
+    then
+        echo "WARNING: Failed to write the report link page."
+    fi
 }
 
 #
