@@ -2,13 +2,9 @@
 set -euo pipefail
 umask 077
 
-for override in ${!MULTISTAGE_PARAM_OVERRIDE_@}; do
-    name=${override#MULTISTAGE_PARAM_OVERRIDE_}
-    if [[ -n ${!override} ]]; then
-        printf -v "${name}" '%s' "${!override}"
-        export "${name?}"
-    fi
-done
+if [[ -f ${SHARED_DIR}/nrop-param-overrides.sh ]]; then
+    source ${SHARED_DIR}/nrop-param-overrides.sh
+fi
 
 export CLUSTER_NAME
 
