@@ -15,6 +15,8 @@ if [ -f "${SHARED_DIR}/skip.txt" ]; then
   exit 0
 fi
 
+exit 1
+
 echo "Validate MULTISTAGE_PARAM_OVERRIDE_SKIP_CHAIN_TRIGGER variable: ${MULTISTAGE_PARAM_OVERRIDE_SKIP_CHAIN_TRIGGER}"
 if [[ "${MULTISTAGE_PARAM_OVERRIDE_SKIP_CHAIN_TRIGGER,,}" = "true" ]]; then
   echo "🛑 MULTISTAGE_PARAM_OVERRIDE_SKIP_CHAIN_TRIGGER=true — skipping script"
