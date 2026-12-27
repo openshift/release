@@ -203,10 +203,59 @@ if [[ "${KSERVE_MODE}" == "RawDeployment" ]]; then
 fi
 
 # --- 6. Create DataScienceCluster ---
+echo "=== Waiting for the DataScienceCluster CRD ==="
+# The rhods-operator registers its operand CRDs asynchronously; CSV Succeeded
+# does not imply the datascienceclusters CRD's API endpoint is ready. Wait for
+# the CRD to report Established=True. RHOAI 3.x serves
+# datasciencecluster.opendatahub.io/v2 (deprecated) and /v3; v1 does not exist.
+dsc_crd_established() {
+    local timeout="${1:-10}"
+    [[ "$(oc get crd datascienceclusters.datasciencecluster.opendatahub.io \
+        --request-timeout="${timeout}s" \
+        -o jsonpath='{.status.conditions[?(@.type=="Established")].status}' 2>/dev/null || echo '')" == "True" ]]
+}
+
+DSC_CRD_TIMEOUT=300
+DSC_CRD_START=$(date +%s)
+dsc_ready=false
+while true; do
+    remaining=$(( DSC_CRD_TIMEOUT - ($(date +%s) - DSC_CRD_START) ))
+    if (( remaining <= 0 )); then
+        break
+    fi
+    probe_timeout=$(( remaining < 10 ? remaining : 10 ))
+    if dsc_crd_established "${probe_timeout}"; then
+        dsc_ready=true
+        break
+    fi
+    remaining=$(( DSC_CRD_TIMEOUT - ($(date +%s) - DSC_CRD_START) ))
+    if (( remaining <= 0 )); then
+        break
+    fi
+    sleep_time=$(( remaining < 10 ? remaining : 10 ))
+    sleep "${sleep_time}"
+done
+if [[ "${dsc_ready}" != true ]] && ! dsc_crd_established 10; then
+    echo "ERROR: datascienceclusters.datasciencecluster.opendatahub.io CRD not Established within ${DSC_CRD_TIMEOUT}s"
+    oc get crd --request-timeout=10s | grep -E "datasciencecluster|dscinitialization" || true
+    exit 1
+fi
+echo "DataScienceCluster CRD is Established"
+
+# RHOAI 3.x (RawDeployment) serves the DSC as v3 (v2 is deprecated);
+# RHOAI 2.x (Serverless) serves it as v1. DataScienceCluster v3 requires
+# RHOAI >= 3.6; the stable-3.x channel resolves to rhods-operator.3.6.x on
+# current OCP payloads.
+if [[ "${KSERVE_MODE}" == "Serverless" ]]; then
+    DSC_API_VERSION="datasciencecluster.opendatahub.io/v1"
+else
+    DSC_API_VERSION="datasciencecluster.opendatahub.io/v3"
+fi
+echo "Creating DataScienceCluster with apiVersion: ${DSC_API_VERSION}"
 echo "=== Creating DataScienceCluster ==="
 if [[ "${KSERVE_MODE}" == "Serverless" ]]; then
-    oc apply -f - <<'EOF'
-apiVersion: datasciencecluster.opendatahub.io/v1
+    oc apply -f - <<EOF
+apiVersion: ${DSC_API_VERSION}
 kind: DataScienceCluster
 metadata:
   name: default-dsc
@@ -241,32 +290,27 @@ spec:
       managementState: Removed
 EOF
 else
-    oc apply -f - <<'EOF'
-apiVersion: datasciencecluster.opendatahub.io/v1
+    oc apply -f - <<EOF
+apiVersion: ${DSC_API_VERSION}
 kind: DataScienceCluster
 metadata:
   name: default-dsc
 spec:
   components:
-    codeflare:
+    aipipelines:
+      managementState: Removed
+    aiHub:
       managementState: Removed
     dashboard:
-      managementState: Managed
-    datasciencepipelines:
-      managementState: Removed
+      standard:
+        managementState: Managed
     kserve:
       managementState: Managed
-      serving:
-        managementState: Removed
     kueue:
-      managementState: Removed
-    modelmeshserving:
-      managementState: Removed
-    modelregistry:
       managementState: Removed
     ray:
       managementState: Removed
-    trainingoperator:
+    trainer:
       managementState: Removed
     trustyai:
       managementState: Removed
