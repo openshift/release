@@ -4872,7 +4872,11 @@ tests:
           echo "(first nightly with ironic rebuilt from openshift/ironic-image@182da8b2, the OCPBUGS-153279 fix)"
           exit 1
         fi
-        host="$(oc -n "${ns}" get bmh -o name | head -1 | sed 's|^baremetalhost/||')"
+        host="$(oc -n "${ns}" get bmh -o jsonpath='{.items[0].metadata.name}')"
+        if [[ -z "${host}" ]]; then
+          echo "FAIL: no BareMetalHosts found"
+          exit 1
+        fi
         vendor="$(oc -n "${ns}" get hardwaredata "${host}" -o jsonpath='{.spec.hardware.firmware.bios.vendor}')"
         echo "BMH ${host} hardware vendor: ${vendor}"
         if [[ "${vendor}" != Dell* ]]; then
@@ -4915,7 +4919,7 @@ tests:
           declare -A prev
           while :; do
             ts="$(date +%s)"
-            for host in $(oc -n "${ns}" get bmh -o name | sed 's|^baremetalhost/||'); do
+            for host in $(oc -n "${ns}" get bmh -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}'); do
               state="$(oc -n "${ns}" get bmh "${host}" -o jsonpath='{.status.operationalStatus}' 2>/dev/null || true)"
               [[ -n "${state}" ]] || state=unknown
               echo "${ts} ${host} ${state}" >> "${timeline}"
