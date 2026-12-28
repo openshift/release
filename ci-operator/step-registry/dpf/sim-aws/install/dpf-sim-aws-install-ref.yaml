@@ -1,0 +1,34 @@
+ref:
+  as: dpf-sim-aws-install
+  from: upi-installer
+  cli: latest
+  commands: dpf-sim-aws-install-commands.sh
+  grace_period: 10m
+  timeout: 3h0m0s
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  env:
+  - name: DPF_INSTALLER_REPO
+    default: "https://github.com/omertuc/dpf-installer.git"
+    documentation: dpf-installer, which installs DPF onto the existing cluster.
+  - name: DPF_INSTALLER_REF
+    default: "simulated-dpus"
+    documentation: The dpf-installer branch or tag to run.
+  - name: HOSTED_OPENSHIFT_VERSION
+    default: ""
+    documentation: |-
+      The hosted DPU cluster's OpenShift version. Default, the management cluster's own version.
+  - name: DPF_INSTALLER_EXTRA_ENV
+    default: ""
+    documentation: |-
+      More KEY=value lines for dpf-installer's .env, appended last (so they win).
+  documentation: |-
+    Runs dpf-installer (make install) against the cluster, from the aarch64 hypervisor: it reaches
+    the cluster's API, the simulated hosts' BMCs and the hosted cluster's NodePort, and can install
+    the installer's tools (oc, helm, GNU envsubst). The .env deploys host-trusted DPF onto the
+    leased simulated DPU hosts (SIMULATED_DPUS_ONLY=true) and joins them through Redfish virtual
+    media (WORKER_PROVISIONING=virtual-media), with a SingleReplica hosted control plane exposed
+    through a NodePort. A provisioner image in ${SHARED_DIR}/dpf-hcp-provisioner-operator-override
+    replaces the chart's.

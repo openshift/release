@@ -1,0 +1,45 @@
+workflow:
+  as: dpf-sim-aws
+  steps:
+    allow_best_effort_post_steps: true
+    allow_skip_on_success: true
+    pre:
+    - chain: platform-external-cluster-aws-pre
+    - ref: dpf-sim-aws-hypervisors-provision
+    - ref: dpf-sim-aws-dpusimaas
+    - ref: dpf-sim-aws-cluster-mtu
+    - ref: install-operators
+    - ref: hypershift-mce-install
+    - ref: dpf-sim-aws-storage
+    test:
+    - ref: dpf-sim-aws-lease
+    - ref: dpf-sim-aws-install
+    - ref: dpf-sim-aws-sanity
+    post:
+    - ref: dpf-sim-aws-gather
+    - ref: gather-must-gather
+    - ref: gather-extra
+    - ref: dpf-sim-aws-hypervisors-deprovision
+    - chain: platform-external-cluster-aws-post
+    env:
+      PROVIDER_NAME: aws
+      PLATFORM_EXTERNAL_CCM_ENABLED: "no"
+      WORKER_INSTANCE_TYPE: m6i.2xlarge
+      MCE_VERSION: "2.17"
+      DPF_SIM_WORKERS: "1"
+      DPF_SIM_MAX_DPUS: "1"
+      DPF_SIM_VTEP_CIDR: "10.250.120.0/22"
+      OPERATORS: |
+        [
+          {"name": "nfd", "source": "redhat-operators", "channel": "stable", "install_namespace": "openshift-nfd", "target_namespaces": "openshift-nfd", "operator_group": "openshift-nfd"},
+          {"name": "lvms-operator", "source": "redhat-operators", "channel": "!default", "install_namespace": "openshift-storage", "target_namespaces": "openshift-storage", "operator_group": "openshift-storage"}
+        ]
+  documentation: |-
+    DPF with simulated BlueField DPUs, on AWS. Installs an OpenShift cluster with platform:
+    external (no cloud controller, so nodes from outside AWS can join), and next to it two
+    KVM-capable hypervisors running dpusimaas with a private LAN the VPC routes to. Lowers the
+    cluster network MTU to fit that LAN, installs NFD, LVMS (on EBS volumes) and MCE with
+    HyperShift, then leases host-trusted simulated DPU hosts and runs dpf-installer
+    (WORKER_PROVISIONING=virtual-media, SIMULATED_DPUS_ONLY=true) to deploy DPF onto them, and
+    checks the DPUs come up. The hosted DPU cluster's API is exposed through a NodePort
+    (SingleReplica, no virtual IP), since MetalLB's L2 mode can't work in a VPC.
