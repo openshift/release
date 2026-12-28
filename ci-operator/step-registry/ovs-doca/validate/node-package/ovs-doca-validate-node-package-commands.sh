@@ -233,34 +233,46 @@ for NODE_ROLE in $OVS_DOCA_VALIDATE_NODE_ROLES; do
 
     # Check 6: applicative test -- push actual packets through the switch.
     # Creates an isolated test bridge (deliberately not br-int, so no OVN
-    # interaction), two network namespaces joined by a veth pair, and pings
-    # across it. Proves the doca-openvswitch binary actually forwards
+    # interaction), two distinct namespace-to-host veth pairs, and pings
+    # through OVS. A direct veth between the namespaces would bypass OVS
+    # and could report a false pass. Proves the binary actually forwards
     # traffic on the kernel datapath, not just that it starts and answers
     # queries. Cleans up after itself via an EXIT trap even on failure, so
     # a failing run leaves no bridge, ports or namespaces behind.
     # shellcheck disable=SC2016  # single-quoted on purpose: runs on the node
     DATAPATH_TEST='set -e
 BR=br-doca-test
+if ovs-vsctl br-exists "$BR" ||
+   ip netns list | grep -qE "^doca-ns-(a|b)( |$)" ||
+   ip link show v-doca-a >/dev/null 2>&1 ||
+   ip link show v-doca-b >/dev/null 2>&1; then
+  echo "Temporary forwarding-test names are already in use; refusing to modify them"
+  exit 1
+fi
 cleanup() {
   ovs-vsctl --if-exists del-br "$BR"
   ip netns del doca-ns-a 2>/dev/null || true
   ip netns del doca-ns-b 2>/dev/null || true
   ip link del v-doca-a 2>/dev/null || true
+  ip link del v-doca-b 2>/dev/null || true
 }
 trap cleanup EXIT
-ovs-vsctl add-br "$BR"
+ovs-vsctl add-br "$BR" -- set Bridge "$BR" datapath_type=system
 ip netns add doca-ns-a
 ip netns add doca-ns-b
-ip link add v-doca-a type veth peer name v-doca-b
-ip link set v-doca-a netns doca-ns-a
-ip link set v-doca-b netns doca-ns-b
+ip link add v-doca-a type veth peer name v-doca-peer-a netns doca-ns-a
+ip link add v-doca-b type veth peer name v-doca-peer-b netns doca-ns-b
+ip link set v-doca-a up
+ip link set v-doca-b up
 ovs-vsctl add-port "$BR" v-doca-a
 ovs-vsctl add-port "$BR" v-doca-b
-ip netns exec doca-ns-a ip addr add 192.0.2.1/30 dev v-doca-a
-ip netns exec doca-ns-b ip addr add 192.0.2.2/30 dev v-doca-b
-ip netns exec doca-ns-a ip link set v-doca-a up
-ip netns exec doca-ns-b ip link set v-doca-b up
-ip netns exec doca-ns-a ping -c 3 -W 2 192.0.2.2'
+ip netns exec doca-ns-a ip addr add 192.0.2.1/30 dev v-doca-peer-a
+ip netns exec doca-ns-b ip addr add 192.0.2.2/30 dev v-doca-peer-b
+ip netns exec doca-ns-a ip link set v-doca-peer-a up
+ip netns exec doca-ns-b ip link set v-doca-peer-b up
+ovs-ofctl add-flow "$BR" actions=NORMAL
+ip netns exec doca-ns-a ping -c 3 -W 2 192.0.2.2
+ovs-ofctl dump-ports "$BR"'
     if debug_node "$NODE" "$DATAPATH_TEST"; then
       record_pass "$LABEL: datapath forwards traffic (veth ping across test bridge)"
     else

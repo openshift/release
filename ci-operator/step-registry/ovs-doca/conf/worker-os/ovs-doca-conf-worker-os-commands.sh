@@ -17,6 +17,10 @@ set -o pipefail
 # `ostree container commit`) and must be pullable by the nodes: anonymous
 # pull from a public registry, or covered by the cluster pull-secret.
 
+if [[ -s "${SHARED_DIR}/ovs-doca-ci-image" ]]; then
+  OVS_DOCA_LAYERED_IMAGE="$(cat "${SHARED_DIR}/ovs-doca-ci-image")"
+fi
+
 if [[ -z "${OVS_DOCA_LAYERED_IMAGE}" ]]; then
   echo "ERROR: OVS_DOCA_LAYERED_IMAGE must be set (full pullspec of the DOCA-layered RHCOS image)"
   exit 1

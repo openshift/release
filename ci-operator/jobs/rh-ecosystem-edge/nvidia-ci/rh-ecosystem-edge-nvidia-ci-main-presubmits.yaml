@@ -6846,13 +6846,20 @@ presubmits:
     decoration_config:
       skip_cloning: true
     labels:
+      capability/arm64: arm64
       ci-operator.openshift.io/cloud: aws
       ci-operator.openshift.io/cloud-cluster-profile: aws-edge-infra
       ci-operator.openshift.io/variant: 5.0-arm-ovs-doca
       ci.openshift.io/generator: prowgen
-      job-release: "5.0"
       pj-rehearse.openshift.io/can-be-rehearsed: "true"
     name: pull-ci-rh-ecosystem-edge-nvidia-ci-main-5.0-arm-ovs-doca-e2e-aws-arm-doca-day0
+    reporter_config:
+      slack:
+        channel: '#wg-nvidia-gpu-nno-operator-ci'
+        job_states_to_report:
+        - failure
+        - error
+        - aborted
     rerun_command: /test 5.0-arm-ovs-doca-e2e-aws-arm-doca-day0
     spec:
       containers:
@@ -6939,6 +6946,64 @@ presubmits:
         secret:
           secretName: result-aggregator
     trigger: (?m)^/test( | .* )(5.0-arm-ovs-doca-e2e-aws-arm-doca-day0|remaining-required),?($|\s.*)
+  - agent: kubernetes
+    always_run: true
+    branches:
+    - ^main$
+    - ^main-
+    cluster: build06
+    context: ci/prow/5.0-arm-ovs-doca-images
+    decorate: true
+    decoration_config:
+      skip_cloning: true
+    labels:
+      capability/arm64: arm64
+      ci-operator.openshift.io/variant: 5.0-arm-ovs-doca
+      ci.openshift.io/generator: prowgen
+      pj-rehearse.openshift.io/can-be-rehearsed: "true"
+    name: pull-ci-rh-ecosystem-edge-nvidia-ci-main-5.0-arm-ovs-doca-images
+    rerun_command: /test 5.0-arm-ovs-doca-images
+    spec:
+      containers:
+      - args:
+        - --gcs-upload-secret=/secrets/gcs/service-account.json
+        - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
+        - --report-credentials-file=/etc/report/credentials
+        - --target=[images]
+        - --variant=5.0-arm-ovs-doca
+        command:
+        - ci-operator
+        image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
+        imagePullPolicy: Always
+        name: ""
+        resources:
+          requests:
+            cpu: 10m
+        volumeMounts:
+        - mountPath: /secrets/gcs
+          name: gcs-credentials
+          readOnly: true
+        - mountPath: /secrets/manifest-tool
+          name: manifest-tool-local-pusher
+          readOnly: true
+        - mountPath: /etc/pull-secret
+          name: pull-secret
+          readOnly: true
+        - mountPath: /etc/report
+          name: result-aggregator
+          readOnly: true
+      serviceAccountName: ci-operator
+      volumes:
+      - name: manifest-tool-local-pusher
+        secret:
+          secretName: manifest-tool-local-pusher
+      - name: pull-secret
+        secret:
+          secretName: registry-pull-credentials
+      - name: result-aggregator
+        secret:
+          secretName: result-aggregator
+    trigger: (?m)^/test( | .* )5.0-arm-ovs-doca-images,?($|\s.*)
   - agent: kubernetes
     always_run: false
     branches:

@@ -1,5 +1,43 @@
 # OVS-DOCA CI variant (`4.22-stable-ovs-doca`)
 
+## OCP 5.0 ARM64 native-build rerun
+
+The `5.0-arm-ovs-doca` variant now builds its DOCA image in CI rather than
+consuming a workstation-built image from a personal Quay repository. Native
+image-build routing uses `images.items[].node_architecture: arm64`, following
+[openshift/release#89252](https://github.com/openshift/release/pull/89252).
+
+- The RHCOS build input is `ocp-arm64/5.0:rhel-coreos-10`; the stock install
+  payload is resolved from the same OCP 5.0 ARM64 integration stream.
+- The build uses the previously tested public-source DOCA 3.5.0 / RHEL 10
+  ARM64 recipe, including dependency overrides, collectx restoration and
+  tmpfiles configuration. This is a lab recipe with Rocky vault dependencies,
+  not a supported customer package-source recommendation.
+- The image is built as `pipeline:ovs-doca-rhcos`. An explicit image dependency
+  passes its pullspec through `${SHARED_DIR}/ovs-doca-ci-image` to the existing
+  `ovs-doca-conf-worker-os` step.
+- A normal worker-role MachineConfig selects that image during installation.
+  The release payload is not rebuilt, `include_built_images` is not enabled,
+  and the control plane remains stock. No MachineOSConfig is used.
+- Existing variants that supply `OVS_DOCA_LAYERED_IMAGE` still work unchanged.
+- The test retains three control-plane nodes, two workers and automatic
+  teardown (`OVS_DOCA_CLUSTER_HOLD_MINUTES=0`). It does not publish cluster
+  credentials or enable an automatic cached-flow recovery workaround.
+
+Rehearse the native image build first, then the worker installation:
+
+```text
+/pj-rehearse pull-ci-rh-ecosystem-edge-nvidia-ci-main-5.0-arm-ovs-doca-images
+/pj-rehearse pull-ci-rh-ecosystem-edge-nvidia-ci-main-5.0-arm-ovs-doca-e2e-aws-arm-doca-day0
+```
+
+This is a new native-build Day-0 test, not proof that the separate MOSC upgrade
+networking defect is fixed. Earlier passing DOCA tests used prebuilt images.
+The forwarding check now uses two namespace-to-host veth pairs so packets
+must traverse OVS rather than a direct namespace-to-namespace veth.
+
+## Historical 4.22 AMD64 variant
+
 Day0 RHCOS image layering of DOCA-enabled OVS for `rh-ecosystem-edge/nvidia-ci`,
 plus an e2e AWS rehearsal that installs a cluster with the layered image and
 validates it on every node.

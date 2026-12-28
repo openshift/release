@@ -1,17 +1,57 @@
+base_images:
+  rhel-coreos-base:
+    name: "5.0"
+    namespace: ocp-arm64
+    tag: rhel-coreos-10
 build_root:
   image_stream_tag:
-    name: release
-    namespace: openshift
-    tag: rhel-8-release-golang-1.18-openshift-4.12
+    name: builder
+    namespace: ocp
+    tag: rhel-9-golang-1.22-builder-multi-openshift-4.17
+images:
+  items:
+  - dockerfile_literal: |
+      FROM registry.ci.openshift.org/rhcos-devel/rhel-coreos
+
+      RUN printf '%s\n' '[doca]' 'name=NVIDIA DOCA 3.5.0' 'baseurl=https://linux.mellanox.com/public/repo/doca/3.5.0/rhel10/arm64-sbsa/' 'enabled=1' 'gpgcheck=1' 'gpgkey=https://linux.mellanox.com/public/repo/doca/3.5.0/rhel10/arm64-sbsa/RPM-GPG-KEY-doca' > /etc/yum.repos.d/doca.repo && \
+          printf '%s\n' '[rocky-base]' 'name=Rocky 10.2 vault BaseOS' 'baseurl=https://dl.rockylinux.org/vault/rocky/10.2/BaseOS/aarch64/os/' 'enabled=1' 'gpgcheck=0' > /etc/yum.repos.d/rocky-base.repo && \
+          printf '%s\n' '[rocky-appstream]' 'name=Rocky 10.2 vault AppStream' 'baseurl=https://dl.rockylinux.org/vault/rocky/10.2/AppStream/aarch64/os/' 'enabled=1' 'gpgcheck=0' > /etc/yum.repos.d/rocky-appstream.repo
+
+      RUN mkdir -p /var/opt && \
+          rpm-ostree override replace libibverbs rdma-core --experimental --from repo=doca
+
+      RUN v=$(rpm -q openssl-libs --qf '%{VERSION}-%{RELEASE}') && \
+          curl -fLsS -o /tmp/openssl-cli.rpm "https://dl.rockylinux.org/vault/rocky/10.2/BaseOS/aarch64/os/Packages/o/openssl-${v}.aarch64.rpm" && \
+          dnf -y --nogpgcheck --disablerepo='*' --enablerepo=rocky-base --enablerepo=rocky-appstream install /tmp/openssl-cli.rpm unbound perl-interpreter perl-Getopt-Std && \
+          dnf -y remove 'openvswitch[0-9]*' && \
+          dnf -y --setopt=install_weak_deps=False --disablerepo='*' --enablerepo=doca install doca-openvswitch mft rdma-core doca-openvswitch-selinux-policy && \
+          dnf clean all && \
+          rm -f /tmp/openssl-cli.rpm /etc/yum.repos.d/doca.repo /etc/yum.repos.d/rocky-base.repo /etc/yum.repos.d/rocky-appstream.repo
+
+      RUN mkdir -p /usr/lib/doca-collectx-payload && \
+          cp -a /var/opt/mellanox /usr/lib/doca-collectx-payload/mellanox && \
+          mkdir -p /etc/systemd/system/ovsdb-server.service.d && \
+          printf '%s\n' '[Service]' "ExecStartPre=/bin/sh -c '[ -e /var/opt/mellanox/collectx/lib/libclx_api.so.1 ] || { mkdir -p /var/opt && cp -a /usr/lib/doca-collectx-payload/mellanox /var/opt/mellanox; }'" 'ExecStartPre=/sbin/ldconfig' > /etc/systemd/system/ovsdb-server.service.d/10-doca-collectx-restore.conf && \
+          printf '%s\n' 'd /run/openvswitch 0755 root root -' 'd /var/log/openvswitch 0750 openvswitch hugetlbfs -' 'd /var/lib/openvswitch 0750 openvswitch hugetlbfs -' 'd /var/lib/openvswitch/pki 0750 openvswitch hugetlbfs -' > /usr/lib/tmpfiles.d/doca-openvswitch.conf
+
+      RUN test "$(uname -m)" = aarch64 && \
+          test "$(rpm -q doca-openvswitch --qf '%{VERSION}-%{RELEASE}.%{ARCH}')" = 3.5.0052-1.el10.aarch64 && \
+          test -z "$(rpm -qa 'openvswitch[0-9]*')" && \
+          ovs-vswitchd --version && \
+          ostree container commit
+    inputs:
+      rhel-coreos-base:
+        as:
+        - registry.ci.openshift.org/rhcos-devel/rhel-coreos
+    node_architecture: arm64
+    to: ovs-doca-rhcos
 prowgen:
   enable_secrets_store_csi_driver: true
 releases:
   latest:
-    candidate:
-      architecture: arm64
-      product: ocp
-      stream: nightly
-      version: "5.0"
+    integration:
+      name: "5.0"
+      namespace: ocp-arm64
 resources:
   '*':
     limits:
@@ -22,23 +62,39 @@ resources:
 tests:
 - always_run: false
   as: e2e-aws-arm-doca-day0
+  reporter_config:
+    channel: '#wg-nvidia-gpu-nno-operator-ci'
+    job_states_to_report:
+    - failure
+    - error
+    - aborted
   steps:
     cluster_profile: aws-edge-infra
     env:
       BASE_DOMAIN: edge-sro.rhecoeng.com
       COMPUTE_NODE_REPLICAS: "2"
       CONTROL_PLANE_REPLICAS: "3"
-      CUSTOM_OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: quay.io/openshift-release-dev/ocp-release:5.0.0-aarch64
       OCP_ARCH: arm64
       OVS_DOCA_CLUSTER_HOLD_MINUTES: "0"
       OVS_DOCA_EXPECTED_BANNER: DOCA 3.5
       OVS_DOCA_EXPECTED_RPM_VERSION: 3.5.0052-1.el10
       OVS_DOCA_EXPECTED_SELINUX_POLICY: doca-openvswitch-selinux-policy-3.5.0052-1.el10.noarch
-      OVS_DOCA_LAYERED_IMAGE: quay.io/rh-ee-skaufman/ovs-doca-el10-rhcos:5.0.0-doca3.5.0
       OVS_DOCA_VALIDATE_NODE_ROLES: worker
     post:
     - chain: ipi-aws-post
     pre:
+    - as: ovs-doca-select-ci-image
+      commands: |
+        set -euo pipefail
+        printf '%s\n' "${OVS_DOCA_CI_IMAGE}" > "${SHARED_DIR}/ovs-doca-ci-image"
+      dependencies:
+      - env: OVS_DOCA_CI_IMAGE
+        name: pipeline:ovs-doca-rhcos
+      from: cli
+      resources:
+        requests:
+          cpu: 10m
+          memory: 100Mi
     - ref: ovs-doca-conf-worker-os
     - chain: ipi-aws-pre
     test:
@@ -78,7 +134,6 @@ tests:
           memory: 100Mi
     - as: hold-cluster
       cli: latest
-      timeout: 13h
       commands: |
         # Hold the cluster up for manual debugging after the validation steps
         # have run; the deprovision/post chain only starts after this step
@@ -126,6 +181,7 @@ tests:
         requests:
           cpu: 10m
           memory: 100Mi
+      timeout: 13h0m0s
 zz_generated_metadata:
   branch: main
   org: rh-ecosystem-edge
