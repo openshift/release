@@ -1,0 +1,47 @@
+ref:
+  as: windows-upgrade-catalog
+  from_image:
+    namespace: ocp
+    name: cli-jq
+    tag: latest
+  commands: windows-upgrade-catalog-commands.sh
+  timeout: 20m
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  env:
+  - name: SUB_SOURCE
+    documentation: CatalogSource name to create. Must match the value given to operatorhub-subscribe.
+  - name: OCP_SOURCE_VERSION
+    documentation: Source OCP major.minor used to select the matching WMCO FBC and mirrors.
+  - name: OCP_TARGET_VERSION
+    documentation: Target OCP major.minor used to select the matching WMCO FBC and mirrors.
+  - name: FBC_REPO
+    default: quay.io/redhat-user-workloads/windows-machine-conf-tenant/windows-machine-config-operator-fbc/windows-machine-config-operator-fbc
+    documentation: File-based catalog repository, without the trailing release suffix.
+  - name: FBC_MIRROR_ROOT
+    default: quay.io/redhat-user-workloads/windows-machine-conf-tenant/windows-machine-config-operator
+    documentation: Repository root holding the mirrored operator and bundle images.
+  - name: FBC_SOURCE_REF
+    default: ""
+    documentation: |-
+      Release suffix of the source catalog, for example release-5-0. Defaults to the suffix derived
+      from OCP_SOURCE_VERSION. Set it to upgrade the operator within a single OCP release branch.
+  - name: FBC_TARGET_REF
+    default: ""
+    documentation: |-
+      Release suffix of the target catalog, for example release-5-1. Defaults to the suffix derived
+      from OCP_TARGET_VERSION.
+  - name: FBC_SOURCE_IMAGE
+    default: ""
+    documentation: |-
+      Full source catalog pullspec, overriding FBC_REPO and FBC_SOURCE_REF. Use it to start from a
+      pinned catalog generation that no floating tag points at.
+  - name: FBC_TARGET_IMAGE
+    default: ""
+    documentation: Full target catalog pullspec, overriding FBC_REPO and FBC_TARGET_REF.
+  documentation: |-
+    Resolves the source and target catalog digests, configures bundle and operator
+    mirrors, and starts the job-owned CatalogSource on the source image. The two
+    generations must resolve to different digests.

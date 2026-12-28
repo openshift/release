@@ -1,0 +1,32 @@
+ref:
+  as: windows-upgrade-olm
+  from_image:
+    namespace: ocp
+    name: cli-jq
+    tag: latest
+  commands: windows-upgrade-olm-commands.sh
+  timeout: 1h15m
+  grace_period: 2m
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  env:
+  - name: SUB_INSTALL_NAMESPACE
+    documentation: Namespace holding the operator Subscription and CSV.
+  - name: SUB_PACKAGE
+    documentation: Subscribed package name, which is also the Subscription name.
+  - name: SUB_CHANNEL
+    documentation: OLM channel for the reinstalled Subscription.
+  - name: SUB_SOURCE
+    documentation: CatalogSource to switch to the target generation.
+  - name: WMCO_TARGET_VERSION
+    documentation: Exact WMCO version expected after the upgrade, without the v prefix.
+  documentation: |-
+    Upgrades WMCO via OLM by switching the job-owned CatalogSource to the target
+    FBC image, deleting the source Subscription and CSV, then reinstalling against the
+    updated catalog. This avoids the OperatorCondition deadlock that occurs when the
+    source operator crashes on a newer k8s version after an OCP payload upgrade.
+    Checks the reported version and the running operator image digests. Does not
+    look at nodes or workloads, so it composes with an OCP payload upgrade or stands
+    alone as an operator-only upgrade.

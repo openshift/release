@@ -1,0 +1,31 @@
+ref:
+  as: windows-upgrade-baseline
+  from_image:
+    namespace: ocp
+    name: cli-jq
+    tag: latest
+  commands: windows-upgrade-baseline-commands.sh
+  timeout: 15m
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  env:
+  - name: SUB_INSTALL_NAMESPACE
+    documentation: Namespace holding the operator Subscription and CSV.
+  - name: SUB_PACKAGE
+    documentation: Subscribed package name, which is also the Subscription name.
+  - name: SUB_SOURCE
+    documentation: CatalogSource the Subscription must be served from.
+  - name: WMCO_SOURCE_VERSION_SERIES
+    documentation: Source WMCO major.minor series. Any numeric patch in this series is accepted.
+  - name: WINDOWS_NODE_SELECTOR
+    default: kubernetes.io/os=windows
+    documentation: Label selector picking the Windows nodes the upgrade must preserve.
+  - name: WINDOWS_NODE_COUNT
+    default: "3"
+    documentation: Number of Windows nodes expected to match WINDOWS_NODE_SELECTOR. The calling workflow sets the real pool size.
+  documentation: |-
+    Checks the source operator installation, records the healthy Windows node baseline,
+    and freezes the Subscription to manual approval before any upgrade runs. Pairs with
+    windows-upgrade-nodes-verify, which requires the same nodes back afterwards.

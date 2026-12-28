@@ -1,0 +1,55 @@
+base_images:
+  upi-installer:
+    name: "5.0"
+    namespace: ocp
+    tag: upi-installer
+build_root:
+  from_repository: true
+images:
+  items:
+  - dockerfile_path: build/Dockerfile.ci
+    to: windows-machine-config-operator-test
+releases:
+  initial:
+    release:
+      architecture: amd64
+      channel: stable
+      version: "5.0"
+  latest:
+    candidate:
+      product: ocp
+      stream: nightly
+      version: "5.1"
+resources:
+  '*':
+    requests:
+      cpu: 100m
+      memory: 200Mi
+tests:
+- always_run: false
+  as: aws-upi-ovn-byoh-pool-fbc-upgrade
+  optional: true
+  steps:
+    allow_best_effort_post_steps: true
+    cluster_profile: openshift-org-aws
+    dependencies:
+      EXTENSION_IMAGE: windows-machine-config-operator-test
+      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:initial
+      OPENSHIFT_UPGRADE_RELEASE_IMAGE_OVERRIDE: release:latest
+    env:
+      EXTENSION_BINARY_OVERRIDE_EXCLUDE_TAGS: ovn-kubernetes
+      EXTENSION_BINARY_PATH: /usr/bin/wmco-tests-ext.gz
+      EXTENSION_COMPONENT_NAME: windows-machine-config-operator
+      OCP_SOURCE_VERSION: "5.0"
+      OCP_TARGET_VERSION: "5.1"
+      TEST_ARGS: --monitor=e2e-test-analyzer
+      TEST_SUITE: windows-machine-config-operator/release-verification
+      TEST_TYPE: suite
+      WMCO_SOURCE_VERSION_SERIES: "11.0"
+      WMCO_TARGET_VERSION: 11.1.0
+    workflow: windows-upgrade-byoh-pool-aws-upi
+zz_generated_metadata:
+  branch: release-5.1
+  org: openshift
+  repo: windows-machine-config-operator
+  variant: fbc-upgrade

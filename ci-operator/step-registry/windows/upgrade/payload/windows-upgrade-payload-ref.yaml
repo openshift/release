@@ -1,0 +1,31 @@
+ref:
+  as: windows-upgrade-payload
+  from_image:
+    namespace: ocp
+    name: cli-jq
+    tag: latest
+  commands: windows-upgrade-payload-commands.sh
+  timeout: 4h5m
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  dependencies:
+  - name: release:initial
+    env: OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE
+  - name: release:latest
+    env: OPENSHIFT_UPGRADE_RELEASE_IMAGE_OVERRIDE
+  env:
+  - name: OCP_SOURCE_VERSION
+    documentation: Expected major.minor of the installed OCP payload.
+  - name: OCP_TARGET_VERSION
+    documentation: Expected major.minor of the target OCP payload.
+  - name: OCP_UPGRADE_FORCE
+    default: "true"
+    documentation: |-
+      Override release image verification and upgradeable preconditions. A CI payload carries no
+      production signature, and a cluster reporting ClusterVersion overrides is not Upgradeable
+      across a minor version. Set it to false when the target is a signed release.
+  documentation: |-
+    Upgrades the existing cluster and requires ClusterVersion to report completion
+    on the exact target payload.

@@ -1,0 +1,30 @@
+workflow:
+  as: windows-upgrade-byoh-pool-aws-upi
+  steps:
+    env:
+      BYOH_NODE_POOL_WAIT_FOR_READY: "true"
+      BYOH_NUM_WORKERS: "2"
+      BYOH_WINDOWS_VERSION: "2025"
+      SUB_CHANNEL: stable
+      SUB_INSTALL_NAMESPACE: openshift-windows-machine-config-operator
+      SUB_PACKAGE: windows-machine-config-operator
+      SUB_SOURCE: wmco-fbc-upgrade
+      SUB_TARGET_NAMESPACES: '!install'
+      WINDOWS_NODE_COUNT: "2"
+      WINDOWS_NODE_SELECTOR: kubernetes.io/os=windows,windowsmachineconfig.openshift.io/byoh=true
+    pre:
+    - chain: windows-upgrade-byoh-pool-aws-upi-pre
+    test:
+    - chain: windows-upgrade
+    - ref: openshift-tests-extension-setup-out-of-payload
+    - ref: openshift-e2e-test
+    post:
+    - chain: windows-e2e-ote-byoh-pool-aws-upi-post
+  documentation: |-
+    AWS UPI OVN BYOH upgrade workflow. It installs the released source WMCO from a
+    job-owned CatalogSource, provisions the Terraform-backed BYOH hosts, upgrades both
+    the OCP payload and WMCO, and runs an OTE suite once the Windows nodes recover.
+    A job supplies only the source and target versions and TEST_SUITE.
+
+    This is the only place the run is BYOH specific: the node selector and the pool size
+    are set here, and every windows-upgrade step reads them as inputs.
