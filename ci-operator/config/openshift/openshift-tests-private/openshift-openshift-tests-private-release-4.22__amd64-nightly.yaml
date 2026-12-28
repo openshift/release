@@ -4886,7 +4886,148 @@ tests:
           cpu: 10m
           memory: 100Mi
       timeout: 10m0s
-    - ref: baremetal-lab-test-cbo-extension
+    - as: baremetal-lab-firmware-update-with-servicing-watch
+      cli: latest
+      commands: |
+        set -o nounset
+        set -o errexit
+        set -o pipefail
+
+        export HOME=/tmp/home
+        mkdir -p "${HOME}"
+        mkdir -p "${ARTIFACT_DIR}/junit"
+
+        ns=openshift-machine-api
+        timeline="${SHARED_DIR}/firmware-state-timeline.log"
+        jobs_dir="${SHARED_DIR}/firmware-lc-jobs"
+        mkdir -p "${jobs_dir}"
+        : > "${timeline}"
+
+        # OCPBUGS-153279: while the firmware suite runs, record every BMH
+        # operationalStatus transition and, whenever a host is (or just was)
+        # in servicing, snapshot the Dell Lifecycle Controller job queue via
+        # the metal3 pod. The bug was that a node returned to ACTIVE
+        # (operationalStatus OK) while the LC job was still flashing
+        # firmware, exposing it to power operations mid-flash. With the fix
+        # the host must stay in servicing until the LC job completes.
+        watcher() {
+          local ts host state bmc_addr creds bmc_ip bmc_user bmc_pass
+          declare -A prev
+          while :; do
+            ts="$(date +%s)"
+            for host in $(oc -n "${ns}" get bmh -o name | sed 's|^baremetalhost/||'); do
+              state="$(oc -n "${ns}" get bmh "${host}" -o jsonpath='{.status.operationalStatus}' 2>/dev/null || true)"
+              [[ -n "${state}" ]] || state=unknown
+              echo "${ts} ${host} ${state}" >> "${timeline}"
+              if [[ "${state}" == "servicing" || "${prev[${host}]:-}" == "servicing" ]]; then
+                bmc_addr="$(oc -n "${ns}" get bmh "${host}" -o jsonpath='{.spec.bmc.address}' 2>/dev/null || true)"
+                creds="$(oc -n "${ns}" get bmh "${host}" -o jsonpath='{.spec.bmc.credentialsName}' 2>/dev/null || true)"
+                bmc_ip="${bmc_addr#*//}"; bmc_ip="${bmc_ip%%/*}"
+                # Credentials are used only in the curl invocation below and
+                # are never echoed to the logs.
+                bmc_user="$(oc -n "${ns}" get secret "${creds}" -o jsonpath='{.data.username}' 2>/dev/null | base64 -d 2>/dev/null || true)"
+                bmc_pass="$(oc -n "${ns}" get secret "${creds}" -o jsonpath='{.data.password}' 2>/dev/null | base64 -d 2>/dev/null || true)"
+                if [[ -n "${bmc_ip}" && -n "${bmc_user}" ]]; then
+                  mkdir -p "${jobs_dir}/${host}"
+                  if ! oc -n "${ns}" exec deploy/metal3 -c ironic -- curl -sk --max-time 10 \
+                      -u "${bmc_user}:${bmc_pass}" \
+                      "https://${bmc_ip}/redfish/v1/Managers/iDRAC.Embedded.1/Oem/Dell/Jobs" \
+                      > "${jobs_dir}/${host}/${ts}.json" 2>/dev/null; then
+                    echo "${ts} ${host} lc-snapshot-failed" >> "${timeline}"
+                  fi
+                fi
+              fi
+              prev["${host}"]="${state}"
+            done
+            sleep 20
+          done
+        }
+
+        # Prepare the CBO test extension binary (same as the
+        # baremetal-lab-test-cbo-extension ref step).
+        echo "Preparing cluster-baremetal-operator test extension binary..."
+        BINARY=/tmp/cluster-baremetal-operator-tests-ext
+        gunzip -c /usr/bin/cluster-baremetal-operator-tests-ext.gz > "${BINARY}"
+        chmod +x "${BINARY}"
+        ${BINARY} info
+
+        watcher & watcher_pid=$!
+        trap 'kill ${watcher_pid} 2>/dev/null || true' EXIT
+
+        echo "$(date +%s)" > "${SHARED_DIR}/TEST_TIME_TEST_START"
+        echo "Running CBO test suite: ${TEST_SUITE}"
+        run_suite_args=()
+        if [[ "${TEST_SUITE}" != *parallel* ]]; then
+          run_suite_args+=(-c 1)
+        fi
+        ret_value=0
+        ${BINARY} run-suite "${run_suite_args[@]}" --junit-path "${ARTIFACT_DIR}/junit/junit.xml" "${TEST_SUITE}" || ret_value=$?
+        echo "$(date +%s)" > "${SHARED_DIR}/TEST_TIME_TEST_END"
+
+        kill "${watcher_pid}" 2>/dev/null || true
+        wait "${watcher_pid}" 2>/dev/null || true
+        trap - EXIT
+
+        cp "${timeline}" "${ARTIFACT_DIR}/firmware-state-timeline.log"
+        cp -r "${jobs_dir}" "${ARTIFACT_DIR}/firmware-lc-jobs" 2>/dev/null || true
+        oc -n "${ns}" logs deploy/metal3 -c ironic --tail=100000 > "${ARTIFACT_DIR}/ironic-conductor.log" 2>/dev/null || true
+
+        # OCPBUGS-153279 servicing timing analysis: every exit from
+        # servicing must happen with no running firmware Lifecycle
+        # Controller job. A firmware job that is still Running when the
+        # host leaves servicing means the node went back to active while
+        # the flash was in progress - the bug.
+        fail=0
+        serviced_hosts="$(awk '$3=="servicing"{print $2}' "${timeline}" | sort -u)"
+        if [[ -z "${serviced_hosts}" ]]; then
+          echo "FAIL: no host entered the servicing state during the firmware update"
+          exit 1
+        fi
+        for host in ${serviced_hosts}; do
+          echo "--- servicing windows of ${host} ---"
+          awk -v h="${host}" '$2==h{print $1, $3}' "${timeline}" > /tmp/host-samples.txt
+          prev=""
+          while read -r ts state; do
+            if [[ "${prev}" == "servicing" && "${state}" != "servicing" && "${state}" != "unknown" ]]; then
+              snap="$(ls "${jobs_dir}/${host}" 2>/dev/null | awk -v t="${ts}" '$1+0<=t' | sort -n | tail -1)"
+              if [[ -z "${snap}" ]]; then
+                echo "FAIL: no Lifecycle Controller job snapshot for ${host} at the servicing exit at ${ts} (monitoring gap)"
+                fail=1
+                prev="${state}"
+                continue
+              fi
+              echo "checking LC jobs snapshot ${snap} taken at/just before the servicing exit at ${ts}"
+              # Dell job members are small pretty-printed objects: pulling a
+              # context window around every Running state and looking for
+              # firmware in it flags a running firmware job regardless of the
+              # field order within the member.
+              fw_running="$(grep -B8 -A8 '"JobState": *"Running"' "${jobs_dir}/${host}/${snap}" | grep -ci firmware || true)"
+              if [[ "${fw_running}" != "0" ]]; then
+                echo "FAIL: ${host} left servicing at ${ts} while a Dell Lifecycle Controller firmware job was still running (OCPBUGS-153279 regression)"
+                fail=1
+              else
+                echo "OK: ${host} left servicing at ${ts} with no running firmware LC job"
+              fi
+            fi
+            prev="${state}"
+          done < /tmp/host-samples.txt
+        done
+        if [[ "${fail}" -ne 0 ]]; then
+          exit 1
+        fi
+        echo "OCPBUGS-153279 servicing timing verification passed"
+        exit "${ret_value}"
+      env:
+      - default: cluster-baremetal-operator/firmware
+        documentation: The CBO test suite to run.
+        name: TEST_SUITE
+      from: cbo-tests
+      grace_period: 10m0s
+      resources:
+        requests:
+          cpu: "1"
+          memory: 1Gi
+      timeout: 9h0m0s
     workflow: baremetal-lab-ipi-virtual-media
   timeout: 16h0m0s
 - as: ibmcloud-short-cert-rotation-f28
