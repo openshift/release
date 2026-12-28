@@ -10,7 +10,7 @@ fi
 
 # Spyglass previews the downloaded copy of the report in a sandboxed frame,
 # where some report features do not work. Add a link to the original report
-# of this run directly below the report heading of the copy. The original
+# of this run on the line below the report heading of the copy. The original
 # report is not changed. If the heading is not found or the link cannot be
 # added, keep the copy as downloaded and do not fail the step.
 add_full_report_link() {
@@ -22,31 +22,16 @@ add_full_report_link() {
     if link_url="$(jq -rn --arg url "${report_url}" '$url | @html')" &&
         FULL_REPORT_LINK="<br><a href=\"${link_url}\" target=\"_blank\" rel=\"noopener\">Open full report</a><br>" \
         LC_ALL=C awk '
-            # Look for the report heading only after </head>, then insert the
-            # link right after the first </h1> that closes it. Exit with an
-            # error if there is no such heading.
-            BEGIN { link = ENVIRON["FULL_REPORT_LINK"]; state = 0 }
-            {
-                out = ""
-                rest = $0
-                if (state == 0 && (i = index(rest, "</head>")) > 0) {
-                    state = 1
-                    out = substr(rest, 1, i + 6)
-                    rest = substr(rest, i + 7)
-                }
-                if (state == 1 && (i = index(rest, "<h1 id=\"report-title\"")) > 0) {
-                    state = 2
-                    out = out substr(rest, 1, i - 1)
-                    rest = substr(rest, i)
-                }
-                if (state == 2 && (i = index(rest, "</h1>")) > 0) {
-                    state = 3
-                    out = out substr(rest, 1, i + 4) link
-                    rest = substr(rest, i + 5)
-                }
-                print out rest
+            # Print the link after the first line that holds only the report
+            # heading. Exit with an error if there is no such line.
+            !added && /^[ \t]*<h1 id="report-title"><\/h1>[ \t\r]*$/ {
+                print
+                print ENVIRON["FULL_REPORT_LINK"]
+                added = 1
+                next
             }
-            END { exit (state == 3 ? 0 : 1) }
+            { print }
+            END { exit !added }
         ' "${preview_file}" > "${tmp_file}" &&
         mv -f "${tmp_file}" "${preview_file}"; then
         echo "Added the full report link to the preview."
