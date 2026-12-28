@@ -27,6 +27,10 @@ TESTSSL_VERSION="${TLS_SCANNER_TESTSSL_VERSION:-3.2.2}"
 IMAGESTREAM_NAME="${TLS_SCANNER_IMAGESTREAM_NAME:-tls-scanner-tool}"
 IMAGESTREAM_TAG="${TLS_SCANNER_IMAGESTREAM_TAG:-latest}"
 
+# ci-operator injects NAMESPACE=ci-op-*; that namespace does not exist on the DUT.
+# Drop it so bare `oc apply -f -` never targets the CI namespace by default.
+unset NAMESPACE
+
 # Prefer job ARCH (libvirt s390x sets this); fall back to a worker node's arch.
 TARGETARCH="${TLS_SCANNER_TARGETARCH:-${ARCH:-}}"
 if [[ -z "${TARGETARCH}" ]]; then
@@ -78,12 +82,13 @@ if [[ -n "${PULL_SECRET_FILE}" ]]; then
     -n "${BUILD_NAMESPACE}" \
     --type=kubernetes.io/dockerconfigjson \
     --from-file=.dockerconfigjson="${PULL_SECRET_FILE}" \
-    --dry-run=client -o yaml | oc apply -f -
+    --dry-run=client -o yaml | oc apply -n "${BUILD_NAMESPACE}" -f -
   oc secrets link builder tls-scanner-pull -n "${BUILD_NAMESPACE}" --for=pull || true
   $WAS_TRACING && set -x
 fi
 
-oc create imagestream "${IMAGESTREAM_NAME}" -n "${BUILD_NAMESPACE}" --dry-run=client -o yaml | oc apply -f -
+oc create imagestream "${IMAGESTREAM_NAME}" -n "${BUILD_NAMESPACE}" --dry-run=client -o yaml \
+  | oc apply -n "${BUILD_NAMESPACE}" -f -
 
 # Propagate proxy into the build pod when the step env has one (VPN DUTs).
 # Values may contain credentials — never echo them.
