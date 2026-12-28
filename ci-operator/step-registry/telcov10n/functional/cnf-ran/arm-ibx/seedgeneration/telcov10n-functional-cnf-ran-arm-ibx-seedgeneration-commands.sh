@@ -38,22 +38,12 @@ ansible-playbook playbooks/deploy-run-eco-gotests.yaml \
   -e 'eco_worker_label="" eco_cnf_core_net_switch_user="" eco_cnf_core_net_switch_pass=""' \
   -e "additional_test_env_variables=\"${ECO_GOTESTS_ENV_VARS}\""
 
-seed_rc=0
+# Register the freshly prepared report directory before starting the suite.
+echo /tmp/eco_gotests_seedgeneration/report > "${SHARED_DIR}/ibi-rp-seedgen-dir"
 ansible-playbook playbooks/ran/ibu-run-seedgeneration.yml \
   -i inventories/cnf/switch-config.yaml \
   -e "spoke_cluster=${SEED_SPOKE_CLUSTER}" \
-  -e 'eco_gotest_dir=/tmp/eco_gotests_seedgeneration' || seed_rc=$?
+  -e 'eco_gotest_dir=/tmp/eco_gotests_seedgeneration'
 
-# Collect JUnit XMLs, console logs, and k8sreporter files even if tests fail.
-ansible-playbook playbooks/collect-eco-gotests-artifacts.yaml \
-  -i inventories/cnf/switch-config.yaml \
-  -e 'eco_gotests_features=seedgeneration' \
-  -e "artifact_dir=${ARTIFACT_DIR}" \
-  -e "hub_clusterconfigs_path=/home/telcov10n/project/generated/${CLUSTER_NAME}" \
-  || echo "Warning: seed-generation artifact collection failed"
-
-if [[ "$seed_rc" -eq 0 ]]; then
-  printf '%s\n' "${SEED_IMAGE}" > "${SHARED_DIR}/arm-ibx-seed-image"
-  echo "Seed image: ${SEED_IMAGE}"
-fi
-exit "$seed_rc"
+# With errexit, only successful seed generation can publish this image.
+printf '%s\n' "${SEED_IMAGE}" > "${SHARED_DIR}/arm-ibx-seed-image"

@@ -1,0 +1,1 @@
+../../ibi-target-preinstall/telcov10n-functional-cnf-ran-ibi-target-preinstall-commands.sh

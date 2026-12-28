@@ -149,11 +149,25 @@ BASTION_IP=$(grep -oP '(?<=ansible_host: ).*' "${CNF_INVENTORY_PATH}/host_vars/b
 BASTION_USER=$(grep -oP '(?<=ansible_user: ).*' "${CNF_INVENTORY_PATH}/group_vars/all.yaml" | sed "s/'//g")
 
 # Continue after suite failures in both workflows. SSH and setup errors still fail the step.
+upgrade_command='cd /tmp/eco_gotests || exit 1; ./eco-gotests-run.sh || true'
+if [[ "${ARM_IBX:-false}" == true ]]; then
+  echo /tmp/eco_gotests/report > "${SHARED_DIR}/ibi-rp-upgrade-dir"
+  # Keep the runner status for the final report. Reserve 125 for a setup failure.
+  upgrade_command='cd /tmp/eco_gotests || exit 125; ./eco-gotests-run.sh'
+fi
+upgrade_rc=0
 echo "Run eco-gotests via SSH tunnel"
 ssh -o ServerAliveInterval=60 -o ServerAliveCountMax=3 \
   -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
   "${BASTION_USER}@${BASTION_IP}" -i "${PROJECT_DIR}/temp_ssh_key" \
-  'cd /tmp/eco_gotests || exit 1; ./eco-gotests-run.sh || true'
+  "$upgrade_command" || upgrade_rc=$?
+if [[ "${ARM_IBX:-false}" == true ]]; then
+  printf '%s\n' "$upgrade_rc" > "${SHARED_DIR}/arm-ibx-upgrade-exit-code"
+  # Defer suite failures until the consolidated report, as in the IBU lane.
+  if (( upgrade_rc >= 125 )); then exit "$upgrade_rc"; fi
+elif (( upgrade_rc != 0 )); then
+  exit "$upgrade_rc"
+fi
 
 echo "Gather artifacts from bastion"
 mkdir -p "${ARTIFACT_DIR}/junit_eco_gotests_upgrade"

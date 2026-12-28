@@ -4,11 +4,21 @@ workflow:
     Deploy the ARM seed SNO and generate its seed image in the disconnected
     registry. Resolve and mirror the target release, then reinstall the same
     spoke at that version using the target ZTP configuration and upgrade it
-    in place with the generated seed image. Clean up the spoke, prepare the hub for IBI, then run the
-    IBI preinstall suite with the ARM seed image and target site config.
+    in place with the generated seed image. Clean up the spoke, prepare the
+    hub for IBI, then preinstall the ARM seed using the target site config.
     Deploy the preinstalled spoke through the IBI ClusterInstance overlay,
-    run deploymenttypes, and verify the test results.
+    run deploymenttypes, preinstall the same host again and test Image-Based
+    Break/Fix. Publish the consolidated results even when a test fails.
   steps:
+    env:
+      IBI_REPLACEMENT_PREINSTALL_ENABLED: "true"
+      IBI_IBBF_ENABLED: "true"
+      REPORTPORTAL_FILES: .reportportal_url_arm_ibx
+      METRICS_LIST: "hub_general_ocp,spoke_general_ocp,acm,talm"
+      JUNIT_REPORT_DIR_FILE: bastion_junit_report_dir
+      JUNIT_REQUIRED_RESULT_FILES: >-
+        arm-ibx-collection-exit-code arm-ibx-upgrade-exit-code
+        ibi-deploymenttypes-exit-code arm-ibx-replacement-exit-code ibi-ibbf-exit-code
     pre:
     # Hub setup — kni-qe-133 deployed at VERSION.
     - ref: telcov10n-functional-cnf-ran-hub-deploy
@@ -36,3 +46,13 @@ workflow:
     - ref: telcov10n-functional-cnf-ran-ibu-target-deploy-spoke-sno
     # Phase 11: Run deploymenttypes against the newly installed IBI spoke.
     - ref: telcov10n-functional-cnf-ran-ibi-deploymenttypes
+    # Phase 12: Preinstall helix95 again without deleting the hub's cluster identity.
+    - ref: telcov10n-functional-cnf-ran-arm-ibx-replacement-preinstall
+    # Phase 13: Exercise the reinstall and policy checks in gitopsztp.
+    - ref: telcov10n-functional-cnf-ran-ibi-ibbf
+    post:
+    # Phase 14: Publish the same JUnit set that the final RAN check verifies.
+    - ref: telcov10n-functional-cnf-ran-arm-ibx-process-junit-reports
+    - ref: telcov10n-functional-report
+    - ref: telcov10n-functional-cnf-ran-send-slack-notification
+    - ref: telcov10n-verify-junit-reports-bastion
