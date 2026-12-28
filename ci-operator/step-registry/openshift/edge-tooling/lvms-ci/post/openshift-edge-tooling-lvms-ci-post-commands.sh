@@ -8,6 +8,54 @@ else
     GCSWEB_JOB_URL="https://gcs.ci.openshift.org/gcs/test-platform-results-public/logs/${JOB_NAME}/${BUILD_ID}"
 fi
 
+# Spyglass previews the downloaded copy of the report in a sandboxed frame,
+# where some report features do not work. Add a link to the original report
+# of this run directly below the report heading of the copy. The original
+# report is not changed. If the heading is not found or the link cannot be
+# added, keep the copy as downloaded and do not fail the step.
+add_full_report_link() {
+    local -r preview_file="$1"
+    local -r report_url="$2"
+    local -r tmp_file="${ARTIFACT_DIR}/.full-report-link.tmp"
+
+    local link_url
+    if link_url="$(jq -rn --arg url "${report_url}" '$url | @html')" &&
+        FULL_REPORT_LINK="<br><a href=\"${link_url}\" target=\"_blank\" rel=\"noopener\">Open full report</a><br>" \
+        LC_ALL=C awk '
+            # Look for the report heading only after </head>, then insert the
+            # link right after the first </h1> that closes it. Exit with an
+            # error if there is no such heading.
+            BEGIN { link = ENVIRON["FULL_REPORT_LINK"]; state = 0 }
+            {
+                out = ""
+                rest = $0
+                if (state == 0 && (i = index(rest, "</head>")) > 0) {
+                    state = 1
+                    out = substr(rest, 1, i + 6)
+                    rest = substr(rest, i + 7)
+                }
+                if (state == 1 && (i = index(rest, "<h1 id=\"report-title\"")) > 0) {
+                    state = 2
+                    out = out substr(rest, 1, i - 1)
+                    rest = substr(rest, i)
+                }
+                if (state == 2 && (i = index(rest, "</h1>")) > 0) {
+                    state = 3
+                    out = out substr(rest, 1, i + 4) link
+                    rest = substr(rest, i + 5)
+                }
+                print out rest
+            }
+            END { exit (state == 3 ? 0 : 1) }
+        ' "${preview_file}" > "${tmp_file}" &&
+        mv -f "${tmp_file}" "${preview_file}"; then
+        echo "Added the full report link to the preview."
+    else
+        rm -f "${tmp_file}" || true
+        echo "WARNING: Could not add the full report link. Keeping the preview as downloaded."
+    fi
+}
+
 download_report() {
     local -r report_name="report-lvm-operator-ci-doctor.html"
     local -r report_url="${GCSWEB_JOB_URL}/artifacts/lvms-ci-doctor/openshift-edge-tooling-lvms-ci-doctor/artifacts/${report_name}"
@@ -17,21 +65,7 @@ download_report() {
     curl -sSfL --retry 3 --max-time 300 -o "${output_file}" "${report_url}"
     echo "Report downloaded successfully."
 
-    # Spyglass also lists custom-link-*.html pages. Link to the original report
-    # of this run, which keeps all report features, in a new browser tab. A
-    # failure here must not change the result of the step.
-    local link_url
-    if ! link_url="$(jq -rn --arg url "${report_url}" '$url | @html')" ||
-        ! cat > "${ARTIFACT_DIR}/custom-link-${report_name}" <<EOF
-<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="utf-8"><title>Open the original LVMS CI Doctor report</title></head>
-<body><p><a href="${link_url}" target="_blank" rel="noopener">Open the original LVMS CI Doctor report</a> in a new tab.</p></body>
-</html>
-EOF
-    then
-        echo "WARNING: Failed to write the report link page."
-    fi
+    add_full_report_link "${output_file}" "${report_url}"
 }
 
 #
