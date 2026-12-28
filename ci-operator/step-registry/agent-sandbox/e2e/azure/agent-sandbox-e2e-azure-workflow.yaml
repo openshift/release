@@ -3,6 +3,7 @@ workflow:
   steps:
     env:
       AGENT_SANDBOX_INSTALL: "true"
+      AGENT_SANDBOX_VERIFY_DOWNSTREAM: "true"
       SANDBOX_RUNTIME_CLASS: "default"
       COMPUTE_NODE_REPLICAS: "2"
     pre:
@@ -10,6 +11,7 @@ workflow:
     - ref: agent-sandbox-install-operator
     test:
     - ref: agent-sandbox-e2e-test
+    - ref: agent-sandbox-verify-downstream
     post:
     - chain: ipi-azure-post
   documentation: |-
@@ -17,3 +19,9 @@ workflow:
     (without OSC), then runs runtime-class e2e tests using the cluster's
     default runtime to validate SandboxTemplate, WarmPool, and SandboxClaim
     lifecycle.
+
+    The test phase also runs agent-sandbox-verify-downstream, which checks the
+    downstream-only OpenShift configuration: Konflux image mirror sets,
+    service-ca serving certificates, HTTPS metrics, ServiceMonitor TLS,
+    hardened NetworkPolicies, TLS-profile RBAC and adherence, the optional
+    router config file, and the downstream CSV annotations and metrics.
