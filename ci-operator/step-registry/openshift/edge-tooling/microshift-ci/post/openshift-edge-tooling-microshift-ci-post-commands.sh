@@ -22,15 +22,24 @@ add_full_report_link() {
     if link_url="$(jq -rn --arg url "${report_url}" '$url | @html')" &&
         FULL_REPORT_LINK="<br><a href=\"${link_url}\" target=\"_blank\" rel=\"noopener\">Open full report</a><br>" \
         LC_ALL=C awk '
-            # Print the link after the first line that holds only the report
-            # heading. Exit with an error if there is no such line.
-            !added && /^[ \t]*<h1 id="report-title"><\/h1>[ \t\r]*$/ {
+            # Print the link after the first line outside <script> elements
+            # that holds only the report heading. Exit with an error if there
+            # is no such line.
+            !added && !in_script && /^[ \t]*<h1 id="report-title"><\/h1>[ \t\r]*$/ {
                 print
                 print ENVIRON["FULL_REPORT_LINK"]
                 added = 1
                 next
             }
-            { print }
+            {
+                print
+                # Track whether the next line starts inside a <script> element.
+                rest = tolower($0)
+                while ((i = index(rest, (in_script ? "</script" : "<script"))) > 0) {
+                    in_script = !in_script
+                    rest = substr(rest, i + 1)
+                }
+            }
             END { exit !added }
         ' "${preview_file}" > "${tmp_file}" &&
         mv -f "${tmp_file}" "${preview_file}"; then
