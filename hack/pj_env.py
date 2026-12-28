@@ -25,7 +25,7 @@ import sys
 
 
 def main():
-    if len(sys.argv) < 4:
+    if len(sys.argv) < 5:
         print(
             'Usage: repo base_ref pull_number author [cmd...]',
             file=sys.stderr)
