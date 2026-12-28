@@ -3,11 +3,21 @@ set -e
 set -o pipefail
 set -x
 
+if [[ -f ${SHARED_DIR}/nrop-param-overrides.sh ]]; then
+    source ${SHARED_DIR}/nrop-param-overrides.sh
+fi
+
 ECO_CI_CD_INVENTORY_PATH="/eco-ci-cd/inventories/ocp-deployment"
 
 echo "Checking if the job should be skipped..."
 if [ -f "${SHARED_DIR}/skip.txt" ]; then
   echo "Detected skip.txt file — skipping the job"
+  exit 0
+fi
+
+echo "RUN_POD_TESTS=${RUN_POD_TESTS}"
+if [[ "${RUN_POD_TESTS}" != "true" ]]; then
+  echo "RUN_POD_TESTS is not true, skipping pod e2e."
   exit 0
 fi
 
@@ -24,9 +34,7 @@ for file in ${SHARED_DIR}/*; do
 done
 
 echo "Set CLUSTER_NAME env var"
-if [[ -n "${MULTISTAGE_PARAM_OVERRIDE_CLUSTER_NAME:-}" ]]; then
-    CLUSTER_NAME="${MULTISTAGE_PARAM_OVERRIDE_CLUSTER_NAME}"
-elif [[ -f "${SHARED_DIR}/cluster_name" ]]; then
+if [[ -z ${NROP_CLUSTER_NAME_OVERRIDDEN:-} && -f ${SHARED_DIR}/cluster_name ]]; then
     CLUSTER_NAME=$(cat "${SHARED_DIR}/cluster_name")
 fi
 
@@ -36,8 +44,9 @@ echo CLUSTER_NAME=${CLUSTER_NAME}
 if [[ -f "${SHARED_DIR}/disconnected" ]]; then
     DISCONNECTED=$(cat "${SHARED_DIR}/disconnected")
 fi
+DISCONNECTED=${DISCONNECTED:-}
 
-export DISCONNECTED=${DISCONNECTED}
+export DISCONNECTED
 echo DISCONNECTED=${DISCONNECTED}
 
 
