@@ -7,10 +7,18 @@ echo "Installing KServe inference stack dependencies"
 
 export KUBECONFIG="${SHARED_DIR}/kubeconfig"
 
-OCP_MINOR=$(oc get clusterversion version -o jsonpath='{.status.desired.version}' | cut -d. -f2)
-echo "Detected OCP minor version: 4.${OCP_MINOR}"
+OCP_VERSION=$(oc get clusterversion version -o jsonpath='{.status.desired.version}')
+OCP_MAJOR=$(echo "${OCP_VERSION}" | cut -d. -f1)
+OCP_MINOR=$(echo "${OCP_VERSION}" | cut -d. -f2)
+echo "Detected OCP version: ${OCP_VERSION} (major=${OCP_MAJOR}, minor=${OCP_MINOR})"
 
-if [[ "${OCP_MINOR}" -ge 21 ]]; then
+if ! [[ "${OCP_MAJOR}" =~ ^[0-9]+$ ]] || ! [[ "${OCP_MINOR}" =~ ^[0-9]+$ ]]; then
+    echo "ERROR: unable to parse OCP major/minor from desired version '${OCP_VERSION}'"
+    exit 1
+fi
+
+# OCP >= 4.21 (including all of 5.x) uses RawDeployment with RHOAI 3.x.
+if [[ "${OCP_MAJOR}" -gt 4 ]] || { [[ "${OCP_MAJOR}" -eq 4 ]] && [[ "${OCP_MINOR}" -ge 21 ]]; }; then
     KSERVE_MODE="RawDeployment"
     if [[ "${RHOAI_CHANNEL}" != stable-3.* ]]; then
         echo "OCP >= 4.21 requires RHOAI 3.x; overriding RHOAI_CHANNEL from '${RHOAI_CHANNEL}' to 'stable-3.x'"
