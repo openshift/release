@@ -7,6 +7,10 @@ base_images:
     name: "4.22"
     namespace: ocp
     tag: aws-efs-csi-operator-create-efs
+  cbo-tests:
+    name: "5.1"
+    namespace: ocp
+    tag: cluster-baremetal-operator
   cli:
     name: "4.22"
     namespace: ocp
@@ -4839,6 +4843,52 @@ tests:
       timeout: 1h0m0s
     workflow: baremetal-lab-ipi-virtual-media
   timeout: 12h0m0s
+- as: metal-ipi-ovn-vmedia-firmware-update-dell-ocpbugs-153279
+  capabilities:
+  - intranet
+  cron: 0 0 31 2 *
+  steps:
+    cluster_profile: equinix-ocp-metal-qe
+    env:
+      AUX_HOST: openshift-qe-metal-ci.ocp.eng.rdu2.dc.redhat.com
+      RESERVE_BOOTSTRAP: "false"
+      TEST_SUITE: cluster-baremetal-operator/firmware
+      VENDOR: dell
+      architecture: amd64
+      masters: "3"
+      workers: "2"
+    test:
+    - as: baremetal-lab-verify-firmware-fix-payload
+      cli: latest
+      commands: |
+        set -o nounset
+        set -o errexit
+        set -o pipefail
+        ns=openshift-machine-api
+        version="$(oc get clusterversion version -o jsonpath='{.status.desired.version}')"
+        echo "Cluster version: ${version}"
+        if [[ "${version}" != 4.22.0-0.nightly-* || "${version}" < 4.22.0-0.nightly-2026-12-24-151000 ]]; then
+          echo "FAIL: installed ${version}, want 4.22.0-0.nightly-2026-12-24-151000 or later"
+          echo "(first nightly with ironic rebuilt from openshift/ironic-image@182da8b2, the OCPBUGS-153279 fix)"
+          exit 1
+        fi
+        host="$(oc -n "${ns}" get bmh -o name | head -1 | sed 's|^baremetalhost/||')"
+        vendor="$(oc -n "${ns}" get hardwaredata "${host}" -o jsonpath='{.spec.hardware.firmware.bios.vendor}')"
+        echo "BMH ${host} hardware vendor: ${vendor}"
+        if [[ "${vendor}" != Dell* ]]; then
+          echo "FAIL: expected Dell hardware (VENDOR=dell), got '${vendor}'"
+          exit 1
+        fi
+        echo "OK: payload carries the OCPBUGS-153279 fix and Dell hardware is reserved"
+      from: cli
+      resources:
+        requests:
+          cpu: 10m
+          memory: 100Mi
+      timeout: 10m0s
+    - ref: baremetal-lab-test-cbo-extension
+    workflow: baremetal-lab-ipi-virtual-media
+  timeout: 16h0m0s
 - as: ibmcloud-short-cert-rotation-f28
   cron: 0 0 31 2 *
   steps:
