@@ -117,6 +117,132 @@ ossm_ensure_bookinfo_podmonitor_script() {
     chmod a+x "${script}"
 }
 
+mcpchecker_ensure_bookinfo_ci_deps() {
+    if command -v envsubst >/dev/null 2>&1; then
+        return 0
+    fi
+    echo "envsubst not found; installing gettext for Kiali bookinfo traffic generator"
+    if command -v microdnf >/dev/null 2>&1; then
+        microdnf install -y gettext gettext-envsubst 2>/dev/null \
+            || microdnf install -y gettext 2>/dev/null || true
+    elif command -v dnf >/dev/null 2>&1; then
+        dnf install -y gettext 2>/dev/null || true
+    fi
+    if ! command -v envsubst >/dev/null 2>&1; then
+        echo "WARNING: envsubst still missing; bookinfo -tg may fail" >&2
+    fi
+}
+
+ossm_prepare_bookinfo_namespace() {
+    local ns="$1"
+    local rev="$2"
+    if ! oc get namespace "${ns}" >/dev/null 2>&1; then
+        oc create namespace "${ns}"
+    fi
+    oc label namespace "${ns}" istio-injection- 2>/dev/null || true
+    oc label namespace "${ns}" istio-discovery=enabled "istio.io/rev=${rev}" --overwrite
+}
+
+ossm_kiali_api_token() {
+    local cp_ns="$1"
+    local token=""
+    token="$(oc whoami -t 2>/dev/null || true)"
+    if [[ -n "${token}" ]]; then
+        printf '%s' "${token}"
+        return 0
+    fi
+    local sa="mcpchecker-kiali-api"
+    echo "oc whoami -t unavailable; minting SA token ${cp_ns}/${sa}" >&2
+    oc get sa "${sa}" -n "${cp_ns}" >/dev/null 2>&1 || oc create sa "${sa}" -n "${cp_ns}"
+    if ! oc get clusterrolebinding "${sa}" >/dev/null 2>&1; then
+        oc create clusterrolebinding "${sa}" \
+            --clusterrole=cluster-admin \
+            --serviceaccount="${cp_ns}:${sa}"
+    fi
+    oc create token "${sa}" -n "${cp_ns}" --duration=2h
+}
+
+ossm_validate_bookinfo_kiali_health() {
+    local cp_ns="$1"
+    local ns="$2"
+    local wl="${BOOKINFO_HEALTH_WORKLOAD:-productpage-v1}"
+    local cluster_name="${BOOKINFO_KIALI_CLUSTER_NAME:-Kubernetes}"
+    local max_wait="${BOOKINFO_HEALTH_WAIT_SECONDS:-300}"
+    local retry="${BOOKINFO_HEALTH_RETRY_SECONDS:-5}"
+    local elapsed=0
+    local kiali_host token api_path status response last_response last_api_url
+
+    echo "==> Waiting for Bookinfo pods Ready in ${ns} (after mesh labels/restart)"
+    if ! oc wait --for=condition=Ready pods --all -n "${ns}" --timeout="${max_wait}s"; then
+        echo "ERROR: Bookinfo pods not Ready in ${ns}" >&2
+        oc get pods -n "${ns}" -o wide >&2 || true
+        return 1
+    fi
+
+    echo "==> Kiali health check: waiting for ${ns}/${wl} to be Healthy (cluster=${cluster_name})"
+    kiali_host="$(oc -n "${cp_ns}" get route kiali -o jsonpath='{.spec.host}' 2>/dev/null || true)"
+    if [[ -z "${kiali_host}" ]]; then
+        echo "ERROR: Kiali route not found in namespace ${cp_ns}" >&2
+        return 1
+    fi
+    token="$(ossm_kiali_api_token "${cp_ns}")"
+    if [[ -z "${token}" ]]; then
+        echo "ERROR: could not obtain a bearer token for Kiali API auth" >&2
+        return 1
+    fi
+
+    api_path="/api/clusters/workloads?health=true&istioResources=true&namespaces=${ns}&clusterName=${cluster_name}"
+    last_response=""
+    last_api_url=""
+    while true; do
+        status=""
+        for api_url in "https://${kiali_host}/kiali${api_path}" "https://${kiali_host}${api_path}"; do
+            response="$(curl -ksS --max-time 20 -H "Authorization: Bearer ${token}" "${api_url}" 2>/dev/null || true)"
+            last_response="${response}"
+            last_api_url="${api_url}"
+            if command -v jq >/dev/null 2>&1; then
+                status="$(printf '%s' "${response}" | jq -r --arg ns "${ns}" --arg wl "${wl}" \
+                    '.workloads[]? | select(.namespace == $ns and .name == $wl) | .health.status.status' 2>/dev/null | head -n1 || true)"
+            elif echo "${response}" | tr -d '\n\r' | grep -Eq "\"name\":\"${wl}\".*\"namespace\":\"${ns}\".*\"status\":\{\"status\":\"Healthy\""; then
+                status="Healthy"
+            fi
+            [[ "${status}" == "Healthy" ]] && break
+        done
+        if [[ "${status}" == "Healthy" ]]; then
+            echo "==> Kiali health check OK: ${ns}/${wl} is Healthy"
+            return 0
+        fi
+        if (( elapsed >= max_wait )); then
+            echo "ERROR: timed out after ${max_wait}s waiting for ${ns}/${wl} Healthy via Kiali API (last=${status:-missing})" >&2
+            echo "ERROR: last Kiali API URL: ${last_api_url}" >&2
+            if [[ -n "${last_response}" ]]; then
+                echo "ERROR: last response (first 500 bytes):" >&2
+                printf '%s' "${last_response}" | head -c 500 >&2
+                echo "" >&2
+            fi
+            return 1
+        fi
+        echo -n "."
+        sleep "${retry}"
+        elapsed=$((elapsed + retry))
+    done
+}
+
+mcpchecker_install_bookinfo_for_eval() {
+    local cp_ns="$1"
+    local ns="$2"
+    local rev="$3"
+    mcpchecker_ensure_bookinfo_ci_deps
+    make fetch-bookinfo-hack
+    ossm_ensure_bookinfo_podmonitor_script
+    ossm_prepare_bookinfo_namespace "${ns}" "${rev}"
+    make install-bookinfo-openshift KUBERNETES_CLI=oc \
+        BOOKINFO_CP_NAMESPACE="${cp_ns}" \
+        BOOKINFO_NAMESPACE="${ns}" \
+        BOOKINFO_ISTIO_REVISION="${rev}"
+    ossm_validate_bookinfo_kiali_health "${cp_ns}" "${ns}"
+}
+
 cleanup() {
     make stop-server || true
     if [[ "${netobserv_port_forward}" == true ]]; then
@@ -128,10 +254,12 @@ cleanup() {
     if [[ "${kiali_port_forward}" == true ]] && [[ -f .kiali-pf.pid ]]; then
         kill "$(cat .kiali-pf.pid)" 2>/dev/null || true
     fi
-    if [[ "${kiali_suite}" == true ]]; then
+    if [[ "${kiali_suite}" == true ]] && [[ "${MCPCHECKER_EVAL_SKIP_CLEANUP:-}" != "1" ]]; then
         make clean-kiali-openshift KUBERNETES_CLI=oc \
             BOOKINFO_CP_NAMESPACE="${kiali_cp_namespace:-istio-system}" \
             BOOKINFO_NAMESPACE="${bookinfo_namespace:-bookinfo}" || true
+    elif [[ "${kiali_suite}" == true ]]; then
+        echo "MCPCHECKER_EVAL_SKIP_CLEANUP=1: leaving Kiali/Bookinfo installed for debugging" >&2
     fi
 }
 trap cleanup EXIT
@@ -248,29 +376,16 @@ case "${EVAL_SUITE:-}" in
                 ISTIO_VERSION="${ISTIO_VERSION}"
             bash hack/kiali/install-ossm-release.sh -c oc -cpn "${kiali_cp_namespace}" \
                 install-kiali-support
-            make fetch-bookinfo-hack
-            ossm_ensure_bookinfo_podmonitor_script
-            make install-bookinfo-openshift KUBERNETES_CLI=oc \
-                BOOKINFO_CP_NAMESPACE="${kiali_cp_namespace}" \
-                BOOKINFO_NAMESPACE="${bookinfo_namespace}"
-            make validate-bookinfo-kiali-health KUBERNETES_CLI=oc \
-                BOOKINFO_CP_NAMESPACE="${kiali_cp_namespace}" \
-                BOOKINFO_NAMESPACE="${bookinfo_namespace}"
+            mcpchecker_install_bookinfo_for_eval "${kiali_cp_namespace}" \
+                "${bookinfo_namespace}" "${bookinfo_istio_revision}"
         elif ! oc -n "${bookinfo_namespace}" get deployment/productpage-v1 >/dev/null 2>&1; then
             if ! oc get istiorevisiontag "${bookinfo_istio_revision}" >/dev/null 2>&1 \
                 && ! oc get istio "${bookinfo_istio_revision}" >/dev/null 2>&1; then
                 echo "ERROR: Bookinfo eval requires Istio revision ${bookinfo_istio_revision} (IstioRevisionTag or Istio CR)" >&2
                 exit 1
             fi
-            make fetch-bookinfo-hack
-            ossm_ensure_bookinfo_podmonitor_script
-            make install-bookinfo-openshift KUBERNETES_CLI=oc \
-                BOOKINFO_CP_NAMESPACE="${kiali_cp_namespace}" \
-                BOOKINFO_NAMESPACE="${bookinfo_namespace}" \
-                BOOKINFO_ISTIO_REVISION="${bookinfo_istio_revision}"
-            make validate-bookinfo-kiali-health KUBERNETES_CLI=oc \
-                BOOKINFO_CP_NAMESPACE="${kiali_cp_namespace}" \
-                BOOKINFO_NAMESPACE="${bookinfo_namespace}"
+            mcpchecker_install_bookinfo_for_eval "${kiali_cp_namespace}" \
+                "${bookinfo_namespace}" "${bookinfo_istio_revision}"
         fi
         if ! ( : > /dev/tcp/127.0.0.1/20001 ) 2>/dev/null; then
             oc -n "${kiali_cp_namespace}" port-forward svc/kiali 20001:20001 >/dev/null 2>&1 &

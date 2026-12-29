@@ -71,7 +71,11 @@ The `kiali` suite installs OSSM/Sail operators, patches the Kiali operator
 `Subscription` so `KIALI_CR_ALLOWED_NAMESPACES=**` (the Kiali CR lives in
 `istio-system`), then runs `ossm-install-istio`, Bookinfo, and health checks.
 It port-forwards the Kiali console to `localhost:20001` for the MCP toolset
-config and runs `make clean-kiali-openshift` on exit.
+config and runs `make clean-kiali-openshift` on exit. Use `TOOLSETS=core,config,ossm`
+(the server registers the Kiali tools under the `ossm` toolset name on release-1.0).
+CI-only Kiali/OSSM helpers (subscription patch, IPI-safe Kiali health check, `envsubst`
+install) live in the eval `*-commands.sh` because release-1.0 of openshift-mcp-server is
+frozen; the step-registry also allows only `*-commands.sh` files per ref (no extra `.sh`).
 
 ## Usage
 
