@@ -21,6 +21,20 @@ else
 fi
 GCS_BASE="gs://test-platform-results-public/${GCS_JOB_PATH}"
 
+# The metal-tests artifacts may still be uploading when this step starts. Prow
+# writes the step's finished.json after the upload attempt, whatever the test
+# result, so wait up to 5 minutes for it to exist before listing the artifacts.
+METAL_TESTS_FINISHED="${GCS_BASE}/artifacts/${JOB_NAME_SAFE}/openshift-microshift-e2e-metal-tests/finished.json"
+waited=0
+until gsutil -q stat "${METAL_TESTS_FINISHED}"; do
+    if [ "${waited}" -ge 300 ]; then
+        echo "WARNING: metal-tests artifact upload was not confirmed after ${waited}s, the PCP dashboard may be missing guest archives"
+        break
+    fi
+    sleep 10
+    waited=$((waited + 10))
+done
+
 # Find the scenario-info files in the artifacts of this test
 SCENARIO_GCS="${GCS_BASE}/artifacts/${JOB_NAME_SAFE}/openshift-microshift-e2e-metal-tests/artifacts/scenario-info/"
 SCENARIO_FILES=$(gsutil ls -r "${SCENARIO_GCS}" 2>/dev/null | grep -E '(pcp-archives\.tar(\.gz)?|junit\.xml)$' || true)
