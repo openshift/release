@@ -38,6 +38,7 @@ main() {
         -i ./inventories/ocp-deployment/build-inventory.py \
         -e spoke_cluster="${SPOKE_CLUSTER}" \
         -e spoke_kubeconfig="${SPOKE_KUBECONFIG}" \
+        -e hub_kubeconfig="${HUB_KUBECONFIG}" \
         -e report_headline="'${REPORT_HEADLINE:-}'" \
         ${DEBUG_FLAG}
 
