@@ -38,8 +38,22 @@ proxy_host = "registry-proxy.engineering.redhat.com/"
 brew_host = "brew.registry.redhat.io/"
 digest_re = re.compile(r"sha256:[0-9a-f]{64}")
 
+def strip_inline_comment(value):
+    in_quote = None
+    for index, char in enumerate(value):
+        if in_quote:
+            if char == in_quote:
+                in_quote = None
+            continue
+        if char in ("'", '"'):
+            in_quote = char
+            continue
+        if char == "#":
+            return value[:index].rstrip()
+    return value
+
 def coerce(value):
-    value = value.strip()
+    value = strip_inline_comment(value).strip()
     if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
         value = value[1:-1]
     if value == "true":
@@ -57,10 +71,11 @@ def parse_upgrade(text):
     section = None
     current = None
     for raw in text.splitlines():
-        if not raw.strip() or raw.lstrip().startswith("#"):
+        stripped = strip_inline_comment(raw)
+        if not stripped.strip() or stripped.lstrip().startswith("#"):
             continue
-        indent = len(raw) - len(raw.lstrip(" "))
-        line = raw.strip()
+        indent = len(stripped) - len(stripped.lstrip(" "))
+        line = stripped.strip()
         if indent == 0:
             key, _, val = line.partition(":")
             key = key.strip()
@@ -95,6 +110,23 @@ def parse_upgrade(text):
         raise SystemExit(f"cannot parse line: {raw}")
     return root
 
+def load_upgrade(text):
+    try:
+        import yaml
+    except ImportError:
+        yaml = None
+    if yaml is not None:
+        loaded = yaml.safe_load(text)
+        if not isinstance(loaded, dict):
+            raise SystemExit("upgrade file is not a YAML mapping")
+        catalogs = loaded.get("catalogs") or {}
+        images = loaded.get("images") or {}
+        loaded["catalogs"] = {str(key): (value or {}) for key, value in catalogs.items()}
+        loaded["images"] = {str(key): (value or {}) for key, value in images.items()}
+        loaded.setdefault("mirror", {})
+        return loaded
+    return parse_upgrade(text)
+
 def require(item, field):
     value = item.get(field)
     if not isinstance(value, str) or not value:
@@ -102,7 +134,7 @@ def require(item, field):
     return value
 
 with open(path, encoding="utf-8") as handle:
-    document = parse_upgrade(handle.read())
+    document = load_upgrade(handle.read())
 
 catalogs = document["catalogs"]
 if version not in catalogs:
@@ -325,9 +357,6 @@ spec:
   priority: 1000
   grpcPodConfig:
     securityContextConfig: restricted
-  updateStrategy:
-    registryPoll:
-      interval: 5m
 EOF
 
 echo "Waiting for catalog ${CATALOG_NAME} to become READY and serve ${CATALOG_DIGEST}"

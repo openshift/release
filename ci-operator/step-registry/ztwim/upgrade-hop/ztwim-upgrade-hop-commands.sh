@@ -33,6 +33,11 @@ if [[ -z "${catalog_pod}" ]]; then
     echo "catalog pod for ${CATALOG_NAME} was not found" >&2
     exit 1
 fi
+catalog_image_id="$(oc get pod -n "${CATALOG_NAMESPACE}" "${catalog_pod}" -o jsonpath='{.status.containerStatuses[0].imageID}' 2>/dev/null || true)"
+if [[ "${catalog_image_id}" != *"${CATALOG_DIGEST}"* ]]; then
+    echo "catalog pod ${catalog_pod} is not serving ${CATALOG_DIGEST} (imageID=${catalog_image_id:-<none>})" >&2
+    exit 1
+fi
 
 echo "Reading ${CHANNEL_PATH} from ${catalog_pod}"
 channel_file="$(mktemp)"
@@ -63,21 +68,21 @@ for entry in entries:
         raise SystemExit(f"duplicate channel entry {name}")
     by_name[name] = entry
 
-starts = [entry for entry in entries if "replaces" not in entry]
-if len(starts) != 1:
-    names = ", ".join(entry["name"] for entry in starts) or "<none>"
-    raise SystemExit(f"expected one CSV with no replaces, found {names}")
-
+# OLM allows the oldest remaining entry to replace a CSV that is no longer
+# in this channel. Treat a missing or out-of-channel replaces as a start.
+starts = []
 next_of = {}
 for entry in entries:
-    if "replaces" not in entry:
+    previous = entry.get("replaces")
+    if not previous or previous not in by_name:
+        starts.append(entry)
         continue
-    previous = entry["replaces"]
-    if previous not in by_name:
-        raise SystemExit(f"{entry['name']} replaces unknown {previous}")
     if previous in next_of:
         raise SystemExit(f"{previous} is replaced by both {next_of[previous]} and {entry['name']}")
     next_of[previous] = entry["name"]
+if len(starts) != 1:
+    names = ", ".join(entry["name"] for entry in starts) or "<none>"
+    raise SystemExit(f"expected one channel start, found {names}")
 
 ordered = [starts[0]["name"]]
 seen = set(ordered)

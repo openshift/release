@@ -50,11 +50,13 @@ related_text = "\n".join(related)
 
 running = []
 for pod in pods.get("items") or []:
+    if (pod.get("status") or {}).get("phase") != "Running":
+        continue
     for status in (pod.get("status") or {}).get("containerStatuses") or []:
+        if "running" not in ((status.get("state") or {})):
+            continue
         running.append(status.get("imageID") or "")
         running.append(status.get("image") or "")
-    for container in ((pod.get("spec") or {}).get("containers") or []):
-        running.append(container.get("image") or "")
 running_text = "\n".join(running)
 
 failed = False
