@@ -55,6 +55,7 @@ EXTRA_VARS="${EXTRA_VARS} test_env=${TEST_ENV}"
 EXTRA_VARS="${EXTRA_VARS} disconnected=${DISCONNECTED}"
 EXTRA_VARS="${EXTRA_VARS} test_phase=${TEST_PHASE}"
 EXTRA_VARS="${EXTRA_VARS} ginkgo_label='${GINKGO_LABEL}'"
+EXTRA_VARS="${EXTRA_VARS} ginkgo_focus='${GINKGO_FOCUS}'"
 
 
 cd /eco-ci-cd/
