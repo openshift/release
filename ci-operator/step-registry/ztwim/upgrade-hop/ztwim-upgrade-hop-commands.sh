@@ -187,7 +187,6 @@ wait_csv_succeeded() {
 }
 
 wait_deployment() {
-    local available=""
     for _ in $(seq 1 30); do
         if oc get deployment "${DEPLOY}" -n "${NS}" >/dev/null 2>&1; then
             oc wait --for=condition=Available "deployment/${DEPLOY}" -n "${NS}" --timeout=10m
