@@ -1,0 +1,60 @@
+build_root:
+  image_stream_tag:
+    name: ci-tools-build-root
+    namespace: ci
+    tag: latest
+releases:
+  latest:
+    candidate:
+      product: ocp
+      stream: nightly
+      version: "5.0"
+resources:
+  '*':
+    requests:
+      cpu: 100m
+      memory: 200Mi
+tests:
+- always_run: false
+  as: data-path-9nodes
+  reporter_config:
+    channel: '#ocp-qe-scale-ci-results'
+    job_states_to_report:
+    - success
+    - failure
+    - error
+    report_template: '{{if eq .Status.State "success"}} :white_check_mark: Job *{{.Spec.Job}}*
+      ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs> :white_check_mark:
+      {{else}} :warning:  Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View
+      logs> :warning: {{end}}'
+  steps:
+    allow_skip_on_success: true
+    cluster_profile: ibmcloud-qe
+    env:
+      COMPUTE_NODE_REPLICAS: "9"
+    test:
+    - ref: openshift-qe-perfscale-ibm-data-path-sg
+    - chain: openshift-qe-data-path-tests
+    - ref: openshift-qe-orion-network-perf
+      env:
+      - name: RUN_ORION
+        value: "true"
+      - name: OUTPUT_FORMAT
+        value: "JSON"
+      - name: ORION_CONFIG
+        value: "https://raw.githubusercontent.com/sachinninganure/orion/refs/heads/main/examples/ibmcloud-netperf-9nodes.yaml"
+    - ref: openshift-qe-orion-ingress-perf
+      env:
+      - name: RUN_ORION
+        value: "true"
+      - name: OUTPUT_FORMAT
+        value: "JSON"
+      - name: ORION_CONFIG
+        value: "https://raw.githubusercontent.com/sachinninganure/orion/refs/heads/main/examples/ibmcloud-ingress-9nodes.yaml"
+    workflow: openshift-qe-installer-ibmcloud-ipi-ovn
+  timeout: 6h0m0s
+zz_generated_metadata:
+  branch: main
+  org: openshift-eng
+  repo: ocp-qe-perfscale-ci
+  variant: ibmcloud-5.0-nightly-x86
