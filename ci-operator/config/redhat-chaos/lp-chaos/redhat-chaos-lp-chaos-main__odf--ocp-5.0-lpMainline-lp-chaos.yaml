@@ -1,0 +1,62 @@
+base_images:
+  cli:
+    name: "5.0"
+    namespace: ocp
+    tag: cli
+build_root:
+  image_stream_tag:
+    name: release
+    namespace: openshift
+    tag: rhel-9-release-golang-1.26-openshift-5.0
+images:
+  items:
+  - context_dir: .
+    dockerfile_path: image/container/ocp-test/Dockerfile.lp-chaos--ocp-test
+    from: cli
+    to: lp-chaos--ocp-test
+releases:
+  latest:
+    candidate:
+      product: ocp
+      stream: nightly
+      version: "5.0"
+resources:
+  '*':
+    limits:
+      memory: 4Gi
+    requests:
+      cpu: 100m
+      memory: 200Mi
+tests:
+- as: cr--odf--mds-resiliency--aws
+  cron: 0 5 * * 1
+  reporter_config:
+    channel: '#lp-chaos--triage'
+    job_states_to_report:
+    - failure
+    - error
+    report_template: '{{if eq .Status.State "success"}} :slack-green: Job *{{.Spec.Job}}*
+      ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs> {{else}} :failed:
+      Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs>
+      {{end}}'
+  steps:
+    cluster_profile: aws-lp-chaos
+    env:
+      BASE_DOMAIN: chaos.lp.devcluster.openshift.com
+      COMPUTE_NODE_TYPE: m5.4xlarge
+      OPERATORS: |
+        [
+            {"name": "odf-operator", "source": "redhat-operators", "channel": "stable-5.0", "install_namespace": "openshift-storage", "target_namespaces": "!install", "operator_group": "openshift-storage-operator-group"}
+        ]
+    test:
+    - ref: odf-prepare-cluster
+    - ref: install-operators
+    - ref: odf-apply-storage-cluster
+    - ref: redhat-lp-chaos-lp-odf-mds-resiliency
+    workflow: ipi-aws
+  timeout: 5h0m0s
+zz_generated_metadata:
+  branch: main
+  org: redhat-chaos
+  repo: lp-chaos
+  variant: odf--ocp-5.0-lpMainline-lp-chaos

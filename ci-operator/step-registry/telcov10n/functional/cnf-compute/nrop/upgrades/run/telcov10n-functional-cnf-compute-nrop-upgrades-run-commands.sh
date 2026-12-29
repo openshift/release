@@ -2,6 +2,10 @@
 set -euo pipefail
 umask 077
 
+if [[ -f ${SHARED_DIR}/nrop-param-overrides.sh ]]; then
+    source ${SHARED_DIR}/nrop-param-overrides.sh
+fi
+
 export CLUSTER_NAME
 
 inventory=/eco-ci-cd/inventories/ocp-deployment
@@ -35,6 +39,9 @@ values = {
     "nrop_channel": os.environ["NROP_CHANNEL"],
     "custom_ocp_images": os.environ["CUSTOM_OCP_IMAGES"],
     "apply_perf_profile": os.environ["APPLY_PERF_PROFILE"].lower() == "true",
+    "run_pod_tests": os.environ["RUN_POD_TESTS"].lower() == "true",
+    "run_container_tests": os.environ["RUN_CONTAINER_TESTS"].lower() == "true",
+    "run_reboot_tests": os.environ["RUN_REBOOT_TESTS"].lower() == "true",
     "verify_deployment": os.environ["VERIFY_DEPLOYMENT"].lower() == "true",
     "canary_node_count": os.environ["CANARY_NODE_COUNT"],
     "canary_cleanup": os.environ["CANARY_CLEANUP"].lower() == "true",
@@ -72,6 +79,7 @@ cat > "${collect_playbook}" <<'YAML'
           - smoke-persistent-pod-*.txt
           - smoke-reboot-history.json
           - smoke-reboot-history.txt
+          - '*_junit.xml'
       register: nrop_result_files
 
     - name: Collect NROP upgrade result files

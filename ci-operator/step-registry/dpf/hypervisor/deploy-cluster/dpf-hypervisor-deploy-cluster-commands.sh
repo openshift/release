@@ -30,6 +30,35 @@ elif [[ "${DPF_REQUIRE_SHARED_OPENSHIFT_VERSION:-false}" == "true" ]]; then
   exit 1
 fi
 
+# Signed jobs can hand off a release selected from the driver's kernel.
+# Check the pull spec and release metadata before connecting to the lab.
+REQUESTED_DPF_RELEASE_PAYLOAD=""
+if [[ -f "${SHARED_DIR}/dpf-release-payload" ]]; then
+  if [[ "${DPF_ALLOW_SHARED_RELEASE_PAYLOAD:-false}" != "true" ]]; then
+    echo "ERROR: workflow does not allow ${SHARED_DIR}/dpf-release-payload"
+    exit 1
+  fi
+  if [[ -z "${REQUESTED_DPF_OPENSHIFT_VERSION}" ]]; then
+    echo "ERROR: dpf-release-payload requires dpf-openshift-version"
+    exit 1
+  fi
+  REQUESTED_DPF_RELEASE_PAYLOAD="$(<"${SHARED_DIR}/dpf-release-payload")"
+  if [[ ! "${REQUESTED_DPF_RELEASE_PAYLOAD}" =~ ^quay\.io/openshift-release-dev/ocp-release@sha256:[0-9a-f]{64}$ ]]; then
+    echo "ERROR: dpf-release-payload must be an OpenShift release image on quay.io/openshift-release-dev/ocp-release pinned by digest"
+    exit 1
+  fi
+  if ! payload_metadata=$(oc adm release info "${REQUESTED_DPF_RELEASE_PAYLOAD}" \
+    --registry-config="${CLUSTER_PROFILE_DIR}/openshift-pull-secret" \
+    --filter-by-os=linux/amd64 -o 'jsonpath={.metadata.version}{" "}{.config.os}{"/"}{.config.architecture}'); then
+    echo "ERROR: failed to read the OpenShift release payload"
+    exit 1
+  fi
+  if [[ "${payload_metadata}" != "${REQUESTED_DPF_OPENSHIFT_VERSION} linux/amd64" ]]; then
+    echo "ERROR: release payload must match OpenShift ${REQUESTED_DPF_OPENSHIFT_VERSION} on linux/amd64"
+    exit 1
+  fi
+fi
+
 echo "Checking access to SHARED_DIR ..."
 echo "Testing SHARED_DIR" > ${SHARED_DIR}/testing.txt
 ls -ltra ${SHARED_DIR}
@@ -190,8 +219,10 @@ fi
 echo "File ${REMOTE_MAIN_WORK_DIR}/env/env.user_${CLUSTER_NAME} was found on hypervisor"
 
 echo "Copy the env.user file in ${REMOTE_MAIN_WORK_DIR}/env to ${REMOTE_WORK_DIR}/openshift-dpf, source the file, then generate .env file"
-# Pass the CI release payload (resolved by ci-operator from the releases.latest config)
-if [[ "${DPF_SKIP_CI_PAYLOAD:-false}" == "true" ]]; then
+if [[ -n "${REQUESTED_DPF_RELEASE_PAYLOAD}" ]]; then
+  PAYLOAD_URL="${REQUESTED_DPF_RELEASE_PAYLOAD}"
+  echo "Using the selected release payload for on-prem Assisted Installer"
+elif [[ "${DPF_SKIP_CI_PAYLOAD:-false}" == "true" ]]; then
   PAYLOAD_URL=""
   echo "DPF_SKIP_CI_PAYLOAD is set; skipping CI release payload injection"
 else
@@ -220,6 +251,18 @@ if [[ -n "${PAYLOAD_URL}" ]]; then
   rm -f /tmp/pull-secret.json
 fi
 
+generate_env_args=()
+case "${ZT_DEPLOY_TENANT_CLUSTER:-}" in
+  true|false) generate_env_args+=("ZT_DEPLOY_TENANT_CLUSTER=${ZT_DEPLOY_TENANT_CLUSTER}") ;;
+  "") ;;
+  *) echo "ERROR: ZT_DEPLOY_TENANT_CLUSTER must be true, false, or empty" >&2; exit 1 ;;
+esac
+if [[ ${VERIFY_MAX_RETRIES:-} =~ ^[1-9][0-9]*$ ]]; then
+  generate_env_args+=("VERIFY_MAX_RETRIES=${VERIFY_MAX_RETRIES}")
+elif [[ -n "${VERIFY_MAX_RETRIES:-}" ]]; then
+  echo "ERROR: VERIFY_MAX_RETRIES must be a positive integer" >&2
+  exit 1
+fi
 if ssh ${SSH_OPTS} root@${REMOTE_HOST} "export PAYLOAD_URL='${PAYLOAD_URL}'; \
   export DPF_OPENSHIFT_VERSION='${DPF_OPENSHIFT_VERSION:-}'; \
   cp ${REMOTE_MAIN_WORK_DIR}/env/env.user_${CLUSTER_NAME} ${REMOTE_WORK_DIR}/openshift-dpf; \
@@ -229,13 +272,13 @@ if ssh ${SSH_OPTS} root@${REMOTE_HOST} "export PAYLOAD_URL='${PAYLOAD_URL}'; \
   source env.user_${CLUSTER_NAME}; \
   if [[ -n '${REQUESTED_DPF_OPENSHIFT_VERSION}' ]]; then \
     export DPF_OPENSHIFT_VERSION='${REQUESTED_DPF_OPENSHIFT_VERSION}'; \
-    export PAYLOAD_URL=''; \
+    export PAYLOAD_URL='${REQUESTED_DPF_RELEASE_PAYLOAD}'; \
   fi; \
   if [[ -n \"\${DPF_OPENSHIFT_VERSION:-}\" ]]; then \
     export OPENSHIFT_VERSION=\"\${DPF_OPENSHIFT_VERSION}\"; \
   fi; \
   set +a; \
-  make generate-env; \
+  make generate-env ${generate_env_args[*]} && \
   ls -ltra .env"; then
   echo ".env file from sourced env.user_${CLUSTER_NAME} was generated successfully"
 else
@@ -253,7 +296,7 @@ fi
 
 echo "Updating variables to use correct file paths with timestamps in .env file"
 # Using delimiter '|' since we have '/' in the patterns
-if ssh ${SSH_OPTS} root@${REMOTE_HOST} "cd ${REMOTE_WORK_DIR}/openshift-dpf; sed -i 's|KUBECONFIG=.*|KUBECONFIG=${REMOTE_WORK_DIR}/openshift-dpf/kubeconfig-mno|' ${REMOTE_WORK_DIR}/openshift-dpf/.env"; then
+if ssh ${SSH_OPTS} root@${REMOTE_HOST} "cd ${REMOTE_WORK_DIR}/openshift-dpf; sed -i 's|^KUBECONFIG=.*|KUBECONFIG=${REMOTE_WORK_DIR}/openshift-dpf/kubeconfig-mno|' ${REMOTE_WORK_DIR}/openshift-dpf/.env"; then
   echo "KUBECONFIG variable updated successfully in .env file"
 else
   echo "ERROR: Failed to update KUBECONFIG variable in .env file"
@@ -372,6 +415,7 @@ if ssh ${SSH_OPTS} root@${REMOTE_HOST} "set -euo pipefail; \
     DEPLOYMENT_SUCCESS=true
 
     echo "DPF deployment completed successfully, DEPLOYMENT_SUCCESS is set to: ${DEPLOYMENT_SUCCESS}"
+    printf '%s\n' "${REMOTE_WORK_DIR}/openshift-dpf" > "${SHARED_DIR}/dpf-deployment-dir"
 
   else
     DEPLOYMENT_SUCCESS=false

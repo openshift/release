@@ -98,6 +98,35 @@ ref:
   - name: MTV_STORAGE_MAP_NAME
     default: "spoke-storage-map"
     documentation: StorageMap referenced by the Plan.
+  - name: MTV_PLAN_KUBECONFIG
+    default: ""
+    documentation: |-
+      Optional hub kubeconfig for Plan/Migration create. Empty uses the step KUBECONFIG.
+      ACM-52415 is hard-failed when installer system:admin is denied by validate.mtv.plan;
+      there is no automatic kube:admin workaround.
+  - name: MTV_PLAN_USE_KUBEADMIN_OAUTH
+    default: "false"
+    documentation: |-
+      Legacy optional mint of kube:admin OAuth kubeconfig. Default false: ACM-52415 hard-fails
+      on system:admin Plan deny instead of switching identity. Keep false for product signal.
+  - name: MTV_PLAN_WEBHOOK_IDENTITY_TEST
+    default: "true"
+    documentation: |-
+      When true: probe Plan create as installer system:admin (dry-run=server). If denied by
+      validate.mtv.plan / Authorization check for cluster access failed (ACM-52415), the step
+      hard-fails immediately. If allowed, ApplyPlan continues as that identity. Artifacts under
+      ARTIFACT_DIR/plan-webhook-identity/.
+  - name: MTV_PLAN_REQUIRE_SYSTEM_ADMIN_DENY
+    default: "false"
+    documentation: |-
+      When true, fail if hub whoami is not system:admin (CI must use installer kubeconfig for
+      the ACM-52415 probe). Default false skips the probe when identity is already non-admin.
+  - name: MTV_PLAN_WEBHOOK_CONFIG_NAME
+    default: "mtv-plan-webhook-validating-configuration"
+    documentation: ValidatingWebhookConfiguration that must remain present (anti-bypass).
+  - name: MTV_INTEGRATIONS_MANAGER_CLUSTERROLE
+    default: "mtv-integrations-manager-role"
+    documentation: ClusterRole patched with impersonate-on verbs for UserPermission GETs when missing.
   - name: MTV_PLAN_TYPE
     default: "live"
     documentation: Plan spec.type — live for CCLM, cold for powered-off migration.

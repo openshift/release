@@ -386,7 +386,7 @@ kit_version="$1"
 kit_asset_arch="$2"
 kit_sha256="$3"
 kubectl_version="$4"
-kit_repo="openshift-eng/kubernetes-integration-testing"
+kit_repo="openshift-eng/kit"
 
 user_name="$(id -un)"
 user_uid="$(id -u)"

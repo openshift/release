@@ -1501,7 +1501,7 @@ tests:
     - ref: fips-check
     workflow: openshift-upgrade-aws-ovn
 - as: e2e-gcp-ovn-upgrade
-  interval: 168h
+  cron: 16 6 * * 1
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -1511,7 +1511,7 @@ tests:
       - observers-resource-watch
     workflow: openshift-upgrade-gcp-ovn
 - as: e2e-gcp-ovn-fips
-  interval: 168h
+  cron: 40 18 * * 2
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -1524,7 +1524,7 @@ tests:
     - ref: fips-check
     workflow: openshift-e2e-gcp
 - as: e2e-gcp-ovn-csi
-  interval: 168h
+  cron: 51 5 * * 3
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -1570,7 +1570,7 @@ tests:
           memory: 200Mi
     workflow: ipi-aws
 - as: e2e-gcp-ovn-rt
-  interval: 168h
+  cron: 12 16 * * 5
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -1581,7 +1581,7 @@ tests:
       - observers-resource-watch
     workflow: openshift-e2e-gcp-realtime
 - as: e2e-gcp-ovn-xpn
-  interval: 168h
+  cron: 38 14 * * 4
   steps:
     cluster_profile: openshift-org-gcp
     workflow: openshift-e2e-gcp-xpn
@@ -1692,20 +1692,6 @@ tests:
       enable:
       - observers-resource-watch
     workflow: telco5g-cnf
-- as: e2e-telco5g-ptp
-  capabilities:
-  - intranet
-  cron: 0 8 * * 2,6
-  restrict_network_access: false
-  steps:
-    env:
-      SKIP_OCP_INSTALL: "false"
-      T5CI_JOB_TYPE: ptp
-      T5CI_VERSION: "4.22"
-    observers:
-      enable:
-      - observers-resource-watch
-    workflow: telco5g-ptp
 - as: e2e-telco5g-hcp-cnftests
   capabilities:
   - intranet
@@ -1894,7 +1880,7 @@ tests:
       - observers-resource-watch
     workflow: openshift-e2e-azure-upi
 - as: e2e-gcp-ovn-upi
-  interval: 168h
+  cron: 47 22 * * 0
   steps:
     cluster_profile: openshift-org-gcp
     observers:
@@ -1920,7 +1906,7 @@ tests:
       - observers-resource-watch
     workflow: openshift-e2e-nutanix
 - as: e2e-gcp-ovn-serial
-  interval: 168h
+  cron: 45 20 * * 5
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -1939,7 +1925,7 @@ tests:
       - observers-resource-watch
     workflow: openshift-e2e-aws-etcd-scaling
 - as: e2e-gcp-ovn-etcd-scaling
-  interval: 168h
+  cron: 6 8 * * 4
   steps:
     cluster_profile: openshift-org-gcp
     observers:
@@ -2095,6 +2081,30 @@ tests:
   steps:
     cluster_profile: equinix-ocp-metal
     workflow: agent-e2e-ha-dualstack
+- as: e2e-agent-compact-ipv4-iscsi-dhcp
+  capabilities:
+  - intranet
+  cron: 53 3 * * Mon
+  steps:
+    cluster_profile: equinix-ocp-metal
+    env:
+      DEVSCRIPTS_CONFIG: |
+        AGENT_E2E_TEST_SCENARIO=COMPACT_IPV4_DHCP
+        AGENT_E2E_TEST_BOOT_MODE=ISCSI
+        AGENT_MINIMAL_ISO=true
+    workflow: agent-e2e-generic
+- as: e2e-agent-compact-ipv4-iscsi-static
+  capabilities:
+  - intranet
+  cron: 23 3 * * Mon
+  steps:
+    cluster_profile: equinix-ocp-metal
+    env:
+      DEVSCRIPTS_CONFIG: |
+        AGENT_E2E_TEST_SCENARIO=COMPACT_IPV4
+        AGENT_E2E_TEST_BOOT_MODE=ISCSI
+        AGENT_MINIMAL_ISO=true
+    workflow: agent-e2e-generic
 - as: e2e-agent-compact-iso-no-registry
   capabilities:
   - intranet
@@ -2155,49 +2165,49 @@ tests:
         FEATURE_GATES=NoRegistryClusterInstall=true
     workflow: agent-e2e-generic-conformance-iso-no-registry
 - as: e2e-metal-ovn-sno-cert-rotation-suspend-30d
-  cron: 0 8 * * Fri
+  cron: 5 5 * * Tue
   steps:
     cluster_profile: openshift-org-gcp
     env:
       SKEW: 30d
     workflow: openshift-e2e-cert-rotation-suspend-sno
 - as: e2e-metal-ovn-sno-cert-rotation-suspend-60d
-  cron: 0 8 * * Fri
+  cron: 5 5 * * Wed
   steps:
     cluster_profile: openshift-org-gcp
     env:
       SKEW: 60d
     workflow: openshift-e2e-cert-rotation-suspend-sno
 - as: e2e-metal-ovn-sno-cert-rotation-suspend-90d
-  cron: 0 8 * * Fri
+  cron: 5 22 * * Thu
   steps:
     cluster_profile: openshift-org-gcp
     env:
       SKEW: 90d
     workflow: openshift-e2e-cert-rotation-suspend-sno
 - as: e2e-metal-ovn-sno-cert-rotation-suspend-180d
-  cron: 0 8 * * Fri
+  cron: 5 5 * * Mon
   steps:
     cluster_profile: openshift-org-gcp
     env:
       SKEW: 180d
     workflow: openshift-e2e-cert-rotation-suspend-sno
 - as: e2e-metal-ovn-sno-cert-rotation-suspend-360d
-  cron: 0 8 * * Fri
+  cron: 5 12 * * Tue
   steps:
     cluster_profile: openshift-org-gcp
     env:
       SKEW: 360d
     workflow: openshift-e2e-cert-rotation-suspend-sno
 - as: e2e-metal-ovn-sno-cert-rotation-shutdown-30d
-  cron: 0 8 * * Fri
+  cron: 5 12 * * Wed
   steps:
     cluster_profile: openshift-org-gcp
     env:
       SKEW: 30d
     workflow: openshift-e2e-cert-rotation-shutdown-sno
 - as: e2e-metal-ovn-sno-cert-rotation-shutdown-90d-age-90d
-  cron: 0 8 * * Fri
+  cron: 5 5 * * Thu
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -2205,7 +2215,7 @@ tests:
       SKEW: 90d
     workflow: openshift-e2e-cert-rotation-shutdown-sno
 - as: e2e-metal-ovn-sno-cert-rotation-shutdown-180d-age-90d
-  cron: 0 8 * * Fri
+  cron: 5 12 * * Mon
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -2213,7 +2223,7 @@ tests:
       SKEW: 90d
     workflow: openshift-e2e-cert-rotation-shutdown-sno
 - as: e2e-metal-ovn-sno-cert-rotation-shutdown-1y-age-90d
-  cron: 0 8 * * Fri
+  cron: 5 19 * * Tue
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -2222,7 +2232,7 @@ tests:
       SKEW: 90d
     workflow: openshift-e2e-cert-rotation-shutdown-sno
 - as: e2e-metal-ovn-sno-cert-rotation-shutdown-2y-age-90d
-  cron: 0 8 * * Fri
+  cron: 5 19 * * Wed
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -2231,7 +2241,7 @@ tests:
       SKEW: 90d
     workflow: openshift-e2e-cert-rotation-shutdown-sno
 - as: e2e-metal-ovn-sno-cert-rotation-shutdown-3y-age-90d
-  cron: 0 8 * * Fri
+  cron: 5 12 * * Thu
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -2240,7 +2250,7 @@ tests:
       SKEW: 90d
     workflow: openshift-e2e-cert-rotation-shutdown-sno
 - as: e2e-metal-ovn-sno-cert-rotation-shutdown-4y-age-90d
-  cron: 0 8 * * Fri
+  cron: 5 19 * * Mon
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -2249,7 +2259,7 @@ tests:
       SKEW: 90d
     workflow: openshift-e2e-cert-rotation-shutdown-sno
 - as: e2e-metal-ovn-sno-cert-rotation-shutdown-5y-age-90d
-  cron: 0 8 * * Fri
+  cron: 5 2 * * Tue
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -2258,7 +2268,7 @@ tests:
       SKEW: 90d
     workflow: openshift-e2e-cert-rotation-shutdown-sno
 - as: e2e-metal-ovn-sno-cert-rotation-shutdown-6y-age-90d
-  cron: 0 8 * * Fri
+  cron: 5 2 * * Wed
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -2267,7 +2277,7 @@ tests:
       SKEW: 90d
     workflow: openshift-e2e-cert-rotation-shutdown-sno
 - as: e2e-metal-ovn-sno-cert-rotation-shutdown-7y-age-90d
-  cron: 0 8 * * Fri
+  cron: 5 19 * * Thu
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -2276,7 +2286,7 @@ tests:
       SKEW: 90d
     workflow: openshift-e2e-cert-rotation-shutdown-sno
 - as: e2e-metal-ovn-sno-cert-rotation-shutdown-8y-age-90d
-  cron: 0 8 * * Fri
+  cron: 5 2 * * Mon
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -2285,7 +2295,7 @@ tests:
       SKEW: 90d
     workflow: openshift-e2e-cert-rotation-shutdown-sno
 - as: e2e-metal-ovn-sno-cert-rotation-shutdown-9y-age-90d
-  cron: 0 8 * * Fri
+  cron: 5 9 * * Tue
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -2294,7 +2304,7 @@ tests:
       SKEW: 90d
     workflow: openshift-e2e-cert-rotation-shutdown-sno
 - as: e2e-metal-ovn-sno-cert-rotation-shutdown-10y-age-90d
-  cron: 0 8 * * Fri
+  cron: 5 9 * * Wed
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -2303,7 +2313,7 @@ tests:
       SKEW: 90d
     workflow: openshift-e2e-cert-rotation-shutdown-sno
 - as: e2e-metal-ovn-ha-cert-rotation-shutdown-1y-age-90d
-  cron: 0 16 * * Fri
+  cron: 5 2 * * Thu
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -2312,7 +2322,7 @@ tests:
       SKEW: 90d
     workflow: openshift-e2e-cert-rotation-shutdown
 - as: e2e-metal-ovn-ha-cert-rotation-shutdown-2y-age-90d
-  cron: 0 16 * * Fri
+  cron: 5 9 * * Mon
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -2321,7 +2331,7 @@ tests:
       SKEW: 90d
     workflow: openshift-e2e-cert-rotation-shutdown
 - as: e2e-metal-ovn-ha-cert-rotation-shutdown-3y-age-90d
-  cron: 0 16 * * Fri
+  cron: 5 16 * * Tue
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -2330,7 +2340,7 @@ tests:
       SKEW: 90d
     workflow: openshift-e2e-cert-rotation-shutdown
 - as: e2e-metal-ovn-ha-cert-rotation-shutdown-4y-age-90d
-  cron: 0 16 * * Fri
+  cron: 5 16 * * Wed
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -2339,7 +2349,7 @@ tests:
       SKEW: 90d
     workflow: openshift-e2e-cert-rotation-shutdown
 - as: e2e-metal-ovn-ha-cert-rotation-shutdown-5y-age-90d
-  cron: 0 16 * * Fri
+  cron: 5 9 * * Thu
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -2348,7 +2358,7 @@ tests:
       SKEW: 90d
     workflow: openshift-e2e-cert-rotation-shutdown
 - as: e2e-metal-ovn-ha-cert-rotation-shutdown-6y-age-90d
-  cron: 0 16 * * Fri
+  cron: 5 16 * * Mon
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -2357,7 +2367,7 @@ tests:
       SKEW: 90d
     workflow: openshift-e2e-cert-rotation-shutdown
 - as: e2e-metal-ovn-ha-cert-rotation-shutdown-7y-age-90d
-  cron: 0 16 * * Fri
+  cron: 5 23 * * Tue
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -2366,7 +2376,7 @@ tests:
       SKEW: 90d
     workflow: openshift-e2e-cert-rotation-shutdown
 - as: e2e-metal-ovn-ha-cert-rotation-shutdown-8y-age-90d
-  cron: 0 16 * * Fri
+  cron: 5 23 * * Wed
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -2375,7 +2385,7 @@ tests:
       SKEW: 90d
     workflow: openshift-e2e-cert-rotation-shutdown
 - as: e2e-metal-ovn-ha-cert-rotation-shutdown-9y-age-90d
-  cron: 0 16 * * Fri
+  cron: 5 16 * * Thu
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -2384,7 +2394,7 @@ tests:
       SKEW: 90d
     workflow: openshift-e2e-cert-rotation-shutdown
 - as: e2e-metal-ovn-ha-cert-rotation-shutdown-10y-age-90d
-  cron: 0 16 * * Fri
+  cron: 5 23 * * Mon
   steps:
     cluster_profile: openshift-org-gcp
     env:
@@ -2393,105 +2403,105 @@ tests:
       SKEW: 90d
     workflow: openshift-e2e-cert-rotation-shutdown
 - as: e2e-metal-ovn-sno-cert-rotation-shutdown-60d
-  cron: 0 8 * * Fri
+  cron: 5 6 * * Tue
   steps:
     cluster_profile: openshift-org-gcp
     env:
       SKEW: 60d
     workflow: openshift-e2e-cert-rotation-shutdown-sno
 - as: e2e-metal-ovn-sno-cert-rotation-shutdown-90d
-  cron: 0 8 * * Fri
+  cron: 5 6 * * Wed
   steps:
     cluster_profile: openshift-org-gcp
     env:
       SKEW: 90d
     workflow: openshift-e2e-cert-rotation-shutdown-sno
 - as: e2e-metal-ovn-sno-cert-rotation-shutdown-180d
-  cron: 0 8 * * Fri
+  cron: 5 23 * * Thu
   steps:
     cluster_profile: openshift-org-gcp
     env:
       SKEW: 180d
     workflow: openshift-e2e-cert-rotation-shutdown-sno
 - as: e2e-metal-ovn-sno-cert-rotation-shutdown-360d
-  cron: 0 8 * * Fri
+  cron: 5 6 * * Mon
   steps:
     cluster_profile: openshift-org-gcp
     env:
       SKEW: 360d
     workflow: openshift-e2e-cert-rotation-shutdown-sno
 - as: e2e-metal-ovn-ha-cert-rotation-suspend-30d
-  cron: 0 8 * * Fri
+  cron: 5 13 * * Tue
   steps:
     cluster_profile: openshift-org-gcp
     env:
       SKEW: 30d
     workflow: openshift-e2e-cert-rotation-suspend
 - as: e2e-metal-ovn-ha-cert-rotation-suspend-60d
-  cron: 0 8 * * Fri
+  cron: 5 13 * * Wed
   steps:
     cluster_profile: openshift-org-gcp
     env:
       SKEW: 60d
     workflow: openshift-e2e-cert-rotation-suspend
 - as: e2e-metal-ovn-ha-cert-rotation-suspend-90d
-  cron: 0 8 * * Fri
+  cron: 5 6 * * Thu
   steps:
     cluster_profile: openshift-org-gcp
     env:
       SKEW: 90d
     workflow: openshift-e2e-cert-rotation-suspend
 - as: e2e-metal-ovn-ha-cert-rotation-suspend-180d
-  cron: 0 8 * * Fri
+  cron: 5 13 * * Mon
   steps:
     cluster_profile: openshift-org-gcp
     env:
       SKEW: 180d
     workflow: openshift-e2e-cert-rotation-suspend
 - as: e2e-metal-ovn-ha-cert-rotation-suspend-360d
-  cron: 0 8 * * Fri
+  cron: 5 20 * * Tue
   steps:
     cluster_profile: openshift-org-gcp
     env:
       SKEW: 360d
     workflow: openshift-e2e-cert-rotation-suspend
 - as: e2e-metal-ovn-ha-cert-rotation-shutdown-30d
-  cron: 0 8 * * Fri
+  cron: 5 20 * * Wed
   steps:
     cluster_profile: openshift-org-gcp
     env:
       SKEW: 30d
     workflow: openshift-e2e-cert-rotation-shutdown
 - as: e2e-metal-ovn-ha-cert-rotation-shutdown-60d
-  cron: 0 8 * * Fri
+  cron: 5 13 * * Thu
   steps:
     cluster_profile: openshift-org-gcp
     env:
       SKEW: 60d
     workflow: openshift-e2e-cert-rotation-shutdown
 - as: e2e-metal-ovn-ha-cert-rotation-shutdown-90d
-  cron: 0 8 * * Fri
+  cron: 5 20 * * Mon
   steps:
     cluster_profile: openshift-org-gcp
     env:
       SKEW: 90d
     workflow: openshift-e2e-cert-rotation-shutdown
 - as: e2e-metal-ovn-ha-cert-rotation-shutdown-180d
-  cron: 0 8 * * Fri
+  cron: 5 3 * * Tue
   steps:
     cluster_profile: openshift-org-gcp
     env:
       SKEW: 180d
     workflow: openshift-e2e-cert-rotation-shutdown
 - as: e2e-metal-ovn-ha-cert-rotation-shutdown-360d
-  cron: 0 8 * * Fri
+  cron: 5 3 * * Wed
   steps:
     cluster_profile: openshift-org-gcp
     env:
       SKEW: 360d
     workflow: openshift-e2e-cert-rotation-shutdown
 - as: e2e-aws-ovn-ha-cert-rotation-suspend-30d
-  cron: 0 8 * * Fri
+  cron: 5 20 * * Thu
   steps:
     cluster_profile: openshift-org-aws
     env:
@@ -2607,7 +2617,7 @@ tests:
 - as: e2e-external-aws
   cron: 51 15 * * 5
   reporter_config:
-    channel: '#forum-ocp-splat-alerts-aws'
+    channel: '#forum-ocp-platform-external-ci'
     job_states_to_report:
     - failure
     - error
@@ -2619,7 +2629,7 @@ tests:
 - as: e2e-external-aws-ccm
   cron: 56 18 * * 6
   reporter_config:
-    channel: '#forum-ocp-splat-alerts-aws'
+    channel: '#forum-ocp-platform-external-ci'
     job_states_to_report:
     - failure
     - error
@@ -2630,6 +2640,18 @@ tests:
     env:
       PLATFORM_EXTERNAL_CCM_ENABLED: "yes"
     workflow: openshift-e2e-external-aws
+- as: e2e-external-aws-disconnected
+  cron: 42 9 1,15 * *
+  reporter_config:
+    channel: '#forum-ocp-platform-external-ci'
+    job_states_to_report:
+    - failure
+    - error
+    report_template: |
+      :red_jenkins_circle: :external-link::aws: Periodical job *{{.Spec.Job}}* ended with *{{.Status.State}}*. (<{{.Status.URL}}|View logs>) (<https://prow.ci.openshift.org/job-history/gs/test-platform-results-public/logs/{{.Spec.Job}}|View history>)
+  steps:
+    cluster_profile: openshift-org-aws
+    workflow: openshift-e2e-external-aws-disconnected
 - as: e2e-aws-ovn-kube-apiserver-rollout
   cron: 0 9 * * 5
   steps:
@@ -2894,7 +2916,7 @@ tests:
       - observers-resource-watch
     workflow: openshift-e2e-aws-single-node
 - as: e2e-gcp-ovn-rhcos10-fips-techpreview-serial
-  interval: 168h
+  cron: 34 12 * * 5
   steps:
     cluster_profile: openshift-org-gcp
     env:

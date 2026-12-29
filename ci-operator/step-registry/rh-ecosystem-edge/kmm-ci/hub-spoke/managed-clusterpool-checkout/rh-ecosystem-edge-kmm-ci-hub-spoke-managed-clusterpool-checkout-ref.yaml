@@ -1,0 +1,55 @@
+ref:
+  as: rh-ecosystem-edge-kmm-ci-hub-spoke-managed-clusterpool-checkout
+  from_image:
+    namespace: stolostron
+    name: builder
+    tag: go1.25-linux
+  commands: rh-ecosystem-edge-kmm-ci-hub-spoke-managed-clusterpool-checkout-commands.sh
+  credentials:
+  - collection: test-platform-infra
+    group: build_farm
+    field: sa--dot--hive--dot--hosted-mgmt--dot--token--dot--txt
+    as: token
+    mount_path: /etc/kmm-hosted-mgmt
+  env:
+  - name: MAKEFILE
+    default: /opt/build-harness/Makefile.prow
+    documentation: Build-harness Makefile used for Hive cluster-pool operations.
+  - name: CLUSTER_CLAIM_FILE
+    default: cluster-claims
+    documentation: Shared file containing the claim that must be checked in.
+  - name: KMM_CLUSTERPOOL_NAME
+    default: ""
+    documentation: Exact KMM Hive ClusterPool name from which to claim the spoke.
+  - name: KMM_CLUSTERPOOL_NAMESPACE
+    default: rh-ecosystem-edge-cluster-pool
+    documentation: Hosted Management namespace containing the KMM ClusterPools.
+  - name: KMM_CLUSTERPOOL_HOST_API
+    default: https://api.hosted-mgmt.ci.devcluster.openshift.com:6443
+    documentation: Hosted Management API that owns the KMM Hive pools.
+  - name: KMM_CLUSTERPOOL_TOKEN_DIR
+    default: /etc/kmm-hosted-mgmt
+    documentation: Directory containing the mounted Hive token.
+  - name: CLUSTERPOOL_HOST_PROW_KUBE_SECRET
+    default: kmm-hosted-mgmt
+    documentation: Mounted secret directory name used by the build harness.
+  - name: KMM_CLUSTERPOOL_GROUP_NAME
+    default: system:masters
+    documentation: RBAC group recorded on the ClusterClaim for the test owner.
+  - name: KMM_CLUSTERPOOL_LIFETIME
+    default: 16h
+    documentation: Maximum lifetime of the claimed spoke cluster.
+  - name: KMM_CLUSTERPOOL_CHECKOUT_TIMEOUT_MINUTES
+    default: "90"
+    documentation: Maximum time for Hive to fulfill the spoke claim.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 100Mi
+  timeout: 3h30m0s
+  grace_period: 10m0s
+  documentation: |-
+    Claims one managed/spoke cluster from the version-matched KMM Hive
+    ClusterPool in Hosted Management and writes its admin kubeconfig to
+    SHARED_DIR/managed-cluster-kubeconfig. The claim is recorded before
+    checkout so the paired check-in step can clean it up after interruption.

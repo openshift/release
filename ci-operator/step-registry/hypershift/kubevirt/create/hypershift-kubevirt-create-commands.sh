@@ -140,11 +140,14 @@ fi
 oc create namespace "${CLUSTER_NAMESPACE_PREFIX}" --dry-run=client -o yaml | oc apply -f -
 oc create ns "${CONTROL_PLANE_NAMESPACE}"
 if [[ -n "${ATTACH_DEFAULT_NETWORK}" ]]; then
+  # The longest namespace is 34 bytes (local-cluster- plus a 20-character hash).
+  # With the slash and this 19-byte name, the reference is at most 54 bytes (NodePool limit: 55).
+  ADDITIONAL_NETWORK_NAME=macvlan-whereabouts
   oc apply -f - <<EOF
 apiVersion: "k8s.cni.cncf.io/v1"
 kind: NetworkAttachmentDefinition
 metadata:
-  name: macvlan-bridge-whereabouts
+  name: ${ADDITIONAL_NETWORK_NAME}
   namespace: ${CONTROL_PLANE_NAMESPACE}
 spec:
   config: '{
@@ -160,10 +163,11 @@ spec:
   }'
 EOF
   if [[ "${ATTACH_DEFAULT_NETWORK}" == "true" ]]; then
-    EXTRA_ARGS="${EXTRA_ARGS} --attach-default-network=true --additional-network name:local-cluster-${CLUSTER_NAME}/macvlan-bridge-whereabouts"
+    EXTRA_ARGS="${EXTRA_ARGS} --attach-default-network=true"
   else
-    EXTRA_ARGS="${EXTRA_ARGS} --attach-default-network=false --additional-network name:local-cluster-${CLUSTER_NAME}/macvlan-bridge-whereabouts"
+    EXTRA_ARGS="${EXTRA_ARGS} --attach-default-network=false"
   fi
+  EXTRA_ARGS="${EXTRA_ARGS} --additional-network name:${CONTROL_PLANE_NAMESPACE}/${ADDITIONAL_NETWORK_NAME}"
 fi
 
 if [[ -f "${SHARED_DIR}/GPU_DEVICE_NAME" ]]; then
@@ -174,6 +178,18 @@ EXTRA_ARGS="${EXTRA_ARGS} --network-type=${HYPERSHIFT_NETWORK_TYPE} "
 
 if [[ $HYPERSHIFT_NP_AUTOREPAIR == "true" ]]; then
   EXTRA_ARGS="${EXTRA_ARGS} --auto-repair"
+fi
+
+if [[ "${HYPERSHIFT_NODE_QOS_CLASS}" == "Guaranteed" ]]; then
+  # Only pass --qos-class when explicitly opting into Guaranteed, and only
+  # when the hcp binary supports it: older binaries (e.g. the one shipped
+  # with MCE 2.4) reject the flag entirely and would abort cluster creation
+  # before any test can run.
+  if grep -q -- '--qos-class' <<<"$("${HCP_CLI}" create cluster kubevirt --help 2>&1)"; then
+    EXTRA_ARGS="${EXTRA_ARGS} --qos-class Guaranteed"
+  else
+    echo "WARNING: ${HCP_CLI} does not support --qos-class, keeping the Burstable default"
+  fi
 fi
 
 case "${IP_STACK}" in

@@ -2,7 +2,11 @@ blunderbuss:
   ignore_drafts: true
   max_request_count: 2
   request_count: 2
-branch_cleaner: {}
+branch_cleaner:
+  preserved_branches:
+    traust-security:
+    - ^main$
+    - ^development$
 bugzilla:
   default:
     '*':
@@ -416,18 +420,6 @@ config_updater:
       - build_farm_ci
       key: client.sh
       name: lease-proxy
-    clusters/app.ci/backport-verifier/_config.yaml:
-      clusters:
-        app.ci:
-        - ci
-      key: config.yaml
-      name: backport-verifier-config
-    clusters/app.ci/publicize/_config.yaml:
-      clusters:
-        app.ci:
-        - ci
-      key: config.yaml
-      name: publicize-config
     clusters/build-clusters/build01/sshd-bastion/ppc64le-libvirt/sshd_config:
       clusters:
         build01:
@@ -456,6 +448,18 @@ config_updater:
         build02:
         - bastion-z
       name: sshd-config-z
+    clusters/core-ci/backport-verifier/_config.yaml:
+      clusters:
+        core-ci:
+        - ci
+      key: config.yaml
+      name: backport-verifier-config
+    clusters/core-ci/publicize/_config.yaml:
+      clusters:
+        core-ci:
+        - ci
+      key: config.yaml
+      name: publicize-config
     core-services/ci-chat-bot/workflows-config.yaml:
       clusters:
         app.ci:
@@ -493,21 +497,17 @@ config_updater:
       name: image-mirror-mappings
     core-services/jira-lifecycle-plugin/config.yaml:
       clusters:
-        app.ci:
+        core-ci:
         - ci
       gzip: true
       name: jira-lifecycle-plugin-config
     core-services/pr-reminder/_config.yaml:
       clusters:
-        app.ci:
-        - ci
         core-ci:
         - ci
       name: pr-reminder-config
     core-services/prow/02_config/**/_prowconfig.yaml:
       clusters:
-        app.ci:
-        - ci
         core-ci:
         - ci
       gzip: true
@@ -521,8 +521,6 @@ config_updater:
       name: resources
     core-services/prow/02_config/_config.yaml:
       clusters:
-        app.ci:
-        - ci
         core-ci:
         - ci
       gzip: true
@@ -530,25 +528,23 @@ config_updater:
       name: config
     core-services/prow/02_config/_labels.yaml:
       clusters:
-        app.ci:
-        - ci
         core-ci:
         - ci
       key: labels.yaml
       name: labels
     core-services/prow/02_config/deck-extensions/*:
       clusters:
-        app.ci:
+        core-ci:
         - ci
       name: deck-extensions
     core-services/prow/02_config/deck-internal-extensions/*:
       clusters:
-        app.ci:
+        core-ci:
         - ci
       name: deck-internal-extensions
     core-services/prow/02_config/qe-private-deck-extensions/*:
       clusters:
-        app.ci:
+        core-ci:
         - ci
       name: qe-private-deck-extensions
     core-services/release-controller/_repos/ocp-3.*:
@@ -583,7 +579,7 @@ config_updater:
       name: release-controller-release-qualifiers
     core-services/retester/_config.yaml:
       clusters:
-        app.ci:
+        core-ci:
         - ci
       name: retester-config
     core-services/slack-bot/_ops-alerts.yaml:
@@ -637,6 +633,7 @@ jira:
 label:
   additional_labels:
   - acknowledge-critical-fixes-only
+  - acknowledge-security-fixes-only
   - platform/aws
   - platform/azure
   - platform/baremetal
@@ -771,6 +768,9 @@ owners:
       owners: DOWNSTREAM_OWNERS
       owners_aliases: DOWNSTREAM_OWNERS_ALIASES
     openshift/contour-operator:
+      owners: DOWNSTREAM_OWNERS
+      owners_aliases: DOWNSTREAM_OWNERS_ALIASES
+    openshift/csi-driver-nfs:
       owners: DOWNSTREAM_OWNERS
       owners_aliases: DOWNSTREAM_OWNERS_ALIASES
     openshift/etcd:

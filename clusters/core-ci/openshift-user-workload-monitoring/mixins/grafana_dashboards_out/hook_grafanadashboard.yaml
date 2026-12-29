@@ -5,11 +5,11 @@ metadata:
     app: grafana
     ci.openshift.io/gitops-managed: "true"
   name: hook
-  namespace: ci-grafana
+  namespace: ci-monitoring
 spec:
   instanceSelector:
     matchLabels:
-      dashboards: grafana
+      dashboards: ci-monitoring
   json: |
     {
        "__inputs": [ ],
@@ -33,8 +33,8 @@ spec:
                 "rgba(237, 129, 40, 0.89)",
                 "#d44a3a"
              ],
-             "datasource": "prometheus",
-             "description": "sum(prow_webhook_counter)",
+             "datasource": "thanos-query",
+             "description": "sum(prow_webhook_counter{clusterName=\"core-ci\", namespace=\"ci\", job=~\"hook-apps|ship-hook\"})",
              "format": "none",
              "gauge": {
                 "maxValue": 100,
@@ -86,7 +86,7 @@ spec:
              "tableColumn": "",
              "targets": [
                 {
-                   "expr": "sum(prow_webhook_counter)",
+                   "expr": "sum(prow_webhook_counter{clusterName=\"core-ci\", namespace=\"ci\", job=~\"hook-apps|ship-hook\"})",
                    "format": "time_series",
                    "instant": true,
                    "intervalFactor": 2,
@@ -116,8 +116,8 @@ spec:
                 "rgba(237, 129, 40, 0.89)",
                 "#d44a3a"
              ],
-             "datasource": "prometheus",
-             "description": "sum(prow_webhook_response_codes)",
+             "datasource": "thanos-query",
+             "description": "sum(prow_webhook_response_codes{clusterName=\"core-ci\", namespace=\"ci\", job=~\"hook-apps|ship-hook\"})",
              "format": "none",
              "gauge": {
                 "maxValue": 100,
@@ -169,7 +169,7 @@ spec:
              "tableColumn": "",
              "targets": [
                 {
-                   "expr": "sum(prow_webhook_response_codes)",
+                   "expr": "sum(prow_webhook_response_codes{clusterName=\"core-ci\", namespace=\"ci\", job=~\"hook-apps|ship-hook\"})",
                    "format": "time_series",
                    "instant": true,
                    "intervalFactor": 2,
@@ -195,8 +195,8 @@ spec:
              "bars": false,
              "dashLength": 10,
              "dashes": false,
-             "datasource": "prometheus",
-             "description": "sum(rate(prow_webhook_counter[1m])) by (event_type)",
+             "datasource": "thanos-query",
+             "description": "sum(rate(prow_webhook_counter{clusterName=\"core-ci\", namespace=\"ci\", job=~\"hook-apps|ship-hook\"}[1m])) by (event_type)",
              "fill": 1,
              "fillGradient": 0,
              "gridPos": {
@@ -233,7 +233,7 @@ spec:
              "steppedLine": false,
              "targets": [
                 {
-                   "expr": "sum(rate(prow_webhook_counter[1m])) by (event_type)",
+                   "expr": "sum(rate(prow_webhook_counter{clusterName=\"core-ci\", namespace=\"ci\", job=~\"hook-apps|ship-hook\"}[1m])) by (event_type)",
                    "format": "time_series",
                    "intervalFactor": 2,
                    "legendFormat": "{{event_type}}",
@@ -281,8 +281,8 @@ spec:
              "bars": false,
              "dashLength": 10,
              "dashes": false,
-             "datasource": "prometheus",
-             "description": "sum(rate(prow_webhook_response_codes[1m])) by (response_code)",
+             "datasource": "thanos-query",
+             "description": "sum(rate(prow_webhook_response_codes{clusterName=\"core-ci\", namespace=\"ci\", job=~\"hook-apps|ship-hook\"}[1m])) by (response_code)",
              "fill": 1,
              "fillGradient": 0,
              "gridPos": {
@@ -319,7 +319,7 @@ spec:
              "steppedLine": false,
              "targets": [
                 {
-                   "expr": "sum(rate(prow_webhook_response_codes[1m])) by (response_code)",
+                   "expr": "sum(rate(prow_webhook_response_codes{clusterName=\"core-ci\", namespace=\"ci\", job=~\"hook-apps|ship-hook\"}[1m])) by (response_code)",
                    "format": "time_series",
                    "intervalFactor": 2,
                    "legendFormat": "{{response_code}}",
@@ -367,8 +367,8 @@ spec:
              "bars": false,
              "dashLength": 10,
              "dashes": false,
-             "datasource": "prometheus",
-             "description": "prow_configmap_size_bytes / 1048576",
+             "datasource": "thanos-query",
+             "description": "prow_configmap_size_bytes{clusterName=\"core-ci\"} / 1048576",
              "fill": 1,
              "fillGradient": 0,
              "gridPos": {
@@ -407,7 +407,7 @@ spec:
              "steppedLine": false,
              "targets": [
                 {
-                   "expr": "prow_configmap_size_bytes / 1048576",
+                   "expr": "prow_configmap_size_bytes{clusterName=\"core-ci\"} / 1048576",
                    "format": "time_series",
                    "intervalFactor": 2,
                    "legendFormat": "{{namespace}}/{{name}}",
@@ -455,7 +455,7 @@ spec:
              "bars": false,
              "dashLength": 10,
              "dashes": false,
-             "datasource": "prometheus",
+             "datasource": "thanos-query",
              "fill": 1,
              "fillGradient": 0,
              "gridPos": {
@@ -494,21 +494,21 @@ spec:
              "steppedLine": false,
              "targets": [
                 {
-                   "expr": "histogram_quantile(0.99, sum(rate(prow_plugin_handle_duration_seconds_bucket{plugin=~\"${plugin}\", event_type=~\"${event_type}\", action=~\"${action}\"}[5m])) by (le))",
+                   "expr": "histogram_quantile(0.99, sum(rate(prow_plugin_handle_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=~\"hook-apps|ship-hook\", plugin=~\"${plugin}\", event_type=~\"${event_type}\", action=~\"${action}\"}[5m])) by (le))",
                    "format": "time_series",
                    "intervalFactor": 2,
                    "legendFormat": "phi=0.99",
                    "refId": "A"
                 },
                 {
-                   "expr": "histogram_quantile(0.95, sum(rate(prow_plugin_handle_duration_seconds_bucket{plugin=~\"${plugin}\", event_type=~\"${event_type}\", action=~\"${action}\"}[5m])) by (le))",
+                   "expr": "histogram_quantile(0.95, sum(rate(prow_plugin_handle_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=~\"hook-apps|ship-hook\", plugin=~\"${plugin}\", event_type=~\"${event_type}\", action=~\"${action}\"}[5m])) by (le))",
                    "format": "time_series",
                    "intervalFactor": 2,
                    "legendFormat": "phi=0.95",
                    "refId": "B"
                 },
                 {
-                   "expr": "histogram_quantile(0.5, sum(rate(prow_plugin_handle_duration_seconds_bucket{plugin=~\"${plugin}\", event_type=~\"${event_type}\", action=~\"${action}\"}[5m])) by (le))",
+                   "expr": "histogram_quantile(0.5, sum(rate(prow_plugin_handle_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=~\"hook-apps|ship-hook\", plugin=~\"${plugin}\", event_type=~\"${event_type}\", action=~\"${action}\"}[5m])) by (le))",
                    "format": "time_series",
                    "intervalFactor": 2,
                    "legendFormat": "phi=0.5",
@@ -562,14 +562,14 @@ spec:
              {
                 "allValue": ".*",
                 "current": { },
-                "datasource": "prometheus",
+                "datasource": "thanos-query",
                 "hide": 0,
                 "includeAll": true,
                 "label": "plugin",
                 "multi": false,
                 "name": "plugin",
                 "options": [ ],
-                "query": "label_values(prow_plugin_handle_duration_seconds_bucket, plugin)",
+                "query": "label_values(prow_plugin_handle_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=~\"hook-apps|ship-hook\"}, plugin)",
                 "refresh": 2,
                 "regex": "",
                 "sort": 0,
@@ -582,14 +582,14 @@ spec:
              {
                 "allValue": ".*",
                 "current": { },
-                "datasource": "prometheus",
+                "datasource": "thanos-query",
                 "hide": 0,
                 "includeAll": true,
                 "label": "event_type",
                 "multi": false,
                 "name": "event_type",
                 "options": [ ],
-                "query": "label_values(prow_plugin_handle_duration_seconds_bucket, event_type)",
+                "query": "label_values(prow_plugin_handle_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=~\"hook-apps|ship-hook\"}, event_type)",
                 "refresh": 2,
                 "regex": "",
                 "sort": 0,
@@ -602,14 +602,14 @@ spec:
              {
                 "allValue": ".*",
                 "current": { },
-                "datasource": "prometheus",
+                "datasource": "thanos-query",
                 "hide": 0,
                 "includeAll": true,
                 "label": "action",
                 "multi": false,
                 "name": "action",
                 "options": [ ],
-                "query": "label_values(prow_plugin_handle_duration_seconds_bucket, action)",
+                "query": "label_values(prow_plugin_handle_duration_seconds_bucket{clusterName=\"core-ci\", namespace=\"ci\", job=~\"hook-apps|ship-hook\"}, action)",
                 "refresh": 2,
                 "regex": "",
                 "sort": 0,

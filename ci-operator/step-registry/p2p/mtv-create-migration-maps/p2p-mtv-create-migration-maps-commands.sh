@@ -126,13 +126,40 @@ function ApplyStorageMap () {
 }
 
 # WaitMapReady — wait until MTV validates network/storage mapping against provider inventory.
+# Fail fast on permanent *NotValid conditions (e.g. DestinationStorageNotValid=NotFound):
+# those are set at first reconcile and do not clear by waiting out MTV_MAP_READY_TIMEOUT.
 function WaitMapReady () {
     typeset kind="${1:?}"; (($#)) && shift
     typeset name="${1:?}"; (($#)) && shift
+    typeset -i deadline pollSeconds=5
+    typeset ready json invalid
 
-    oc wait "${kind}/${name}" -n "${MTV_PROVIDER_NAMESPACE}" \
-        --for=condition=Ready --timeout="${MTV_MAP_READY_TIMEOUT}"
-    true
+    case "${MTV_MAP_READY_TIMEOUT}" in
+      (*m) deadline=$(( SECONDS + ${MTV_MAP_READY_TIMEOUT%m} * 60 ));;
+      (*s) deadline=$(( SECONDS + ${MTV_MAP_READY_TIMEOUT%s} ));;
+      (*)  deadline=$(( SECONDS + MTV_MAP_READY_TIMEOUT ));;
+    esac
+
+    while (( SECONDS < deadline )); do
+        json="$(oc get "${kind}/${name}" -n "${MTV_PROVIDER_NAMESPACE}" -o json)"
+        ready="$(jq -r 'first(.status.conditions[]? | select(.type == "Ready") | .status) // ""' <<<"${json}")"
+        [[ "${ready}" == "True" ]] && return 0
+
+        # Destination*NotValid blocks Ready permanently. Source*NotValid can coexist with Ready=True.
+        invalid="$(jq -c '[.status.conditions[]? | select(.type | test("^Destination.*NotValid$")) | select(.status == "True") | {type, reason, message}]' <<<"${json}")"
+        if [[ "${invalid}" != "[]" && -n "${invalid}" ]]; then
+            printf 'ERROR: %s/%s will not become Ready: permanent destination NotValid condition(s): %s\n' \
+                "${kind}" "${name}" "${invalid}" >&2
+            printf 'hint: MTV inventory rejected destination storage/network; waiting the full timeout will not help.\n' >&2
+            oc get "${kind}/${name}" -n "${MTV_PROVIDER_NAMESPACE}" -o yaml >&2 || true
+            return 1
+        fi
+        sleep "${pollSeconds}"
+    done
+
+    printf 'ERROR: %s/%s not Ready after %s\n' "${kind}" "${name}" "${MTV_MAP_READY_TIMEOUT}" >&2
+    oc get "${kind}/${name}" -n "${MTV_PROVIDER_NAMESPACE}" -o yaml >&2 || true
+    return 1
 }
 
 # --- Main ---

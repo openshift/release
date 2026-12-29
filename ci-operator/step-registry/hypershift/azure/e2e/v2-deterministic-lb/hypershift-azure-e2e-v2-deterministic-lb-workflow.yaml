@@ -1,0 +1,43 @@
+workflow:
+  as: hypershift-azure-e2e-v2-deterministic-lb
+  documentation: |-
+    Verifies Day 1 deterministic API load balancer IPv4 assignment on one
+    self-managed Azure guest (CNTRLPLANE-5200, TC-001 and TC-042). The reserved
+    IPv4 address lives in the nested management cluster's infrastructure
+    resource group and is removed with that group after guest teardown.
+  steps:
+    allow_best_effort_post_steps: false
+    pre:
+    - ref: ipi-install-rbac
+    - ref: hypershift-setup-nested-management-cluster-azure-v2
+    - ref: hypershift-install-azure-v2
+    - ref: hypershift-write-test-plan
+    - ref: hypershift-azure-reserve-deterministic-lb-ip
+    - chain: hypershift-azure-create-selfmanaged-guests
+    test:
+    - chain: hypershift-azure-run-e2e-v2-selfmanaged
+    post:
+    - chain: hypershift-azure-dump-selfmanaged-guests
+    - chain: hypershift-azure-destroy-selfmanaged-guests
+    - ref: hypershift-dump-management-cluster-azure-v2
+    - ref: hypershift-dump-extra
+    - ref: hypershift-destroy-nested-management-cluster-azure-v2
+    env:
+      AZURE_SELF_MANAGED: "true"
+      CLOUD_PROVIDER: Azure
+      HYPERSHIFT_AZURE_DETERMINISTIC_LB: "true"
+      HYPERSHIFT_AZURE_LOCATION: uksouth
+      HYPERSHIFT_BASE_DOMAIN: hcp-sm-azure.azure.devcluster.openshift.com
+      HYPERSHIFT_ETCD_STORAGE_CLASS: managed-csi-premium-v2
+      HYPERSHIFT_EXTERNAL_DNS_DOMAIN: sm-azure-root-ci.hcp-sm-azure.azure.devcluster.openshift.com
+      HYPERSHIFT_NODE_COUNT: "2"
+      HYPERSHIFT_PLATFORM: azure
+      TECH_PREVIEW_NO_UPGRADE: "true"
+      TEST_PLAN: |
+        name: azure-deterministic-lb
+        platform: azure
+        testMatrix:
+          parallel:
+            - name: azure-deterministic-lb
+              variant: azure-deterministic-lb
+              labelFilter: azure-deterministic-lb-ip

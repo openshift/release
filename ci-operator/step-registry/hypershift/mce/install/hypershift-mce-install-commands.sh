@@ -136,6 +136,16 @@ metadata:
   name: multicluster-engine
 EOF
 
+CILIUM_MCE_POLICY="${SHARED_DIR}/cilium-network-policy-infrastructure-operator-allow-kube-apiserver.yaml"
+if [[ -f "${CILIUM_MCE_POLICY}" ]]; then
+  oc apply -f "${CILIUM_MCE_POLICY}"
+fi
+
+CILIUM_HCP_CLI_DOWNLOAD_POLICY="${SHARED_DIR}/cilium-network-policy-hcp-cli-download-allow-remote-nodes.yaml"
+if [[ -f "${CILIUM_HCP_CLI_DOWNLOAD_POLICY}" ]]; then
+  oc apply -f "${CILIUM_HCP_CLI_DOWNLOAD_POLICY}"
+fi
+
 oc apply -f - <<EOF
 apiVersion: operators.coreos.com/v1
 kind: OperatorGroup
@@ -197,6 +207,27 @@ if [ $_apiReady -eq 0 ]; then
   exit 1
 fi
 echo "multiclusterengine installed successfully"
+
+# Jobs testing a standalone HyperShift operator still use MCE for Assisted Installer.
+if [[ "${MCE_INSTALL_HYPERSHIFT:-true}" == "false" ]]; then
+  oc apply -f - <<'EOF'
+apiVersion: multicluster.openshift.io/v1
+kind: MultiClusterEngine
+metadata:
+  name: multiclusterengine-sample
+spec:
+  overrides:
+    components:
+    - name: assisted-service
+      enabled: true
+    - name: hypershift
+      enabled: false
+    - name: hypershift-local-hosting
+      enabled: false
+EOF
+  oc wait --timeout=20m --for=condition=Available MultiClusterEngine/multiclusterengine-sample
+  exit 0
+fi
 
 # Enable Hypershift Preview
 oc apply -f - <<EOF

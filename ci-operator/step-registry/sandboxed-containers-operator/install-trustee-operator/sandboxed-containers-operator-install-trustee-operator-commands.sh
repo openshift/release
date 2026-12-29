@@ -369,7 +369,8 @@ function install_trustee_operator() {
 
   # Only the dev-catalog path pulls pre-GA images that need mirroring. GA and
   # disconnected jobs render no mirror sets and are left untouched. The marker
-  # means mirror_konflux already applied the authoritative sets and waited.
+  # means sandboxed-containers-operator-mirror-konflux already applied the
+  # authoritative sets and waited for the rollout and OLM to settle.
   if [[ -n "${TRUSTEE_CATALOG_SOURCE_IMAGE}" ]] && [[ ! -f "${SHARED_DIR}/konflux-mirrors-applied" ]]; then
     apply_trustee_mirror_sets "${charts_dir}" || return 1
   fi

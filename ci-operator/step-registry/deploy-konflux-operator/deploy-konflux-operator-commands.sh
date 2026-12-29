@@ -27,6 +27,32 @@ declare -r CI_USE_REGISTRY_PROXY="${KONFLUX_USE_REGISTRY_PROXY:-false}"
 declare -r REGISTRY_PROXY_HOST="${KONFLUX_REGISTRY_PROXY_HOST:-""}"
 declare -r REGISTRY_PROXY_PORT="${KONFLUX_REGISTRY_PROXY_PORT:-""}"
 
+# Comma-separated FBC tags written by an earlier step, currently
+# deploy-konflux-operator-select-previous-minor-fbc when it is enabled. When the
+# file exists, its tags replace both KONFLUX_TARGET_OPERATORS and
+# KONFLUX_TARGET_FBC_TAGS and are deployed as explicit FBC tags. The file is
+# read as data and never sourced.
+KONFLUX_TARGET_FBC_TAGS_FILE="${SHARED_DIR}/konflux-target-fbc-tags"
+if [[ -e "${KONFLUX_TARGET_FBC_TAGS_FILE}" || -L "${KONFLUX_TARGET_FBC_TAGS_FILE}" ]]; then
+    if [[ ! -f "${KONFLUX_TARGET_FBC_TAGS_FILE}" || ! -r "${KONFLUX_TARGET_FBC_TAGS_FILE}" ]]; then
+        echo "ERROR: ${KONFLUX_TARGET_FBC_TAGS_FILE} exists but is not a readable regular file"
+        exit 1
+    fi
+    # Bash drops NUL bytes when reading, so reject them instead of altering the data.
+    if [[ "$(tr -d '\000' < "${KONFLUX_TARGET_FBC_TAGS_FILE}" | wc -c)" -ne "$(wc -c < "${KONFLUX_TARGET_FBC_TAGS_FILE}")" ]]; then
+        echo "ERROR: ${KONFLUX_TARGET_FBC_TAGS_FILE} contains NUL bytes"
+        exit 1
+    fi
+    fbc_tags_from_file=$(< "${KONFLUX_TARGET_FBC_TAGS_FILE}")
+    if [[ ! "${fbc_tags_from_file}" =~ ^[^[:space:],]+(,[^[:space:],]+)*$ ]]; then
+        echo "ERROR: ${KONFLUX_TARGET_FBC_TAGS_FILE} must contain one line of comma-separated FBC tags, without whitespace or empty entries"
+        exit 1
+    fi
+    echo "Using FBC tags from ${KONFLUX_TARGET_FBC_TAGS_FILE} instead of KONFLUX_TARGET_OPERATORS and KONFLUX_TARGET_FBC_TAGS: ${fbc_tags_from_file}"
+    KONFLUX_TARGET_FBC_TAGS="${fbc_tags_from_file}"
+    KONFLUX_TARGET_OPERATORS=""
+fi
+
 if [[ -n "${KONFLUX_TARGET_OPERATORS:-}" && -n "${KONFLUX_TARGET_FBC_TAGS:-}" ]]; then
     echo "ERROR: KONFLUX_TARGET_OPERATORS and KONFLUX_TARGET_FBC_TAGS cannot be set at the same time"
     exit 1

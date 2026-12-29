@@ -12,6 +12,7 @@ data:
       location / {
         proxy_pass https://boskos.ci.openshift.org;
         proxy_set_header Host boskos.ci.openshift.org;
+        proxy_set_header Authorization "Basic __BASIC_AUTH__";
         proxy_ssl_server_name on;
       }
     }
@@ -60,6 +61,12 @@ spec:
       containers:
       - image: quay-proxy.ci.openshift.org/openshift/ci:ci_nginx-unprivileged_stable
         name: boskos
+        command: ["/bin/sh", "-ec"]
+        args:
+        - |
+          auth=$(base64 -w0 /etc/boskos-auth/credentials)
+          sed "s#__BASIC_AUTH__#${auth}#" /etc/boskos-forward/default.conf > /etc/nginx/conf.d/default.conf
+          exec nginx -g 'daemon off;'
         ports:
         - containerPort: 8080
         resources:
@@ -70,8 +77,14 @@ spec:
             cpu: 1000m
             memory: 512Mi
         volumeMounts:
-        - name: config
+        - name: generated-config
           mountPath: /etc/nginx/conf.d
+        - name: forward-template
+          mountPath: /etc/boskos-forward
+          readOnly: true
+        - name: boskos-auth
+          mountPath: /etc/boskos-auth
+          readOnly: true
       - args:
         - -provider=openshift
         - -https-address=:8082
@@ -118,9 +131,17 @@ spec:
         - name: secret-boskos-tls
           secret:
             secretName: boskos-tls
-        - name: config
+        - name: generated-config
+          emptyDir: {}
+        - name: forward-template
           configMap:
             name: boskos-forward-config
+        - name: boskos-auth
+          secret:
+            secretName: boskos-credentials
+            items:
+            - key: credentials
+              path: credentials
 ---
 apiVersion: v1
 kind: Service

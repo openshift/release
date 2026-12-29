@@ -13,6 +13,12 @@ log() {
 
 # Always exit 0 so the step never blocks job completion.
 cleanup() {
+  if [[ -n "${BP_LOGIN_KUBECONFIG:-}" ]]; then
+    rm -f -- "${BP_LOGIN_KUBECONFIG}"
+  fi
+  if [[ -n "${BP_KUBECONFIG:-}" ]]; then
+    rm -f -- "${BP_KUBECONFIG}"
+  fi
   if [[ -d "${CR_DIR:-}" ]]; then
     if [[ "${MC_DUMP_SUCCESS_COUNT:-0}" -gt 0 ]]; then
       log "CR status collection complete: ${DUMP_SUCCESS_COUNT:-0} successful dumps (${MC_DUMP_SUCCESS_COUNT} management-cluster)."
@@ -43,6 +49,8 @@ trap cleanup EXIT
 COLLECTION_REASON=""
 DUMP_SUCCESS_COUNT=0
 MC_DUMP_SUCCESS_COUNT=0
+BP_LOGIN_KUBECONFIG=""
+BP_KUBECONFIG=""
 
 CR_DIR="${ARTIFACT_DIR}/cr-status"
 mkdir -p "${CR_DIR}"
@@ -60,7 +68,7 @@ if [[ -z "${CLUSTER_ID}" ]]; then
 fi
 log "Gathering HyperShift CR statuses for cluster ${CLUSTER_ID}"
 
-# ---- install ocm-backplane CLI ----------------------------------------------
+# ---- prepare management-cluster access --------------------------------------
 
 proxy_url="${BACKPLANE_PROXY_URL:-http://squid.corp.redhat.com:3128}"
 elevate_reason="${BACKPLANE_ELEVATE_REASON:-https://issues.redhat.com/browse/ROSAENG-62717}"
@@ -69,27 +77,7 @@ bp_ver="${BACKPLANE_CLI_VERSION:-0.12.0}"
 bin_dir="$(mktemp -d /tmp/backplane-bin.XXXXXX)"
 export PATH="${bin_dir}:${PATH}"
 
-log "Installing ocm-backplane CLI v${bp_ver}..."
-bp_tar="$(mktemp /tmp/ocm-backplane.XXXXXX.tar.gz)"
-if ! curl -sSL --fail --connect-timeout 30 --max-time 300 -o "${bp_tar}" \
-  "https://github.com/openshift/backplane-cli/releases/download/v${bp_ver}/ocm-backplane_${bp_ver}_Linux_x86_64.tar.gz"; then
-  log "ERROR: Failed to download ocm-backplane CLI"
-  rm -f "${bp_tar}"
-  COLLECTION_REASON="ocm-backplane CLI download failed"
-  exit 0
-fi
-tar -xzf "${bp_tar}" -C "${bin_dir}" ocm-backplane 2>/dev/null || true
-chmod 0755 "${bin_dir}/ocm-backplane" 2>/dev/null || true
-rm -f "${bp_tar}"
-
-if [[ ! -x "${bin_dir}/ocm-backplane" ]]; then
-  log "ERROR: ocm-backplane binary not found after extraction"
-  COLLECTION_REASON="ocm-backplane binary missing after extraction"
-  exit 0
-fi
-
-# ocm-backplane elevate runs its command through oc, which the rosa-aws-cli
-# image does not ship.
+# Both access paths need oc to collect diagnostics.
 if ! command -v oc >/dev/null 2>&1; then
   log "oc not found, downloading openshift client..."
   oc_tar="$(mktemp /tmp/oc-client.XXXXXX.tar.gz)"
@@ -109,115 +97,146 @@ if ! command -v oc >/dev/null 2>&1; then
   exit 0
 fi
 
-# ---- configure corp proxy for backplane access ------------------------------
+with_backplane_proxy() {
+  HTTPS_PROXY="${proxy_url}" HTTP_PROXY="${proxy_url}" \
+    https_proxy="${proxy_url}" http_proxy="${proxy_url}" "$@"
+}
 
-mkdir -p "${HOME}/.config/backplane"
-printf '{"proxy-url":"%s"}\n' "${proxy_url}" > "${HOME}/.config/backplane/config.json"
-export HTTPS_PROXY="${proxy_url}"
-export HTTP_PROXY="${proxy_url}"
-export https_proxy="${proxy_url}"
-export http_proxy="${proxy_url}"
-
-# ---- OCM login --------------------------------------------------------------
-
-BP_KUBECONFIG="$(mktemp /tmp/bp-kubeconfig.XXXXXX)"
-rm -f "${BP_KUBECONFIG}"
-export KUBECONFIG="${BP_KUBECONFIG}"
-
-# Disable tracing for credential handling.
-[[ $- == *x* ]] && WAS_TRACING=true || WAS_TRACING=false
-set +x
-
-# Support both SSO client credentials and offline token patterns from
-# /usr/local/cs-qe-credentials. The secret actually contains
-# backplane_client_id/backplane_client_secret (the SREP SSO client, same one
-# rosa-e2e-ocm-fvt uses for backplane access) and ocm-tokens (which exports
-# ORG_MEMBER_TOKEN, the var ocmtest logs in with). Keep sso-client-id/secret
-# and ocm_token/ocm-token files as fallbacks for other credential shapes.
-# See ROSAENG-75227.
-CRED_DIR="/usr/local/cs-qe-credentials"
-SSO_CLIENT_ID=""
-SSO_CLIENT_SECRET=""
-OCM_TOKEN=""
-
-# -s (exists and non-empty) so an empty primary file falls through to the
-# fallback instead of blocking it.
-if [[ -s "${CRED_DIR}/backplane_client_id" && -s "${CRED_DIR}/backplane_client_secret" ]]; then
-  SSO_CLIENT_ID="$(cat "${CRED_DIR}/backplane_client_id")"
-  SSO_CLIENT_SECRET="$(cat "${CRED_DIR}/backplane_client_secret")"
-elif [[ -s "${CRED_DIR}/sso-client-id" && -s "${CRED_DIR}/sso-client-secret" ]]; then
-  SSO_CLIENT_ID="$(cat "${CRED_DIR}/sso-client-id")"
-  SSO_CLIENT_SECRET="$(cat "${CRED_DIR}/sso-client-secret")"
-fi
-
-if [[ -z "${OCM_TOKEN}" && -f "${CRED_DIR}/ocm-tokens" ]]; then
-  # shellcheck disable=SC1091
-  source "${CRED_DIR}/ocm-tokens" 2>/dev/null || true
-fi
-# ocm-tokens exports ORG_MEMBER_TOKEN (and other role tokens), not OCM_TOKEN.
-if [[ -z "${OCM_TOKEN:-}" && -n "${ORG_MEMBER_TOKEN:-}" ]]; then
-  OCM_TOKEN="${ORG_MEMBER_TOKEN}"
-fi
-if [[ -z "${OCM_TOKEN:-}" && -f "${CRED_DIR}/ocm_token" ]]; then
-  OCM_TOKEN="$(cat "${CRED_DIR}/ocm_token")"
-fi
-if [[ -z "${OCM_TOKEN:-}" && -f "${CRED_DIR}/ocm-token" ]]; then
-  OCM_TOKEN="$(cat "${CRED_DIR}/ocm-token")"
-fi
-
-if [[ -n "${SSO_CLIENT_ID}" && -n "${SSO_CLIENT_SECRET}" ]]; then
-  log "Logging into OCM (${OCM_LOGIN_ENV}) with SSO client credentials"
-  if ! ocm login --url "${OCM_LOGIN_ENV}" \
-       --client-id "${SSO_CLIENT_ID}" --client-secret "${SSO_CLIENT_SECRET}" 2>/dev/null; then
-    log "ERROR: OCM login with SSO credentials failed"
-    $WAS_TRACING && set -x
-    COLLECTION_REASON="OCM login with SSO credentials failed"
-    exit 0
+setup_backplane_access() {
+  log "Installing ocm-backplane CLI v${bp_ver}..."
+  bp_tar="$(mktemp /tmp/ocm-backplane.XXXXXX.tar.gz)"
+  if ! curl -sSL --fail --connect-timeout 30 --max-time 300 -o "${bp_tar}" \
+    "https://github.com/openshift/backplane-cli/releases/download/v${bp_ver}/ocm-backplane_${bp_ver}_Linux_x86_64.tar.gz"; then
+    log "ERROR: Failed to download ocm-backplane CLI"
+    rm -f "${bp_tar}"
+    COLLECTION_REASON="ocm-backplane CLI download failed"
+    return 1
   fi
-elif [[ -n "${OCM_TOKEN:-}" ]]; then
-  log "Logging into OCM (${OCM_LOGIN_ENV}) with offline token"
-  if ! ocm login --url "${OCM_LOGIN_ENV}" --token "${OCM_TOKEN}" 2>/dev/null; then
-    log "ERROR: OCM login with token failed"
-    $WAS_TRACING && set -x
-    COLLECTION_REASON="OCM login with offline token failed"
-    exit 0
+  tar -xzf "${bp_tar}" -C "${bin_dir}" ocm-backplane 2>/dev/null || true
+  chmod 0755 "${bin_dir}/ocm-backplane" 2>/dev/null || true
+  rm -f "${bp_tar}"
+
+  if [[ ! -x "${bin_dir}/ocm-backplane" ]]; then
+    log "ERROR: ocm-backplane binary not found after extraction"
+    COLLECTION_REASON="ocm-backplane binary missing after extraction"
+    return 1
   fi
-else
-  log "ERROR: No OCM credentials found in ${CRED_DIR} (backplane_client_id/secret, ocm-tokens/ORG_MEMBER_TOKEN, or ocm-token)"
+
+  # Disable tracing for credential handling.
+  [[ $- == *x* ]] && WAS_TRACING=true || WAS_TRACING=false
+  set +x
+
+  load_ocm_credentials() {
+    local cred_dir="$1"
+    local ORG_MEMBER_TOKEN=""
+    [[ -n "${cred_dir}" ]] || return 1
+
+    SSO_CLIENT_ID=""
+    SSO_CLIENT_SECRET=""
+    OCM_TOKEN=""
+
+    if [[ -s "${cred_dir}/backplane_client_id" && -s "${cred_dir}/backplane_client_secret" ]]; then
+      SSO_CLIENT_ID="$(cat "${cred_dir}/backplane_client_id")"
+      SSO_CLIENT_SECRET="$(cat "${cred_dir}/backplane_client_secret")"
+    elif [[ -s "${cred_dir}/sso-client-id" && -s "${cred_dir}/sso-client-secret" ]]; then
+      SSO_CLIENT_ID="$(cat "${cred_dir}/sso-client-id")"
+      SSO_CLIENT_SECRET="$(cat "${cred_dir}/sso-client-secret")"
+    fi
+    [[ -n "${SSO_CLIENT_ID}" && -n "${SSO_CLIENT_SECRET}" ]] && return 0
+
+    if [[ -f "${cred_dir}/ocm-tokens" ]]; then
+      # shellcheck disable=SC1091
+      source "${cred_dir}/ocm-tokens" 2>/dev/null || true
+      OCM_TOKEN="${OCM_TOKEN:-${ORG_MEMBER_TOKEN:-}}"
+    fi
+    if [[ -z "${OCM_TOKEN}" && -s "${cred_dir}/ocm_token" ]]; then
+      OCM_TOKEN="$(cat "${cred_dir}/ocm_token")"
+    fi
+    if [[ -z "${OCM_TOKEN}" && -s "${cred_dir}/ocm-token" ]]; then
+      OCM_TOKEN="$(cat "${cred_dir}/ocm-token")"
+    fi
+    [[ -n "${OCM_TOKEN}" ]]
+  }
+
+  local ocm_login=(ocm)
+  if load_ocm_credentials "${CLUSTER_PROFILE_DIR:-}"; then
+    log "Using OCM credentials from the cluster profile with the pod's existing network settings"
+  elif load_ocm_credentials "/usr/local/cs-qe-credentials"; then
+    log "Using OCM credentials from the mounted secret with the Backplane proxy"
+    ocm_login=(with_backplane_proxy ocm)
+  else
+    $WAS_TRACING && set -x
+    COLLECTION_REASON="no OCM credentials found in the cluster profile or mounted secret"
+    return 1
+  fi
+
+  if [[ -n "${SSO_CLIENT_ID}" && -n "${SSO_CLIENT_SECRET}" ]]; then
+    log "Logging into OCM (${OCM_LOGIN_ENV}) with SSO client credentials"
+    if ! "${ocm_login[@]}" login --url "${OCM_LOGIN_ENV}" \
+         --client-id "${SSO_CLIENT_ID}" --client-secret "${SSO_CLIENT_SECRET}" 2>/dev/null; then
+      log "ERROR: OCM login with SSO credentials failed"
+      $WAS_TRACING && set -x
+      COLLECTION_REASON="OCM login with SSO credentials failed"
+      return 1
+    fi
+  else
+    log "Logging into OCM (${OCM_LOGIN_ENV}) with offline token"
+    if ! "${ocm_login[@]}" login --url "${OCM_LOGIN_ENV}" --token "${OCM_TOKEN}" 2>/dev/null; then
+      log "ERROR: OCM login with token failed"
+      $WAS_TRACING && set -x
+      COLLECTION_REASON="OCM login with offline token failed"
+      return 1
+    fi
+  fi
   $WAS_TRACING && set -x
-  COLLECTION_REASON="no OCM credentials found in ${CRED_DIR}"
-  exit 0
-fi
-$WAS_TRACING && set -x
 
-log "OCM login successful (${OCM_LOGIN_ENV})"
+  log "OCM login successful (${OCM_LOGIN_ENV})"
 
-# ---- backplane login + elevate ----------------------------------------------
+  mkdir -p "${HOME}/.config/backplane"
+  printf '{"proxy-url":"%s"}\n' "${proxy_url}" > "${HOME}/.config/backplane/config.json"
 
-log "Running ocm-backplane login for ${CLUSTER_ID} (management cluster)..."
-if ! ocm-backplane login --manager "${CLUSTER_ID}" 2>&1; then
-  log "ERROR: Backplane login failed for cluster ${CLUSTER_ID}"
-  COLLECTION_REASON="backplane login failed for ${CLUSTER_ID}"
-  exit 0
-fi
+  # Preserve the login context while elevation writes a separate kubeconfig.
+  if ! BP_LOGIN_KUBECONFIG="$(mktemp /tmp/bp-login-kubeconfig.XXXXXX)" ||
+     ! BP_KUBECONFIG="$(mktemp /tmp/bp-elevated-kubeconfig.XXXXXX)"; then
+    COLLECTION_REASON="could not create temporary Backplane kubeconfigs"
+    return 1
+  fi
 
-log "Elevating backplane access (reason: ${elevate_reason})..."
-elevate_err="$(mktemp /tmp/bp-elevate-err.XXXXXX)"
-if ! ocm-backplane elevate "${elevate_reason}" -- config view --raw --minify \
-  > "${BP_KUBECONFIG}" 2> "${elevate_err}"; then
-  log "ERROR: Failed to get elevated backplane kubeconfig"
-  log "elevate stderr: $(cat "${elevate_err}" 2>/dev/null || echo '(empty)')"
-  rm -f "${BP_KUBECONFIG}" "${elevate_err}"
-  COLLECTION_REASON="backplane elevate failed for ${CLUSTER_ID}"
-  exit 0
-fi
-rm -f "${elevate_err}"
-chmod 0600 "${BP_KUBECONFIG}"
+  log "Running Backplane login for the management cluster..."
+  if ! KUBECONFIG="${BP_LOGIN_KUBECONFIG}" with_backplane_proxy ocm-backplane login --manager "${CLUSTER_ID}"; then
+    COLLECTION_REASON="Backplane login failed"
+    return 1
+  fi
 
-# Verify access
-if ! oc whoami > "${CR_DIR}/whoami.txt" 2>&1; then
-  log "WARNING: oc whoami failed -- cluster access may be limited"
-  cat "${CR_DIR}/whoami.txt" 2>/dev/null || true
+  log "Elevating Backplane access..."
+  if ! KUBECONFIG="${BP_LOGIN_KUBECONFIG}" with_backplane_proxy ocm-backplane elevate "${elevate_reason}" \
+       -- config view --raw --minify > "${BP_KUBECONFIG}" 2>/dev/null ||
+     [[ ! -s "${BP_KUBECONFIG}" ]]; then
+    COLLECTION_REASON="Backplane elevation failed"
+    return 1
+  fi
+
+  export KUBECONFIG="${BP_KUBECONFIG}"
+  export HTTPS_PROXY="${proxy_url}" HTTP_PROXY="${proxy_url}"
+  export https_proxy="${proxy_url}" http_proxy="${proxy_url}"
+}
+
+if ! setup_backplane_access; then
+  log "WARNING: ${COLLECTION_REASON}. Checking for a shared management-cluster kubeconfig."
+  for candidate in "${SHARED_DIR}/hs-mc.kubeconfig" "${SHARED_DIR}/mc-kubeconfig"; do
+    if [[ -s "${candidate}" ]] &&
+       oc --kubeconfig="${candidate}" --request-timeout=15s \
+         get hostedclusters.hypershift.openshift.io -A >/dev/null 2>&1; then
+      export KUBECONFIG="${candidate}"
+      COLLECTION_REASON=""
+      log "Using shared management-cluster kubeconfig: ${candidate##*/}"
+      break
+    fi
+  done
+  if [[ -n "${COLLECTION_REASON}" ]]; then
+    COLLECTION_REASON+="; no usable shared management-cluster kubeconfig"
+    exit 0
+  fi
 fi
 
 # ---- discover HC namespace on the management cluster ------------------------
@@ -296,14 +315,9 @@ dump_cr "volumesnapshots" "volumesnapshots.yaml" ""
 # ---- Guest cluster CRs (if kubeconfig is available) -------------------------
 
 GUEST_KUBECONFIG="${SHARED_DIR}/guest-kubeconfig"
-# Some workflows write guest kubeconfig under different names; try common ones.
-if [[ ! -f "${GUEST_KUBECONFIG}" ]]; then
-  for candidate in "${SHARED_DIR}/hs-mc.kubeconfig" "${SHARED_DIR}/nested-kubeconfig"; do
-    if [[ -f "${candidate}" ]]; then
-      GUEST_KUBECONFIG="${candidate}"
-      break
-    fi
-  done
+# Some workflows write the guest kubeconfig as nested-kubeconfig.
+if [[ ! -f "${GUEST_KUBECONFIG}" && -f "${SHARED_DIR}/nested-kubeconfig" ]]; then
+  GUEST_KUBECONFIG="${SHARED_DIR}/nested-kubeconfig"
 fi
 
 if [[ -f "${GUEST_KUBECONFIG}" ]]; then

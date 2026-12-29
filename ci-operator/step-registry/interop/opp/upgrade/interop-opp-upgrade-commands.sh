@@ -861,5 +861,7 @@ JEOF
   fi
 }
 
-trap '_jrc=$?; set +e; _opp_cleanup ${_jrc}; exitCode=${_jrc}; DebugOnExit; WriteJunit ${_jrc}; exit 0' EXIT
+# Propagate the real exit code: Main exits nonzero on genuine check failure, so
+# forcing exit 0 here masked it (the step rendered green while its JUnit reported failures).
+trap '_jrc=$?; set +e; _opp_cleanup ${_jrc}; exitCode=${_jrc}; DebugOnExit; WriteJunit ${_jrc}; exit "${_jrc}"' EXIT
 Main "$@"

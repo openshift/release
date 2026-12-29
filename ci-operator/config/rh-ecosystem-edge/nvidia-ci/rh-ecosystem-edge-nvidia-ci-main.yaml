@@ -3,6 +3,10 @@ base_images:
     name: golangci-lint
     namespace: ci
     tag: v1.54.2
+  python-312:
+    name: ubi-python-312
+    namespace: ocp
+    tag: "9"
 build_root:
   image_stream_tag:
     name: release
@@ -24,6 +28,18 @@ resources:
       cpu: 100m
       memory: 200Mi
 tests:
+- as: python-lint
+  commands: scripts/python-validation.sh lint
+  container:
+    clone: true
+    from: python-312
+  run_if_changed: ^(?:\.github/scripts/.*|mcp/prow-analyzer/.*|scripts/nno/.*|pyproject\.toml|requirements-validation\.txt|scripts/python-validation\.sh)$
+- as: python-unit-test
+  commands: scripts/python-validation.sh unit-test
+  container:
+    clone: true
+    from: python-312
+  run_if_changed: ^(?:\.github/scripts/.*|mcp/prow-analyzer/.*|scripts/nno/.*|pyproject\.toml|requirements-validation\.txt|scripts/python-validation\.sh)$
 - as: lint
   commands: ./scripts/golangci-lint.sh
   container:

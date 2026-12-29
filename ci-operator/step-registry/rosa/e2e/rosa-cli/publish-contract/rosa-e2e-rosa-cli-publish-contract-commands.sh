@@ -132,6 +132,7 @@ jq -n \
   --argjson byovpc "$(bool "${ENABLE_BYOVPC}")" \
   --argjson sharedvpc "$(bool "${ENABLE_SHARED_VPC}")" \
   --argjson zero_egress "$(bool "${ZERO_EGRESS}")" \
+  --argjson proxy "$(bool "${ENABLE_PROXY}")" \
   --argjson multi_az "$(bool "${MULTI_AZ}")" \
   "${cni_arg[@]}" \
   '{
@@ -154,6 +155,7 @@ jq -n \
       byovpc: $byovpc,
       sharedvpc: $sharedvpc,
       zero_egress: $zero_egress,
+      proxy: $proxy,
       multi_az: $multi_az
     }
   }' > "${SHARED_DIR}/cluster-metadata.json"

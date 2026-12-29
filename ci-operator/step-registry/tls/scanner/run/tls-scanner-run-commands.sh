@@ -136,6 +136,9 @@ run_tls_scan() {
       if [[ -n "${SCAN_LIMIT_IPS:-}" && "${SCAN_LIMIT_IPS}" != "0" ]]; then
           echo "Note: SCAN_LIMIT_IPS is set but ignored in explicit TARGETS mode" >&2
       fi
+      if [[ -n "${STARTTLS_PORTS:-}" ]]; then
+          echo "Note: STARTTLS_PORTS is set but ignored in explicit TARGETS mode" >&2
+      fi
   else
       if [[ -n "${SCAN_NAMESPACE:-}" ]]; then
           SCANNER_ARGS="--all-pods --namespace-filter ${SCAN_NAMESPACE}"
@@ -159,6 +162,12 @@ run_tls_scan() {
       if [[ -n "${SCAN_LIMIT_IPS:-}" && "${SCAN_LIMIT_IPS}" != "0" ]]; then
           SCANNER_ARGS="${SCANNER_ARGS} --limit-ips ${SCAN_LIMIT_IPS}"
           echo "Limiting scan to ${SCAN_LIMIT_IPS} IPs (smoke testing)."
+      fi
+
+      if [[ -n "${STARTTLS_PORTS:-}" ]]; then
+          printf -v starttls_ports_arg '%q' "--starttls-ports=${STARTTLS_PORTS}"
+          SCANNER_ARGS="${SCANNER_ARGS} ${starttls_ports_arg}"
+          echo "Using explicit STARTTLS port mapping: ${STARTTLS_PORTS}"
       fi
   fi
 
@@ -187,7 +196,7 @@ run_tls_scan() {
       echo "Expected groups check enabled: groups=${expected_groups} mode=${groups_mode}"
   fi
 
-  # tls-scanner only accepts Old, Intermediate and Modern for
+# tls-scanner only accepts Old, Intermediate and Modern for
   # --tls-profile-type: a Custom profile has no predefined cipher list, so the
   # CLI override cannot express it (the scanner exits before scanning). For a
   # cluster running a Custom profile (e.g. after tls-groups-configure or

@@ -3,6 +3,39 @@ set -e
 set -u
 set -o pipefail
 
+# Retries every read-only cluster interaction so a transient API failure or a
+# hung connection does not fail the whole step (see OLS-5111 for the incident
+# analysis: claimed-cluster API blips and an awk-exit SIGPIPE race killed
+# bundle-e2e jobs with no actual FIPS finding).
+# Usage: retry <retries> <delay_seconds> command...
+# Stdout of each attempt is buffered and only emitted when that attempt
+# succeeds, so a partially-successful attempt (output already flushed, then
+# a connection error) cannot pollute the captured output of a later attempt
+# (e.g. a duplicated FIPS flag would fail the '^[01]$' match downstream).
+# Diagnostics go to stderr.
+function retry() {
+    local retries=$1 delay=$2
+    shift 2
+    local attempt=1 rc=0 output
+    while true; do
+        output=$("$@") && { printf '%s\n' "$output"; return 0; }
+        rc=$?
+        if (( attempt >= retries )); then
+            echo "ERROR: command failed after ${attempt} attempts (rc=${rc}): $*" >&2
+            return $rc
+        fi
+        echo "command failed (attempt ${attempt}/${retries}, rc=${rc}), retrying in ${delay}s: $*" >&2
+        sleep "${delay}"
+        ((attempt++))
+    done
+}
+
+# Fail fast on hung connections instead of blocking until the entrypoint
+# pipe breaks (the exit-141/SIGPIPE failures).
+OC="oc --request-timeout=30s"
+RETRIES=3
+RETRY_DELAY=10
+
 function set_proxy () {
     if test -s "${SHARED_DIR}/proxy-conf.sh" ; then
         echo "setting the proxy"
@@ -21,7 +54,7 @@ function run_command() {
 }
 
 function create_pod() {
-    cat <<EOF | oc create -f -
+    cat <<EOF | ${OC} create -f -
     apiVersion: v1
     kind: Pod
     metadata:
@@ -54,7 +87,7 @@ EOF
 function check_pod_log() {
     index=`echo ${pod_name: -5:-4}`
     # echo "index: $index"
-    log=`oc -n $project logs $pod_name --tail=2`
+    log=`retry ${RETRIES} ${RETRY_DELAY} ${OC} -n $project logs $pod_name --tail=2`
     if $fips_enabled; then
         if [[ $index = 1 && $log =~ "FIPS mode is enabled, but the required OpenSSL library is not available" ]]; then
             echo "PASS"
@@ -109,10 +142,11 @@ images=("quay.io/openshifttest/fips-or-die:go1.16-s1-1.2.0"
     )
 
 set_proxy
-run_command "oc whoami"
-run_command "oc version -o yaml"
+run_command "retry ${RETRIES} ${RETRY_DELAY} ${OC} whoami"
+run_command "retry ${RETRIES} ${RETRY_DELAY} ${OC} version -o yaml"
 
-run_command "oc extract secret/pull-secret -n openshift-config --confirm --to /tmp"; ret=$?
+ret=0
+run_command "retry ${RETRIES} ${RETRY_DELAY} ${OC} extract secret/pull-secret -n openshift-config --confirm --to /tmp" || ret=$?
 if [[ $ret -eq 0 ]]; then
     auths=`cat /tmp/.dockerconfigjson`
     if [[ $auths =~ "5000" ]]; then
@@ -121,7 +155,7 @@ if [[ $ret -eq 0 ]]; then
     fi
 fi
 
-mapfile -t node_archs< <(oc get nodes -o jsonpath --template '{range .items[*]}{.status.nodeInfo.architecture}{"\n"}{end}' | sort -R | uniq -d)
+mapfile -t node_archs< <(retry ${RETRIES} ${RETRY_DELAY} ${OC} get nodes -o jsonpath --template '{range .items[*]}{.status.nodeInfo.architecture}{"\n"}{end}' | sort -R | uniq -d)
 echo "The architectures included in the current cluster nodes are ${node_archs[*]}"
 ### Skip ppc64le and s390x temporarily becasue the test images are not manifest list images now.
 NON_SUPPORTED_ARCHES=(arm64)
@@ -133,7 +167,7 @@ for arch in "${node_archs[@]}"; do
 done
 
 project="fips-or-die-$RANDOM"
-run_command "oc new-project $project"
+run_command "retry ${RETRIES} ${RETRY_DELAY} ${OC} new-project $project"
 if [ $? == 0 ]; then
     echo "create $project project successfully" 
 else
@@ -142,12 +176,17 @@ fi
 
 # check if FIPS enabled
 fips_enabled=false
-node_name=$(oc get node -l node-role.kubernetes.io/master= --no-headers | awk '$2=="Ready" {print $1; exit}')
+# NOTE: do not use `exit` inside awk here. The original
+# `awk '$2=="Ready" {print $1; exit}'` closed the pipe while `oc get node`
+# was still writing the remaining node lines, killing oc with SIGPIPE
+# (exit 141) which - combined with pipefail and set -e - aborted the whole
+# step. Consume all input and only print the first match instead.
+node_name=$(retry ${RETRIES} ${RETRY_DELAY} ${OC} get node -l node-role.kubernetes.io/master= --no-headers | awk '$2=="Ready" && !found {print $1; found=1}')
 if [[ -z "$node_name" ]]; then
   echo "ERROR: No Ready master node found"
   exit 1
 fi
-fips_flag=$(oc debug node/$node_name -- chroot /host cat /proc/sys/crypto/fips_enabled 2>&1)
+fips_flag=$(retry ${RETRIES} ${RETRY_DELAY} ${OC} debug node/$node_name -- chroot /host cat /proc/sys/crypto/fips_enabled 2>&1)
 fips_value=$(echo "$fips_flag" | grep -oE '^[01]$')
 if [[ $fips_value == "1" ]]; then
     fips_enabled=true
@@ -177,14 +216,21 @@ for image in "${images[@]}"; do
     tag=$(echo $image | cut -d: -f2)
     pod_name=${tag//./}
     echo "checking Pod $pod_name"
-    # waiting for pod ready
-    COUNTER=0
-    while [ $COUNTER -lt 600 ]
+    # waiting for pod ready, bounded by a wall-clock deadline: request time
+    # and retry delays count against the budget so the total wait stays at
+    # ~10 minutes instead of scaling with retries.
+    deadline=$(( SECONDS + 600 ))
+    wait_start=$SECONDS
+    while [ $SECONDS -lt $deadline ]
     do
         sleep 20
-        COUNTER=`expr $COUNTER + 20`
-        echo "waiting ${COUNTER}s"
-        STATUS=`oc -n $project get pod $pod_name -o=jsonpath="{.status.phase}"`
+        echo "waiting $(( SECONDS - wait_start ))s of 600s"
+        # A transient API error here previously aborted the whole step
+        # (set -e); retry and keep waiting instead.
+        if ! STATUS=$(retry ${RETRIES} ${RETRY_DELAY} ${OC} -n $project get pod $pod_name -o=jsonpath="{.status.phase}"); then
+            echo "WARNING: could not get status of $pod_name after ${RETRIES} attempts; continuing to wait"
+            continue
+        fi
         if [[ $STATUS = "Running" ]]; then
             echo "Pod $pod_name is Running."
             break

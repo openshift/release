@@ -69,6 +69,9 @@ spec:
   - mirrors:
     - quay.io/redhat-user-workloads/ocp-isc-tenant/openshift-selinuxd-rhel9-container-${TEST_TYPE}
     source: registry.redhat.io/compliance/openshift-selinuxd-rhel9
+  - mirrors:
+    - quay.io/redhat-user-workloads/ocp-isc-tenant/openshift-selinuxd-rhel10-container-${TEST_TYPE}
+    source: registry.redhat.io/compliance/openshift-selinuxd-rhel10
 EOF
     echo "!!! fail to create the ICSP"
     return 1

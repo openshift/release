@@ -28,7 +28,8 @@ ref:
       * 'suite-conformance' - Runs the test suite defined by TEST_SUITE, then runs the product conformance
                   suite to verify the cluster is still functional. This is typically used for testing
                   disruption from one suite, then confirming that the disruption did not degrade the
-                  product.
+                  product. The product conformance suite is attempted even if the TEST_SUITE run fails;
+                  the step then exits with the first non-zero status.
       * 'upgrade' - Perform an upgrade to the image defined by OPENSHIFT_UPGRADE_RELEASE_IMAGE_OVERRIDE.
                   The TEST_UPGRADE_OPTIONS flag may be optionally set. All product components
                   must run the default upgrade test (verify an upgrade completes) on pull requests
@@ -140,6 +141,18 @@ ref:
       Comma-separated list of payload image tags whose test extension binaries
       should not be extracted. Used to skip binaries that are not available for
       the target architecture (e.g. vsphere-csi-driver-operator on ppc64le).
+  - name: DISCONNECTED_INSTALL
+    default: "no"
+    documentation: |-
+      When "yes", set the disconnected flag in the provider JSON config for
+      platform type External so that [Skipped:Disconnected] tests are
+      excluded from the conformance suite.
+  - name: EXTENSIONS_PAYLOAD_OVERRIDE
+    default: ""
+    documentation: |-
+      Support OpenShift Tests Extension var override, allowing jobs to set it
+      when want to extract extension imagens in restricted environments.
+      When set to "cluster" prefer target cluster payload even if RELEASE_IMAGE_LATEST is set.
   dependencies:
   - name: "release:latest"
     env: OPENSHIFT_UPGRADE_RELEASE_IMAGE_OVERRIDE

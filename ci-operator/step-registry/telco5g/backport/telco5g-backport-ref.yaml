@@ -1,0 +1,74 @@
+ref:
+  as: telco5g-backport
+  from: root
+  commands: telco5g-backport-commands.py
+  run_as_script: true
+  timeout: 15m0s
+  credentials:
+  - mount_path: /etc/github
+    bundle: github-credentials-openshift-ci-robot-private-git-cloner
+    namespace: ci
+  env:
+  - name: BACKPORT_REPOSITORY
+    documentation: Repository whose merged PRs may request backports (owner/repo).
+  - name: SOURCE_BRANCH
+    default: release-5.0
+    documentation: Only merged PRs targeting this branch are eligible.
+  - name: TARGET_BRANCH
+    default: release-4.23
+    documentation: Destination passed to Prow's cherry-pick plugin.
+  - name: BACKPORT_START_TIME
+    default: "2026-12-04T00:00:00Z"
+    documentation: Fixed UTC rollout boundary; never scan merges older than this or seven days.
+  - name: EXCLUDED_PATHS
+    documentation: |-
+      Newline-separated regular expressions for dependency/infrastructure paths.
+      A PR is skipped only if every changed path matches an expression. Renames
+      check both the old and new path. Eligible mixed PRs are backported in full.
+  - name: GITHUB_TOKEN_PATH
+    default: /etc/github/oauth
+    documentation: Token for the org-member bot posting the cherry-pick command.
+  - name: BACKPORT_DRY_RUN
+    default: "false"
+    documentation: Set to true to print eligible PRs without posting comments.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+  documentation: |-
+    Runs hourly to request at most one selective backport per repository from
+    release-5.0 to release-4.23. Scans merges from the later of BACKPORT_START_TIME
+    and seven days ago, ordered by merged_at then PR number. Repository-specific
+    exclusions are applied to both old and new paths on renames.
+    The latest exact cherry-pick command from openshift-ci-robot on a PR in the
+    window is the reference. If no cherrypicker reply exists after three hours
+    (three hourly cycles, measured by elapsed time), repeat the command once and
+    end the run. On that PR, exact commands for the target from any author
+    restart the timer, including manual retries. Replies to any of those
+    attempts still count; replied/open/conflicted requests are not resent.
+    Recheck for a late reply and a newer request from any author before resending.
+    Wait for its backport to merge before advancing;
+    fail on a cherrypicker rejection or a backport closed without merge.
+    Patch download, same-branch rejection and recovery-issue creation errors
+    also fail instead of waiting. An issue-created reply is not a backport:
+    preserve manual recovery for confirmed conflicts, otherwise fail for review.
+    On apply conflicts, post one notice on the original PR explaining how to
+    create a manual backport and register it with an exact /backport-pr #NUMBER
+    comment. Accept references only from users with repository write/admin base
+    permissions (including maintain). Monitor the referenced PR, validate its
+    repository and target, and advance only after merge. A closed unmerged PR
+    keeps failing on each hourly check until reopened or merged, within the
+    scan window. API/permission/infrastructure errors never skip a source PR.
+    Without a reference, scan from the oldest merge in the window. An original
+    PR leaving the window stops being tracked or blocking later work; missed or
+    unresolved backports then need manual recovery. No external cursor is stored.
+    Reads GitHub metadata without executing component-repository code. Only a
+    periodic for BACKPORT_REPOSITORY and SOURCE_BRANCH can post comments.
+    GitHub requests use up to five attempts with exponential backoff for network
+    errors (including response-read timeouts on Python 3.9), HTTP 408/5xx and
+    rate limits identified by HTTP 429, HTTP 403 headers or a secondary-limit
+    message. Delays start at 2 seconds (60 for rate limits) and respect retry
+    headers. Permanent HTTP errors fail immediately. The 15-minute step timeout
+    still applies. Before retrying a comment POST, look for an existing matching
+    comment to recover a lost response. GitHub provides no atomic idempotency
+    guarantee. Cherrypick failures are not automatically reposted.

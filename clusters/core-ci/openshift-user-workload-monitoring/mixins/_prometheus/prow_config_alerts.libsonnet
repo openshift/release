@@ -14,11 +14,11 @@
             // as a critical, and we do not want two alerts for one event.
             expr: |||
               (
-                delta(prow_config_static_job_definition{job="prow-controller-manager"}[30m]) < 0
+                delta(prow_config_static_job_definition{job="prow-controller-manager", clusterName="core-ci", namespace="ci"}[30m]) < 0
               )
               and
               (
-                prow_config_static_job_definition{job="prow-controller-manager"} > 0
+                prow_config_static_job_definition{job="prow-controller-manager", clusterName="core-ci", namespace="ci"} > 0
               )
             |||,
             'for': '1m',
@@ -32,7 +32,7 @@
           {
             alert: 'ProwStaticJobDefinitionsZero',
             expr: |||
-              sum by (type) (prow_config_static_job_definition{job="prow-controller-manager"}) == 0
+              sum by (type) (prow_config_static_job_definition{job="prow-controller-manager", clusterName="core-ci", namespace="ci"}) == 0
             |||,
             'for': '5m',
             labels: {

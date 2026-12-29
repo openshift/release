@@ -71,6 +71,11 @@ if [[ ! -s "$reserved_macs_file" ]] || ! jq -e --arg cluster "$CLUSTER_NAME" --a
   echo "The InfraEnv did not reserve exactly $NUTANIX_WORKERS distinct worker MACs for this run."
   exit 1
 fi
+worker_create_marker="$SHARED_DIR/nutanix_worker_create_started"
+if ! (set -o noclobber; : > "$worker_create_marker"); then
+  echo "Cannot initialize worker provisioning. Check for existing Prism create records."
+  exit 1
+fi
 jq -r '.[].name' "$reserved_macs_file" > "$SHARED_DIR/hostnames.txt"
 cp "$SHARED_DIR/hostnames.txt" "$SHARED_DIR/nutanix_worker_names"
 printf '%s\n' "$IMAGE_NAME" > "$SHARED_DIR/nutanix_image_name"
@@ -105,6 +110,8 @@ cat > "$playbook" <<EOF
   vars:
     vm_memory_gb: 16
     vm_disk_size_gb: 120
+    worker_creates: []
+    prism_terminal_statuses: [SUCCEEDED, FAILED, ABORTED, CANCELLED, CANCELED]
     worker_macs: "{{ lookup('file', lookup('env', 'SHARED_DIR') + '/nutanix_worker_macs.json') | from_json }}"
   module_defaults:
     group/nutanix.ncp.ntnx:
@@ -115,7 +122,56 @@ cat > "$playbook" <<EOF
   roles:
     - "$ANSIBLE_FILES_DIR/roles/nutanix/upload_image"
   tasks:
-    - name: Provision workers with their InfraEnv NMStateConfig MACs
+    - name: Submit each worker create and record its Prism task
+      include_tasks: create-worker.yml
+      loop: "{{ worker_macs }}"
+      loop_control:
+        loop_var: worker
+    - name: Wait for the recorded Prism create tasks
+      uri:
+        url: "{{ lookup('env', 'NUTANIX_PC_URL') }}/api/nutanix/v3/tasks/{{ item.taskUUID }}"
+        url_username: "{{ lookup('env', 'NUTANIX_USERNAME') }}"
+        url_password: "{{ lookup('env', 'NUTANIX_PASSWORD') }}"
+        force_basic_auth: true
+        validate_certs: false
+        timeout: 30
+      loop: "{{ worker_creates }}"
+      register: worker_task
+      until: (worker_task.json | default({})).status | default('') in prism_terminal_statuses
+      retries: 40
+      delay: 15
+      no_log: true
+    - name: Record the terminal create status observed during provisioning
+      copy:
+        content: "{{ {'taskUUID': item.taskUUID, 'vmUUID': item.vmUUID,
+                      'taskStatus': (worker_task.results[idx].json | default({})).status | default('')} | to_json }}"
+        dest: "{{ shared_dir }}/nutanix_worker_create-{{ item.name }}.json"
+      loop: "{{ worker_creates }}"
+      loop_control:
+        index_var: idx
+      no_log: true
+    - name: Record worker UUIDs for deprovisioning
+      copy:
+        content: "{{ (worker_creates | map(attribute='vmUUID') | join('\n')) + '\n' }}"
+        dest: "{{ shared_dir }}/vm_uuids.txt"
+      no_log: true
+    - name: Require every worker create to have succeeded
+      assert:
+        that: worker_task.results | map(attribute='json.status') | map('default', '') |
+              select('ne', 'SUCCEEDED') | list | length == 0
+        fail_msg: One or more worker creates did not succeed.
+EOF
+
+# Write a marker before submitting each request. A lost response leaves the
+# marker in place, so cleanup knows that an empty Prism listing is inconclusive.
+cat > "$WORK_DIR/create-worker.yml" <<'EOF'
+- name: Record that a worker create is about to be submitted
+  copy:
+    content: '{}'
+    dest: "{{ shared_dir }}/nutanix_worker_create-{{ worker.name }}.json"
+
+- block:
+    - name: Request a worker with its InfraEnv NMStateConfig MAC
       nutanix.ncp.ntnx_vms:
         name: "{{ worker.name }}"
         vcpus: 8
@@ -142,71 +198,46 @@ cat > "$playbook" <<EOF
             - DISK
             - CDROM
         state: present
-      loop: "{{ worker_macs }}"
-      loop_control:
-        loop_var: worker
-      async: 600
-      poll: 0
-      vars:
-        ansible_async_dir: "{{ work_dir }}/.ansible_async"
+        wait: false
       no_log: true
-      register: create_vm_results
-    - name: Wait for worker provisioning
-      async_status:
-        jid: "{{ item.ansible_job_id }}"
-      loop: "{{ create_vm_results.results }}"
-      register: job_result
-      until: job_result.finished
-      retries: 20
-      delay: 15
-      vars:
-        ansible_async_dir: "{{ work_dir }}/.ansible_async"
-      no_log: true
-      when: item.ansible_job_id is defined
-    - name: Record worker UUIDs for deprovisioning
+      register: create_vm
+  rescue:
+    # The submitter's attempt is definitively over. This distinguishes an
+    # observed create failure from a lost record (the '{}' above): cleanup
+    # knows no submission is outstanding and can verify the outcome against
+    # the Prism inventory instead of retaining the discovery image forever.
+    - name: Record that the worker create attempt failed
       copy:
-        content: "{{ job_result.results | map(attribute='vm_uuid') | join('\n') }}"
-        dest: "{{ shared_dir }}/vm_uuids.txt"
+        content: "{{ {'createErrored': true} | to_json }}"
+        dest: "{{ shared_dir }}/nutanix_worker_create-{{ worker.name }}.json"
       no_log: true
+    - name: Fail the worker create
+      fail:
+        msg: "Prism rejected or dropped the worker create for {{ worker.name }}."
+
+- name: Save the Prism task and VM UUIDs for cleanup
+  copy:
+    content: "{{ {'taskUUID': create_vm.task_uuid | default(''), 'vmUUID': create_vm.vm_uuid | default('')} | to_json }}"
+    dest: "{{ shared_dir }}/nutanix_worker_create-{{ worker.name }}.json"
+  no_log: true
+
+- name: Require UUIDs from the Prism submission
+  assert:
+    that:
+      - create_vm.task_uuid | default('', true) is match('^[0-9a-fA-F-]{36}$')
+      - create_vm.vm_uuid | default('', true) is match('^[0-9a-fA-F-]{36}$')
+    fail_msg: "Prism did not return a worker task and VM UUID."
+
+- name: Add the recorded worker to the wait list
+  set_fact:
+    worker_creates: "{{ worker_creates + [{'name': worker.name, 'taskUUID': create_vm.task_uuid, 'vmUUID': create_vm.vm_uuid}] }}"
 EOF
 
-ansible_status=0
 ANSIBLE_COLLECTIONS_PATH="/output/.ansible/collections:/usr/share/ansible/collections${ANSIBLE_COLLECTIONS_PATH:+:$ANSIBLE_COLLECTIONS_PATH}" \
   HOME="$WORK_DIR" ANSIBLE_LOCAL_TEMP=/tmp ANSIBLE_REMOTE_TEMP=/tmp \
   ANSIBLE_ROLES_PATH="$ANSIBLE_FILES_DIR/roles" \
-  ansible-playbook -i localhost, "$playbook" || ansible_status=$?
+  ansible-playbook -i localhost, "$playbook"
 
-if [[ -s "$SHARED_DIR/vm_uuids.txt" && -n "$(tail -c 1 "$SHARED_DIR/vm_uuids.txt")" ]]; then
-  printf '\n' >> "$SHARED_DIR/vm_uuids.txt"
-fi
-
-function recover_recorded_ids() {
-  local response name uuid
-  response=$(curl --silent --show-error --fail --insecure --user "$NUTANIX_USERNAME:$NUTANIX_PASSWORD" \
-    -H 'Content-Type: application/json' -X POST "$NUTANIX_PC_URL/api/nutanix/v3/vms/list" \
-    --data '{"kind":"vm","length":500}')
-  while IFS= read -r name; do
-    [[ -n "$name" ]] || continue
-    uuid=$(jq -r --arg name "$name" '[.entities[] | select(.spec.name == $name) | .metadata.uuid] | unique | if length == 1 then .[0] else empty end' <<<"$response")
-    if [[ -n "$uuid" ]] && ! grep -Fxq "$uuid" "$SHARED_DIR/vm_uuids.txt"; then
-      printf '%s\n' "$uuid" >> "$SHARED_DIR/vm_uuids.txt"
-    fi
-  done < "$SHARED_DIR/nutanix_worker_names"
-  if [[ ! -s "$SHARED_DIR/image_uuid.txt" ]]; then
-    response=$(curl --silent --show-error --fail --insecure --user "$NUTANIX_USERNAME:$NUTANIX_PASSWORD" \
-      -H 'Content-Type: application/json' -X POST "$NUTANIX_PC_URL/api/nutanix/v3/images/list" \
-      --data '{"kind":"image","length":500}')
-    uuid=$(jq -r --arg name "$IMAGE_NAME" '[.entities[] | select(.spec.name == $name) | .metadata.uuid] | unique | if length == 1 then .[0] else empty end' <<<"$response")
-    [[ -z "$uuid" ]] || printf '%s\n' "$uuid" > "$SHARED_DIR/image_uuid.txt"
-  fi
-}
-
-if (( ansible_status != 0 )); then
-  recover_recorded_ids || true
-  exit "$ansible_status"
-fi
-
-recover_recorded_ids
 if [[ $(wc -l < "$SHARED_DIR/vm_uuids.txt") -ne "$NUTANIX_WORKERS" || ! -s "$SHARED_DIR/image_uuid.txt" ]]; then
   echo "Nutanix provisioning did not record exactly $NUTANIX_WORKERS worker UUIDs and one image UUID."
   exit 1

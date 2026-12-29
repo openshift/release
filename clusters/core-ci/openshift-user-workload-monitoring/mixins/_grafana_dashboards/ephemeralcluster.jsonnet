@@ -13,7 +13,7 @@ local legendConfig = {
 
 local mytemplate(name) = template.new(
         name,
-        'prometheus',
+        'thanos-query',
         std.format('label_values(ephemeralcluster_count, %s)', name),
         label=name,
         allValues='.*',
@@ -48,7 +48,7 @@ local labelSelector = clusterLabelSelector + ',phase=~"${phase}"';
 local phaseTransitionStat(title, phases, description='Estimated total transitions into the named phases over the selected time range.') = statPanel.new(
         title + ' (~${display_range})',
         description=description + ' Exact time range: ${__from:date} - ${__to:date}. The duration in the title is approximate.',
-        datasource='prometheus',
+        datasource='thanos-query',
         graphMode='none',
         reducerFunction='lastNotNull',
         unit='none',
@@ -119,7 +119,7 @@ dashboard.new(
     (graphPanel.new(
         'Total Ephemeral Clusters broken down by "${group_by}"',
         description='ephemeralcluster_count grouped by selected label',
-        datasource='prometheus',
+        datasource='thanos-query',
         legend_alignAsTable=true,
         legend_rightSide=true,
         legend_values=true,
@@ -142,7 +142,7 @@ dashboard.new(
     (graphPanel.new(
         'Provisioning Duration by "${group_by}" (seconds)',
         description='Time from cluster creation to ClusterReady condition broken down by selected label',
-        datasource='prometheus',
+        datasource='thanos-query',
         legend_alignAsTable=true,
         legend_rightSide=true,
         legend_values=true,
@@ -165,7 +165,7 @@ dashboard.new(
     (graphPanel.new(
         'Deprovisioning Duration by "${group_by}" (seconds)',
         description='Time from TestCompleted to ProwJobCompleted condition broken down by selected label',
-        datasource='prometheus',
+        datasource='thanos-query',
         legend_alignAsTable=true,
         legend_rightSide=true,
         legend_values=true,

@@ -1,4 +1,8 @@
 base_images:
+  commitchecker:
+    name: commitchecker
+    namespace: ci
+    tag: latest
   hypershift-operator:
     name: hypershift-operator
     namespace: hypershift
@@ -47,11 +51,18 @@ tests:
   commands: make GOFLAGS= XDG_CACHE_HOME=/tmp/cache lint
   container:
     from: src
+- as: verify-commits
+  commands: |
+    commitchecker --start ${PULL_BASE_SHA:-release-4.20}
+  container:
+    from: commitchecker
+  optional: true
 - as: security
   steps:
     workflow: openshift-ci-security
 - always_run: false
   as: e2e-openstack-capi-techpreview
+  job_queue_name: openstack-vexxhost
   pipeline_skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|PROJECT|LICENSE)$
   steps:
     cluster_profile: openstack-vexxhost

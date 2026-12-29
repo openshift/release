@@ -5,12 +5,13 @@
 | Field | Value |
 |-------|-------|
 | **Alerts** | `ProbeFailing` (≥1m), `ProbeFailing-Lenient` (≥5m) |
-| **Cluster** | `app.ci` |
+| **Cluster** | `core-ci` (`ci-monitoring` thanos-ruler / Alertmanager) |
 | **Rules** | [`ci-alerts_prometheusrule.yaml`](../../clusters/core-ci/openshift-user-workload-monitoring/mixins/prometheus_out/ci-alerts_prometheusrule.yaml) — `blackbox` group |
 | **Severity** | `critical` |
-| **Prober** | Deployment **`blackbox-prober`** in namespace **`ci`** ([`blackbox_prober.yaml`](../../clusters/app.ci/openshift-user-workload-monitoring/blackbox_prober.yaml)); Prometheus probes call **`blackbox-prober.ci.svc`**. |
+| **Prober** | Deployment **`blackbox-prober`** in namespace **`ci`** ([`blackbox_prober.yaml`](../../clusters/core-ci/openshift-user-workload-monitoring/blackbox_prober.yaml)); Prometheus probes call **`blackbox-prober.ci.svc`**. |
+| **Targets** | [`blackbox_probe.yaml`](../../clusters/core-ci/ci-monitoring/blackbox_probe.yaml) (scraped by the core-ci Prometheus agent) |
 
-This alert means the blackbox exporter cannot successfully scrape one of the targets listed in [`blackbox_probe.yaml`](../../clusters/app.ci/openshift-user-workload-monitoring/blackbox_probe.yaml). The failing HTTP/HTTPS URL is in **`{{ $labels.instance }}`** on the alert.
+This alert means the blackbox exporter cannot successfully scrape one of the targets listed in [`blackbox_probe.yaml`](../../clusters/core-ci/ci-monitoring/blackbox_probe.yaml). The failing HTTP/HTTPS URL is in **`{{ $labels.instance }}`** on the alert.
 
 ## Symptom
 
@@ -22,7 +23,7 @@ This alert means the blackbox exporter cannot successfully scrape one of the tar
 ### 1) Confirm prober pods are healthy
 
 ```bash
-CTX=app.ci
+CTX=core-ci
 
 oc --context "$CTX" get pods -n ci -l app=blackbox-prober -o wide
 oc --context "$CTX" describe pod -n ci -l app=blackbox-prober | grep -A20 '^Conditions:'
@@ -43,7 +44,7 @@ Look for **`statusCode`**, **`tls`**, **`timeout`**, **`connection refused`** ma
 The **`blackbox-exporter`** image is minimal—**`oc exec` often has no shell**. Prefer a short-lived debug pod with **`curl`**:
 
 ```bash
-TARGET='https://example.apps.ci.l2s4.p1.openshiftapps.com/healthz'
+TARGET='https://example.apps.core.ci.devcluster.openshift.com/healthz'
 
 oc --context "$CTX" run bb-debug-"$(date +%s)" -n ci --rm -i --restart=Never \
   --image=curlimages/curl:latest \
@@ -62,10 +63,11 @@ oc --context "$CTX" delete pod -n ci bb-debug-<suffix>
 - **HTTP 5xx**: application degraded—engage service owners.
 - **TLS verify errors**: cert mismatch or expired cert—check Route **`spec.tls`** / cert secrets; correlate with alert **`SSLCertExpiringSoon`** on the same target ([`ci-alerts_prometheusrule.yaml`](../../clusters/core-ci/openshift-user-workload-monitoring/mixins/prometheus_out/ci-alerts_prometheusrule.yaml)).
 
-### 4) Map URL → OpenShift Route / Service (when host is `*.apps.ci…`)
+### 4) Map URL → OpenShift Route / Service
 
 ```bash
 HOST=$(echo "$TARGET" | sed -e 's|https\?://||' -e 's|/.*||')
+# Use the context for the cluster that owns the host (core-ci, app.ci, or a build cluster).
 oc --context "$CTX" get routes --all-namespaces -o json \
   | jq -r --arg h "$HOST" '.items[] | select(.spec.host==$h) | "\(.metadata.namespace)/\(.metadata.name)"'
 ```
@@ -94,14 +96,14 @@ curl -vk --max-time 15 "$TARGET"
 ## Fix
 
 1. **Restore the failing component** (rollout pod/Deployment behind Route; fix TLS secret; repair DNS).
-2. **Tune obsolete alerts**: if target intentionally removed, edit **`blackbox_probe.yaml`** and remove/update module/target—open PR on **`openshift/release`**.
+2. **Tune obsolete alerts**: if target intentionally removed, edit **`clusters/core-ci/ci-monitoring/blackbox_probe.yaml`** and remove/update module/target—open PR on **`openshift/release`**.
 3. **Tune thresholds**: only after confirming benign blips—prefer fixing root cause.
 
 ## Verify
 
-- Prometheus **`probe_success{job=~"blackbox|blackbox-lenient", instance="<url>"} == 1`** for sustained window.
+- Prometheus **`probe_success{job=~"blackbox|blackbox-lenient", instance="<url>"} == 1`** for sustained window (query via core-ci ci-monitoring / Thanos).
 - Alert clears in Alertmanager / Slack.
 
 ## Escalation
 
-If multiple unrelated targets fail simultaneously, suspect **cluster networking / ingress** on **`app.ci`**—page **`@dptp-triage`** with prober logs + output from the **`curlimages/curl`** debug pod command above.
+If multiple unrelated targets fail simultaneously, suspect **cluster networking / egress** on **`core-ci`** (or a dead **`blackbox-prober`**)—page **`@dptp-triage`** with prober logs + output from the **`curlimages/curl`** debug pod command above.

@@ -9,15 +9,15 @@
 #      for the repo whose CI runs the job, otherwise the pinned commit from
 #      e2e.env. Discover suites by folder (ci/e2e/<suite>/run); a suite name
 #      defined by two repos fails immediately.
-#   4. Validate E2E_SUITES (default: api zoa rosa-cli monitoring); an unknown
-#      suite fails before anything starts, listing the available suites.
+#   4. Validate E2E_SUITES against the discovered suites. An unknown suite
+#      fails before anything starts, listing the available suites.
 #   5. Run the selected suites in parallel — each with its own
 #      $ARTIFACT_DIR/<suite>, log file, and E2E_SUITE_TIMEOUT — then report
 #      PASS/FAIL per suite and source ci/e2e-hooks/after-suites.sh once.
 
 set -euo pipefail
 
-E2E_SUITES="${E2E_SUITES:-api zoa rosa-cli monitoring}"
+E2E_SUITES="${E2E_SUITES:-api zoa rosa-cli monitoring lifecycle}"
 E2E_SUITE_TIMEOUT="${E2E_SUITE_TIMEOUT:-1h}"
 
 # ---------------------------------------------------------------------------
@@ -36,7 +36,14 @@ if [[ -r "${SOURCE_ENV}" ]]; then
   CLONE_REF="${PINNED_SHA}"
 else
   REPOSITORY_URL="https://github.com/openshift-online/rosa-seaplane.git"
-  CLONE_REF="${ROSA_REGIONAL_PLATFORM_REF:-main}"
+  # Reuse the commit the env step resolved for the pins (written to
+  # rosa-seaplane-sha) so the hooks and the pins cannot land on different
+  # commits when main moves between the two steps.
+  if [[ -r "${SHARED_DIR}/rosa-seaplane-sha" ]]; then
+    CLONE_REF="$(cat "${SHARED_DIR}/rosa-seaplane-sha")"
+  else
+    CLONE_REF="${ROSA_REGIONAL_PLATFORM_REF:-main}"
+  fi
   echo "WARNING: no pinned rosa-seaplane commit — cloning at ref ${CLONE_REF}" >&2
 fi
 

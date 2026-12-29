@@ -109,7 +109,10 @@ EnsureStorageProfileCloneStrategyCopy() {
     typeset sc="${2:?}"
     typeset spName profileCloneStrategy
 
-    oc --kubeconfig="${kc}" get "storageclass/${sc}" 1>/dev/null
+    if ! oc --kubeconfig="${kc}" get "storageclass/${sc}" 1>/dev/null; then
+        : "StorageClass ${sc} not found — spoke/hub ODF must be Ready with virt SC before VM create"
+        return 1
+    fi
     oc --kubeconfig="${kc}" annotate "storageclass/${sc}" \
         cdi.kubevirt.io/clone-strategy=copy --overwrite 1>/dev/null
 
@@ -420,6 +423,8 @@ WaitVmiRunning() {
 }
 
 # CreateOneVm create DataVolume + VirtualMachine for a single test VM.
+# Explicit `|| return 1` on hard steps so a failed DV wait cannot be masked when
+# this helper is invoked under a context that suppresses errexit.
 CreateOneVm() {
     typeset kc="${1:?}"
     typeset vmName="${2:?}"
@@ -429,28 +434,30 @@ CreateOneVm() {
     typeset dsNs="${6:?}"
     typeset dvName="${vmName}-rootdisk"
 
-    EnsureNamespace "${kc}" "${ns}"
+    EnsureNamespace "${kc}" "${ns}" || return 1
 
     if [[ "${P2P_HS_VM_CLEAN}" == "true" ]] || \
         oc --kubeconfig="${kc}" get "datavolume/${dvName}" -n "${ns}" \
             -o jsonpath='{.status.phase}' 2>/dev/null | grep -qE 'Failed|Lost'; then
-        CleanupVm "${kc}" "${vmName}" "${ns}"
+        CleanupVm "${kc}" "${vmName}" "${ns}" || return 1
     fi
 
     case "${P2P_HS_VM_IMAGE_TYPE}" in
-        cirros) ApplyCirrosDataVolume "${kc}" "${vmName}" "${dvName}" "${ns}" "${sc}" ;;
-        rhel)   ApplyRhelDataVolume   "${kc}" "${vmName}" "${dvName}" "${ns}" "${sc}" "${dsName}" "${dsNs}" ;;
+        cirros) ApplyCirrosDataVolume "${kc}" "${vmName}" "${dvName}" "${ns}" "${sc}" || return 1 ;;
+        rhel)   ApplyRhelDataVolume   "${kc}" "${vmName}" "${dvName}" "${ns}" "${sc}" "${dsName}" "${dsNs}" || return 1 ;;
+        *) : "Unknown P2P_HS_VM_IMAGE_TYPE=${P2P_HS_VM_IMAGE_TYPE}" >&2; return 1 ;;
     esac
 
     oc --kubeconfig="${kc}" wait "datavolume/${dvName}" -n "${ns}" \
-        --for=condition=Ready --timeout="${P2P_HS_VM_DATAVOLUME_WAIT_TIMEOUT}"
+        --for=condition=Ready --timeout="${P2P_HS_VM_DATAVOLUME_WAIT_TIMEOUT}" || return 1
 
     case "${P2P_HS_VM_IMAGE_TYPE}" in
-        cirros) ApplyCirrosVirtualMachine "${kc}" "${vmName}" "${dvName}" "${ns}" ;;
-        rhel)   ApplyRhelVirtualMachine   "${kc}" "${vmName}" "${dvName}" "${ns}" ;;
+        cirros) ApplyCirrosVirtualMachine "${kc}" "${vmName}" "${dvName}" "${ns}" || return 1 ;;
+        rhel)   ApplyRhelVirtualMachine   "${kc}" "${vmName}" "${dvName}" "${ns}" || return 1 ;;
+        *) return 1 ;;
     esac
 
-    WaitVmiRunning "${kc}" "${vmName}" "${ns}"
+    WaitVmiRunning "${kc}" "${vmName}" "${ns}" || return 1
 }
 
 # CreateClusterVms create all VMs for one cluster (hub or spoke).
@@ -464,13 +471,19 @@ CreateClusterVms() {
     typeset clusterLabel="${7:?}"
     typeset -i i
 
-    oc --kubeconfig="${kc}" get crd virtualmachines.kubevirt.io 1>/dev/null
-    oc --kubeconfig="${kc}" get "storageclass/${sc}" 1>/dev/null
+    oc --kubeconfig="${kc}" get crd virtualmachines.kubevirt.io 1>/dev/null || return 1
+    # Fail fast: missing virt SC means ODF never reached Ready (or CNV not detected).
+    # Do not create DataVolumes that will Pending for 30m×N.
+    oc --kubeconfig="${kc}" get "storageclass/${sc}" 1>/dev/null || {
+        : "StorageClass ${sc} not found on ${clusterLabel} — refusing VM create (fix ODF/CNV first)"
+        return 1
+    }
 
     for ((i = 1; i <= vmCount; i++)); do
         typeset vmName="${vmPrefix}-${i}"
         : "Creating ${clusterLabel} VM ${i}/${vmCount}: ${vmName}"
-        CreateOneVm "${kc}" "${vmName}" "${ns}" "${sc}" "${dsName}" "${dsNs}"
+        # Stop on first VM failure so a later success cannot mask it.
+        CreateOneVm "${kc}" "${vmName}" "${ns}" "${sc}" "${dsName}" "${dsNs}" || return 1
     done
 }
 
@@ -559,18 +572,27 @@ if (( cclmStepRc == 0 )) && [[ "${P2P_HS_VM_IMAGE_TYPE}" == "rhel" ]]; then
     EnsureVmSshKey || cclmStepRc=$?
 fi
 
+# Do NOT put CreateClusterVms on the LHS of `||` or inside `if !` — both disable
+# errexit inside the function (same false-PASS class as the old ODF install).
+# Run in a normal context and capture $? instead.
 if (( cclmStepRc == 0 )) && [[ "${P2P_HS_CREATE_HUB_VMS}" != "false" ]]; then
+    set +e
     CreateClusterVms "${KUBECONFIG}" "${P2P_HS_HUB_VM_PREFIX}" \
         "${P2P_HS_VM_NAMESPACE}" "${P2P_HS_HUB_STORAGE_CLASS}" \
         "${P2P_HS_VM_DATA_SOURCE_NAME}" "${P2P_HS_VM_DATA_SOURCE_NAMESPACE}" \
-        "hub" || cclmStepRc=$?
+        "hub"
+    cclmStepRc=$?
+    set -e
 fi
 
 if (( cclmStepRc == 0 )); then
+    set +e
     CreateClusterVms "${spokeKubeconfig}" "${P2P_HS_SPOKE_VM_PREFIX}" \
         "${P2P_HS_VM_NAMESPACE}" "${P2P_HS_SPOKE_STORAGE_CLASS}" \
         "${P2P_HS_VM_DATA_SOURCE_NAME}" "${P2P_HS_VM_DATA_SOURCE_NAMESPACE}" \
-        "spoke" || cclmStepRc=$?
+        "spoke"
+    cclmStepRc=$?
+    set -e
 fi
 
 # Status dump (non-fatal, always runs regardless of cclmStepRc)

@@ -41,3 +41,4 @@ This step expects the following to be available (created by earlier steps in the
 - `osc-config` ConfigMap in default namespace (created by `env-cm` step)
 - `peerpods-param-cm` ConfigMap in default namespace (created by `peerpods-param-cm` step, when peer-pods enabled)
 - `peerpods-param-secret` Secret in default namespace (created by `peerpods-param-cm` step, when peer-pods enabled)
+- `${SHARED_DIR}/konflux-mirrors-applied` marker (created by the `mirror-konflux` step). When it is present, the Konflux mirror sets are already applied and the OLM catalogs have settled after the rollout, so this step neither re-applies the mirrors nor rolls the nodes again. When the step runs on its own, it applies the mirrors itself as before.

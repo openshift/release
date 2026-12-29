@@ -201,6 +201,24 @@ elif [ -n "${OMNI_HYPERSHIFT_VERSIONS:-}" ]; then
   exit 1
 fi
 
+# Registry overrides: a mirror step earlier in the workflow (for example
+# hypershift-mirror-registry-setup) writes one source=mirror pair per line.
+# Without the file nothing changes.
+REGISTRY_OVERRIDES_FILE="${SHARED_DIR}/hypershift_operator_registry_overrides"
+if [[ -f "${REGISTRY_OVERRIDES_FILE}" ]]; then
+  if ! echo "${INSTALL_HELP}" | grep -q -- '--registry-overrides'; then
+    echo "The hypershift CLI does not support --registry-overrides" >&2
+    exit 1
+  fi
+  REGISTRY_OVERRIDES="$(grep -v '^[[:space:]]*$' "${REGISTRY_OVERRIDES_FILE}" | paste -sd, -)"
+  if [[ -z "${REGISTRY_OVERRIDES}" ]]; then
+    echo "${REGISTRY_OVERRIDES_FILE} has no registry override" >&2
+    exit 1
+  fi
+  echo "Installing the HyperShift operator with --registry-overrides=${REGISTRY_OVERRIDES}"
+  EXTRA_ARGS="${EXTRA_ARGS} --registry-overrides=${REGISTRY_OVERRIDES}"
+fi
+
 OCP_VERSION="$(oc adm release info "${OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE}" -a "${CLUSTER_PROFILE_DIR}/pull-secret" | grep -oP '(?<=^  Version:  ).*$' | grep -oE '^[0-9]+\.[0-9]+')"
 if echo "${INSTALL_HELP}" | grep -q -- '--additional-operator-env-vars'; then
   EXTRA_ARGS="${EXTRA_ARGS} --additional-operator-env-vars=IMAGE_KUBEVIRT_CAPI_PROVIDER=quay-proxy.ci.openshift.org/openshift/ci:ocp_${OCP_VERSION}_cluster-api-provider-kubevirt"

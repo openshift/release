@@ -17,6 +17,82 @@ SUCCESSFUL_TEKTON=0
 TOTAL_REPOS=0
 PROCESSED_REPOS=0
 
+# Parsed once from EXTERNAL_REPO_ALLOWLIST into a set for membership checks.
+declare -A EXTERNAL_REPO_ALLOWLIST_MAP=()
+
+load_external_repo_allowlist() {
+  EXTERNAL_REPO_ALLOWLIST_MAP=()
+  local input="${EXTERNAL_REPO_ALLOWLIST:-}"
+  local line token
+  local -a tokens=()
+
+  while IFS= read -r line; do
+    local -a line_tokens=()
+    read -ra line_tokens <<< "${line}"
+    tokens+=("${line_tokens[@]+"${line_tokens[@]}"}")
+  done <<< "${input}"
+
+  for token in "${tokens[@]+"${tokens[@]}"}"; do
+    # Exact lowercase owner/repo only: no URLs, wildcards, commas, extra path
+    # segments or uppercase. Starts and ends with an alphanumeric on each
+    # segment.
+    if [[ ! "${token}" =~ ^[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_.-]*$ ]]; then
+      echo "ERROR: Invalid EXTERNAL_REPO_ALLOWLIST entry '${token}': expected exact lowercase owner/repo (e.g. 'openshift/assisted-service')" >&2
+      return 1
+    fi
+    EXTERNAL_REPO_ALLOWLIST_MAP["${token}"]=1
+  done
+
+  return 0
+}
+
+is_repo_owner_allowed() {
+  local owner_repo=$1
+  if [[ "${owner_repo%%/*}" == "stolostron" ]]; then
+    return 0
+  fi
+  if [[ -v EXTERNAL_REPO_ALLOWLIST_MAP["${owner_repo}"] ]]; then
+    return 0
+  fi
+  return 1
+}
+
+# Prints sorted, deduplicated canonical URLs selected for ${product}
+# (registry bundle/name match, owner eligibility). Returns nonzero on parse
+# failure; noncanonical URLs are skipped with a warning.
+get_component_repos() {
+  local product=$1
+  local yq_output
+  if ! yq_output=$(yq '.components[] |
+    select(.bundle == "'"${product}-operator-bundle"'" or
+    .name == "'"${product}-operator-bundle"'") |
+    .repository' "${REPO_MAP_PATH}"); then
+    echo "ERROR: Failed to parse component registry ${REPO_MAP_PATH}" >&2
+    return 1
+  fi
+
+  local repo owner_repo
+  local -a selected=()
+  while IFS= read -r repo; do
+    [[ -z "${repo}" ]] && continue
+    if [[ ! "${repo}" =~ ^https://github\.com/[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_.-]*$ ]]; then
+      echo "WARNING: Skipping non-canonical repository URL in ${REPO_MAP_PATH}: ${repo}" >&2
+      continue
+    fi
+    owner_repo="${repo#https://github.com/}"
+    if ! is_repo_owner_allowed "${owner_repo}"; then
+      echo "INFO: Skipping ${owner_repo} (external repository not in EXTERNAL_REPO_ALLOWLIST)" >&2
+      continue
+    fi
+    selected+=("${repo}")
+  done <<< "${yq_output}"
+
+  if ((${#selected[@]})); then
+    printf '%s\n' "${selected[@]}" | sort -u
+  fi
+  return 0
+}
+
 # Install gh CLI if not available
 install_gh_cli() {
   if command -v gh >/dev/null 2>&1; then
@@ -364,7 +440,10 @@ transform_tekton_files() {
     local files_found=false
     local files_transformed=0
 
-    for source_file in .tekton/${source_pattern}*.yaml; do
+    # Match conventional <prefix>-<ver>-… and repo-prefixed <repo>-…-<prefix>-<ver>-…
+    # template names. A file may match both globs; the ! -f guard skips it on
+    # the second pass.
+    for source_file in .tekton/${source_pattern}*.yaml .tekton/*-"${source_pattern}"*.yaml; do
       if [[ ! -f "$source_file" ]]; then
         continue
       fi
@@ -493,33 +572,75 @@ can_push_to_repo() {
   fi
 }
 
-# Check if branch exists
-branch_exists() {
+# Atomically create a destination branch from a source branch without ever
+# updating an existing destination. GitHub's create-reference endpoint rejects
+# an existing ref, including one created after the source SHA was fetched.
+# Returns: 0 = created, 1 = destination already exists, 2 = API/config error.
+create_branch_if_missing() {
   local owner=$1
   local repo=$2
-  local branch=$3
+  local source_branch=$3
+  local dest_branch=$4
   local token
 
   if [[ ! -f "${GITHUB_TOKEN_FILE}" ]]; then
-    return 1
+    echo "ERROR: GITHUB_TOKEN_FILE not found; cannot create ${owner}/${repo}/${dest_branch}" >&2
+    return 2
   fi
 
   token=$(cat "${GITHUB_TOKEN_FILE}")
   if [[ -z "${token}" ]]; then
-    return 1
+    echo "ERROR: GITHUB_TOKEN_FILE is empty; cannot create ${owner}/${repo}/${dest_branch}" >&2
+    return 2
   fi
 
-  # Check branch via GitHub API
-  local http_code
-  http_code=$(curl -s -o /dev/null -w "%{http_code}" \
+  local source_response source_http_code source_sha
+  if ! source_response=$(curl -sS -w '\n%{http_code}' \
     -H "Authorization: token ${token}" \
-    "https://api.github.com/repos/${owner}/${repo}/branches/${branch}")
-
-  if [[ "$http_code" == "200" ]]; then
-    return 0  # Exists
-  else
-    return 1  # Doesn't exist
+    "https://api.github.com/repos/${owner}/${repo}/git/ref/heads/${source_branch}"); then
+    echo "ERROR: Could not read source ref ${source_branch} for ${owner}/${repo}" >&2
+    return 2
   fi
+  source_http_code="${source_response##*$'\n'}"
+  source_response="${source_response%$'\n'*}"
+
+  if [[ "${source_http_code}" != "200" ]]; then
+    echo "ERROR: GitHub API returned HTTP ${source_http_code} reading ${owner}/${repo}/${source_branch}" >&2
+    return 2
+  fi
+
+  source_sha=$(jq -r '.object.sha // empty' <<<"${source_response}")
+  if [[ -z "${source_sha}" ]]; then
+    echo "ERROR: Could not read commit SHA for ${owner}/${repo}/${source_branch}" >&2
+    return 2
+  fi
+
+  local request_body create_response create_http_code create_message
+  request_body=$(jq -cn --arg ref "refs/heads/${dest_branch}" --arg sha "${source_sha}" '{ref: $ref, sha: $sha}')
+  if ! create_response=$(curl -sS -w '\n%{http_code}' \
+    -X POST \
+    -H "Authorization: token ${token}" \
+    -H "Accept: application/vnd.github+json" \
+    -H "X-GitHub-Api-Version: 2022-11-28" \
+    -d "${request_body}" \
+    "https://api.github.com/repos/${owner}/${repo}/git/refs"); then
+    echo "ERROR: Could not create ${owner}/${repo}/${dest_branch}" >&2
+    return 2
+  fi
+  create_http_code="${create_response##*$'\n'}"
+  create_response="${create_response%$'\n'*}"
+
+  if [[ "${create_http_code}" == "201" ]]; then
+    return 0  # Created atomically
+  elif [[ "${create_http_code}" == "422" ]]; then
+    create_message=$(jq -r '.message // empty' <<<"${create_response}")
+    if [[ "${create_message}" == *"Reference already exists"* ]]; then
+      return 1  # Another actor already created it; never update it
+    fi
+  fi
+
+  echo "ERROR: GitHub API returned HTTP ${create_http_code} creating ${owner}/${repo}/${dest_branch}: ${create_response}" >&2
+  return 2
 }
 
 # Check if branch is protected
@@ -1204,14 +1325,21 @@ fastforward_repo() {
   return $result
 }
 
-# Install gh CLI for PR creation
-install_gh_cli
+# Install gh CLI for PR creation (only needed for Tekton file PRs and stale
+# branch cleanup; skip when Tekton management is disabled)
+if [[ "${SKIP_TEKTON:-false}" != "true" ]]; then
+  install_gh_cli
+else
+  echo "INFO: SKIP_TEKTON=true — skipping gh CLI install (not needed without Tekton management)"
+fi
 
 echo "Fast-forward workflow inputs:
 * REPO_MAP_PATH: ${REPO_MAP_PATH}
 * DESTINATION_VERSIONS: ${DESTINATION_VERSIONS}
 * LAST_RELEASE_VERSION: ${LAST_RELEASE_VERSION:-<not set>}
 * SKIP_VERSIONS_PATH: ${SKIP_VERSIONS_PATH:-<not set>}
+* EXTERNAL_REPO_ALLOWLIST: ${EXTERNAL_REPO_ALLOWLIST:-<empty>}
+* SKIP_TEKTON: ${SKIP_TEKTON:-false}
 * ARTIFACT_DIR: ${ARTIFACT_DIR:-<not set>}
 "
 
@@ -1254,13 +1382,21 @@ for version in ${DESTINATION_VERSIONS}; do
   fi
 done
 
-# Repos to completely skip (no fast-forward at all)
+# Fail on any malformed entry before repository operations begin.
+if ! load_external_repo_allowlist; then
+  echo "ERROR: EXTERNAL_REPO_ALLOWLIST is invalid; fix the job configuration (see the step reference for the expected format)" >&2
+  exit 1
+fi
+
+# Repos to completely skip (no fast-forward at all). Entries are exact,
+# owner-qualified identifiers; same-named repositories in other
+# organizations are not affected.
 SKIPPED_REPOS=(
-  "acm-operator-bundle"
-  "mce-operator-bundle"
-  "cluster-proxy-addon"
-  "grafana-dashboard-loader"
-  "memcached"
+  "stolostron/acm-operator-bundle"
+  "stolostron/mce-operator-bundle"
+  "stolostron/cluster-proxy-addon"
+  "stolostron/grafana-dashboard-loader"
+  "stolostron/memcached"
 )
 
 # Per-repo version exclusions loaded from SKIP_VERSIONS_PATH (YAML file)
@@ -1289,15 +1425,24 @@ if [[ -n "${SKIP_VERSIONS_PATH:-}" ]]; then
   done
 fi
 
+# 0 if $owner_repo is excluded for $version by SKIP_VERSIONS_PATH. Bare names
+# match stolostron only; "owner/repo" entries match exactly.
 is_repo_version_skipped() {
-  local repo=$1
+  local owner_repo=$1
   local version=$2
   if [[ ${#SKIPPED_REPO_VERSIONS[@]} -eq 0 ]]; then
     return 1
   fi
+  local owner="${owner_repo%%/*}"
+  local repo="${owner_repo#*/}"
   for entry in "${SKIPPED_REPO_VERSIONS[@]}"; do
-    if [[ "${entry}" == "${repo}:${version}" ]]; then
-      return 0
+    if [[ "${entry##*:}" == "${version}" ]]; then
+      local repo_part="${entry%:*}"
+      if [[ "${repo_part}" == */* ]]; then
+        [[ "${repo_part}" == "${owner_repo}" ]] && return 0
+      elif [[ "${owner}" == "stolostron" && "${repo_part}" == "${repo}" ]]; then
+        return 0
+      fi
     fi
   done
   return 1
@@ -1404,10 +1549,10 @@ for product in mce acm globalhub; do
   fi
   echo ""
 
-  component_repos=$(yq '.components[] |
-      select((.bundle == "'"${product}-operator-bundle"'" or
-      .name == "'"${product}-operator-bundle"'") and
-      (.repository | test("^https://github\\.com/stolostron/"))).repository' "${REPO_MAP_PATH}" | sort -u)
+  if ! component_repos=$(get_component_repos "${product}"); then
+    echo "ERROR: Failed to select component repositories for product '${product}' from ${REPO_MAP_PATH}" >&2
+    exit 1
+  fi
   for repo in ${component_repos}; do
     owner_repo=${repo#https://github.com/}
     owner=${owner_repo%/*}
@@ -1420,24 +1565,24 @@ for product in mce acm globalhub; do
     # Check if repo should be completely skipped
     skip=false
     for skipped in "${SKIPPED_REPOS[@]}"; do
-      if [[ "${repo}" == "${skipped}" ]]; then
+      if [[ "${owner_repo}" == "${skipped}" ]]; then
         skip=true
         break
       fi
     done
 
     if [[ "${skip}" == "true" ]]; then
-      case "${repo}" in
-        acm-operator-bundle|mce-operator-bundle)
+      case "${owner_repo}" in
+        stolostron/acm-operator-bundle|stolostron/mce-operator-bundle)
           echo "INFO: Skipping ${owner_repo} (bundle repo - no fast-forward needed)"
           ;;
-        cluster-proxy-addon)
+        stolostron/cluster-proxy-addon)
           echo "INFO: Skipping ${owner_repo} (deprecated MCE 2.11)"
           ;;
-        grafana-dashboard-loader)
+        stolostron/grafana-dashboard-loader)
           echo "INFO: Skipping ${owner_repo} (deprecated, moved to multicluster-observability-operator)"
           ;;
-        memcached)
+        stolostron/memcached)
           echo "INFO: Skipping ${owner_repo} (deprecated, not in current manifest)"
           ;;
         *)
@@ -1494,7 +1639,7 @@ for product in mce acm globalhub; do
         echo "INFO: Skipping fast-forward for ${owner_repo} (deprecated — not fast-forwarded)"
       else
         for version in ${DESTINATION_VERSIONS}; do
-          if is_repo_version_skipped "${repo}" "${version}"; then
+          if is_repo_version_skipped "${owner_repo}" "${version}"; then
             echo "INFO: Skipping ${owner_repo} ${default_branch} → ${branch_prefix}-${version} (per-repo version exclusion)"
             continue
           fi
@@ -1534,36 +1679,40 @@ for product in mce acm globalhub; do
         fi
       done
 
-      if [[ -z "${REPO_DEST_VERSIONS}" ]]; then
-        echo "INFO: All versions skipped for ${owner_repo}, skipping Tekton file creation"
-        continue
-      fi
-
-      # After fast-forward, create Tekton files for non-skipped versions
-      echo "INFO: Creating Tekton files for ${owner_repo}"
-      tekton_log_file="${ARTIFACT_DIR}/tekton-${owner_repo//\//-}.log"
-
-      TOTAL_TEKTON=$((TOTAL_TEKTON + 1))
-
-      if create_tekton_files "${owner}" "${repo}" "${product}" "${branch_prefix}" "${default_branch}" "${REPO_DEST_VERSIONS}" "${tekton_log_file}"; then
-        status=0
+      if [[ "${SKIP_TEKTON:-false}" == "true" ]]; then
+        echo "INFO: Skipping Tekton file creation for ${owner_repo} (SKIP_TEKTON=true)"
       else
-        status=$?
-      fi
-
-      if [[ $status -ne 0 ]]; then
-        exit_code=$((exit_code | status))
-        FAILED_TEKTON+=("${owner_repo} (${default_branch} branch)")
-        echo "ERROR: Failed to create Tekton files for ${owner_repo}"
-        if [[ -f "${tekton_log_file}" ]]; then
-          echo "  Last 10 lines of log:"
-          tail -10 "${tekton_log_file}" | sed 's/^/    /'
-        else
-          echo "  ERROR: Log file not found: ${tekton_log_file}"
+        if [[ -z "${REPO_DEST_VERSIONS}" ]]; then
+          echo "INFO: All versions skipped for ${owner_repo}, skipping Tekton file creation"
+          continue
         fi
-      else
-        SUCCESSFUL_TEKTON=$((SUCCESSFUL_TEKTON + 1))
-        echo "SUCCESS: Created Tekton files for ${owner_repo}"
+
+        # After fast-forward, create Tekton files for non-skipped versions
+        echo "INFO: Creating Tekton files for ${owner_repo}"
+        tekton_log_file="${ARTIFACT_DIR}/tekton-${owner_repo//\//-}.log"
+
+        TOTAL_TEKTON=$((TOTAL_TEKTON + 1))
+
+        if create_tekton_files "${owner}" "${repo}" "${product}" "${branch_prefix}" "${default_branch}" "${REPO_DEST_VERSIONS}" "${tekton_log_file}"; then
+          status=0
+        else
+          status=$?
+        fi
+
+        if [[ $status -ne 0 ]]; then
+          exit_code=$((exit_code | status))
+          FAILED_TEKTON+=("${owner_repo} (${default_branch} branch)")
+          echo "ERROR: Failed to create Tekton files for ${owner_repo}"
+          if [[ -f "${tekton_log_file}" ]]; then
+            echo "  Last 10 lines of log:"
+            tail -10 "${tekton_log_file}" | sed 's/^/    /'
+          else
+            echo "  ERROR: Log file not found: ${tekton_log_file}"
+          fi
+        else
+          SUCCESSFUL_TEKTON=$((SUCCESSFUL_TEKTON + 1))
+          echo "SUCCESS: Created Tekton files for ${owner_repo}"
+        fi
       fi
 
     else
@@ -1573,7 +1722,7 @@ for product in mce acm globalhub; do
       # Use natural branch prefix for product (release for ACM, backplane for MCE)
       # Exception: cluster-permission in ACM uses backplane (deprecated, moved to MCE)
       repo_branch_prefix="${branch_prefix}"
-      if [[ "${repo}" == "cluster-permission" && "${product}" == "acm" ]]; then
+      if [[ "${owner_repo}" == "stolostron/cluster-permission" && "${product}" == "acm" ]]; then
         echo "INFO: cluster-permission deprecated in ACM, using backplane-* branches"
         repo_branch_prefix="backplane"
       fi
@@ -1595,49 +1744,16 @@ for product in mce acm globalhub; do
         continue
       fi
 
-      # Create Tekton files ONLY on default branch for default version ONLY
-      echo "INFO: Creating Tekton files for ${owner_repo} on ${default_branch} (version ${default_version})"
-      tekton_log_file="${ARTIFACT_DIR}/tekton-${owner_repo//\//-}-${default_branch}.log"
-
-      TOTAL_TEKTON=$((TOTAL_TEKTON + 1))
-
-      if create_tekton_files "${owner}" "${repo}" "${product}" "${repo_branch_prefix}" "${default_branch}" "${default_version}" "${tekton_log_file}"; then
-        status=0
+      if [[ "${SKIP_TEKTON:-false}" == "true" ]]; then
+        echo "INFO: Skipping Tekton file creation for ${owner_repo} on ${default_branch} (SKIP_TEKTON=true)"
       else
-        status=$?
-      fi
-
-      if [[ $status -ne 0 ]]; then
-        exit_code=$((exit_code | status))
-        FAILED_TEKTON+=("${owner_repo} (${default_branch}, version ${default_version})")
-        echo "ERROR: Failed to create Tekton files for ${owner_repo}"
-        if [[ -f "${tekton_log_file}" ]]; then
-          echo "  Last 10 lines of log:"
-          tail -10 "${tekton_log_file}" | sed 's/^/    /'
-        else
-          echo "  ERROR: Log file not found: ${tekton_log_file}"
-        fi
-      else
-        SUCCESSFUL_TEKTON=$((SUCCESSFUL_TEKTON + 1))
-        echo "SUCCESS: Created Tekton files for ${owner_repo} on ${default_branch}"
-      fi
-
-      # Special case: kube-rbac-proxy needs BOTH ACM and MCE Tekton files on same branch
-      if [[ "${repo}" == "kube-rbac-proxy" ]]; then
-        # Determine alternate product and prefix
-        alternate_product="mce"
-        alternate_prefix="backplane"
-        if [[ "${product}" == "mce" ]]; then
-          alternate_product="acm"
-          alternate_prefix="release"
-        fi
-
-        echo "INFO: kube-rbac-proxy - also creating ${alternate_product} Tekton files on ${default_branch}"
-        tekton_log_file_alt="${ARTIFACT_DIR}/tekton-${owner_repo//\//-}-${default_branch}-alt.log"
+        # Create Tekton files ONLY on default branch for default version ONLY
+        echo "INFO: Creating Tekton files for ${owner_repo} on ${default_branch} (version ${default_version})"
+        tekton_log_file="${ARTIFACT_DIR}/tekton-${owner_repo//\//-}-${default_branch}.log"
 
         TOTAL_TEKTON=$((TOTAL_TEKTON + 1))
 
-        if create_tekton_files "${owner}" "${repo}" "${alternate_product}" "${alternate_prefix}" "${default_branch}" "${default_version}" "${tekton_log_file_alt}"; then
+        if create_tekton_files "${owner}" "${repo}" "${product}" "${repo_branch_prefix}" "${default_branch}" "${default_version}" "${tekton_log_file}"; then
           status=0
         else
           status=$?
@@ -1645,17 +1761,54 @@ for product in mce acm globalhub; do
 
         if [[ $status -ne 0 ]]; then
           exit_code=$((exit_code | status))
-          FAILED_TEKTON+=("${owner_repo} (${default_branch}, ${alternate_product}, version ${default_version})")
-          echo "ERROR: Failed to create ${alternate_product} Tekton files for ${owner_repo}"
-          if [[ -f "${tekton_log_file_alt}" ]]; then
+          FAILED_TEKTON+=("${owner_repo} (${default_branch}, version ${default_version})")
+          echo "ERROR: Failed to create Tekton files for ${owner_repo}"
+          if [[ -f "${tekton_log_file}" ]]; then
             echo "  Last 10 lines of log:"
-            tail -10 "${tekton_log_file_alt}" | sed 's/^/    /'
+            tail -10 "${tekton_log_file}" | sed 's/^/    /'
           else
-            echo "  ERROR: Log file not found: ${tekton_log_file_alt}"
+            echo "  ERROR: Log file not found: ${tekton_log_file}"
           fi
         else
           SUCCESSFUL_TEKTON=$((SUCCESSFUL_TEKTON + 1))
-          echo "SUCCESS: Created ${alternate_product} Tekton files for ${owner_repo} on ${default_branch}"
+          echo "SUCCESS: Created Tekton files for ${owner_repo} on ${default_branch}"
+        fi
+
+        # Special case: kube-rbac-proxy needs BOTH ACM and MCE Tekton files on same branch
+        if [[ "${owner_repo}" == "stolostron/kube-rbac-proxy" ]]; then
+          # Determine alternate product and prefix
+          alternate_product="mce"
+          alternate_prefix="backplane"
+          if [[ "${product}" == "mce" ]]; then
+            alternate_product="acm"
+            alternate_prefix="release"
+          fi
+
+          echo "INFO: kube-rbac-proxy - also creating ${alternate_product} Tekton files on ${default_branch}"
+          tekton_log_file_alt="${ARTIFACT_DIR}/tekton-${owner_repo//\//-}-${default_branch}-alt.log"
+
+          TOTAL_TEKTON=$((TOTAL_TEKTON + 1))
+
+          if create_tekton_files "${owner}" "${repo}" "${alternate_product}" "${alternate_prefix}" "${default_branch}" "${default_version}" "${tekton_log_file_alt}"; then
+            status=0
+          else
+            status=$?
+          fi
+
+          if [[ $status -ne 0 ]]; then
+            exit_code=$((exit_code | status))
+            FAILED_TEKTON+=("${owner_repo} (${default_branch}, ${alternate_product}, version ${default_version})")
+            echo "ERROR: Failed to create ${alternate_product} Tekton files for ${owner_repo}"
+            if [[ -f "${tekton_log_file_alt}" ]]; then
+              echo "  Last 10 lines of log:"
+              tail -10 "${tekton_log_file_alt}" | sed 's/^/    /'
+            else
+              echo "  ERROR: Log file not found: ${tekton_log_file_alt}"
+            fi
+          else
+            SUCCESSFUL_TEKTON=$((SUCCESSFUL_TEKTON + 1))
+            echo "SUCCESS: Created ${alternate_product} Tekton files for ${owner_repo} on ${default_branch}"
+          fi
         fi
       fi
 
@@ -1669,7 +1822,7 @@ for product in mce acm globalhub; do
 
       for version in ${DESTINATION_VERSIONS}; do
         # Check per-repo version exclusion
-        if is_repo_version_skipped "${repo}" "${version}"; then
+        if is_repo_version_skipped "${owner_repo}" "${version}"; then
           echo "INFO: Skipping ${owner_repo} → ${repo_branch_prefix}-${version} (per-repo version exclusion)"
           continue
         fi
@@ -1688,7 +1841,34 @@ for product in mce acm globalhub; do
           continue
         fi
 
-        # Fast-forward from default branch (creates branch if doesn't exist)
+        if [[ "${SKIP_TEKTON:-false}" == "true" ]]; then
+          # ART mode: atomically create a missing destination branch from the
+          # current default branch. Existing branches are never fast-forwarded,
+          # even if another actor creates one concurrently.
+          echo "INFO: Creating branch ${dest_branch} for ${owner_repo} from ${default_branch} if missing"
+          TOTAL_FASTFORWARDS=$((TOTAL_FASTFORWARDS + 1))
+
+          if create_branch_if_missing "${owner}" "${repo}" "${default_branch}" "${dest_branch}"; then
+            status=0
+          else
+            status=$?
+          fi
+
+          if [[ ${status} -eq 0 ]]; then
+            SUCCESSFUL_FASTFORWARDS=$((SUCCESSFUL_FASTFORWARDS + 1))
+            echo "SUCCESS: Created branch ${dest_branch} for ${owner_repo}"
+          elif [[ ${status} -eq 1 ]]; then
+            SUCCESSFUL_FASTFORWARDS=$((SUCCESSFUL_FASTFORWARDS + 1))
+            echo "INFO: Branch ${dest_branch} already exists for ${owner_repo}, skipping (SKIP_TEKTON=true, no fast-forward for non-main repos)"
+          else
+            FAILED_FASTFORWARDS+=("${owner_repo} ${default_branch} → ${dest_branch} (branch creation)")
+            echo "ERROR: Failed to create branch ${dest_branch} for ${owner_repo}"
+            exit_code=$((exit_code | 1))
+          fi
+          continue
+        fi
+
+        # Legacy mode: fast-forward from default branch (creates branch if doesn't exist)
         echo "INFO: Fast-forwarding ${default_branch} → ${dest_branch} for ${owner_repo}"
         branch_log="${ARTIFACT_DIR}/fastforward-${owner_repo//\//-}-${dest_branch}.log"
 
@@ -1713,49 +1893,14 @@ for product in mce acm globalhub; do
         SUCCESSFUL_FASTFORWARDS=$((SUCCESSFUL_FASTFORWARDS + 1))
         echo "SUCCESS: Fast-forwarded ${owner_repo} ${default_branch} → ${dest_branch}"
 
-        # Transform Tekton files from default_version to version
-        echo "INFO: Transforming Tekton files ${default_version} → ${version} on ${dest_branch}"
-        transform_log="${ARTIFACT_DIR}/transform-${owner_repo//\//-}-${dest_branch}.log"
-
-        TOTAL_TEKTON=$((TOTAL_TEKTON + 1))
-
-        if transform_tekton_files "${owner}" "${repo}" "${product}" "${repo_branch_prefix}" "${dest_branch}" "${default_version}" "${version}" "${transform_log}" "${LAST_RELEASE_VERSION:-}"; then
-          status=0
-        else
-          status=$?
-        fi
-
-        if [[ $status -ne 0 ]]; then
-          exit_code=$((exit_code | status))
-          FAILED_TEKTON+=("${owner_repo} (transform ${default_version} → ${version} on ${dest_branch})")
-          echo "ERROR: Failed to transform Tekton files for ${owner_repo}"
-          if [[ -f "${transform_log}" ]]; then
-            echo "  Last 10 lines of log:"
-            tail -10 "${transform_log}" | sed 's/^/    /'
-          else
-            echo "  ERROR: Log file not found: ${transform_log}"
-          fi
-        else
-          SUCCESSFUL_TEKTON=$((SUCCESSFUL_TEKTON + 1))
-          echo "SUCCESS: Transformed Tekton files for ${owner_repo} on ${dest_branch}"
-        fi
-
-        # Special case: kube-rbac-proxy also transform alternate product files
-        if [[ "${repo}" == "kube-rbac-proxy" ]]; then
-          # Determine alternate product and prefix
-          alternate_product="mce"
-          alternate_prefix="backplane"
-          if [[ "${product}" == "mce" ]]; then
-            alternate_product="acm"
-            alternate_prefix="release"
-          fi
-
-          echo "INFO: kube-rbac-proxy - transforming ${alternate_product} files ${default_version} → ${version} on ${dest_branch}"
-          transform_log_alt="${ARTIFACT_DIR}/transform-${owner_repo//\//-}-${dest_branch}-alt.log"
+        if [[ "${SKIP_TEKTON:-false}" != "true" ]]; then
+          # Transform Tekton files from default_version to version
+          echo "INFO: Transforming Tekton files ${default_version} → ${version} on ${dest_branch}"
+          transform_log="${ARTIFACT_DIR}/transform-${owner_repo//\//-}-${dest_branch}.log"
 
           TOTAL_TEKTON=$((TOTAL_TEKTON + 1))
 
-          if transform_tekton_files "${owner}" "${repo}" "${alternate_product}" "${alternate_prefix}" "${dest_branch}" "${default_version}" "${version}" "${transform_log_alt}" "${LAST_RELEASE_VERSION:-}"; then
+          if transform_tekton_files "${owner}" "${repo}" "${product}" "${repo_branch_prefix}" "${dest_branch}" "${default_version}" "${version}" "${transform_log}" "${LAST_RELEASE_VERSION:-}"; then
             status=0
           else
             status=$?
@@ -1763,17 +1908,54 @@ for product in mce acm globalhub; do
 
           if [[ $status -ne 0 ]]; then
             exit_code=$((exit_code | status))
-            FAILED_TEKTON+=("${owner_repo} (transform ${alternate_product} ${default_version} → ${version} on ${dest_branch})")
-            echo "ERROR: Failed to transform ${alternate_product} Tekton files for ${owner_repo}"
-            if [[ -f "${transform_log_alt}" ]]; then
+            FAILED_TEKTON+=("${owner_repo} (transform ${default_version} → ${version} on ${dest_branch})")
+            echo "ERROR: Failed to transform Tekton files for ${owner_repo}"
+            if [[ -f "${transform_log}" ]]; then
               echo "  Last 10 lines of log:"
-              tail -10 "${transform_log_alt}" | sed 's/^/    /'
+              tail -10 "${transform_log}" | sed 's/^/    /'
             else
-              echo "  ERROR: Log file not found: ${transform_log_alt}"
+              echo "  ERROR: Log file not found: ${transform_log}"
             fi
           else
             SUCCESSFUL_TEKTON=$((SUCCESSFUL_TEKTON + 1))
-            echo "SUCCESS: Transformed ${alternate_product} Tekton files for ${owner_repo} on ${dest_branch}"
+            echo "SUCCESS: Transformed Tekton files for ${owner_repo} on ${dest_branch}"
+          fi
+
+          # Special case: kube-rbac-proxy also transform alternate product files
+          if [[ "${owner_repo}" == "stolostron/kube-rbac-proxy" ]]; then
+            # Determine alternate product and prefix
+            alternate_product="mce"
+            alternate_prefix="backplane"
+            if [[ "${product}" == "mce" ]]; then
+              alternate_product="acm"
+              alternate_prefix="release"
+            fi
+
+            echo "INFO: kube-rbac-proxy - transforming ${alternate_product} files ${default_version} → ${version} on ${dest_branch}"
+            transform_log_alt="${ARTIFACT_DIR}/transform-${owner_repo//\//-}-${dest_branch}-alt.log"
+
+            TOTAL_TEKTON=$((TOTAL_TEKTON + 1))
+
+            if transform_tekton_files "${owner}" "${repo}" "${alternate_product}" "${alternate_prefix}" "${dest_branch}" "${default_version}" "${version}" "${transform_log_alt}" "${LAST_RELEASE_VERSION:-}"; then
+              status=0
+            else
+              status=$?
+            fi
+
+            if [[ $status -ne 0 ]]; then
+              exit_code=$((exit_code | status))
+              FAILED_TEKTON+=("${owner_repo} (transform ${alternate_product} ${default_version} → ${version} on ${dest_branch})")
+              echo "ERROR: Failed to transform ${alternate_product} Tekton files for ${owner_repo}"
+              if [[ -f "${transform_log_alt}" ]]; then
+                echo "  Last 10 lines of log:"
+                tail -10 "${transform_log_alt}" | sed 's/^/    /'
+              else
+                echo "  ERROR: Log file not found: ${transform_log_alt}"
+              fi
+            else
+              SUCCESSFUL_TEKTON=$((SUCCESSFUL_TEKTON + 1))
+              echo "SUCCESS: Transformed ${alternate_product} Tekton files for ${owner_repo} on ${dest_branch}"
+            fi
           fi
         fi
       done
@@ -1781,12 +1963,19 @@ for product in mce acm globalhub; do
   done
 done
 
+TOTAL_CLEANED=0
+
 # Cleanup stale ff-* branches from old PR fallback code
+# Only needed when Tekton management is active (branches were created for
+# Tekton file PRs); skip entirely when SKIP_TEKTON=true.
+if [[ "${SKIP_TEKTON:-false}" == "true" ]]; then
+  echo ""
+  echo "INFO: Skipping stale ff-* branch cleanup (SKIP_TEKTON=true)"
+  echo ""
+else
 echo ""
 echo "=== Cleaning up stale ff-* branches ==="
 echo ""
-
-TOTAL_CLEANED=0
 
 # File used to record successfully deleted branches for the summary report.
 # A side-channel file (rather than appending to CLEANED_BRANCHES directly) is
@@ -1798,24 +1987,19 @@ CLEANUP_RESULTS_FILE="${ARTIFACT_DIR}/.cleanup-results"
 # Get unique repos we processed
 declare -A PROCESSED_REPO_MAP
 for product in mce acm globalhub; do
-  component_repos=$(yq '.components[] |
-      select((.bundle == "'"${product}-operator-bundle"'" or
-      .name == "'"${product}-operator-bundle"'") and
-      (.repository | test("^https://github\\.com/stolostron/"))).repository' "${REPO_MAP_PATH}" | sort -u)
+  if ! component_repos=$(get_component_repos "${product}"); then
+    echo "ERROR: Failed to select component repositories for product '${product}' from ${REPO_MAP_PATH}" >&2
+    exit 1
+  fi
 
   for repo in ${component_repos}; do
     owner_repo=${repo#https://github.com/}
     owner=${owner_repo%/*}
     repo_name=${owner_repo#*/}
 
-    # Skip if not stolostron or if in skip lists
-    if [[ ! "${owner_repo}" =~ ^stolostron/ ]]; then
-      continue
-    fi
-
     skip_repo=false
     for skipped in "${SKIPPED_REPOS[@]}"; do
-      if [[ "${repo_name}" == "${skipped}" ]]; then
+      if [[ "${owner_repo}" == "${skipped}" ]]; then
         skip_repo=true
         break
       fi
@@ -1942,6 +2126,8 @@ if [[ ${TOTAL_CLEANED} -gt 0 ]]; then
   echo "INFO: Cleaned ${TOTAL_CLEANED} stale branches"
 fi
 
+fi  # end SKIP_TEKTON guard for stale branch cleanup
+
 echo ""
 echo "================================================================="
 echo "                    FAST-FORWARD WORKFLOW SUMMARY"
@@ -1964,9 +2150,13 @@ echo ""
 
 # Tekton summary
 echo "Tekton File Creation:"
-echo "  Total:      ${TOTAL_TEKTON}"
-echo "  Successful: ${SUCCESSFUL_TEKTON}"
-echo "  Failed:     $((TOTAL_TEKTON - SUCCESSFUL_TEKTON))"
+if [[ "${SKIP_TEKTON:-false}" == "true" ]]; then
+  echo "  Skipped (SKIP_TEKTON=true, builds handled by ART)"
+else
+  echo "  Total:      ${TOTAL_TEKTON}"
+  echo "  Successful: ${SUCCESSFUL_TEKTON}"
+  echo "  Failed:     $((TOTAL_TEKTON - SUCCESSFUL_TEKTON))"
+fi
 echo ""
 
 # Cleanup summary

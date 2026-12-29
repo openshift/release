@@ -7,7 +7,7 @@ export AWS_SHARED_CREDENTIALS_FILE="${CLUSTER_PROFILE_DIR}/.awscred"
 
 TRIDENT_NAMESPACE="trident"
 cleanup_status=0
-: "${HELM_VERSION:=3.17.3}"
+: "${TRIDENT_OPERATOR_PACKAGE:=trident-operator}"
 
 state_value() {
   if [[ -s "${SHARED_DIR}/$1" ]]; then
@@ -32,23 +32,6 @@ wait_for() {
     fi
     sleep "${interval}"
   done
-}
-
-install_helm() {
-  if command -v helm >/dev/null; then
-    return
-  fi
-
-  local archive="helm-v${HELM_VERSION}-linux-amd64.tar.gz"
-  if ! curl --fail --location --silent --show-error "https://get.helm.sh/${archive}" -o "/tmp/${archive}" ||
-    ! curl --fail --location --silent --show-error "https://get.helm.sh/${archive}.sha256sum" -o "/tmp/${archive}.sha256sum" ||
-    ! (cd /tmp && sha256sum --check --status "${archive}.sha256sum") ||
-    ! tar -xzf "/tmp/${archive}" -C /tmp; then
-    record_failure "could not install Helm for Trident cleanup"
-    return 1
-  fi
-  install -m 0755 /tmp/linux-amd64/helm /tmp/helm
-  export PATH="/tmp:${PATH}"
 }
 
 gather() {
@@ -169,9 +152,13 @@ cleanup_trident() {
     oc delete tridentorchestrator trident --ignore-not-found --wait=true --timeout=10m || record_failure "could not delete TridentOrchestrator"
   fi
 
-  install_helm || true
-  if command -v helm >/dev/null; then
-    helm uninstall trident --namespace "${TRIDENT_NAMESPACE}" --ignore-not-found || record_failure "could not uninstall Trident Helm release"
+  # Remove the OLM subscription and the CSV it installed so the operator is
+  # fully uninstalled before the namespace is deleted.
+  local csv
+  csv="$(oc get subscription "${TRIDENT_OPERATOR_PACKAGE}" -n "${TRIDENT_NAMESPACE}" -o jsonpath='{.status.installedCSV}' 2>/dev/null || true)"
+  oc delete subscription "${TRIDENT_OPERATOR_PACKAGE}" -n "${TRIDENT_NAMESPACE}" --ignore-not-found || record_failure "could not delete Trident subscription"
+  if [[ -n "${csv}" ]]; then
+    oc delete csv "${csv}" -n "${TRIDENT_NAMESPACE}" --ignore-not-found || record_failure "could not delete Trident CSV"
   fi
 
   clear_trident_finalizers

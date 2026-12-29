@@ -1,0 +1,53 @@
+ref:
+  as: telcov10n-functional-cnf-ran-arm-ptp-tests
+  from_image:
+    namespace: telcov10n-ci
+    name: eco-ci-cd
+    tag: eco-ci-cd
+  commands: telcov10n-functional-cnf-ran-arm-ptp-tests-commands.sh
+  grace_period: 10s
+  timeout: 24h0m0s
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  env:
+  - name: CLUSTER_NAME
+    default: "kni-qe-130"
+    documentation: Hub cluster name (where the ARM MNO spoke was deployed via ZTP)
+  - name: SPOKE_CLUSTER_NAME
+    default: "kni-qe-131"
+    documentation: Spoke cluster name (target of the PTP go tests)
+  - name: MIRROR_REGISTRY
+    default: ""
+    documentation: Disconnected registry URL (host:port) used to mirror the eco-gotests and PTP test images and to pull them on the bastion
+  - name: ECO_GOTESTS_LABELS
+    default: "!no-container"
+    documentation: Ginkgo label filter passed to eco-gotests (e.g. '!no-container')
+  credentials:
+  - namespace: test-credentials
+    name: telcov10n-ansible-group-all
+    mount_path: /var/group_variables/common/all
+  - namespace: test-credentials
+    name: telcov10n-ansible-group-bastions
+    mount_path: /var/group_variables/common/bastions
+  - namespace: test-credentials
+    name: telcov10n-ansible-kni-qe-130-bastion
+    mount_path: /var/host_variables/kni-qe-130/bastion
+  documentation: |-
+    Run the eco-gotests PTP suite (go tests) against the ARM MNO spoke cluster.
+    The bastion inventory is rebuilt from the telcov10n vault mounts (the same
+    source hub-deploy processes into SHARED_DIR), so the step runs standalone
+    without the workflow's pre steps. It connects to the hub bastion, extracts
+    the spoke kubeconfig from the hub ACM clusterdeployment to
+    /home/telcov10n/project/generated/<CLUSTER_NAME>/auth/spoke-kubeconfig on
+    the bastion (the NTO tests step writes the same path when it runs; the
+    extraction is idempotent), then generates the eco-gotests PTP run script
+    on the bastion via the deploy-run-eco-gotests-ptp.yaml playbook. The suite
+    runs once against the PTP configuration ZTP deployed — no PTP config
+    switching cycles; the tested nodes are the ones matching the
+    PtpOperatorConfig daemonNodeSelector (the MNO workers). JUnit XML and
+    k8sreporter artifacts are collected to the step artifacts directory; the
+    JUnit reports are verified on the bastion by
+    telcov10n-verify-junit-reports-bastion, as they exceed the SHARED_DIR
+    secret size limit.

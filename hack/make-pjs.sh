@@ -54,6 +54,7 @@ function make_prowjobs() {
           --workdir /tmp/release \
           "$mkpj_img" \
           --config-path core-services/prow/02_config/_config.yaml \
+          --supplemental-prow-config-dir core-services/prow/02_config \
           --job-config-path ci-operator/jobs/ \
           --base-ref "$BRANCH" \
           --base-sha "$base_sha" \

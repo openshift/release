@@ -1,0 +1,45 @@
+ref:
+  as: rh-ecosystem-edge-kmm-ci-hub-spoke-managed-clusterpool-checkin
+  from_image:
+    namespace: stolostron
+    name: builder
+    tag: go1.25-linux
+  commands: rh-ecosystem-edge-kmm-ci-hub-spoke-managed-clusterpool-checkin-commands.sh
+  credentials:
+  - collection: test-platform-infra
+    group: build_farm
+    field: sa--dot--hive--dot--hosted-mgmt--dot--token--dot--txt
+    as: token
+    mount_path: /etc/kmm-hosted-mgmt
+  env:
+  - name: MAKEFILE
+    default: /opt/build-harness/Makefile.prow
+    documentation: Build-harness Makefile used for Hive cluster-pool operations.
+  - name: CLUSTER_CLAIM_FILE
+    default: cluster-claims
+    documentation: Shared file containing the claim that must be checked in.
+  - name: KMM_CLUSTERPOOL_NAMESPACE
+    default: rh-ecosystem-edge-cluster-pool
+    documentation: Hosted Management namespace containing the KMM ClusterPools.
+  - name: KMM_CLUSTERPOOL_HOST_API
+    default: https://api.hosted-mgmt.ci.devcluster.openshift.com:6443
+    documentation: Hosted Management API that owns the KMM Hive pools.
+  - name: KMM_CLUSTERPOOL_TOKEN_DIR
+    default: /etc/kmm-hosted-mgmt
+    documentation: Directory containing the mounted cluster-pool manager token.
+  - name: CLUSTERPOOL_HOST_PROW_KUBE_SECRET
+    default: kmm-hosted-mgmt
+    documentation: Mounted secret directory name used by the build harness.
+  - name: KMM_ACM_DETACH_TIMEOUT
+    default: 15m
+    documentation: Maximum time to wait for ACM to detach the imported spoke.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 100Mi
+  timeout: 30m0s
+  grace_period: 10m0s
+  documentation: |-
+    Removes the ACM import from the managed spoke, deletes the Hub-side
+    ManagedCluster, and checks the spoke Hive ClusterClaim back into its KMM
+    ClusterPool. Cleanup is attempted even when the test phase failed.

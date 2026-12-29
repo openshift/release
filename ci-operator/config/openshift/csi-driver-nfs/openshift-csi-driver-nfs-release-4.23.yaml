@@ -1,3 +1,8 @@
+base_images:
+  commitchecker:
+    name: commitchecker
+    namespace: ci
+    tag: latest
 binary_build_commands: go build -o ./bin/nfsplugin ./cmd/nfsplugin
 build_root:
   from_repository: true
@@ -40,13 +45,19 @@ tests:
     from: src
 - always_run: false
   as: e2e-openstack-csi
+  job_queue_name: openstack-vexxhost
   steps:
     cluster_profile: openstack-vexxhost
     env:
       BASE_DOMAIN: shiftstack.devcluster.openshift.com
       CONFIG_TYPE: minimal
-      MANILA_SHARE_NETWORK_ID: b4b69cfe-b06e-4b01-ac34-4faa4bf94503
     workflow: openshift-e2e-openstack-csi-manila
+- as: verify-commits
+  commands: |
+    commitchecker --start ${PULL_BASE_SHA:-release-4.23}
+  container:
+    from: commitchecker
+  optional: true
 - as: security
   optional: true
   steps:

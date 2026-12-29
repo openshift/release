@@ -1,0 +1,92 @@
+workflow:
+  as: rosa-seaplane-aws-eks-conformance
+  steps:
+    allow_best_effort_post_steps: true
+    pre:
+    - ref: ipi-install-rbac
+    - ref: rosa-seaplane-provision
+    - ref: rosa-seaplane-hc-create
+    test:
+    - chain: hypershift-conformance
+    post:
+    - ref: rosa-seaplane-hc-gather
+    - ref: rosa-seaplane-hc-delete
+    - ref: rosa-seaplane-teardown
+    env:
+      ROSA_SEAPLANE_CONFIG: MC_ONLY
+      ROSA_REGIONAL_TEARDOWN_FIRE_AND_FORGET: "false"
+      # The first four are the hypershift-aws-conformance skips; each is anchored to an issue there.
+      # All DRA tests (\[DRA\]; EKS-only, pass ~100% on other 5.0 jobs): test pods never
+      # reach Running on the EKS-hosted guest, and "already allocated and a new claim" hangs
+      # with no timeout. FIXME: link the tracking Jira and remove once fixed.
+      # HyperShift topology (also fail on hypershift AKS 5.1): control-plane operators, logs,
+      # audit, TLS secrets, alert rules and registry operator config are not in the guest:
+      #   OCP-27665 kube-storage-version-migrator CO, OCP-21246 openshift-apiserver-operator pod,
+      #   cluster-config-operator (3), OCP-39601/42937 apiserver logs, OCP-68363 audit profile,
+      #   OCP-84783 TLS secrets, OCP-25926/33831/41899/41900 alert rules,
+      #   OCP-10862/22056/41414 image registry operator config.
+      # Environment: subscription-content builds need an entitlement secret (skipped at runtime
+      # on AKS); etcd runs on the management cluster (AKS conformance skips it too);
+      # OCP-71273/71275 (extract rhel8/rhel9 oc from the payload) also fails on hypershift AKS.
+      # cloud-provider-aws NLB security group tests that call the AWS API: the
+      # hypershift-conformance chain gives tests the HyperShift team's AWS credentials, while the
+      # guest infra is in the eph-ci customer account (InvalidInstanceID.NotFound, load balancer
+      # not found). The LB tests that don't call AWS directly (NLB/CLB reachability) still run.
+      IGNORE_EMPTY_TEST_SKIPS: "true"
+      TEST_SKIPS: loadbalancer NLB should be reachable with target-node-labels\|
+        loadbalancer NLB internal should be reachable with hairpinning traffic\|
+        FIPS TestFIPS\|
+        API LBs follow /readyz of kube-apiserver and stop sending requests before server shutdowns for external clients\|
+        \[DRA\]\|
+        \[OCP-27665\]\|
+        \[OCP-21246\]\|
+        cluster-config-operator should expose metrics endpoint for monitoring\|
+        cluster-config-operator should have a healthy deployment in openshift-config-operator namespace\|
+        cluster-config-operator should report complete ClusterOperator status with health and version information\|
+        \[OCP-39601\]\|
+        \[OCP-42937\]\|
+        \[OCP-68363\]\|
+        \[OCP-84783\]\|
+        \[OCP-25926\]\|
+        \[OCP-33831\]\|
+        \[OCP-41899\]\|
+        \[OCP-41900\]\|
+        \[OCP-10862\]\|
+        \[OCP-22056\]\|
+        \[OCP-41414\]\|
+        \[subscription-content\]\|
+        etcd leader changes are not excessive\|
+        71273-Medium-71275\|
+        AWSServiceLBNetworkSecurityGroup\] should create NLB service with security group attached\|
+        AWSServiceLBNetworkSecurityGroup\] should cleanup security groups when service is deleted\|
+        AWSServiceLBNetworkSecurityGroup\] should have correct security group rules for service ports\|
+        AWSServiceLBNetworkSecurityGroup\] should update security group rules when service is updated\|
+        loadbalancer NLB created with BYO Security Group\|
+        loadbalancer NLB should transition from
+  documentation: |-
+    Runs the OCP conformance suite (hypershift-conformance chain) against a
+    HostedCluster on a Seaplane EKS management cluster.
+
+    1. ipi-install-rbac lets the HostedCluster pull the job's release:latest
+       payload from the build farm, as in the HyperShift AKS/AWS jobs.
+    2. rosa-seaplane-provision provisions a CONFIG=MC_ONLY ephemeral
+       environment in eph-ci (EKS management cluster with HyperShift and a
+       public API endpoint; no regional platform).
+    3. rosa-seaplane-hc-create creates the HostedCluster on release:latest
+       and writes mgmt_kubeconfig, nested_kubeconfig and cluster-name.
+    4. hypershift-conformance runs openshift-tests (TEST_SUITE, default
+       openshift/conformance/parallel) from the release:latest tests image.
+    5. Post: rosa-seaplane-hc-gather collects diagnostics,
+       rosa-seaplane-hc-delete removes the HostedCluster, and
+       rosa-seaplane-teardown destroys the environment synchronously.
+
+    The steps run the scripts behind rosa-seaplane's make ephemeral-hc-*
+    targets (ci/hypershift-conformance/); see its README.
+
+    Usage from a CI config (releases.latest selects the OCP version):
+      tests:
+      - as: e2e-aws-eks-ovn-conformance
+        cron: 0 6 * * *
+        timeout: 8h0m0s
+        steps:
+          workflow: rosa-seaplane-aws-eks-conformance

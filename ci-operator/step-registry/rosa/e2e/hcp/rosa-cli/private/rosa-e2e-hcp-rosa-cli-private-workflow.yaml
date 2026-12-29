@@ -55,6 +55,15 @@ workflow:
     tests requiring public API reachability. Customer-plane selection is unchanged
     and continues to validate the private guest cluster through backplane access.
 
+    The PrivateLink specs (ROSAENG-63350, Feature:PrivateLink) run in both tails
+    and self-select via FEATURE_PRIVATE, exported from the feature_flags.private
+    contract flag rosa-e2e-rosa-cli-publish-contract records for this workflow.
+    The customer-plane spec proves the private path itself - a probe pod inside
+    the cluster resolves and reaches the API server and the console route
+    through private DNS (the backplane the validation tail uses bypasses
+    PrivateLink entirely) - and the platform-plane spec asserts the AVO
+    VpcEndpoints on the management cluster are Available.
+
     The platform plane requires corp-network reachability: run this workflow only
     where backplane is reachable (capabilities: [intranet],
     restrict_network_access: false, network-access-rehearsals-ok label for

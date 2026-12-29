@@ -1,0 +1,33 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: custom-prometheus-operator
+    ci.openshift.io/gitops-managed: 'true'
+  name: prow-availability
+  namespace: ci
+spec:
+  jobLabel: component
+  selector:
+    matchLabels:
+      app: prow
+    matchExpressions:
+    - key: component
+      operator: In
+      values:
+      - crier
+      - deck
+      - deck-internal
+      - exporter
+      - gangway
+      - ghproxy
+      - hook-apps
+      - pj-rehearse-plugin
+      - prow-controller-manager
+      - qe-private-deck
+      - ship-hook
+      - sinker
+      - tide
+  endpoints:
+  - interval: 30s
+    port: metrics

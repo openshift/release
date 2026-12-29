@@ -1,0 +1,32 @@
+chain:
+  as: p2p-cclm-hub-spoke-migration-test-ote
+  steps:
+    - ref: p2p-create-cclm-test-vms
+    - ref: p2p-mtv-create-hub-spoke-maps
+    - ref: p2p-ote-cclm-run-suite
+  env:
+    - name: OTE_SUITE
+      default: "preset//acm//cclm--hub-spoke"
+    - name: P2P_HS_VM_COUNT
+      default: "5"
+    - name: MTV_TEST_VM_COUNT
+      default: "5"
+  documentation: |-
+    Hub-spoke CCLM round-trip via ote--interop (OTE cutover).
+
+    Step 1 (p2p-create-cclm-test-vms):
+      Create spoke VMs (P2P_HS_CREATE_HUB_VMS=false by default).
+
+    Step 2 (p2p-mtv-create-hub-spoke-maps):
+      Create MTV NetworkMaps/StorageMaps for both directions on the hub.
+
+    Step 3 (p2p-ote-cclm-run-suite):
+      Runs preset//acm//cclm--hub-spoke: execute (spoke→hub) → verify →
+      execute return (hub→spoke) → verify return, with CCLM leg pass markers.
+
+    Classic p2p-mtv-execute-hub-spoke-migration / verify-hub-spoke-migration
+    legs are not used. OTE_SUITE precedence: job env > this chain default
+    (hub-spoke preset) > p2p-ote-cclm-run-suite ref default.
+    VM count: chain defaults P2P_HS_VM_COUNT / MTV_TEST_VM_COUNT to 5 so
+    create and OTE migrate/verify agree without relying on job overrides
+    (create-cclm-test-vms ref default remains 2 for other callers).

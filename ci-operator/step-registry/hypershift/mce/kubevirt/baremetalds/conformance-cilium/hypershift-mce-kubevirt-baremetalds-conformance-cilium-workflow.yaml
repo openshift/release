@@ -1,0 +1,106 @@
+workflow:
+  as: hypershift-mce-kubevirt-baremetalds-conformance-cilium
+  documentation: |-
+    Executes conformance tests against a new ephemeral HyperShift KubeVirt cluster
+    managed by MCE with Cilium CNI installed in the hosted cluster.
+    Administrative access to the hosted cluster is provided via the `KUBECONFIG`
+    environment variable.
+
+    Learn more about HyperShift here: https://github.com/openshift/hypershift
+
+    Track HyperShift's development here: https://issues.redhat.com/projects/HOSTEDCP
+  steps:
+    post:
+    - ref: hypershift-mce-dump
+    - chain: gather-core-dump
+    - chain: cilium-dump
+    - ref: cucushift-hypershift-extended-cilium-dump-debug
+    - chain: hypershift-mce-kubevirt-destroy
+    - chain: baremetalds-ofcir-post
+    test:
+    - chain: hypershift-conformance
+    pre:
+    - ref: cilium-conf
+    - chain: baremetalds-ofcir-pre
+    - ref: enable-qe-catalogsource
+    - ref: deploy-konflux-operator
+    - chain: hypershift-kubevirt-baremetalds-lvm
+    - chain: hypershift-kubevirt-baremetalds-metallb
+    - chain: hypershift-kubevirt-baremetalds-odf
+    - ref: hypershift-kubevirt-install
+    - ref: hypershift-mce-install
+    - ref: hypershift-kubevirt-create
+    - ref: hypershift-kubevirt-baremetalds-proxy
+    - ref: cucushift-hypershift-extended-cilium
+    - ref: cucushift-hypershift-extended-cilium-network-policies
+    - ref: cucushift-hypershift-extended-cilium-health-check
+    env:
+      HYPERSHIFT_NETWORK_TYPE: "Other"
+      # Opt in to the k8s.ovn.org/node-primary-ifaddr node annotation workaround
+      # for the ovn-kubernetes-tests-ext panic on non-OVN clusters (OCPBUGS-148123).
+      ANNOTATE_NODE_PRIMARY_IFADDR: "true"
+      TUNNEL_PORT: "4790"
+      CNI_PROVIDER: "cilium"
+      # Guaranteed QoS sets virt-launcher CPU/memory limits equal to the guest
+      # size (4 cores/16Gi), preventing CFS throttling of VM vCPUs which caused
+      # guest stalls (NodeNotResponsive) and hosted-node NotReady flaps under
+      # conformance load.
+      HYPERSHIFT_NODE_QOS_CLASS: "Guaranteed"
+      KONFLUX_DEPLOY_OPERATORS: "false"
+      KONFLUX_TARGET_OPERATORS: metallb,local-storage
+      CLUSTERTYPE: host_384gb_el9
+      METALLB_OPERATOR_SUB_SOURCE: metallb-konflux
+      LOCAL_STORAGE_OPERATOR_SUB_SOURCE: local-storage-konflux
+      LVM_OPERATOR_SUB_SOURCE: lvm-catalogsource
+      LVM_SUB_TARGET_NAMESPACES: openshift-lvm-storage
+      LVM_OPERATOR_SUB_INSTALL_NAMESPACE: openshift-lvm-storage
+      ETCD_STORAGE_CLASS: lvms-vg1
+      # OCPBUGS-151399 tracks the pod-generation test's 20-second timeout flake.
+      # The localhost NodePort registry image-pull failure falls under the [sig-network] explanation in
+      # CNTRLPLANE-3472
+      # OCPBUGS-152472 tracks the OLM subscription test's five-minute timeout during Kiali bundle unpacking.
+      # OCPBUGS-152501 tracks the zstd:chunked test's 60-second wait for pod success.
+      # OCPBUGS-152657 tracks the ImageAppend test's three-minute wait for pod success.
+      # OCPBUGS-153030 tracks the TestPodDefaultCapabilities pod readiness timeout.
+      # OCPBUGS-153174 tracks the liveness grace-period test's startup and restart checks.
+      TEST_SKIPS: Pod Generation pod generation should start at 1 and increment per update\|
+        LocalhostNodePorts should let a node pull an image from a registry exposed via
+        localhost NodePort\|
+        Netpol NetworkPolicy between server and client should allow egress
+        access to server in CIDR block\| Netpol NetworkPolicy between server and client
+        should ensure an IP overlapping both IPBlock.CIDR and IPBlock.Except is allowed\|
+        Services should serve endpoints on same port and different protocols\|
+        Netpol NetworkPolicy between server and client should enforce
+        except clause while egress access to server in CIDR block\|
+        Netpol NetworkPolicy between server and client should deny ingress access to updated pod\|
+        Netpol NetworkPolicy between server and client should allow ingress access from updated pod\|
+        Unidling \[apigroup:apps.openshift.io\]\[apigroup:route.openshift.io\]
+        should work with UDP\| Unidling with Deployments \[apigroup:route.openshift.io\]
+        should work with TCP (when fully idled)\| Unidling
+        \[apigroup:apps.openshift.io\]\[apigroup:route.openshift.io\] should work with
+        TCP (when fully idled)\| Unidling with Deployments \[apigroup:route.openshift.io\]
+        should work with UDP\| DNS should answer queries using the local DNS
+        endpoint\|\[Feature:bond\]\| StatefulSet Basic\| StatefulSet Non-retain\|
+        \[OCPFeatureGate:RouteExternalCertificate\]\|
+        migration when running openshift cluster on KubeVirt virtual machines\|
+        Services should fallback to local terminating endpoints
+        when there are no ready endpoints with externalTrafficPolicy=Local\| Services
+        should be rejected when no endpoints exist\| Services should be rejected for
+        evicted pods\|\[ovn-kubernetes-ote\]\|etcd leader changes are not excessive\|
+        an end user can use OLM can subscribe to the operator\|
+        zstd:chunked Image should successfully run date command\|
+        Image append should create images by appending them\|
+        TestPodDefaultCapabilities\|
+        should override timeoutGracePeriodSeconds when annotation is set
+      DEVSCRIPTS_CONFIG: |
+        IP_STACK=v4
+        NETWORK_TYPE=Cilium
+        NUM_WORKERS=0
+        NUM_MASTERS=3
+        MASTER_VCPU=24
+        MASTER_MEMORY=81920
+        MASTER_DISK=300
+        VM_EXTRADISKS=true
+        VM_EXTRADISKS_LIST="vda vdb"
+        VM_EXTRADISKS_SIZE=500G
+        ENABLE_LOCAL_REGISTRY=

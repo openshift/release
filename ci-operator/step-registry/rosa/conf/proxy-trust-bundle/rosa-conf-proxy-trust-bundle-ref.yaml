@@ -1,0 +1,28 @@
+ref:
+  as: rosa-conf-proxy-trust-bundle
+  from: rosa-aws-cli
+  grace_period: 10m
+  commands: rosa-conf-proxy-trust-bundle-commands.sh
+  resources:
+    requests:
+      cpu: 100m
+      memory: 100Mi
+  documentation: |-
+    Generates a dummy self-signed CA into ${SHARED_DIR}/bundle_file so the
+    proxy row of the ROSAENG-308 matrix (ROSAENG-63352) exercises the full
+    --additional-trust-bundle-file path: rosa-cluster-provision consumes
+    ${SHARED_DIR}/bundle_file when present and passes it to `rosa create
+    cluster`, and the Feature:Proxy specs assert the bundle arrives in
+    cluster via `AdditionalTrustBundle` (OCM) and the in-cluster trustedCA
+    chain (proxy.config.openshift.io cluster resource -> user-ca-bundle
+    ConfigMap in openshift-config).
+
+    The CI bastion is a plain forward proxy (CONNECT tunneling, no TLS
+    interception), so nothing in the row's requests terminates TLS with this
+    CA; the value under test is the delivery plumbing, which is what
+    customers rely on when their own proxies MITM with self-signed certs.
+    The certificate avoids production-looking subjects and expires in 7 days.
+
+    Run before rosa-cluster-provision in workflows with ENABLE_PROXY=true.
+    A no-op when ${SHARED_DIR}/bundle_file already exists, so reruns keep
+    the bundle stable.

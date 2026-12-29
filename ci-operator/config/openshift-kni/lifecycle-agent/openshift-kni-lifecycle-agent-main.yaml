@@ -11,10 +11,6 @@ base_images:
     name: "5.1"
     namespace: ocp
     tag: installer
-  previous-lca:
-    name: "5.0"
-    namespace: ocp-kni
-    tag: lifecycle-agent-operator-bundle
   recert:
     name: recert
     namespace: edge-infrastructure
@@ -36,7 +32,7 @@ images:
     to: lifecycle-agent-operator
   - dockerfile_path: bundle.Dockerfile
     to: lifecycle-agent-operator-bundle
-  skip_if_only_changed: ^docs/|^hack/.*\.md$|^(?:.*/)?(?:\.gitignore|\.tekton/.*|\.konflux/.*|.*\.md|OWNERS|OWNERS_ALIASES|LICENSE|renovate\.json)$
+  skip_if_only_changed: ^docs/|^hack/.*\.md$|^(?:.*/)?(?:\.gitignore|\.tekton/.*|\.konflux/.*|.*\.md|OWNERS|OWNERS_ALIASES|LICENSE|renovate\.json)$|^\.fullsend/config\.yaml$|^repos\.yaml$
 operator:
   bundles:
   - as: lifecycle-agent-operator-bundle-pipeline
@@ -62,8 +58,6 @@ releases:
       reference_policy: Local
 resources:
   '*':
-    limits:
-      memory: 4Gi
     requests:
       cpu: 100m
       memory: 200Mi
@@ -86,10 +80,10 @@ tests:
   - collection: coverage-ran
     group: lifecycle-agent-coverall-ci
     mount_path: /etc/coveralls
-  skip_if_only_changed: ^docs/|^hack/.*\.md$|^(?:.*/)?(?:\.gitignore|\.tekton/.*|\.konflux/.*|.*\.md|OWNERS|OWNERS_ALIASES|LICENSE|renovate\.json)$
+  skip_if_only_changed: ^docs/|^hack/.*\.md$|^(?:.*/)?(?:\.gitignore|\.tekton/.*|\.konflux/.*|.*\.md|OWNERS|OWNERS_ALIASES|LICENSE|renovate\.json)$|^\.fullsend/config\.yaml$|^repos\.yaml$
 - always_run: false
   as: integration
-  skip_if_only_changed: ^docs/|^hack/.*\.md$|^(?:.*/)?(?:\.gitignore|\.tekton/.*|\.konflux/.*|.*\.md|OWNERS|OWNERS_ALIASES|LICENSE|renovate\.json)$
+  skip_if_only_changed: ^docs/|^hack/.*\.md$|^(?:.*/)?(?:\.gitignore|\.tekton/.*|\.konflux/.*|.*\.md|OWNERS|OWNERS_ALIASES|LICENSE|renovate\.json)$|^\.fullsend/config\.yaml$|^repos\.yaml$
   steps:
     cluster_profile: aws-telco
     dependencies:
@@ -130,7 +124,7 @@ tests:
   run_if_changed: (\.md|^Makefile|^hack/.*markdown.*|^.markdown.*)$
 - as: ibu-e2e-flow
   optional: true
-  skip_if_only_changed: ^docs/|^hack/.*\.md$|^(?:.*/)?(?:\.gitignore|\.tekton/.*|\.konflux/.*|.*\.md|OWNERS|OWNERS_ALIASES|LICENSE|renovate\.json)$
+  skip_if_only_changed: ^docs/|^hack/.*\.md$|^(?:.*/)?(?:\.gitignore|\.tekton/.*|\.konflux/.*|.*\.md|OWNERS|OWNERS_ALIASES|LICENSE|renovate\.json)$|^\.fullsend/config\.yaml$|^repos\.yaml$
   steps:
     cluster_profile: openshift-org-aws
     dependencies:
@@ -139,7 +133,7 @@ tests:
       LCA_PULL_REF: lifecycle-agent-operator
       OO_BUNDLE: lifecycle-agent-operator-bundle-pipeline
       RECERT_IMAGE: pipeline:recert
-      TARGET_LCA_REF: pipeline:previous-lca
+      TARGET_LCA_REF: lifecycle-agent-operator-bundle-pipeline
     env:
       OADP_FBC_IMAGE: quay.io/redhat-user-workloads/ocp-art-tenant/art-fbc:oadp-1.6__v4.22__oadp-rhel9-operator
       OCP_BASE_IMAGE_SOURCE: ci
@@ -151,7 +145,7 @@ tests:
 - always_run: false
   as: ibu-e2e-flow-v4v6
   optional: true
-  skip_if_only_changed: ^docs/|^hack/.*\.md$|^(?:.*/)?(?:\.gitignore|\.tekton/.*|\.konflux/.*|.*\.md|OWNERS|OWNERS_ALIASES|LICENSE|renovate\.json)$
+  skip_if_only_changed: ^docs/|^hack/.*\.md$|^(?:.*/)?(?:\.gitignore|\.tekton/.*|\.konflux/.*|.*\.md|OWNERS|OWNERS_ALIASES|LICENSE|renovate\.json)$|^\.fullsend/config\.yaml$|^repos\.yaml$
   steps:
     cluster_profile: openshift-org-aws
     dependencies:
@@ -160,7 +154,7 @@ tests:
       LCA_PULL_REF: lifecycle-agent-operator
       OO_BUNDLE: lifecycle-agent-operator-bundle-pipeline
       RECERT_IMAGE: pipeline:recert
-      TARGET_LCA_REF: pipeline:previous-lca
+      TARGET_LCA_REF: lifecycle-agent-operator-bundle-pipeline
     env:
       OADP_FBC_IMAGE: quay.io/redhat-user-workloads/ocp-art-tenant/art-fbc:oadp-1.6__v4.22__oadp-rhel9-operator
       OCP_BASE_IMAGE_SOURCE: ci
@@ -173,7 +167,7 @@ tests:
 - always_run: false
   as: ibu-e2e-flow-v6v4
   optional: true
-  skip_if_only_changed: ^docs/|^hack/.*\.md$|^(?:.*/)?(?:\.gitignore|\.tekton/.*|\.konflux/.*|.*\.md|OWNERS|OWNERS_ALIASES|LICENSE|renovate\.json)$
+  skip_if_only_changed: ^docs/|^hack/.*\.md$|^(?:.*/)?(?:\.gitignore|\.tekton/.*|\.konflux/.*|.*\.md|OWNERS|OWNERS_ALIASES|LICENSE|renovate\.json)$|^\.fullsend/config\.yaml$|^repos\.yaml$
   steps:
     cluster_profile: openshift-org-aws
     dependencies:
@@ -182,7 +176,7 @@ tests:
       LCA_PULL_REF: lifecycle-agent-operator
       OO_BUNDLE: lifecycle-agent-operator-bundle-pipeline
       RECERT_IMAGE: pipeline:recert
-      TARGET_LCA_REF: pipeline:previous-lca
+      TARGET_LCA_REF: lifecycle-agent-operator-bundle-pipeline
     env:
       OADP_FBC_IMAGE: quay.io/redhat-user-workloads/ocp-art-tenant/art-fbc:oadp-1.6__v4.22__oadp-rhel9-operator
       OCP_BASE_IMAGE_SOURCE: ci
@@ -194,7 +188,7 @@ tests:
     workflow: openshift-image-based-upgrade-presubmit
 - as: ibi-e2e-flow
   optional: true
-  skip_if_only_changed: ^docs/|^hack/.*\.md$|^(?:.*/)?(?:\.gitignore|\.tekton/.*|\.konflux/.*|.*\.md|OWNERS|OWNERS_ALIASES|LICENSE|renovate\.json)$
+  skip_if_only_changed: ^docs/|^hack/.*\.md$|^(?:.*/)?(?:\.gitignore|\.tekton/.*|\.konflux/.*|.*\.md|OWNERS|OWNERS_ALIASES|LICENSE|renovate\.json)$|^\.fullsend/config\.yaml$|^repos\.yaml$
   steps:
     cluster_profile: openshift-org-aws
     dependencies:
@@ -214,7 +208,7 @@ tests:
 - always_run: false
   as: ibi-e2e-flow-v4v6
   optional: true
-  skip_if_only_changed: ^docs/|^hack/.*\.md$|^(?:.*/)?(?:\.gitignore|\.tekton/.*|\.konflux/.*|.*\.md|OWNERS|OWNERS_ALIASES|LICENSE|renovate\.json)$
+  skip_if_only_changed: ^docs/|^hack/.*\.md$|^(?:.*/)?(?:\.gitignore|\.tekton/.*|\.konflux/.*|.*\.md|OWNERS|OWNERS_ALIASES|LICENSE|renovate\.json)$|^\.fullsend/config\.yaml$|^repos\.yaml$
   steps:
     cluster_profile: openshift-org-aws
     dependencies:
@@ -235,7 +229,7 @@ tests:
 - always_run: false
   as: ibi-e2e-flow-v6v4
   optional: true
-  skip_if_only_changed: ^docs/|^hack/.*\.md$|^(?:.*/)?(?:\.gitignore|\.tekton/.*|\.konflux/.*|.*\.md|OWNERS|OWNERS_ALIASES|LICENSE|renovate\.json)$
+  skip_if_only_changed: ^docs/|^hack/.*\.md$|^(?:.*/)?(?:\.gitignore|\.tekton/.*|\.konflux/.*|.*\.md|OWNERS|OWNERS_ALIASES|LICENSE|renovate\.json)$|^\.fullsend/config\.yaml$|^repos\.yaml$
   steps:
     cluster_profile: openshift-org-aws
     dependencies:
@@ -254,7 +248,7 @@ tests:
       SEED_IMAGE_TAG_PREFIX: ibi-v6v4
     workflow: openshift-image-based-install
 - as: ipc-e2e-flow
-  skip_if_only_changed: ^docs/|^hack/.*\.md$|^(?:.*/)?(?:\.gitignore|\.tekton/.*|\.konflux/.*|.*\.md|OWNERS|OWNERS_ALIASES|LICENSE|renovate\.json)$
+  skip_if_only_changed: ^docs/|^hack/.*\.md$|^(?:.*/)?(?:\.gitignore|\.tekton/.*|\.konflux/.*|.*\.md|OWNERS|OWNERS_ALIASES|LICENSE|renovate\.json)$|^\.fullsend/config\.yaml$|^repos\.yaml$
   steps:
     cluster_profile: openshift-org-aws
     dependencies:
@@ -274,7 +268,7 @@ tests:
 - always_run: false
   as: ipc-e2e-flow-v4v6
   optional: true
-  skip_if_only_changed: ^docs/|^hack/.*\.md$|^(?:.*/)?(?:\.gitignore|\.tekton/.*|\.konflux/.*|.*\.md|OWNERS|OWNERS_ALIASES|LICENSE|renovate\.json)$
+  skip_if_only_changed: ^docs/|^hack/.*\.md$|^(?:.*/)?(?:\.gitignore|\.tekton/.*|\.konflux/.*|.*\.md|OWNERS|OWNERS_ALIASES|LICENSE|renovate\.json)$|^\.fullsend/config\.yaml$|^repos\.yaml$
   steps:
     cluster_profile: openshift-org-aws
     dependencies:
@@ -301,7 +295,7 @@ tests:
 - always_run: false
   as: ipc-e2e-flow-v6v4
   optional: true
-  skip_if_only_changed: ^docs/|^hack/.*\.md$|^(?:.*/)?(?:\.gitignore|\.tekton/.*|\.konflux/.*|.*\.md|OWNERS|OWNERS_ALIASES|LICENSE|renovate\.json)$
+  skip_if_only_changed: ^docs/|^hack/.*\.md$|^(?:.*/)?(?:\.gitignore|\.tekton/.*|\.konflux/.*|.*\.md|OWNERS|OWNERS_ALIASES|LICENSE|renovate\.json)$|^\.fullsend/config\.yaml$|^repos\.yaml$
   steps:
     cluster_profile: openshift-org-aws
     dependencies:

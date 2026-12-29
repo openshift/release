@@ -1,0 +1,1 @@
+../../../openstack/conf/disable-redirect/openstack-conf-disable-redirect-commands.sh

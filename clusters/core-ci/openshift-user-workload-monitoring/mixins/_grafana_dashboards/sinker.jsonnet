@@ -16,11 +16,11 @@ dashboard.new(
 .addPanel(
     graphPanel.new(
         'time used in each sinker cleaning',
-        description='sum(sinker_loop_duration_seconds)',
-        datasource='prometheus',
+        description='sum(sinker_loop_duration_seconds{clusterName="core-ci", namespace="ci", job="sinker"})',
+        datasource='thanos-query',
     )
     .addTarget(prometheus.target(
-        'sum(sinker_loop_duration_seconds)'
+        'sum(sinker_loop_duration_seconds{clusterName="core-ci", namespace="ci", job="sinker"})'
     )), gridPos={
     h: 9,
     w: 24,
@@ -30,14 +30,14 @@ dashboard.new(
 .addPanel(
     graphPanel.new(
         'existing pods/prow jobs',
-        description='sum(sinker_pods_existing) and sum(sinker_prow_jobs_existing)',
-        datasource='prometheus',
+        description='sum(sinker_pods_existing{clusterName="core-ci", namespace="ci", job="sinker"}) and sum(sinker_prow_jobs_existing{clusterName="core-ci", namespace="ci", job="sinker"})',
+        datasource='thanos-query',
     )
     .addTarget(prometheus.target(
-        'sum(sinker_pods_existing)')
+        'sum(sinker_pods_existing{clusterName="core-ci", namespace="ci", job="sinker"})')
     )
     .addTarget(prometheus.target(
-        'sum(sinker_prow_jobs_existing)')
+        'sum(sinker_prow_jobs_existing{clusterName="core-ci", namespace="ci", job="sinker"})')
     ), gridPos={
     h: 9,
     w: 24,
@@ -47,11 +47,11 @@ dashboard.new(
 .addPanel(
     graphPanel.new(
         'removed pods',
-        description='sum(sinker_pods_removed) by (reason)',
-        datasource='prometheus',
+        description='sum(sinker_pods_removed{clusterName="core-ci", namespace="ci", job="sinker"}) by (reason)',
+        datasource='thanos-query',
     )
     .addTarget(prometheus.target(
-        'sum(sinker_pods_removed) by (reason)'
+        'sum(sinker_pods_removed{clusterName="core-ci", namespace="ci", job="sinker"}) by (reason)'
     )), gridPos={
     h: 9,
     w: 12,
@@ -61,11 +61,11 @@ dashboard.new(
 .addPanel(
     graphPanel.new(
         'cleaned prow jobs',
-        description='sum(sinker_prow_jobs_cleaned) by (reason)',
-        datasource='prometheus',
+        description='sum(sinker_prow_jobs_cleaned{clusterName="core-ci", namespace="ci", job="sinker"}) by (reason)',
+        datasource='thanos-query',
     )
     .addTarget(prometheus.target(
-        'sum(sinker_prow_jobs_cleaned) by (reason)'
+        'sum(sinker_prow_jobs_cleaned{clusterName="core-ci", namespace="ci", job="sinker"}) by (reason)'
 
     )), gridPos={
     h: 9,
@@ -76,11 +76,11 @@ dashboard.new(
 .addPanel(
         graphPanel.new(
         'errors occurred in pod cleaning',
-        description='sum(sinker_pod_removal_errors) by (reason)',
-        datasource='prometheus',
+        description='sum(sinker_pod_removal_errors{clusterName="core-ci", namespace="ci", job="sinker"}) by (reason)',
+        datasource='thanos-query',
     )
     .addTarget(prometheus.target(
-        'sum(sinker_pod_removal_errors) by (reason)'
+        'sum(sinker_pod_removal_errors{clusterName="core-ci", namespace="ci", job="sinker"}) by (reason)'
     )), gridPos={
     h: 9,
     w: 12,
@@ -91,7 +91,7 @@ dashboard.new(
     graphPanel.new(
         'errors occurred in prow job cleaning',
         description='sum(sinker_prow_jobs_cleaning_errors) by (reason)',
-        datasource='prometheus',
+        datasource='thanos-query',
     )
     .addTarget(prometheus.target(
         'sum(sinker_prow_jobs_cleaning_errors) by (reason)'

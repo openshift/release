@@ -38,6 +38,14 @@ repo="$(jq -r 'if .extra_refs then .extra_refs[0].repo
                elif .refs then .refs.repo
                else error
                end' <<< ${JOB_SPEC})"
+# The ReportPortal instance used by openshift-tests-private is deprecated;
+# skip its jobs while preserving reporting for the other allowed repositories.
+if [[ "${org}/${repo}" = 'openshift/openshift-tests-private' ]]
+then
+  echo "Skip repository: ${org}/${repo} as its ReportPortal instance is deprecated"
+  exit 0
+fi
+
 # shellcheck disable=SC2076
 if ! [[ "${ALLOWED_REPOS[*]}" =~ "$org/$repo" ]]
 then

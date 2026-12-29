@@ -3,7 +3,6 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-GCLOUD_CONFIG_PATH="$SCRIPT_DIR/gcp-secret-manager/.secret-manager-gcloud"
 SSO_AUTH_CONFIG_PATH="$SCRIPT_DIR/gcp-secret-manager/.secret-manager-dex"
 IMAGE_CHECK_STAMP="$SCRIPT_DIR/gcp-secret-manager/.secret-manager-image-check"
 CONTAINER_ENGINE="${CONTAINER_ENGINE:-podman}"
@@ -11,7 +10,7 @@ IMAGE="${SECRET_MANAGER_IMAGE:-quay.io/openshift/ci-public:ci_secret-manager_lat
 
 if [ "${1:-}" = "clean" ]; then
     echo "Removing cached credentials..."
-    rm -rf "$GCLOUD_CONFIG_PATH" "$SSO_AUTH_CONFIG_PATH"
+    rm -rf "$SCRIPT_DIR/gcp-secret-manager/.secret-manager-gcloud" "$SSO_AUTH_CONFIG_PATH"
     echo "Done. Run the 'login' command to re-authenticate."
     exit 0
 fi
@@ -46,21 +45,8 @@ update_image_if_stale() {
     fi
 }
 
-mkdir -p "$GCLOUD_CONFIG_PATH"
-
-if [ "${1:-}" = "login" ] && [ "$#" -eq 1 ]; then
-    if ! command -v gcloud &>/dev/null; then
-        echo "Error: 'gcloud' is not installed. Install it with: brew install google-cloud-sdk" >&2
-        exit 1
-    fi
-    CLOUDSDK_CONFIG="$GCLOUD_CONFIG_PATH" gcloud auth application-default login --verbosity=error
-    chmod -R a+rX "$GCLOUD_CONFIG_PATH"
-    update_image_if_stale
-    touch "$IMAGE_CHECK_STAMP"
-fi
-
-# Other commands check for a newer image at most once a day.
-if [ "${1:-}" != "login" ] && [ -z "$(find "$IMAGE_CHECK_STAMP" -mmin -1440 2>/dev/null)" ]; then
+# Check for a newer image on login, or at most once a day for other commands.
+if [ "${1:-}" = "login" ] || [ -z "$(find "$IMAGE_CHECK_STAMP" -mmin -1440 2>/dev/null)" ]; then
     update_image_if_stale
     touch "$IMAGE_CHECK_STAMP"
 fi
@@ -179,8 +165,5 @@ fi
 
 "$CONTAINER_ENGINE" run --rm ${tty_flags[@]+"${tty_flags[@]}"} \
     ${auth_flags[@]+"${auth_flags[@]}"} \
-    -v "$GCLOUD_CONFIG_PATH:/gcloud:z" \
     ${file_mount[@]+"${file_mount[@]}"} \
-    -e CLOUDSDK_CONFIG=/gcloud \
-    -e GOOGLE_CLOUD_QUOTA_PROJECT=openshift-ci-secrets \
     "$IMAGE" ${args[@]+"${args[@]}"}

@@ -45,6 +45,7 @@ tests:
     cluster_profile: metal-dpf-doca4
     env:
       ENABLE_LOCAL_INDEX: "true"
+      EXTRA_MG_ARGS: --image=quay.io/redhat-user-workloads/dpu-kit-for-nvidia-operator-tenant/must-gather:latest
       HYPERSHIFT_MGMT_CLUSTER: "true"
       ND_CNI_EXTRA_FLAGS: --selector node-role.kubernetes.io/worker-dpu=
       POD_READY_THRESHOLD: 60000ms
@@ -84,6 +85,7 @@ tests:
     cluster_profile: metal-dpf-doca8
     env:
       DPF_SKIP_CI_PAYLOAD: "true"
+      EXTRA_MG_ARGS: --image=quay.io/redhat-user-workloads/dpu-kit-for-nvidia-operator-tenant/must-gather:latest
     post:
     - ref: gather-extra
     - ref: gather-must-gather
@@ -116,6 +118,7 @@ tests:
     cluster_profile: metal-dpf-doca4
     env:
       DPF_SKIP_CI_PAYLOAD: "true"
+      EXTRA_MG_ARGS: --image=quay.io/redhat-user-workloads/dpu-kit-for-nvidia-operator-tenant/must-gather:latest
     post:
     - ref: gather-extra
     - ref: gather-must-gather
@@ -149,11 +152,17 @@ tests:
     env:
       DPF_DEPLOY_MAKE_TARGET: all-zt
       DPF_SKIP_CI_PAYLOAD: "true"
+      EXTRA_MG_ARGS: --image=quay.io/redhat-user-workloads/dpu-kit-for-nvidia-operator-tenant/must-gather:latest
+      VERIFY_MAX_RETRIES: "180"
+      ZT_DEPLOY_TENANT_CLUSTER: "false"
+      ZT_TENANT_CLUSTER_NAME: tenant1
+      ZT_TENANT_CLUSTER_NETWORK_CIDR: 10.136.0.0/14
     post:
     - ref: gather-extra
     - ref: gather-must-gather
     test:
     - ref: dpf-hypervisor-deploy-cluster
+    - ref: dpf-hypervisor-deploy-zt-tenant-cluster
   timeout: 6h0m0s
 - always_run: false
   as: sanity-doca8
@@ -177,6 +186,8 @@ tests:
   steps:
     allow_skip_on_success: true
     cluster_profile: metal-dpf-doca8
+    env:
+      EXTRA_MG_ARGS: --image=quay.io/redhat-user-workloads/dpu-kit-for-nvidia-operator-tenant/must-gather:latest
     post:
     - ref: gather-extra
     - ref: gather-must-gather
@@ -206,6 +217,8 @@ tests:
   steps:
     allow_skip_on_success: true
     cluster_profile: metal-dpf-doca4
+    env:
+      EXTRA_MG_ARGS: --image=quay.io/redhat-user-workloads/dpu-kit-for-nvidia-operator-tenant/must-gather:latest
     post:
     - ref: gather-extra
     - ref: gather-must-gather
@@ -234,6 +247,8 @@ tests:
   restrict_network_access: false
   steps:
     allow_skip_on_success: true
+    env:
+      EXTRA_MG_ARGS: --image=quay.io/redhat-user-workloads/dpu-kit-for-nvidia-operator-tenant/must-gather:latest
     post:
     - ref: gather-extra
     - ref: gather-must-gather
@@ -262,6 +277,8 @@ tests:
   steps:
     allow_skip_on_success: true
     cluster_profile: metal-dpf-doca4
+    env:
+      EXTRA_MG_ARGS: --image=quay.io/redhat-user-workloads/dpu-kit-for-nvidia-operator-tenant/must-gather:latest
     post:
     - ref: gather-extra
     - ref: gather-must-gather
@@ -290,6 +307,8 @@ tests:
   steps:
     allow_skip_on_success: true
     cluster_profile: metal-dpf-doca8
+    env:
+      EXTRA_MG_ARGS: --image=quay.io/redhat-user-workloads/dpu-kit-for-nvidia-operator-tenant/must-gather:latest
     post:
     - ref: gather-extra
     - ref: gather-must-gather
@@ -320,6 +339,8 @@ tests:
   steps:
     allow_skip_on_success: true
     cluster_profile: metal-dpf-doca4
+    env:
+      EXTRA_MG_ARGS: --image=quay.io/redhat-user-workloads/dpu-kit-for-nvidia-operator-tenant/must-gather:latest
     post:
     - ref: gather-extra
     - ref: gather-must-gather
@@ -351,6 +372,7 @@ tests:
     allow_skip_on_success: true
     cluster_profile: metal-dpf-doca8
     env:
+      EXTRA_MG_ARGS: --image=quay.io/redhat-user-workloads/dpu-kit-for-nvidia-operator-tenant/must-gather:latest
       TEST_SKIPS: |-
         NetworkSegmentation\(DPF clusters dont support UDN yet, pods on DPU host get device ID must be provided with UserDefinedPrimaryNetworks\)\{0\}
         should have a runbook_url\(issue in LVMS which we depend on\)\{0\}
@@ -400,6 +422,7 @@ tests:
     allow_skip_on_success: true
     cluster_profile: metal-dpf-doca4
     env:
+      EXTRA_MG_ARGS: --image=quay.io/redhat-user-workloads/dpu-kit-for-nvidia-operator-tenant/must-gather:latest
       TEST_SKIPS: |-
         NetworkSegmentation\(DPF clusters dont support UDN yet, pods on DPU host get device ID must be provided with UserDefinedPrimaryNetworks\)\{0\}
         should have a runbook_url\(issue in LVMS which we depend on\)\{0\}
@@ -450,6 +473,7 @@ tests:
     cluster_profile: metal-dpf-doca8
     env:
       ENABLE_LOCAL_INDEX: "true"
+      EXTRA_MG_ARGS: --image=quay.io/redhat-user-workloads/dpu-kit-for-nvidia-operator-tenant/must-gather:latest
       HYPERSHIFT_MGMT_CLUSTER: "true"
       ND_CNI_EXTRA_FLAGS: --selector node-role.kubernetes.io/worker-dpu=
       POD_READY_THRESHOLD: 60000ms
@@ -485,6 +509,7 @@ tests:
     cluster_profile: metal-dpf-doca4
     env:
       ENABLE_LOCAL_INDEX: "true"
+      EXTRA_MG_ARGS: --image=quay.io/redhat-user-workloads/dpu-kit-for-nvidia-operator-tenant/must-gather:latest
       HYPERSHIFT_MGMT_CLUSTER: "true"
       ND_CNI_EXTRA_FLAGS: --selector node-role.kubernetes.io/worker-dpu=
       POD_READY_THRESHOLD: 60000ms
@@ -496,6 +521,70 @@ tests:
     - ref: dpf-hypervisor-load-kubeconfig
     - ref: dpf-hypervisor-sanity
     - ref: openshift-qe-node-density-cni
+- always_run: false
+  as: stress-doca8
+  capabilities:
+  - intranet
+  reporter_config:
+    channel: '#wg-nvidia-dpf-ci'
+    job_states_to_report:
+    - success
+    - failure
+    - error
+    - aborted
+    report_template: |-
+      {{- $emoji := ":warning:" }}{{- if eq .Status.State "success" }}{{- $emoji = ":white_check_mark:" }}{{- end }}
+      {{- $prInfo := "" }}{{- if .Spec.Refs.Pulls }}{{- $pull := index .Spec.Refs.Pulls 0 }}{{- $prInfo = printf " (<%s|PR #%d> by %s)" $pull.Link $pull.Number $pull.Author }}{{- end -}}
+      {{$emoji}} Job *{{.Spec.Job}}*{{$prInfo}} ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs> {{$emoji}}
+      {{- if eq .Status.State "aborted" }}
+        The job was aborted, check for orphaned cloud resources.
+      {{- end }}
+  restrict_network_access: false
+  steps:
+    allow_skip_on_success: true
+    cluster_profile: metal-dpf-doca8
+    env:
+      OPENSEARCH_URL: ""
+      STRESS_DURATION: 1h
+    post:
+    - ref: gather-extra
+    - ref: gather-must-gather
+    test:
+    - ref: dpf-hypervisor-load-kubeconfig
+    - ref: dpf-hypervisor-sanity
+    - ref: dpf-hypervisor-stress
+- always_run: false
+  as: stress-doca4
+  capabilities:
+  - intranet
+  reporter_config:
+    channel: '#wg-nvidia-dpf-ci'
+    job_states_to_report:
+    - success
+    - failure
+    - error
+    - aborted
+    report_template: |-
+      {{- $emoji := ":warning:" }}{{- if eq .Status.State "success" }}{{- $emoji = ":white_check_mark:" }}{{- end }}
+      {{- $prInfo := "" }}{{- if .Spec.Refs.Pulls }}{{- $pull := index .Spec.Refs.Pulls 0 }}{{- $prInfo = printf " (<%s|PR #%d> by %s)" $pull.Link $pull.Number $pull.Author }}{{- end -}}
+      {{$emoji}} Job *{{.Spec.Job}}*{{$prInfo}} ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs> {{$emoji}}
+      {{- if eq .Status.State "aborted" }}
+        The job was aborted, check for orphaned cloud resources.
+      {{- end }}
+  restrict_network_access: false
+  steps:
+    allow_skip_on_success: true
+    cluster_profile: metal-dpf-doca4
+    env:
+      OPENSEARCH_URL: ""
+      STRESS_DURATION: 1h
+    post:
+    - ref: gather-extra
+    - ref: gather-must-gather
+    test:
+    - ref: dpf-hypervisor-load-kubeconfig
+    - ref: dpf-hypervisor-sanity
+    - ref: dpf-hypervisor-stress
 - always_run: false
   as: e2e
   capabilities:
@@ -518,6 +607,8 @@ tests:
   steps:
     allow_skip_on_success: true
     cluster_profile: metal-dpf-doca8
+    env:
+      EXTRA_MG_ARGS: --image=quay.io/redhat-user-workloads/dpu-kit-for-nvidia-operator-tenant/must-gather:latest
     post:
     - ref: gather-extra
     - ref: gather-must-gather
@@ -547,6 +638,8 @@ tests:
   steps:
     allow_skip_on_success: true
     cluster_profile: metal-dpf-doca4
+    env:
+      EXTRA_MG_ARGS: --image=quay.io/redhat-user-workloads/dpu-kit-for-nvidia-operator-tenant/must-gather:latest
     post:
     - ref: gather-extra
     - ref: gather-must-gather

@@ -258,7 +258,13 @@ oc -n "${probe_namespace}" create secret generic probe-pull \
 probe_image="${route_host}/${probe_namespace}/probe:latest"
 # This flag sets registry roots, not API roots. Both source and destination
 # remain TLS-verified, using system roots plus the authoritative route CA.
-timeout --signal=TERM --kill-after=10s 10m \
+# oc image mirror only honors --certificate-authority from 4.16 on: the tools
+# image of older releases (e.g. 4.14) registers the flag but never applies it,
+# so the push fails with "x509: certificate signed by unknown authority".
+# Go clients fall back to the system pool, which honors SSL_CERT_FILE, so
+# point it at the same combined bundle to keep the transfer verified on
+# every release.
+SSL_CERT_FILE="${workdir}/registry-ca.pem" timeout --signal=TERM --kill-after=10s 10m \
     oc image mirror "${ROUTE_TRUST_CLI_IMAGE}" "${probe_image}" \
     --registry-config="${workdir}/auth.json" --certificate-authority="${workdir}/registry-ca.pem" \
     >/dev/null 2>"${workdir}/transfer.err" &

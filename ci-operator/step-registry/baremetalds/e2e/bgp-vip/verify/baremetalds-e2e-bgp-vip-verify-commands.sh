@@ -160,6 +160,55 @@ if ! poll 300 check_sessions; then
     neighbors_json || true
     fail "BGP sessions at the ToR do not match the bgp-vip FRRConfiguration (Established, negotiated timers, BFD)"
 fi
+# dev-scripts sets the password of the ToR's CLUSTER peer group (one group for
+# every listen range, so both families) from the same input as the
+# install-config peers. When a bgp-vip neighbor uses a password (inline or a
+# passwordSecret reference), the effective bgp-tor running config must set one
+# on CLUSTER too: an Established session is consistent with, but does not
+# prove, an authenticated one. Presence only; the value is never compared.
+# The running config carries the ToR's password when one is set, so it is
+# reduced to a fixed status word with tracing off. Each pipeline below
+# discards the stderr of every command in it, so no diagnostic can echo input.
+tor_password_xtrace=false
+if [[ $- == *x* ]]; then tor_password_xtrace=true; fi
+# Disable tracing due to password handling
+set +x
+tor_password_wanted="$(
+    exec 2>/dev/null
+    printf '%s' "${bgp_vip_cr}" | jq -r '
+        any(.spec.bgp.routers[0].neighbors[]?;
+            (.password // "") != "" or (.passwordSecret.name // "") != "")'
+)" || tor_password_wanted=error
+tor_password_state=skip
+if [[ "${tor_password_wanted}" == "true" ]]; then
+    # pipefail makes a failed read unreadable even after partial output; awk
+    # reads to EOF, so vtysh never fails on a closed pipe. Only the default
+    # BGP instance counts: it carries the listen ranges.
+    tor_password_state="$(
+        set -o pipefail
+        exec 2>/dev/null
+        ${CLI} exec bgp-tor vtysh -c 'show running-config' | awk '
+            /^router bgp / { in_bgp = ($4 != "vrf" && $4 != "view"); if (in_bgp) bgp = 1; next }
+            /^[^ \t]/ { in_bgp = 0 }
+            in_bgp && $1 == "neighbor" && $2 == "CLUSTER" && $3 == "password" && $4 != "" { pw = 1 }
+            END { print (pw ? "present" : (bgp ? "missing" : "unreadable")) }'
+    )" || tor_password_state=unreadable
+elif [[ "${tor_password_wanted}" != "false" ]]; then
+    tor_password_state=error
+fi
+if ${tor_password_xtrace}; then set -x; fi
+case "${tor_password_state}" in
+    skip)
+        echo "bgp-vip declares no neighbor password: skipping the ToR CLUSTER peer-group password check" ;;
+    present)
+        echo "bgp-tor running config sets a password on the CLUSTER peer group (presence only, value not compared)" ;;
+    missing)
+        fail "bgp-vip neighbors use a password, but the bgp-tor running config sets none on the CLUSTER peer group" ;;
+    unreadable)
+        fail "could not read a BGP section from the bgp-tor running config to check the CLUSTER peer-group password" ;;
+    *)
+        fail "could not determine whether the bgp-vip neighbors use a password" ;;
+esac
 
 echo "[5/6] ToR sees every VIP of every address family with the expected path counts"
 # A VIP can only reach the ToR over a BGP session of its own address family,

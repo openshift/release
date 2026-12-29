@@ -8,7 +8,7 @@ trap_subprocesses_on_term
 
 PMLOGS_DIR=/var/log/pcp/pmlogger
 if ssh "${IP_ADDRESS}" "[ -d \"${PMLOGS_DIR}\" ]" ; then
-    scp -r "${IP_ADDRESS}:${PMLOGS_DIR}/*" "${ARTIFACT_DIR}/"
+    scp -C -r "${IP_ADDRESS}:${PMLOGS_DIR}/*" "${ARTIFACT_DIR}/"
 else
     echo "ERROR: The '${PMLOGS_DIR}' directory does not exist on '${IP_ADDRESS}', skipping copy"
 fi

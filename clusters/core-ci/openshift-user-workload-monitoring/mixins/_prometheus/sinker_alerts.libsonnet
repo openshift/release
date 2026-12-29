@@ -7,7 +7,7 @@
           {
             alert: 'SinkerNotRemovingPods',
             expr: |||
-              absent(sum(rate(sinker_pods_removed[1h]))) == 1
+              absent(sum(rate(sinker_pods_removed{job="sinker", clusterName="core-ci", namespace="ci"}[1h]))) == 1
             |||,
             'for': '5m',
             labels: {
@@ -22,7 +22,7 @@
           {
             alert: 'SinkerNotRemovingProwJobs',
             expr: |||
-              absent(sum(rate(sinker_prow_jobs_cleaned[1h]))) == 1
+              absent(sum(rate(sinker_prow_jobs_cleaned{job="sinker", clusterName="core-ci", namespace="ci"}[1h]))) == 1
             |||,
             'for': '5m',
             labels: {

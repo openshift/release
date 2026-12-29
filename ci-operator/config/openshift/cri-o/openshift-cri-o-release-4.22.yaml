@@ -15,7 +15,7 @@ build_root:
   image_stream_tag:
     name: release
     namespace: openshift
-    tag: rhel-9-release-golang-1.25-openshift-4.22
+    tag: rhel-9-release-golang-1.26-openshift-4.22
 images:
   items:
   - dockerfile_literal: |
@@ -104,6 +104,12 @@ tests:
     - chain: openshift-qe-control-plane
     - chain: openshift-qe-orion-consolidated
     workflow: openshift-qe-installer-aws
+- as: vendor
+  capabilities:
+  - intranet
+  commands: make vendor && ./hack/tree_status.sh
+  container:
+    from: src
 - as: verify-commits
   commands: |
     commitchecker --start ${PULL_BASE_SHA:-main}

@@ -56,7 +56,7 @@ function install_oc_mirror () {
         aarch64) ARCH="arm64" ;;
     esac
     echo "[$(timestamp)] Installing the latest oc-mirror client..."
-    run_command "curl -k -fL -o oc-mirror.tar.gz ${CGWURL}/oc-mirror/latest/oc-mirror-rhel9-linux-${ARCH}.tar.gz"
+    run_command "curl -fL -o oc-mirror.tar.gz ${CGWURL}/oc-mirror/latest/oc-mirror-rhel9-linux-${ARCH}.tar.gz"
     run_command "tar -xvzf oc-mirror.tar.gz && chmod +x ./oc-mirror && rm -f oc-mirror.tar.gz"
 }
 
@@ -115,11 +115,32 @@ EOF
     cat ${TMP_DIR}/imageset.yaml
 
     echo "[$(timestamp)] Mirroring the images to the mirror registry..."
-    run_command "./oc-mirror --v2 --config=${TMP_DIR}/imageset.yaml --workspace=file://${TMP_DIR} docker://${MIRROR_REGISTRY_HOST} --log-level=info --retry-times=5 --src-tls-verify=false --dest-tls-verify=false"
+    run_command "./oc-mirror --v2 --config=${TMP_DIR}/imageset.yaml --workspace=file://${TMP_DIR} docker://${MIRROR_REGISTRY_HOST} --log-level=info --retry-times=5 --dest-tls-verify=false"
 
     # Preserve the complete opm manifest list; oc-mirror's platform filtering
     # edits it and fails when preserving the original digests.
-    oc image mirror --keep-manifest-list=true --filter-by-os='.*' --insecure=true \
+    # The bastion mirror registry serves TLS with a CA that is not in this
+    # step's trust store, so trust it explicitly (--insecure would disable
+    # verification for the public quay.io source as well; oc image mirror has a
+    # single flag covering both sides). Fall back to --insecure only when the
+    # CA bundle is unavailable.
+    # --certificate-authority replaces the system pool rather than adding to it,
+    # so hand it the system bundle plus the mirror CA (mirror-CA-only would make
+    # the public quay.io source unverifiable).
+    mirror_opts=(--keep-manifest-list=true --filter-by-os='.*')
+    system_ca=""
+    for candidate in /etc/pki/tls/certs/ca-bundle.crt /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem; do
+        if [[ -s "${candidate}" ]]; then system_ca="${candidate}"; break; fi
+    done
+    combined_ca="${TMP_DIR}/combined-ca.pem"
+    if [[ -n "${system_ca}" && -s "${SHARED_DIR}/additional_trust_bundle" ]] && \
+        cat "${system_ca}" "${SHARED_DIR}/additional_trust_bundle" > "${combined_ca}"; then
+        mirror_opts+=(--certificate-authority="${combined_ca}")
+    else
+        echo "WARNING: could not build a combined CA bundle; falling back to --insecure for the opm copy" >&2
+        mirror_opts+=(--insecure=true)
+    fi
+    oc image mirror "${mirror_opts[@]}" \
         --registry-config="${XDG_RUNTIME_DIR}/containers/auth.json" \
         "quay.io/operator-framework/opm:latest=${MIRROR_REGISTRY_HOST}/operator-framework/opm:latest"
 

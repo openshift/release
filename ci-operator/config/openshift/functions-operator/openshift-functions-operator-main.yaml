@@ -30,47 +30,6 @@ tests:
   container:
     from: src
   skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|LICENSE)$
-- as: e2e-deploy-aws
-  cluster_claim:
-    architecture: amd64
-    cloud: aws
-    owner: serverless-ci
-    product: ocp
-    timeout: 2h0m0s
-    version: "4.22"
-  skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|LICENSE)$
-  steps:
-    allow_best_effort_post_steps: true
-    test:
-    - as: deploy
-      cli: latest
-      commands: |
-        GOFLAGS="" IMG="${OPERATOR_IMG}" KUBECTL=oc make deploy
-        oc wait --for=condition=Ready pod -n func-operator-system -l control-plane=controller-manager --timeout=5m
-      dependencies:
-      - env: OPERATOR_IMG
-        name: functions-operator
-      from: src
-      resources:
-        requests:
-          cpu: 100m
-    - as: verify
-      cli: latest
-      commands: |
-        echo "Verifying CRDs..."
-        oc get crd functions.functions.dev
-        oc get crd objectbucketsources.sources.functions.dev
-
-        echo "Verifying operator pod is running..."
-        oc get pods -n func-operator-system -l control-plane=controller-manager -o wide
-
-        echo "Verifying metrics endpoint..."
-        oc get service -n func-operator-system func-operator-controller-manager-metrics-service
-      from: src
-      resources:
-        requests:
-          cpu: 100m
-    workflow: generic-claim
 - as: e2e-functional-aws
   cluster_claim:
     architecture: amd64
@@ -79,7 +38,6 @@ tests:
     product: ocp
     timeout: 2h0m0s
     version: "4.22"
-  optional: true
   skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|LICENSE)$
   steps:
     allow_best_effort_post_steps: true
@@ -133,12 +91,14 @@ tests:
     - as: functional
       cli: latest
       commands: |
-        # Build the downstream func CLI from openshift/functions: func cannot
-        # be built inside the operator module (the pinned func's pkg/operator
-        # needs func-operator API fields this repo's api/v1alpha1 lacks), and
-        # the downstream CLI carries the product patches (s2i templates).
-        git clone --depth 1 --branch "${PULL_BASE_REF:-main}" https://github.com/openshift/functions.git /tmp/functions
-        make -C /tmp/functions build
+        # Use the func CLI binary from the Konflux CI build. This image is
+        # built from Dockerfile.func.rhel9.ci on every push to main, with
+        # all product image references baked in via -ldflags. The .ci variant
+        # uses quay.io/Konflux refs that resolve without an ImageDigestMirrorSet.
+        mkdir -p /tmp/functions
+        oc image extract quay.io/redhat-user-workloads/ocp-serverless-tenant/functions-func-ci:latest \
+          --path /usr/bin/func:/tmp/functions
+        chmod +x /tmp/functions/func
         # The suite runs kubectl; the step image has only oc, which acts as
         # kubectl when invoked under that name.
         ln -s "$(command -v oc)" "$(dirname "$(command -v oc)")/kubectl"

@@ -35,8 +35,32 @@ ref:
     hive.openshift.io/managed=true ClusterPackages for missing or
     degraded entries. The expected set is configurable via the
     rosa-cluster-lease-config ConfigMap (keys: expected-clusterpackages
-    or expected-clusterpackages-<cluster-type>), defaulting to the 10
+    or expected-clusterpackages-<cluster-type>), defaulting to the 8
     standard managed operators.
+
+    When that inspection flags a cluster, or a scan of the list response
+    aborts so that finding nothing is not an observation, the response it
+    already fetched is projected into
+    lease-clusterpackage-conditions.jsonl in the artifact directory, one
+    bounded record per cluster. A record reports, per flagged package,
+    its condition type, status, reason and RFC3339 UTC transition time,
+    and whether the package was missing or present but unavailable.
+
+    The artifact is published and the list response is untrusted, so no
+    identifier it carries is copied into the artifact. Package names,
+    condition types, statuses and reasons are emitted only as literals
+    from closed vocabularies -- this step's own managed-operator list,
+    and the condition types, statuses and reasons defined by
+    package-operator. An unfamiliar value is reported as
+    "?unrecognized" and a value of the wrong type is omitted entirely.
+    The transition time is the one field reproduced as read, and only
+    when it matches the exact RFC3339 UTC format. Condition messages,
+    labels, annotations, specs, images, the lease name and the OCM
+    cluster ID are never read; a record is joined to a cluster by its
+    inventory position, which the report prints as leaseIndex. The
+    record count and size are capped, and the whole artifact is
+    best-effort, so it cannot change which clusters the check marks
+    error.
 
     Run as a periodic Prow job (e.g. every 30 minutes) to keep the
     lease inventory healthy and recover from job crashes.

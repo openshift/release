@@ -1,6 +1,6 @@
 periodics:
 - agent: kubernetes
-  cluster: build12
+  cluster: build08
   cron: 30 6 * * 1,2,4
   decorate: true
   decoration_config:
@@ -107,7 +107,7 @@ periodics:
       secret:
         secretName: result-aggregator
 - agent: kubernetes
-  cluster: build12
+  cluster: build08
   cron: 0 8 * * 1-5
   decorate: true
   decoration_config:
@@ -138,6 +138,7 @@ periodics:
         {{- $rp := printf "%s%s" $ab "report-microshift-ci-doctor.html" -}}
         {{- $st := printf "%s%s" $ab "report-bug-search.txt" -}}
         | <{{$rp}}|Report> | <{{$st}}|Bugs> | <{{.Status.URL}}|Logs> |
+        <@U0AKNPBBVT7> analyze the report and list 5 top issues from the last 24 hours only requiring immediate attention.
   spec:
     containers:
     - args:
@@ -215,7 +216,7 @@ periodics:
       secret:
         secretName: result-aggregator
 - agent: kubernetes
-  cluster: build12
+  cluster: build11
   cron: 0 7 * * 1-5
   decorate: true
   decoration_config:
@@ -230,6 +231,7 @@ periodics:
     - images/Containerfile.ci
     - images/Containerfile.markdownlint
   labels:
+    capability/intranet: intranet
     ci.openshift.io/generator: prowgen
     pj-rehearse.openshift.io/can-be-rehearsed: "true"
   name: periodic-ci-openshift-eng-edge-tooling-main-ocp-ci-monitor
@@ -318,7 +320,7 @@ periodics:
       secret:
         secretName: result-aggregator
 - agent: kubernetes
-  cluster: build12
+  cluster: build08
   cron: 0 7 * * 0-5
   decorate: true
   decoration_config:
@@ -356,6 +358,109 @@ periodics:
       - --lease-server-credentials-file=/etc/boskos/credentials
       - --report-credentials-file=/etc/report/credentials
       - --target=pr-notifier
+      command:
+      - ci-operator
+      env:
+      - name: HTTP_SERVER_IP
+        valueFrom:
+          fieldRef:
+            fieldPath: status.podIP
+      image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
+      imagePullPolicy: Always
+      name: ""
+      ports:
+      - containerPort: 8080
+        name: http
+      resources:
+        requests:
+          cpu: 10m
+      volumeMounts:
+      - mountPath: /etc/boskos
+        name: boskos
+        readOnly: true
+      - mountPath: /secrets/gcs
+        name: gcs-credentials
+        readOnly: true
+      - mountPath: /etc/gsm-config
+        name: gsm-config
+        readOnly: true
+      - mountPath: /etc/gsm-credentials
+        name: gsm-sa-key
+        readOnly: true
+      - mountPath: /secrets/manifest-tool
+        name: manifest-tool-local-pusher
+        readOnly: true
+      - mountPath: /etc/pull-secret
+        name: pull-secret
+        readOnly: true
+      - mountPath: /etc/report
+        name: result-aggregator
+        readOnly: true
+    serviceAccountName: ci-operator
+    volumes:
+    - name: boskos
+      secret:
+        items:
+        - key: credentials
+          path: credentials
+        secretName: boskos-credentials
+    - configMap:
+        name: gsm-config
+      name: gsm-config
+    - csi:
+        driver: secrets-store.csi.k8s.io
+        readOnly: true
+        volumeAttributes:
+          secretProviderClass: ci-operator-sa-key-spc
+      name: gsm-sa-key
+    - name: manifest-tool-local-pusher
+      secret:
+        secretName: manifest-tool-local-pusher
+    - name: pull-secret
+      secret:
+        secretName: registry-pull-credentials
+    - name: result-aggregator
+      secret:
+        secretName: result-aggregator
+- agent: kubernetes
+  cluster: build08
+  cron: 30 3,9 * * 1-4
+  decorate: true
+  decoration_config:
+    sparse_checkout_files:
+    - images/Containerfile.ci
+    - images/Containerfile.markdownlint
+  extra_refs:
+  - base_ref: main
+    org: openshift-eng
+    repo: edge-tooling
+    sparse_checkout_files:
+    - images/Containerfile.ci
+    - images/Containerfile.markdownlint
+  labels:
+    ci.openshift.io/generator: prowgen
+    pj-rehearse.openshift.io/can-be-rehearsed: "true"
+  name: periodic-ci-openshift-eng-edge-tooling-main-zstream-executor
+  reporter_config:
+    slack:
+      channel: '#team-ocp-edge-notifications'
+      job_states_to_report:
+      - failure
+      - error
+      report_template: |
+        :warning: *MicroShift z-stream executor* ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs>
+  spec:
+    containers:
+    - args:
+      - --enable-secrets-store-csi-driver=true
+      - --gcs-upload-secret=/secrets/gcs/service-account.json
+      - --gsm-config=/etc/gsm-config/gsm-config.yaml
+      - --gsm-credentials-file=/etc/gsm-credentials/key.json
+      - --gsm-project-config=/etc/gsm-config/gsm-project-config.yaml
+      - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
+      - --lease-server-credentials-file=/etc/boskos/credentials
+      - --report-credentials-file=/etc/report/credentials
+      - --target=zstream-executor
       command:
       - ci-operator
       env:

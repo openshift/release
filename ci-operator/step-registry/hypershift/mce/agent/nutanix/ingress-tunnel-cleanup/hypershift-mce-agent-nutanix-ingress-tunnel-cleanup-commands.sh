@@ -27,11 +27,8 @@ if [[ ! -s "$identity_file" ]]; then
   exit 1
 fi
 
-# Disable tracing only while sourcing the host connection settings.
+# The recorded state and connection settings contain internal addresses.
 set +x
-# shellcheck source=/dev/null
-source "$SHARED_DIR/packet-conf.sh"
-if [[ "$tracing_enabled" == true ]]; then set -x; fi
 state=$(cat "$state_file")
 identity=$(<"$identity_file")
 lease=$(jq -er '.lease' <<< "$state")
@@ -62,7 +59,7 @@ if [[ -z "${PROW_JOB_ID:-}" ]] || ! jq -e \
   exit 1
 fi
 if [[ "$job_id" != "$PROW_JOB_ID" ||
-      "$lease" != "${NUTANIX_QUOTA_SLICE:-}" || "$host_ip" != "$IP" ||
+      "$lease" != "${NUTANIX_QUOTA_SLICE:-}" ||
       ! "$iface" =~ ^wgnx[0-9a-f]{8}$ ||
       ! "$gateway_name" =~ ^hcp-nxwg-[0-9a-f]{8}-[0-9a-f]{8}$ ||
       "$gateway_name" != "hcp-nxwg-${iface#wgnx}-"* ||
@@ -78,11 +75,25 @@ if [[ "$job_id" != "$PROW_JOB_ID" ||
   exit 1
 fi
 
-# Prism cleanup must still run if the leased proxy host is unreachable. Keep
-# the state and report failure so a later retry can remove the host route.
-host_cleanup_failed=false
-if ! ssh "${SSHOPTS[@]}" "root@$IP" bash -s -- \
-  "$lease" "$vip" "$iface" "$port" "$firewall_zone" <<'REMOTE'
+cleanup_proxy_host() (
+  # Compare the recorded host before sourcing packet-conf.sh: sourcing it
+  # opens SSH connections to the leased host and can rewrite root's
+  # authorized_keys on the fallback path, which a mismatched host must not
+  # trigger. The subshell keeps Prism cleanup running on failure.
+  if [[ ! -s "$SHARED_DIR/server-ip" || "$host_ip" != "$(<"$SHARED_DIR/server-ip")" ]]; then
+    echo "The leased proxy host does not match the recorded tunnel state."
+    exit 1
+  fi
+  # OFCIR's connection script can exit when it exhausts its SSH retries.
+  # shellcheck source=/dev/null
+  source "$SHARED_DIR/packet-conf.sh" || exit 1
+  set +x
+  if [[ "$host_ip" != "${IP:-}" ]]; then
+    echo "The leased proxy host does not match the recorded tunnel state."
+    exit 1
+  fi
+  ssh "${SSHOPTS[@]}" "root@$IP" bash -s -- \
+    "$lease" "$vip" "$iface" "$port" "$firewall_zone" <<'REMOTE'
 set -euo pipefail
 lease=$1 vip=$2 iface=$3 port=$4 expected_zone=${5:-}
 state_dir=/etc/hypershift-nutanix-ingress-tunnel
@@ -141,7 +152,11 @@ rm -f "$config" "$key" "$unit_file" "$marker"
 systemctl daemon-reload
 rmdir "$state_dir" 2>/dev/null || true
 REMOTE
-then
+)
+
+# Keep state for a retry if we could not verify host cleanup.
+host_cleanup_failed=false
+if ! cleanup_proxy_host; then
   echo "Could not verify proxy-host tunnel cleanup; continuing with Prism cleanup."
   host_cleanup_failed=true
 fi

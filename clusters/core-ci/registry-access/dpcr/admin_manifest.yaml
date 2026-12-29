@@ -1,0 +1,61 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dpcr
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=confirm
+    openshift.io/description: Service account for DPCR to pull CI images through quay-proxy
+    openshift.io/display-name: DPCR Cluster Registry Access
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: image-puller
+  namespace: dpcr
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: image-puller-token-version-2
+  namespace: dpcr
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
+    ci.openshift.io/non-expiring-token: 'true'
+    ci.openshift.io/token-version: version-2
+  annotations:
+    kubernetes.io/service-account.name: image-puller
+type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: image-puller-token-reader
+  namespace: dpcr
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["image-puller-token-version-2"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: dpcr-image-puller-token-reader
+  namespace: dpcr
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: image-puller-token-reader
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: dpcr-admins

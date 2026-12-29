@@ -1,0 +1,63 @@
+ref:
+  as: rosa-seaplane-hc-create
+  from_image:
+    namespace: ci
+    name: rosa-regional-platform-ci
+    tag: latest
+  cli: latest
+  commands: rosa-seaplane-hc-create-commands.sh
+  timeout: 7200s
+  grace_period: 15m0s
+  resources:
+    requests:
+      cpu: 100m
+      memory: 500Mi
+  credentials:
+  - collection: cluster-secrets-rosa-regional-platform-int
+    group: ephemeral-creds
+    mount_path: /var/run/rosa-credentials
+  - mount_path: /etc/ci-pull-credentials
+    bundle: ci-pull-credentials
+    namespace: test-credentials
+  dependencies:
+  - name: "release:latest"
+    env: RELEASE_IMAGE_LATEST
+  env:
+  - name: AWS_CONFIG_FILE
+    default: "/var/run/rosa-credentials/aws_config"
+    documentation: |-
+      Path to the AWS CLI config file with named profiles (rrp-mc,
+      rrp-customer, rrp-central, rrp-rc) from the mounted credential secret.
+  - name: ROSA_REGIONAL_PLATFORM_REF
+    default: "main"
+    documentation: |-
+      Git ref of openshift-online/rosa-seaplane to clone. Only used when the
+      provision step did not pin a commit.
+  - name: HCP_CONFORMANCE_RELEASE_IMAGE
+    default: ""
+    documentation: |-
+      OCP release image for the HostedCluster. Empty uses the job's
+      release:latest payload (RELEASE_IMAGE_LATEST), as the HyperShift
+      AKS/AWS conformance jobs do.
+  - name: CPO_IMAGE
+    default: ""
+    documentation: |-
+      Optional control-plane-operator image override.
+  - name: HCP_CONFORMANCE_NODE_COUNT
+    default: "3"
+    documentation: |-
+      Number of NodePool workers.
+  - name: HCP_CONFORMANCE_INSTANCE_TYPE
+    default: "m6i.xlarge"
+    documentation: |-
+      EC2 instance type of the NodePool workers.
+  documentation: |-
+    Creates a HostedCluster with the hypershift CLI on the management cluster
+    of a CONFIG=MC_ONLY ephemeral environment provisioned by
+    rosa-seaplane-provision (ROSA_SEAPLANE_CONFIG=MC_ONLY), using
+    ci/hypershift-conformance/hc.sh create from rosa-seaplane (the same
+    script as make ephemeral-hc-create). The pull secret is the
+    ci-pull-credentials bundle. Waits until the HostedCluster, NodePools and
+    guest ClusterVersion are Available, then writes mgmt_kubeconfig (MC
+    bearer token, 12h), nested_kubeconfig and cluster-name to SHARED_DIR for
+    the hypershift-conformance chain. Gathers diagnostics on failure.

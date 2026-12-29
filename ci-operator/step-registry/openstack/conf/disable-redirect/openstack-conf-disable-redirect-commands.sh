@@ -4,9 +4,6 @@ set -o nounset
 set -o errexit
 set -o pipefail
 
-# Determine the effective cluster type, matching the logic in
-# openstack-conf-clouds.
-[[ "${LEASED_RESOURCE:-}" == openstack* ]] && CLUSTER_TYPE="${LEASED_RESOURCE}"
 CLUSTER_TYPE="${CLUSTER_TYPE_OVERRIDE:-$CLUSTER_TYPE}"
 
 # Auto-enable for cloud profiles affected by the Ceph RGW / Swift
@@ -31,6 +28,14 @@ if test -f "${SHARED_DIR}/proxy-conf.sh"
 then
 	# shellcheck disable=SC1090
 	source "${SHARED_DIR}/proxy-conf.sh"
+fi
+
+if [[ -n "${OPENSTACK_REGISTRY_KUBECONFIG_FILE:-}" ]]; then
+	export KUBECONFIG="${SHARED_DIR}/${OPENSTACK_REGISTRY_KUBECONFIG_FILE}"
+	if [[ ! -s "${KUBECONFIG}" ]]; then
+		echo "Missing kubeconfig for the target registry: ${OPENSTACK_REGISTRY_KUBECONFIG_FILE}" >&2
+		exit 1
+	fi
 fi
 
 echo "Patching image registry to disable redirect (TempURL)..."

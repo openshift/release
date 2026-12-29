@@ -1,0 +1,60 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  cert-manager home role (hop 1), created in each CI cluster's own (home) AWS
+  account. The cert-manager ServiceAccount assumes it via OIDC web identity, and it
+  may only assume the target role (hop 2) in the Route53 account. Deploy per cluster
+  via clusters/_cluster-install/<cluster>.yaml, same as the other onboarding stacks.
+  Identical on every cluster, so the target role can trust it by account number.
+
+Parameters:
+  HomeRoleName:
+    Type: String
+    Default: cert-manager-route53
+  OidcProviderHost:
+    Type: String
+    Description: >-
+      The cluster's OIDC issuer host with no scheme (e.g. the STS S3 bucket host),
+      already registered as the cluster's IAM OIDC provider in this (home) account.
+  TargetRoleArn:
+    Type: String
+    Description: ARN of the cert-manager target role (hop 2) this home role may assume.
+  CertManagerServiceAccount:
+    Type: String
+    Default: system:serviceaccount:cert-manager:cert-manager
+  OidcAudience:
+    Type: String
+    Default: openshift
+
+Resources:
+  CertManagerHomeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Ref HomeRoleName
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument: !Sub |
+        {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Federated": "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/${OidcProviderHost}"
+              },
+              "Action": "sts:AssumeRoleWithWebIdentity",
+              "Condition": {
+                "StringEquals": {
+                  "${OidcProviderHost}:sub": "${CertManagerServiceAccount}",
+                  "${OidcProviderHost}:aud": "${OidcAudience}"
+                }
+              }
+            }
+          ]
+        }
+      Policies:
+        - PolicyName: assume-target-role
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: sts:AssumeRole
+                Resource: !Ref TargetRoleArn

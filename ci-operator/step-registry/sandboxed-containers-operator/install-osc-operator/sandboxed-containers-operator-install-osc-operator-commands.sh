@@ -53,9 +53,11 @@ ENABLEPEERPODS=${ENABLEPEERPODS:-false}
 WORKLOAD_TO_TEST=${WORKLOAD_TO_TEST:-kata}
 USE_OLMV1=${USE_OLMV1:-false}
 OSC_DEV_CATALOG_NAME="osc-operator-dev-catalog"
-# Marker telling later steps that mirror_konflux already applied the mirror sets
-# published by the operator and trustee-fbc repositories. Those are the
-# authoritative ones, so a chart carrying its own copy must not recreate it.
+# Marker that the Konflux mirror sets are applied and that the OLM catalogs
+# have settled after the resulting rollout. It is written by
+# sandboxed-containers-operator-mirror-konflux, which runs earlier in the pre
+# chain, and also tells the helm chart not to recreate the mirror sets with its
+# own narrower copy.
 KONFLUX_MIRRORS_MARKER="${SHARED_DIR}/konflux-mirrors-applied"
 
 OC_RETRY_COUNT=${OC_RETRY_COUNT:-3}
@@ -311,7 +313,15 @@ function setup_catalog_source() {
 
   echo ">>> Setting up catalog source image for Pre-GA install"
 
-  mirror_konflux
+  # sandboxed-containers-operator-mirror-konflux applies the mirror sets and
+  # waits for the rollout and for OLM to settle before this step runs. Applying
+  # them here as well would roll the nodes a second time and put the
+  # Subscription back in the cold-catalog window that step exists to avoid.
+  if [[ -f "${KONFLUX_MIRRORS_MARKER}" ]]; then
+    echo ">>> Konflux mirror sets already applied by sandboxed-containers-operator-mirror-konflux"
+  else
+    mirror_konflux
+  fi
 
   # Resolve a floating :latest tag to the newest immutable <X.Y.Z>-<unix_epoch>
   # build tag of whatever quay.io repository is configured, so the exact catalog

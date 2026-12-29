@@ -11,10 +11,18 @@ base_images:
     name: nested-podman
     namespace: ci
     tag: latest
+  operator-sdk:
+    name: "4.19"
+    namespace: origin
+    tag: operator-sdk
   system-tests-builder:
     name: builder
     namespace: konveyor
     tag: ubi9-v1.27
+  upi-installer:
+    name: "5.0"
+    namespace: ocp
+    tag: upi-installer
 binary_build_commands: make manager
 build_root:
   from_repository: true
@@ -30,6 +38,9 @@ images:
       FROM nested-podman
       USER 0
       RUN dnf install -y git make skopeo jq findutils tar gzip gettext && dnf clean all
+      # OpenShift assigns an arbitrary UID; keep /etc/passwd group-writable so the
+      # e2e step can register that UID (required by OpenSSH client).
+      RUN chmod g=u /etc/passwd
       COPY --from=go-builder /opt/app-root/src/go /opt/app-root/src/go
       COPY --from=operator-sdk /usr/local/bin/operator-sdk /usr/local/bin/operator-sdk
       ENV GOROOT=/opt/app-root/src/go
@@ -100,7 +111,7 @@ tests:
       ECO_IS_DOWNSTREAM: "false"
       ECO_TEST_FEATURES: sbr-operator
       ECO_TEST_LABELS: '!tier:upgrade && !tier:upgrade-operator && !tier:fresh-install
-        && !tier:upgrade-cluster && !tier:interop && !tier:preview'
+        && !tier:upgrade-cluster && !tier:interop && !tier:preview && !stability:candidate'
       ECO_TEST_VERBOSE: "true"
       ODF_OPERATOR_CHANNEL: stable-5.0
       ODF_VERSION_MAJOR_MINOR: 5.0.0
@@ -109,10 +120,12 @@ tests:
       TEST_STEPS: e2e-test
     post:
     - ref: medik8s-analyze-e2e-failure
+    - chain: ipi-aws-post
     test:
     - ref: medik8s-source-build-and-install
     - ref: medik8s-deploy-odf-dev-catalog
     - ref: medik8s-sbr-nfs-dynamic-provisioner
+    - ref: ssh-bastion
     - as: e2e-test
       cli: latest
       commands: |
@@ -120,6 +133,16 @@ tests:
 
         : "${ARTIFACT_DIR:?ci-operator must provide ARTIFACT_DIR}"
         exec > >(tee "$ARTIFACT_DIR/e2e-test.log") 2>&1
+
+        # Same pattern as ssh-bastion: OpenSSH requires the random OpenShift UID in /etc/passwd.
+        if ! whoami &> /dev/null; then
+          if [[ -w /etc/passwd ]]; then
+            echo "${USER_NAME:-default}:x:$(id -u):0:${USER_NAME:-default} user:${HOME}:/sbin/nologin" >> /etc/passwd
+          else
+            echo "/etc/passwd is not writeable, and user matching this uid is not found."
+            exit 1
+          fi
+        fi
 
         export GOPATH=/tmp/sbr-go
         export GOMODCACHE="$GOPATH/pkg/mod"
@@ -173,6 +196,7 @@ tests:
       ECO_TEST_FEATURES: sbr-operator
       ECO_TEST_LABELS: feature:block-per-node && tier:preview
       ECO_TEST_VERBOSE: "true"
+      MEDIK8S_BUNDLE_IMAGES: node-healthcheck-operator
       ODF_CATALOG_IMAGE: quay.io/rhceph-dev/ocs-registry:latest-stable-5.0.0
       ODF_OPERATOR_CHANNEL: stable-5.0
       ODF_VERSION_MAJOR_MINOR: "5.0"
@@ -186,6 +210,8 @@ tests:
     - ref: medik8s-source-build-and-install
     - ref: medik8s-deploy-odf-dev-catalog
     - ref: medik8s-sbr-nfs-dynamic-provisioner
+    - ref: ssh-bastion
+    - ref: medik8s-upstream-bundle-install
     - as: e2e-test
       cli: latest
       commands: |
@@ -193,6 +219,16 @@ tests:
 
         : "${ARTIFACT_DIR:?ci-operator must provide ARTIFACT_DIR}"
         exec > >(tee "$ARTIFACT_DIR/e2e-test.log") 2>&1
+
+        # Same pattern as ssh-bastion: OpenSSH requires the random OpenShift UID in /etc/passwd.
+        if ! whoami &> /dev/null; then
+          if [[ -w /etc/passwd ]]; then
+            echo "${USER_NAME:-default}:x:$(id -u):0:${USER_NAME:-default} user:${HOME}:/sbin/nologin" >> /etc/passwd
+          else
+            echo "/etc/passwd is not writeable, and user matching this uid is not found."
+            exit 1
+          fi
+        fi
 
         export GOPATH=/tmp/sbr-go
         export GOMODCACHE="$GOPATH/pkg/mod"

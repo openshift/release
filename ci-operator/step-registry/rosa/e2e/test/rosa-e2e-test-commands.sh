@@ -36,19 +36,15 @@ else
   log "No AWS credentials found in cluster profile"
 fi
 
-# Log into OCM
+# Pass OCM credentials to the test binary for its SDK connection.
 SSO_CLIENT_ID=$(cat "${CLUSTER_PROFILE_DIR}/sso-client-id" 2>/dev/null || true)
 SSO_CLIENT_SECRET=$(cat "${CLUSTER_PROFILE_DIR}/sso-client-secret" 2>/dev/null || true)
 ROSA_TOKEN=$(cat "${CLUSTER_PROFILE_DIR}/ocm-token" 2>/dev/null || true)
 
 if [[ -n "${SSO_CLIENT_ID}" && -n "${SSO_CLIENT_SECRET}" ]]; then
-  log "Logging into ${OCM_LOGIN_ENV} with SSO credentials"
-  ocm login --url "${OCM_LOGIN_ENV}" --client-id "${SSO_CLIENT_ID}" --client-secret "${SSO_CLIENT_SECRET}"
   export OCM_CLIENT_ID="${SSO_CLIENT_ID}"
   export OCM_CLIENT_SECRET="${SSO_CLIENT_SECRET}"
 elif [[ -n "${ROSA_TOKEN}" ]]; then
-  log "Logging into ${OCM_LOGIN_ENV} with offline token"
-  ocm login --url "${OCM_LOGIN_ENV}" --token "${ROSA_TOKEN}"
   export OCM_TOKEN="${ROSA_TOKEN}"
 else
   log "No OCM credentials found in cluster profile"
@@ -63,36 +59,32 @@ export OCM_ENV="${OCM_LOGIN_ENV}"
 export CLUSTER_ID
 export AWS_REGION="${REGION:-${LEASED_RESOURCE}}"
 
-# Try to get management cluster access via OCM API
-log "Attempting management cluster access..."
-MC_NAME=$(ocm get /api/clusters_mgmt/v1/clusters/"${CLUSTER_ID}"/hypershift 2>/dev/null | jq -r '.management_cluster // empty') || true
-if [[ -n "${MC_NAME}" ]]; then
-  log "Management cluster name: ${MC_NAME}"
-  MANAGEMENT_CLUSTER_ID=$(ocm get /api/clusters_mgmt/v1/clusters --parameter search="name='${MC_NAME}'" --parameter size=1 2>/dev/null | jq -r '.items[0].id // empty')
-  if [[ -n "${MANAGEMENT_CLUSTER_ID}" ]]; then
-    MC_LISTENING=$(ocm get /api/clusters_mgmt/v1/clusters/"${MANAGEMENT_CLUSTER_ID}" 2>/dev/null | jq -r '.api.listening // empty')
-    if [[ "${MC_LISTENING}" == "external" ]]; then
-      log "Management cluster ${MANAGEMENT_CLUSTER_ID} API is external, fetching kubeconfig..."
-      MC_KUBECONFIG_FILE="${SHARED_DIR}/mc-kubeconfig"
-      set +x
-      ocm get /api/clusters_mgmt/v1/clusters/"${MANAGEMENT_CLUSTER_ID}"/credentials 2>/dev/null | jq -r '.kubeconfig' > "${MC_KUBECONFIG_FILE}"
-      set -x 2>/dev/null || true
-      if KUBECONFIG="${MC_KUBECONFIG_FILE}" oc whoami &>/dev/null; then
-        export MC_KUBECONFIG="${MC_KUBECONFIG_FILE}"
-        export MANAGEMENT_CLUSTER_ID
-        log "Management cluster access established: ${MANAGEMENT_CLUSTER_ID}"
-      else
-        log "WARNING: MC kubeconfig fetched but failed validation (oc whoami failed), skipping MC access"
-        rm -f "${MC_KUBECONFIG_FILE}"
-      fi
-    else
-      log "Management cluster ${MANAGEMENT_CLUSTER_ID} API is ${MC_LISTENING:-unknown}, skipping MC access"
-    fi
-  else
-    log "Could not resolve management cluster ID for ${MC_NAME}"
+# Prefer the Backplane MC kubeconfig over the direct credentials.
+for mc_kubeconfig in "${SHARED_DIR}/mc-kubeconfig" "${SHARED_DIR}/hs-mc.kubeconfig"; do
+  [[ -s "${mc_kubeconfig}" ]] || continue
+  if ! KUBECONFIG="${mc_kubeconfig}" oc whoami --request-timeout=30s &>/dev/null; then
+    log "WARNING: shared management cluster kubeconfig ${mc_kubeconfig##*/} failed validation"
+    continue
   fi
-else
-  log "No management cluster found for cluster ${CLUSTER_ID} (not HCP or hypershift info unavailable)"
+  export MC_KUBECONFIG="${mc_kubeconfig}"
+  if [[ -s "${SHARED_DIR}/mc-cluster-id" ]]; then
+    MANAGEMENT_CLUSTER_ID=$(<"${SHARED_DIR}/mc-cluster-id")
+    export MANAGEMENT_CLUSTER_ID
+  fi
+  log "Using shared management cluster kubeconfig ${mc_kubeconfig##*/}"
+  break
+done
+if [[ -s "${SHARED_DIR}/sc-kubeconfig" ]]; then
+  if KUBECONFIG="${SHARED_DIR}/sc-kubeconfig" oc whoami --request-timeout=30s &>/dev/null; then
+    export SC_KUBECONFIG="${SHARED_DIR}/sc-kubeconfig"
+    if [[ -s "${SHARED_DIR}/sc-cluster-id" ]]; then
+      SERVICE_CLUSTER_ID=$(<"${SHARED_DIR}/sc-cluster-id")
+      export SERVICE_CLUSTER_ID
+    fi
+    log "Using shared service cluster kubeconfig"
+  else
+    log "WARNING: shared service cluster kubeconfig failed validation, skipping SC access"
+  fi
 fi
 
 # Run tests

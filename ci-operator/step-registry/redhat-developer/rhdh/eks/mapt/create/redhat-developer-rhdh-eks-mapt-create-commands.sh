@@ -40,6 +40,16 @@ if [[ -z "${MAPT_KUBERNETES_VERSION:-}" ]]; then
 fi
 echo "[INFO] Using Kubernetes version: ${MAPT_KUBERNETES_VERSION}"
 
+MAPT_ARCH="${MAPT_ARCH:-x86_64}"
+case "${MAPT_ARCH}" in
+  x86_64|arm64) ;;
+  *)
+    echo "[ERROR] Invalid MAPT_ARCH '${MAPT_ARCH}'. Allowed values: x86_64, arm64."
+    exit 1
+    ;;
+esac
+echo "[INFO] Using worker node architecture: ${MAPT_ARCH}"
+
 echo "[INFO] 🔐 Loading AWS credentials from secrets..."
 AWS_ACCESS_KEY_ID=$(cat /tmp/secrets/AWS_ACCESS_KEY_ID)
 AWS_SECRET_ACCESS_KEY=$(cat /tmp/secrets/AWS_SECRET_ACCESS_KEY)
@@ -65,11 +75,11 @@ mapt aws eks create \
   --workers-desired 3 \
   --cpus 2 \
   --memory 4 \
-  --arch x86_64 \
+  --arch "${MAPT_ARCH}" \
   --spot \
   --addons aws-ebs-csi-driver,coredns,eks-pod-identity-agent,kube-proxy,vpc-cni \
   --load-balancer-controller \
-  --tags app-code=rhdh-003,service-phase=dev,cost-center=726,scenario=eks,origin=mapt,architecture=x86_64,cluster-type=k8s,pipeline=openshift-ci,job-name=${JOB_NAME}
+  --tags app-code=rhdh-003,service-phase=dev,cost-center=726,scenario=eks,origin=mapt,architecture="${MAPT_ARCH}",cluster-type=k8s,pipeline=openshift-ci,job-name=${JOB_NAME}
 if [[ ! -f "${SHARED_DIR}/kubeconfig" ]]; then
   echo "[ERROR] ❌ kubeconfig file not found at ${SHARED_DIR}/kubeconfig"
   echo "[ERROR] ❌ Failed to create MAPT EKS cluster"

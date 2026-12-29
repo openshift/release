@@ -52,6 +52,8 @@ echo "${target_version}" > "${SHARED_DIR}/target_version"
 echo "${target_image}" > "${SHARED_DIR}/target_image"
 
 # Calculate the tag for the seed
+# Prow does not set PULL_PULL_SHA when tide tests several PRs together in a batch job.
+pull_sha="${PULL_PULL_SHA:-batch}"
 SEED_IMAGE_TAG="unknown"
 case $SEED_IMAGE_TAG_FORMAT in
   "latest")
@@ -64,10 +66,10 @@ case $SEED_IMAGE_TAG_FORMAT in
     SEED_IMAGE_TAG="e2e-${SEED_VERSION}-$(date +%F)"
     ;;
   "presubmit")
-    SEED_IMAGE_TAG="pre-${SEED_VERSION}-${PULL_PULL_SHA}"
+    SEED_IMAGE_TAG="pre-${SEED_VERSION}-${pull_sha}"
     ;;
   "release")
-    SEED_IMAGE_TAG="rel-${SEED_VERSION}-${PULL_PULL_SHA}"
+    SEED_IMAGE_TAG="rel-${SEED_VERSION}-${pull_sha}"
     ;;
   *)
     echo "Unknown image tag format specified ${SEED_IMAGE_TAG_FORMAT}"
@@ -78,6 +80,12 @@ esac
 # Add a prefix if necessary
 if [[ ! -z "${SEED_IMAGE_TAG_PREFIX}" ]]; then
   SEED_IMAGE_TAG="${SEED_IMAGE_TAG_PREFIX}-${SEED_IMAGE_TAG}"
+fi
+
+# Jobs with the same format, prefix and seed version would otherwise push the same tag and
+# install each other's seed. The Prow build ID is different for every job run.
+if [[ "${SEED_IMAGE_TAG_FORMAT}" != "latest" ]]; then
+  SEED_IMAGE_TAG="${SEED_IMAGE_TAG}-${BUILD_ID}"
 fi
 
 echo "${SEED_IMAGE_TAG}" > "${SHARED_DIR}/seed_tag"
@@ -169,7 +177,9 @@ set_openshift_clients \${SEED_RELEASE_IMAGE}
 cd ${remote_workdir}/ib-orchestrate-vm
 
 # Create the seed vm
-make seed-vm-create wait-for-seed
+# openshift-install prints the kubeadmin password when the install completes. The leak filter on
+# the CI bucket then replaces this whole log with a placeholder, so mask it.
+make seed-vm-create wait-for-seed 2>&1 | sed -u -E 's/(and password: [^A-Za-z0-9]*)[A-Za-z0-9]{5}(-[A-Za-z0-9]{5}){3}/\1REDACTED/'
 
 if [[ "${CREATE_CLUSTER_ONLY}" == "true" ]]; then
   echo "CREATE_CLUSTER_ONLY was specified, exiting"

@@ -141,7 +141,7 @@ if [[ "${USE_ACR}" != "true" ]]; then
     DEST_TLS_ARGS=(--dest-tls-verify=false --src-tls-verify=false)
 fi
 
-if [[ "${ENABLE_MUST_GATHER:-false}" == "true" ]]; then
+if [[ "${ENABLE_MUST_GATHER:-true}" != "false" ]]; then
     must_gather_source=$(resolve_must_gather_image "${MUST_GATHER_IMAGE}")
     must_gather_mirror="${MIRROR_REGISTRY_HOST}/extra/osc-must-gather:ci-must-gather"
     echo "Mirroring must-gather image ${must_gather_source}"

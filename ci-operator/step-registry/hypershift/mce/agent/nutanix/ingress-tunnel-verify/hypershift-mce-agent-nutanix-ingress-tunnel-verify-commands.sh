@@ -92,15 +92,15 @@ if [[ " $route_output " != *" dev $iface "* ||
   exit 1
 fi
 
-handshake=$(ssh "${SSHOPTS[@]}" "root@$IP" wg show "$iface" latest-handshakes | awk '{print $2; exit}')
-if [[ ! "$handshake" =~ ^[0-9]+$ ]] || (( handshake == 0 || $(date +%s) - handshake >= 120 )); then
-  echo "The proxy host has no recent WireGuard handshake with the gateway."
-  exit 1
-fi
+# Canary traffic can cause WireGuard to rekey. Record the age for diagnostics.
+if handshake=$(ssh "${SSHOPTS[@]}" "root@$IP" wg show "$iface" latest-handshakes | awk '{print $2; exit}') &&
+   [[ "$handshake" =~ ^[0-9]+$ ]] && (( handshake > 0 )); then
+  printf 'Most recent handshake: %s (age: %s seconds)\n' "$handshake" "$(( $(date +%s) - handshake ))"
+else
+  echo "No WireGuard handshake timestamp is available before the canary probes."
+fi | tee "$ARTIFACT_DIR/nutanix-ingress-wireguard-handshake.txt"
 ssh "${SSHOPTS[@]}" "root@$IP" wg show "$iface" transfer \
-  > "$ARTIFACT_DIR/nutanix-ingress-wireguard-transfer.txt"
-printf 'Most recent handshake: %s\n' "$handshake" \
-  > "$ARTIFACT_DIR/nutanix-ingress-wireguard-handshake.txt"
+  > "$ARTIFACT_DIR/nutanix-ingress-wireguard-transfer.txt" || echo "Could not collect WireGuard transfer counters."
 
 gateway_route=$(ssh -F "$ssh_config" nutanix-ingress-gateway ip -4 route get "$vip")
 printf '%s\n' "$gateway_route" > "$ARTIFACT_DIR/nutanix-ingress-gateway-route.txt"

@@ -44,6 +44,15 @@ resources:
       cpu: 1000m
       memory: 8Gi
 tests:
+- as: functional
+  commands: |
+    mkdir -p ../operator && cp -r . ../operator
+    cd ../operator
+    export GOFLAGS=
+    make test GINKGO_ARGS='--no-color'
+  container:
+    from: src
+  skip_if_only_changed: ^(\.github/.*|renovate.json|.*\.md|tests?/kuttl/.*|OWNERS.*|LICENSE.*|zuul.d/.*)$
 - as: precommit-check
   commands: |
     export SKIP=no-commit-to-branch

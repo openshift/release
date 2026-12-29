@@ -31,10 +31,31 @@ if ! git fetch -q --depth 1 "${REPOSITORY_URL}" "${CLONE_REF}"; then
 fi
 git checkout -q FETCH_HEAD
 
-if [[ "${ROSA_REGIONAL_TEARDOWN_FIRE_AND_FORGET:-true}" == "true" ]]; then
+if [[ "${ROSA_SEAPLANE_CONFIG:-}" == "MC_ONLY" ]]; then
+  # HyperShift conformance env: remove leftover HostedClusters (guest infra, OIDC
+  # provider, base-domain zone) before the destroy, and check for leftovers after
+  # it, in one step. Synchronous, so "post" runs after the destroy.
+  export HCP_CONFORMANCE_PULL_SECRET=/etc/ci-pull-credentials/.dockerconfigjson
+  export HCP_CONFORMANCE_WORK_DIR="${WORK_DIR}/hcp-work"
+  pre_rc=0
+  ./ci/hypershift-conformance/teardown.sh pre || pre_rc=$?
+  if [[ ${pre_rc} -ne 0 ]]; then
+    echo "WARNING: HostedCluster cleanup failed (exit ${pre_rc}); continuing with the teardown." >&2
+  fi
+
+  echo "Starting ephemeral teardown (synchronous, --config MC_ONLY)..."
+  uv run --no-cache ci/ephemeral-provider/main.py --teardown --config MC_ONLY
+
+  post_rc=0
+  ./ci/hypershift-conformance/teardown.sh post || post_rc=$?
+  if [[ ${pre_rc} -ne 0 || ${post_rc} -ne 0 ]]; then
+    echo "ERROR: infrastructure is destroyed but HostedCluster cleanup is incomplete (see above); the aws-nuke janitor removes leftovers." >&2
+    exit 1
+  fi
+elif [[ "${ROSA_REGIONAL_TEARDOWN_FIRE_AND_FORGET:-true}" == "true" ]]; then
   echo "Starting ephemeral teardown (fire-and-forget)..."
-  uv run --no-cache ci/ephemeral-provider/main.py --teardown-fire-and-forget
+  uv run --no-cache ci/ephemeral-provider/main.py --teardown-fire-and-forget${ROSA_SEAPLANE_CONFIG:+ --config ${ROSA_SEAPLANE_CONFIG}}
 else
   echo "Starting ephemeral teardown (synchronous)..."
-  uv run --no-cache ci/ephemeral-provider/main.py --teardown
+  uv run --no-cache ci/ephemeral-provider/main.py --teardown${ROSA_SEAPLANE_CONFIG:+ --config ${ROSA_SEAPLANE_CONFIG}}
 fi

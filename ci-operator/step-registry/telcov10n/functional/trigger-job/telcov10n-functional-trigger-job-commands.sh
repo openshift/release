@@ -23,7 +23,7 @@ fi
 
 echo "Set trigger TOKEN env var"
 TOKEN=$(cat /var/prow-trigger-token/token)
-GANGWAY_URL="https://gangway-ci.apps.ci.l2s4.p1.openshiftapps.com/v1/executions"
+GANGWAY_URL=$(cat /var/prow-trigger-token/gateway)
 
 for attempt in $(seq 1 "${MAX_ATTEMPTS}"); do
   echo "Attempt ${attempt}/${MAX_ATTEMPTS}: triggering job..."

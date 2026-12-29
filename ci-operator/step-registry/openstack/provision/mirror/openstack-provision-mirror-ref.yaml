@@ -27,6 +27,11 @@ ref:
       documentation: |-
         Name of the OpenStack dualstack network. Defaults to the value in
         "${SHARED_DIR}/CONTROL_PLANE_NETWORK"
+    - name: CONTROL_PLANE_SUBNET_V6
+      default: ''
+      documentation: |-
+        Name of the IPv6 subnet the cluster nodes are on. The mirror serves NTP
+        to it. Defaults to the value in "${SHARED_DIR}/CONTROL_PLANE_SUBNET_V6"
     - name: CONFIG_TYPE
       documentation: |
         The type of config for the environment to deploy.
@@ -34,6 +39,10 @@ ref:
         * 'singlestackv6' - Configure the bastion to mirror images for a disconnected install.
   documentation: |-
     This step creates the mirror on a bastion when $CONFIG_TYPE is "singlestackv6".
+    The mirror also serves NTP to the cluster nodes, which cannot reach a public
+    NTP server: it runs chronyd allowing the nodes' IPv6 subnet, and the step
+    writes "${SHARED_DIR}/manifest_99-{master,worker}-chrony-mirror.yml"
+    MachineConfigs pointing the nodes' chrony at the mirror's IPv6 address.
   credentials:
   - collection: openshift-qe
     group: mirror-registry

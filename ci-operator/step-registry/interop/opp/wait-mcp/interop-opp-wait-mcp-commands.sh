@@ -27,7 +27,8 @@ shopt -s inherit_errexit
 # Budget arithmetic (must hold; step timeout 6300s, grace_period 5m0s):
 #   phase 0 (predicate + trap self-test, before the wait): <= 270s
 #     (<= 90s to reach the child's poll loop, <= 180s child deadline when
-#     the TERM lands late enough that the child self-terminates)
+#     the TERM lands late enough that the child self-terminates,
+#     parent TERM-wait net at 75s sits above the asserted 60s budget: 90 + 75 = 165 <= 180 <= 270)
 #   poll-deadline path (no health gate): settle <= 90 + wait <= 5400 +
 #     final state reads <= 55 (ocb get 10 + classification read 45) +
 #     collection <= 120  =>  <= 5665s
@@ -646,8 +647,10 @@ MOCKEOF
   fi
   _t0=$(date +%s)
   kill -TERM "${_cpid}" 2>/dev/null || true
-  typeset -i _termDeadline=$(( SECONDS + 10 ))
-  while kill -0 "${_cpid}" 2>/dev/null && (( SECONDS < _termDeadline )); do sleep 0.5; done
+  # Backstop only: sits above the 60s TERM-to-exit budget asserted at the end,
+  # so that assertion reports a slow exit and this net never pre-empts it.
+  typeset -i _killAt=$(( _t0 + 75 ))
+  while kill -0 "${_cpid}" 2>/dev/null && (( $(date +%s) < _killAt )); do sleep 0.5; done
   if kill -0 "${_cpid}" 2>/dev/null; then kill -KILL "${_cpid}" 2>/dev/null || true; fi
   wait "${_cpid}" 2>/dev/null || _crc=$?
   _t1=$(date +%s)

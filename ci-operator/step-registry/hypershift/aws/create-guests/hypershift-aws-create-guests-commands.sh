@@ -11,6 +11,12 @@ if [[ -f "${SHARED_DIR}/eip.env" ]]; then
     source "${SHARED_DIR}/eip.env"
 fi
 
+# The registry overrides mirror step exports E2E_REGISTRY_OVERRIDES here; the
+# registry-overrides variant requires it.
+if [[ -f "${SHARED_DIR}/registry-overrides.env" ]]; then
+    source "${SHARED_DIR}/registry-overrides.env"
+fi
+
 if [[ -f "${SHARED_DIR}/nodepool_release_images" ]]; then
     source "${SHARED_DIR}/nodepool_release_images"
 fi
@@ -34,6 +40,15 @@ if [[ -n "${HYPERSHIFT_STORAGE_KMS_KEY_ALIAS:-}" ]]; then
         echo "hypershift binary does not support --initial-storage-volumes-kms-key; unsetting HYPERSHIFT_STORAGE_KMS_KEY_ALIAS"
         unset HYPERSHIFT_STORAGE_KMS_KEY_ALIAS
     fi
+fi
+
+# Etcd KMS encryption: forward the key alias as HYPERSHIFT_ETCD_KMS_KEY_ARN so
+# that the kms-reencryption ClusterSpec variant can pass it as --kms-key-arn.
+# The create-guests binary resolves alias/name values to full ARNs internally
+# via the AWS SDK before constructing IAM policies.
+if [[ -n "${HYPERSHIFT_ETCD_KMS_KEY_ALIAS:-}" ]]; then
+    echo "Forwarding HYPERSHIFT_ETCD_KMS_KEY_ALIAS=${HYPERSHIFT_ETCD_KMS_KEY_ALIAS} as HYPERSHIFT_ETCD_KMS_KEY_ARN"
+    export HYPERSHIFT_ETCD_KMS_KEY_ARN="${HYPERSHIFT_ETCD_KMS_KEY_ALIAS}"
 fi
 
 /hypershift/bin/create-guests

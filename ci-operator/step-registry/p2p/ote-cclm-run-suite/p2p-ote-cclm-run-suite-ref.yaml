@@ -1,0 +1,109 @@
+ref:
+  as: p2p-ote-cclm-run-suite
+  from: ote-interop
+  commands: p2p-ote-cclm-run-suite-commands.sh
+  timeout: 4h0m0s
+  grace_period: 15m0s
+  resources:
+    requests:
+      cpu: 200m
+      memory: 400Mi
+  documentation: |-
+    Run an ACM+Virt CCLM suite from the ote--interop binary built from
+    RedHatQE/interop-testing (images/Dockerfile.ci).
+
+    Replaces the classic p2p-mtv-execute/verify migration legs. Direction and
+    plan names come from the selected OTE scenario env; this step remaps CI
+    MTV_*/P2P_* variables to the MTV__*/P2P__* names the OTE scripts read.
+    Job YAML keeps classic names while prep steps still need them; align jobs
+    to OTE-native MTV__*/P2P__* and drop the bridge after OTE CCLM is green
+    and classic execute/verify jobs are removed.
+
+    Requires KUBECONFIG (hub) and SHARED_DIR with spoke kubeconfigs written by
+    earlier ACM/p2p steps. Presets:
+      - preset//acm//cclm--2spoke
+      - preset//acm//cclm--hub-spoke
+  env:
+  - name: OTE_SUITE
+    default: "preset//acm//cclm--2spoke"
+    documentation: |-
+      OTE suite identifier passed to `ote--interop run-suite`.
+      Precedence (highest wins): job/test `env` → chain `env` → this ref default.
+      Defaults: 2spoke chain leaves this default; hub-spoke chain/job sets
+      preset//acm//cclm--hub-spoke. Explicit job env is the source of truth.
+  - name: OTE_COMPONENT
+    default: "acm:layered-product:interop-test"
+    documentation: OTE component that owns the CCLM catalog.
+  - name: MTV_TEST_VM_COUNT
+    default: "5"
+    documentation: |-
+      Remapped to MTV__TEST_VM_COUNT for OTE execute/verify. Keep at 5 to match
+      5.0/5.1 job intent (create + migrate the same VM set). If unset/empty, the
+      bridge falls through to P2P_HS_VM_COUNT.
+  - name: MTV_VM_SSH_VERIFY
+    default: "true"
+    documentation: Remapped to MTV__VM_SSH_VERIFY.
+  - name: MTV_VM_DATA_INTEGRITY
+    default: "true"
+    documentation: Remapped to MTV__VM_DATA_INTEGRITY.
+  - name: MTV_MIGRATION_TIMEOUT
+    default: "15m"
+    documentation: Remapped to MTV__MIGRATION_TIMEOUT.
+  - name: MTV_PLAN_WEBHOOK_IDENTITY_TEST
+    default: "true"
+    documentation: |-
+      Remapped to MTV__PLAN_WEBHOOK_IDENTITY_TEST. When true, OTE probes Plan
+      create as installer system:admin; ACM-52415 / Constrained Impersonation
+      deny hard-fails (no kube:admin workaround). Matches classic execute and
+      OTE execute.sh defaults.
+  - name: MTV_PLAN_REQUIRE_SYSTEM_ADMIN_DENY
+    default: "false"
+    documentation: |-
+      Remapped to MTV__PLAN_REQUIRE_SYSTEM_ADMIN_DENY. When true, fail if hub
+      whoami is not system:admin so the ACM-52415 probe runs. Default false
+      skips the probe when identity is already non-admin.
+  - name: P2P_HS_VM_COUNT
+    default: "5"
+    documentation: |-
+      Remapped to P2P__HS__VM_COUNT / used when MTV_TEST_VM_COUNT is empty.
+      Default 5 matches job MTV_TEST_VM_COUNT (not create-cclm-test-vms' local
+      default of 2). Jobs set both explicitly.
+  - name: P2P_HS_SPOKE_VM_PREFIX
+    default: ""
+    documentation: |-
+      Remapped to P2P__HS__SPOKE_VM_PREFIX. Empty default so a legacy-only
+      MTV_HS_SPOKE_VM_PREFIX override is not masked; commands fall back to
+      test-vm when neither alias is set.
+  - name: P2P_CCLM_DEBUG_MODE
+    default: "false"
+    documentation: Remapped to P2P__CCLM__DEBUG_MODE.
+  - name: MTV_HS_SPOKE_VM_PREFIX
+    default: ""
+    documentation: |-
+      Hub-spoke spoke VM prefix (job override compatibility). Prefer
+      P2P_HS_SPOKE_VM_PREFIX; used when primary is empty. Commands apply
+      test-vm only when both aliases are unset/empty.
+  - name: ACM_SPOKE_CLUSTER_COUNT
+    default: ""
+    documentation: |-
+      Spoke topology for this job (e.g. 2 for 2spoke, 1 for hub-spoke). Must be
+      declared so job env reaches this step; commands pin
+      CCLM__CHECK_SPOKE_INDEXES from it when unset.
+  - name: MTV_SPOKE_CLUSTER_COUNT
+    default: ""
+    documentation: |-
+      Fallback spoke count when ACM_SPOKE_CLUSTER_COUNT is empty. Declared so
+      job env reaches the topology pin in commands.
+  - name: P2P_MIGRATION_DIRECTION
+    default: "both"
+    documentation: |-
+      Hub-spoke direction hint retained for job env compatibility. OTE hub-spoke
+      scenarios encode direction via scenario env; this value is exported for
+      scripts that still read it.
+  - name: LP_QE__CR__TS_NAME__PFX__ACM
+    default: "lp-interop--ACM--ACM+Virt"
+    documentation: |-
+      Declared so job env reaches this step (same pattern as classic
+      p2p-mtv-execute/verify). OTE CCLM scripts prefix JUnit suite/classname as
+      "<LP_QE__CR__TS_NAME__PFX__ACM>--<original suite>" when set. Default matches
+      5.0/5.1 ACM+Virt CCLM job env; jobs may override.

@@ -23,6 +23,7 @@ cd ${remote_workdir}/ib-orchestrate-vm
 
 # the IBI installed cluster use IPv4 192.168.127.74/24 and IPv6 fd00:127::74/64
 make ipc \
+  IP_STACK=${IP_STACK} \
   IPC_IPV4_ADDRESS=${IPC_IPV4_ADDRESS} \
   IPC_IPV4_MACHINE_NETWORK=${IPC_IPV4_MACHINE_NETWORK} \
   IPC_IPV4_GATEWAY=${IPC_IPV4_GATEWAY} \

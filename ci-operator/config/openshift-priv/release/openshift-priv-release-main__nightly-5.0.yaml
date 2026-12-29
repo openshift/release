@@ -1,0 +1,242 @@
+base_images:
+  ansible:
+    name: "5.0"
+    namespace: ocp
+    tag: ansible
+  assisted-image-service:
+    name: backplane-5.0
+    namespace: edge-infrastructure
+    tag: assisted-image-service
+  assisted-installer:
+    name: backplane-5.0
+    namespace: edge-infrastructure
+    tag: assisted-installer
+  assisted-installer-agent:
+    name: backplane-5.0
+    namespace: edge-infrastructure
+    tag: assisted-installer-agent
+  assisted-installer-controller:
+    name: backplane-5.0
+    namespace: edge-infrastructure
+    tag: assisted-installer-controller
+  assisted-service:
+    name: backplane-5.0
+    namespace: edge-infrastructure
+    tag: assisted-service
+  assisted-test-infra:
+    name: backplane-5.0
+    namespace: edge-infrastructure
+    tag: assisted-test-infra
+  aws-ebs-csi-driver-operator-test:
+    name: "5.0"
+    namespace: ocp
+    tag: aws-ebs-csi-driver-operator-test
+  azure-disk-csi-driver-operator-test:
+    name: "5.0"
+    namespace: ocp
+    tag: azure-disk-csi-driver-operator-test
+  base:
+    name: "5.0"
+    namespace: ocp
+    tag: base
+  console-plugin-demo:
+    name: "5.0"
+    namespace: ocp
+    tag: console-plugin-demo
+  console-tests:
+    name: "5.0"
+    namespace: ocp
+    tag: console-tests
+  dev-scripts:
+    name: test
+    namespace: ocp-kni
+    tag: dev-scripts
+  driver-toolkit-tests:
+    name: "5.0"
+    namespace: ocp
+    tag: driver-toolkit-tests
+  gcp-pd-csi-driver-operator-test:
+    name: "5.0"
+    namespace: ocp
+    tag: gcp-pd-csi-driver-operator-test
+  ibm-vpc-block-csi-driver-operator-test:
+    name: "5.0"
+    namespace: ocp
+    tag: ibm-vpc-block-csi-driver-operator-test
+  libvirt-installer:
+    name: "5.0"
+    namespace: ocp
+    tag: libvirt-installer
+  nested-environment-builder:
+    name: nested-environment-builder
+    namespace: ci
+    tag: latest
+  nested-podman:
+    name: nested-podman
+    namespace: ci
+    tag: latest
+  ocm-cli:
+    name: ocm-cli
+    namespace: ci
+    tag: latest
+  recert:
+    name: recert
+    namespace: edge-infrastructure
+    tag: latest
+  rosa-aws-cli:
+    name: rosa-aws-cli
+    namespace: ci
+    tag: latest
+  tests-private:
+    name: tests-private
+    namespace: ci
+    tag: "5.0"
+  tls-scanner-tool:
+    name: tls-scanner
+    namespace: tls-scanner
+    tag: tls-scanner-tool
+  upi-installer:
+    name: "5.0"
+    namespace: ocp
+    tag: upi-installer
+  virtctl:
+    name: "5.0"
+    namespace: ocp
+    tag: virtctl
+  vsphere-ci-python:
+    name: vsphere-python
+    namespace: ci
+    tag: latest
+  vsphere-csi-driver-operator-test:
+    name: "5.0"
+    namespace: ocp
+    tag: vsphere-csi-driver-operator-test
+prowgen:
+  private: true
+releases:
+  initial:
+    candidate:
+      product: ocp
+      relative: 1
+      stream: nightly
+      version: "5.0"
+  latest:
+    candidate:
+      product: ocp
+      stream: nightly
+      version: "5.0"
+resources:
+  '*':
+    requests:
+      cpu: 100m
+      memory: 200Mi
+tests:
+- as: e2e-metal-ipi-ovn-ipv4
+  capabilities:
+  - intranet
+  cron: 0 0 31 2 *
+  steps:
+    allow_best_effort_post_steps: true
+    cluster_profile: equinix-ocp-metal
+    observers:
+      enable:
+      - observers-resource-watch
+    workflow: baremetalds-e2e-ovn-ipv4
+- as: e2e-metal-ipi-ovn-ipv6
+  capabilities:
+  - intranet
+  cron: 0 0 31 2 *
+  steps:
+    allow_best_effort_post_steps: true
+    cluster_profile: equinix-ocp-metal
+    observers:
+      enable:
+      - observers-resource-watch
+    workflow: baremetalds-e2e-ovn-ipv6
+- as: e2e-aws-ovn-upgrade-fips
+  cron: 0 0 31 2 *
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      COMPUTE_NODE_TYPE: m6a.2xlarge
+      CONTROL_PLANE_INSTANCE_TYPE: m6a.2xlarge
+      FAIL_ON_CORE_DUMP: "true"
+      FIPS_ENABLED: "true"
+      TEST_TYPE: upgrade-conformance
+    observers:
+      enable:
+      - observers-resource-watch
+    pre:
+    - chain: ipi-aws-pre-stableinitial
+    - ref: fips-check
+    workflow: openshift-upgrade-aws-ovn
+- as: e2e-aws-ovn-serial
+  cron: 0 0 31 2 *
+  shard_count: 2
+  steps:
+    cluster_profile: openshift-org-aws
+    observers:
+      enable:
+      - observers-resource-watch
+    workflow: openshift-e2e-aws-ovn-serial
+  timeout: 5h0m0s
+- as: e2e-aws-driver-toolkit
+  cron: 0 0 31 2 *
+  steps:
+    cluster_profile: openshift-org-aws
+    observers:
+      enable:
+      - observers-resource-watch
+    test:
+    - as: test
+      cli: latest
+      commands: make test-e2e
+      env:
+      - default: "true"
+        name: OPENSHIFT_5
+      from: driver-toolkit-tests
+      resources:
+        requests:
+          cpu: 100m
+    workflow: ipi-aws
+- as: e2e-aws-driver-toolkit-10
+  cron: 0 0 31 2 *
+  steps:
+    cluster_profile: openshift-org-aws
+    observers:
+      enable:
+      - observers-resource-watch
+    test:
+    - as: test
+      cli: latest
+      commands: make test-e2e
+      env:
+      - default: "true"
+        name: OPENSHIFT_5
+      - default: latest-rhel-10
+        name: DTK_TAG
+      - default: rhel-coreos-10
+        name: RHCOS_IMAGE_NAME
+      - default: rhel-coreos-10-extensions
+        name: RHCOS_EXTENSIONS_IMAGE_NAME
+      from: driver-toolkit-tests
+      resources:
+        requests:
+          cpu: 100m
+    workflow: ipi-aws
+- as: fips-payload-scan
+  cron: 0 0 31 2 *
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      FIPS_ENABLED: "true"
+      MAJOR_MINOR: "5.0"
+    test:
+    - ref: fips-check-node-scan
+    - ref: fips-check-art-fips
+    workflow: ipi-aws
+zz_generated_metadata:
+  branch: main
+  org: openshift-priv
+  repo: release
+  variant: nightly-5.0
