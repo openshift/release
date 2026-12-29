@@ -1,0 +1,28 @@
+ref:
+  as: telcov10n-functional-cnf-ran-arm-ibx-process-junit-reports
+  from_image:
+    namespace: telcov10n-ci
+    name: eco-ci-cd
+    tag: eco-ci-cd
+  commands: telcov10n-functional-cnf-ran-arm-ibx-process-junit-reports-commands.sh
+  grace_period: 10s
+  timeout: 10m
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  env:
+  - name: CLUSTER_NAME
+    default: kni-qe-133
+    documentation: ARM hub whose bastion holds the six suite report directories.
+  credentials:
+  - namespace: test-credentials
+    name: telcov10n-ansible-group-all
+    mount_path: /var/group_variables/common/all
+  - namespace: test-credentials
+    name: telcov10n-ansible-kni-qe-133-bastion
+    mount_path: /var/host_variables/kni-qe-133/bastion
+  documentation: |-
+    Stage ARM IBX JUnit files on the bastion for the shared RAN uploader and
+    verifier. Record missing suites and skipped IBBF specs for the final check
+    so partial reports can still be published.

@@ -1,0 +1,59 @@
+ref:
+  as: telcov10n-functional-cnf-ran-arm-ibx-replacement-preinstall
+  from_image:
+    namespace: telcov10n-ci
+    name: eco-ci-cd
+    tag: eco-ci-cd
+  commands: telcov10n-functional-cnf-ran-arm-ibx-replacement-preinstall-commands.sh
+  timeout: 4h
+  grace_period: 5m
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  env:
+  - name: ARM_IBX_REPLACEMENT
+    default: "true"
+    documentation: Keep the hub identity and isolate the second preinstall reports and ISO.
+  - name: IBI_REPLACEMENT_PREINSTALL_ENABLED
+    default: "false"
+    documentation: Run preinstall again on the same ARM spoke before IBBF.
+  - name: IBI_IBBF_ENABLED
+    default: "false"
+    documentation: Only release the running spoke for a configured break/fix test.
+  - name: ARM_IBX
+    default: "false"
+    documentation: Use the ARM IBX seed and shared hub inventory.
+  - name: ZTP_GIT_BRANCH
+    default: ""
+    documentation: Git branch containing the ARM IBX target site config.
+  - name: ZTP_TARGET_CLUSTERS_PATH
+    default: ""
+    documentation: Repository-relative ARM IBX target ClusterInstance directory.
+  - name: TARGET_CLUSTER_NAME
+    default: ""
+    documentation: Target hub name used to locate its kubeconfig on the target bastion.
+  - name: VERSION
+    default: "4.20"
+    documentation: Release family used for Git paths and the seed image tag.
+  - name: MIRROR_REGISTRY
+    default: "disconnected.registry.local:5000"
+    documentation: Target registry containing the mirrored seed image.
+  - name: TARGET_SPOKE_CLUSTER
+    default: "helix95"
+    documentation: ARM spoke preinstalled a second time for IBBF.
+  - name: ZTP_GIT_REPO
+    default: "https://gitlab.cee.redhat.com/telcov10n/ztp-site-configs-ci.git"
+    documentation: GitLab repository containing the target ClusterInstance and preinstall template.
+  credentials:
+  - namespace: test-credentials
+    name: telcov10n-ansible-group-all
+    mount_path: /var/group_variables/common/all
+  - namespace: test-credentials
+    name: telcov10n-ansible-kni-qe-133-spoke
+    mount_path: /var/host_variables/kni-qe-133/spoke-master0
+  documentation: |-
+    Reuse the ARM target preinstall launcher and generated seed with the
+    preinstall-e2e label. Detach only the original host from Metal3 so the
+    transient preinstall host can use it. Preserve the hub ClusterInstance and
+    ClusterDeployment for the subsequent Image-Based Break/Fix tests.

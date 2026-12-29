@@ -54,12 +54,17 @@ restore_target_inventory() {
 }
 
 create_work_directories() {
-  TEMP_DIR=$(mktemp -d /tmp/ibi-preinstall.XXXXXX)
+  local stage=preinstall name=ibi-preinstall
+  if [[ "${ARM_IBX_REPLACEMENT:-false}" == true ]]; then
+    stage=preinstall_replacement
+    name=ibi-replacement-preinstall
+  fi
+  TEMP_DIR=$(mktemp -d "/tmp/${name}.XXXXXX")
   trap cleanup EXIT
   WORK_DIR="/tmp/eco_gotests_ibi_preinstall/${TEMP_DIR##*/}"
-  REPORT_DIR="${ARTIFACT_DIR}/ibi-preinstall"
+  REPORT_DIR="${ARTIFACT_DIR}/${name}"
   mkdir -p "${REPORT_DIR}"
-  printf '%s\n' "${WORK_DIR}/report" > "${SHARED_DIR}/ibi-rp-preinstall-dir"
+  printf '%s\n' "${WORK_DIR}/report" > "${SHARED_DIR}/ibi-rp-${stage}-dir"
 }
 
 configure_ansible() {
@@ -107,6 +112,9 @@ json.dump({
 }, sys.stdout)
 PYTHON
     extra_vars=(--extra-vars "@${TEMP_DIR}/bmc.json")
+    if [[ "${ARM_IBX_REPLACEMENT:-false}" == true ]]; then
+      extra_vars+=(--extra-vars "ibi_http_subdir=${TEMP_DIR##*/}")
+    fi
   fi
   cd /eco-ci-cd
   ansible-playbook ./playbooks/ran/ibi-preinstall-stage.yml \
@@ -122,6 +130,28 @@ PYTHON
     --extra-vars "ibi_work_dir=${WORK_DIR}" \
     --extra-vars '{"ibi_skip_tls_verify":true}' \
     2>&1 | redact_bastion | tee "${REPORT_DIR}/setup.log"
+}
+
+# A second BMH cannot claim the same MAC while the installed host is registered
+# in Ironic. Leave SiteConfig and Hive intact so IBBF can preserve their IDs.
+release_arm_host() {
+  [[ "${TARGET_SPOKE_CLUSTER}" == helix95 && "${TARGET_CLUSTER_NAME}" == kni-qe-133 ]]
+  [[ "${ZTP_TARGET_CLUSTERS_PATH}" == "${VERSION}/arm-ibx-target/clusterinstance" ]]
+  [[ "$(<"${SHARED_DIR}/ibi-deploymenttypes-exit-code")" =~ ^[01]$ ]]
+  ssh -i "${ANSIBLE_PRIVATE_KEY_FILE}" -o BatchMode=yes -o StrictHostKeyChecking=no \
+    "${BASTION_USER}@${BASTION_IP}" bash -s -- "${VERSION}" <<'REMOTE'
+set -euo pipefail
+export KUBECONFIG=/home/telcov10n/project/generated/kni-qe-133/auth/kubeconfig
+host=helix95.telcoqe.eng.rdu2.dc.redhat.com
+oc -n openshift-gitops get applications.argoproj.io clusters -o json |
+  jq -e --arg path "$1/arm-ibx-ibi/clusterinstance" '.spec.source.path == $path and .status.sync.status == "Synced"' >/dev/null
+oc -n helix95 get clusterdeployment helix95 -o json |
+  jq -e '.spec.installed and .spec.clusterMetadata.clusterID and .spec.clusterMetadata.infraID' >/dev/null
+oc -n helix95 get bmh "$host" -o json |
+  jq -e '.spec.externallyProvisioned and .spec.bmc.address == "redfish-virtualmedia://10.6.134.58/redfish/v1/Systems/1"' >/dev/null
+oc -n helix95 annotate bmh "$host" baremetalhost.metal3.io/detached= --overwrite
+oc -n helix95 wait "bmh/$host" --for=jsonpath='{.status.operationalStatus}'=detached --timeout=5m
+REMOTE
 }
 
 run_preinstall() {
@@ -152,13 +182,22 @@ main() {
     return 0
   fi
 
+  if [[ "${ARM_IBX_REPLACEMENT:-false}" == true ]]; then
+    [[ "${ARM_IBX:-false}" == true && "${IBI_REPLACEMENT_PREINSTALL_ENABLED}" == true && "${IBI_IBBF_ENABLED}" == true ]]
+  fi
   cd /eco-ci-cd
   validate_inputs
   restore_target_inventory
   create_work_directories
   configure_ansible
   prepare_launcher
+  if [[ "${ARM_IBX_REPLACEMENT:-false}" == true ]]; then
+    release_arm_host
+  fi
   run_preinstall
+  if [[ "${ARM_IBX_REPLACEMENT:-false}" == true ]]; then
+    printf '0\n' > "${SHARED_DIR}/arm-ibx-replacement-exit-code"
+  fi
 
   echo "IBI preinstall execution and report collection completed."
 }

@@ -15,13 +15,14 @@ finish() {
 }
 
 restore_target_inventory() {
-  local name
+  local name prefix=target-
+  if [[ "${ARM_IBX:-false}" == true ]]; then prefix=""; fi
   INVENTORY_PATH=/eco-ci-cd/inventories/ocp-deployment
   mkdir -p "${INVENTORY_PATH}/group_vars" "${INVENTORY_PATH}/host_vars"
   for name in all bastions; do
-    cp "${SHARED_DIR}/target-${name}" "${INVENTORY_PATH}/group_vars/${name}"
+    cp "${SHARED_DIR}/${prefix}${name}" "${INVENTORY_PATH}/group_vars/${name}"
   done
-  cp "${SHARED_DIR}/target-bastion" "${INVENTORY_PATH}/host_vars/bastion"
+  cp "${SHARED_DIR}/${prefix}bastion" "${INVENTORY_PATH}/host_vars/bastion"
 }
 
 prepare_inputs() {
@@ -114,6 +115,46 @@ run_ibbf() {
   echo "IBBF step completed; saved test result: ${test_result}. Final verification will enforce it after reporting."
 }
 
+# The two-server playbook requires two different Dell BMCs and a live spoke.
+# On ARM only the hub is up. Run both upstream specs with the saved kubeconfig.
+run_arm_ibbf() {
+  [[ "${TARGET_SPOKE_NAME}" == helix95 && "${TARGET_CLUSTER_NAME}" == kni-qe-133 ]]
+  [[ "$(<"${SHARED_DIR}/arm-ibx-replacement-exit-code")" == 0 ]]
+  local replacement rc=0
+  replacement=$(<"${SHARED_DIR}/ibi-rp-preinstall_replacement-dir")
+  [[ "$replacement" =~ ^/tmp/eco_gotests_ibi_preinstall/ibi-replacement-preinstall\.[[:alnum:]]+/report$ ]]
+  local -a opts=(-i "${ANSIBLE_PRIVATE_KEY_FILE}" -o BatchMode=yes -o StrictHostKeyChecking=no -o ServerAliveInterval=60)
+  local bastion="${BASTION_USER}@${BASTION_IP}"
+  ssh "${opts[@]}" "$bastion" bash -s -- "$WORK_DIR" "${replacement%/report}" <<'REMOTE' || rc=$?
+set -euo pipefail
+umask 077
+work=$1
+env_file=$2/bmc.env
+hub=/home/telcov10n/project/generated/kni-qe-133/auth/kubeconfig
+spoke=/tmp/helix95-kubeconfig
+trap 'rm -f -- "$env_file"' EXIT
+test -s "$env_file" && test -s "$hub" && test -s "$spoke" || exit 125
+namespace=$(oc --kubeconfig="$hub" get configmap -A --field-selector metadata.name=siteconfig-operator-configuration \
+  -o jsonpath='{.items[*].metadata.namespace}')
+[[ "$namespace" =~ ^[a-z0-9-]+$ ]] || exit 125
+mkdir -p "$work/report"
+podman run --rm --pull=never --net=host --userns=keep-id:uid=1000,gid=1000 \
+  --env-file "$env_file" \
+  -e KUBECONFIG=/kubeconfig/config -e ECO_CNF_RAN_KUBECONFIG_HUB=/hub/config \
+  -e ECO_CNF_RAN_SPOKE1_NAME=helix95 -e ECO_CNF_RAN_BMC_HOSTS=10.6.134.58 \
+  -e ECO_CNF_RAN_ACM_OPERATOR_NAMESPACE="$namespace" -e ECO_CNF_RAN_SKIP_TLS_VERIFY=true \
+  -e ECO_TEST_FEATURES=gitopsztp -e ECO_TEST_LABELS=ibbf-end-to-end \
+  -e ECO_REPORTS_DUMP_DIR=/tmp/reports -e REPORT_CASE_TAG=test_id -e REPORT_PARAMETER_TAG=parameters -e ECO_TC_PREFIX=ibi \
+  -v "$hub:/hub/config:ro,z" -v "$spoke:/kubeconfig/config:ro,z" -v "$work/report:/tmp/reports:rw,Z" \
+  quay.io/ocp-edge-qe/eco-gotests:latest --timeout=3h --keep-going > "$work/runner.log" 2>&1
+REMOTE
+  (( rc == 0 || rc == 1 )) || return "$rc"
+  # The collector checks that both IBBF specs actually ran.
+  scp -q "${opts[@]}" "$bastion:$WORK_DIR/report/ztp_suite_test_junit.xml" "$REPORT_DIR/"
+  printf '%s\n' "$rc" > "$RESULT_FILE"
+  echo "IBBF runner exit $rc. Phase 14 verifies both specs and all saved results."
+}
+
 main() {
   RESULT_FILE="${SHARED_DIR}/ibi-ibbf-exit-code"
   printf '1\n' > "${RESULT_FILE}"
@@ -128,7 +169,11 @@ main() {
   restore_target_inventory
   prepare_inputs
   configure_ansible
-  run_ibbf
+  if [[ "${ARM_IBX:-false}" == true ]]; then
+    run_arm_ibbf
+  else
+    run_ibbf
+  fi
 }
 
 main "$@"
