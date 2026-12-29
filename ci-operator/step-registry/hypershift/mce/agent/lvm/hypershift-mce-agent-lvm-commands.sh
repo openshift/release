@@ -5,10 +5,6 @@ set -o errexit
 set -o pipefail
 set -x
 
-if [ -f "${SHARED_DIR}/packet-conf.sh" ]; then
-  source "${SHARED_DIR}/packet-conf.sh"
-fi
-
 LVM_DEVICE_PATH="/dev/vda"
 if [ -f "${SHARED_DIR}/lvmdevice" ]; then
   LVM_DEVICE_PATH=$(<"${SHARED_DIR}/lvmdevice")

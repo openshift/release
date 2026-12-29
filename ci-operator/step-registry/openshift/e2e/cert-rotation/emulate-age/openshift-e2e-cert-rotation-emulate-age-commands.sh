@@ -7,13 +7,13 @@ set -x
 
 echo "************ openshift cert rotation age emulate command ************"
 
-# Fetch packet basic configuration
-# shellcheck source=/dev/null
-source "${SHARED_DIR}/packet-conf.sh"
-
 if [ "${CLUSTER_AGE_DAYS}" == "0" ]; then
   exit 0
 fi
+
+# Fetch packet basic configuration only when there is age emulation to perform.
+# shellcheck source=/dev/null
+source "${SHARED_DIR}/packet-conf.sh"
 
 cat >"${SHARED_DIR}"/cluster-age-test.sh <<'EOF'
 #!/bin/bash
