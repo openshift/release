@@ -63,17 +63,19 @@ ref:
     default: "r750"
     documentation: Dell server model to download firmware for (e.g. r750)
   credentials:
-    - namespace: test-credentials
-      name: telcov10n-ansible-group-all
+    - collection: telcov10n-ci
+      group: ansible/ansible_group_all
       mount_path: /var/group_variables/common/all
-    - namespace: test-credentials
-      name: telcov10n-ansible-group-bastions
+    - collection: telcov10n-ci
+      group: ansible/ansible_group_bastions
       mount_path: /var/group_variables/common/bastions
     # Keycloak "oran" realm export (client secrets + realm signing keys). Stored
-    # in Vault and synced to test-credentials; NOT committed to eco-ci-cd. The
-    # mounted secret must contain a key/file named oran-realm.json.
-    - namespace: test-credentials
-      name: telcov10n-oran-mtls-oauth
+    # in GSM (field oran-realm-json; dots in GSM field names become dashes) and
+    # NOT committed to eco-ci-cd. `as` restores the oran-realm.json file name.
+    - collection: telcov10n-ci
+      group: teams/ran/clusters/kni-qe-129/oran-mtls-oauth
+      field: oran-realm-json
+      as: oran-realm.json
       mount_path: /var/oran-secrets
   documentation: |-
     Special O-RAN setup on the hub cluster. Runs after hub-config, which
