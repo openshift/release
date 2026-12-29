@@ -178,12 +178,16 @@ status_is_single_replica() {
 wait_for 'Infrastructure status check' 60 status_is_single_replica
 finish_phase status-patch
 
-# The ingress operator sets spec.replicas on the default IngressController when it
-# creates it: 1 for SingleReplica infrastructure, 2 for HA. Set the value a
-# SingleReplica install would have created.
-echo 'Setting the default IngressController to the SingleReplica replica count'
+# The ingress operator creates the default IngressController without
+# spec.replicas and derives the router count from the infrastructure topology on
+# each sync: 1 for SingleReplica, 2 for HA. An explicit spec.replicas is a user
+# override that a topology transition never changes, so clear any value and
+# restart the operator so it syncs against the patched topology now.
+echo 'Leaving the default IngressController replica count to follow the infrastructure topology'
 oc --request-timeout=30s -n openshift-ingress-operator patch ingresscontroller default --type merge \
-  -p '{"spec":{"replicas":1}}' >/dev/null
+  -p '{"spec":{"replicas":null}}' >/dev/null
+oc --request-timeout=30s -n openshift-ingress-operator delete pod -l name=ingress-operator \
+  --wait=false >/dev/null
 
 # The monitoring operator derives Prometheus and Alertmanager replicas from the
 # infrastructure topology on each sync. Restart it so it syncs now.
@@ -201,6 +205,9 @@ finish_phase operators-settled
 echo 'Verifying the fixture starting state'
 nodes_match_fixture
 single_replica_workloads_ready
+# The router must follow the topology, or the transition can never scale it to 2.
+oc --request-timeout=30s -n openshift-ingress-operator get ingresscontroller default -o json |
+  jq -e '.spec.replicas == null' >/dev/null
 infra=$(oc --request-timeout=30s get infrastructure cluster -o json)
 jq -r '"Fixture topology: controlPlane=\(.status.controlPlaneTopology) infrastructure=\(.status.infrastructureTopology) specControlPlane=\(.spec.controlPlaneTopology // "") specInfrastructure=\(.spec.infrastructureTopology // "")"' <<< "${infra}"
 jq -e '.status.controlPlaneTopology == "HighlyAvailable" and .status.infrastructureTopology == "SingleReplica" and
