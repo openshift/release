@@ -1,0 +1,40 @@
+ref:
+  as: send-results-to-sustaining-reportportal
+  from_image:
+    namespace: ci
+    name: datarouter2reportportal
+    tag: latest
+  grace_period: 1m
+  timeout: 30m
+  best_effort: true
+  commands: send-results-to-sustaining-reportportal-commands.sh
+  resources:
+    limits:
+      cpu: "4"
+      memory: 4Gi
+    requests:
+      cpu: 400m
+      memory: 1Gi
+  env:
+  - name: NO_SUSTAINING_REPORTPORTAL
+    default: "false"
+    documentation: "Whether to send test results to ReportPortal"
+  - name: REPORTPORTAL_HOSTNAME
+    default: "reportportal-openshift.apps.prod-scale-dno-dc-rdu3.itup.redhat.com"
+    documentation: "The hostname for the sustaining ReportPortal instance"
+  - name: REPORTPORTAL_PROJECT
+    default: "prow"
+    documentation: "The project name in ReportPortal"
+  credentials:
+  - collection: ocp-sustaining
+    group: gcs_credentials
+    mount_path: /var/run/ocp-sustaining
+  - collection: ocp-sustaining
+    group: reportportal-sustaining
+    mount_path: /var/run/reportportal-sustaining
+  documentation: |-
+    Upload test results directly to the sustaining ReportPortal instance for
+    OpenShift 4.12-4.18 jobs, bypassing DataRouter. Downloads JUnit XMLs from
+    GCS, packages them into a ZIP, and POSTs to the ReportPortal launch import
+    API. Requires a ReportPortal API token in the reportportal-sustaining
+    credential group (file: api_token).
