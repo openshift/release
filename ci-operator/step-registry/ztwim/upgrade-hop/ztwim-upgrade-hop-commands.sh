@@ -45,19 +45,115 @@ chain_file="$(mktemp)"
 trap 'rm -f "${channel_file}" "${chain_file}"' EXIT
 oc exec -n "${CATALOG_NAMESPACE}" "${catalog_pod}" -- cat "${CHANNEL_PATH}" > "${channel_file}"
 
-python3 - "${channel_file}" > "${chain_file}" <<'PY'
+python3 - "${channel_file}" "${PACKAGE_NAME}" "${CHANNEL_NAME}" > "${chain_file}" <<'PY'
 import sys
 
-entries = []
-current = None
-with open(sys.argv[1], encoding="utf-8") as handle:
-    for raw in handle:
-        line = raw.strip()
-        if line.startswith("- name:"):
-            current = {"name": line.split(":", 1)[1].strip().strip("'\"")}
+path, package_name, channel_name = sys.argv[1:4]
+
+def strip_quotes(value):
+    value = (value or "").strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+        value = value[1:-1]
+    return value
+
+def parse_channel_docs(text):
+    docs = []
+    meta = {}
+    entries = []
+    current = None
+
+    def finish():
+        if current is not None:
             entries.append(current)
-        elif line.startswith("replaces:") and current is not None:
-            current["replaces"] = line.split(":", 1)[1].strip().strip("'\"")
+        if meta or entries:
+            doc = dict(meta)
+            doc["entries"] = list(entries)
+            docs.append(doc)
+
+    for raw in text.splitlines():
+        if raw.strip() == "---":
+            finish()
+            meta, entries, current = {}, [], None
+            continue
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        line = raw.strip()
+        # A list item starts a new CSV even when it is unindented and even
+        # when replaces: is written before name:.
+        if line.startswith("- "):
+            if current is not None:
+                entries.append(current)
+            current = {}
+            rest = line[2:].strip()
+            if rest and ":" in rest:
+                key, _, val = rest.partition(":")
+                current[key.strip()] = strip_quotes(val)
+            continue
+        if indent == 0:
+            if current is not None:
+                entries.append(current)
+                current = None
+            key, _, val = line.partition(":")
+            key = key.strip()
+            if key in ("name", "package", "schema"):
+                meta[key] = strip_quotes(val)
+            continue
+        if current is not None and ":" in line:
+            key, _, val = line.partition(":")
+            current[key.strip()] = strip_quotes(val)
+    finish()
+    return docs
+
+def load_channel(text):
+    try:
+        import yaml
+    except ImportError:
+        yaml = None
+    docs = []
+    if yaml is not None:
+        loaded = list(yaml.safe_load_all(text))
+        for doc in loaded:
+            if isinstance(doc, dict):
+                docs.append(doc)
+    else:
+        docs = parse_channel_docs(text)
+    matched = []
+    for doc in docs:
+        schema = doc.get("schema") or ""
+        if schema and schema != "olm.channel":
+            continue
+        if doc.get("package") not in (None, "", package_name):
+            continue
+        if doc.get("name") not in (None, "", channel_name):
+            continue
+        if schema == "olm.channel" or doc.get("entries"):
+            matched.append(doc)
+    if not matched:
+        raise SystemExit(
+            f"no olm.channel document for package {package_name} channel {channel_name}"
+        )
+    if len(matched) != 1:
+        raise SystemExit(
+            f"expected one channel document for {package_name}/{channel_name}, found {len(matched)}"
+        )
+    raw_entries = matched[0].get("entries") or []
+    entries = []
+    for item in raw_entries:
+        if not isinstance(item, dict):
+            raise SystemExit("channel entry is not a mapping")
+        name = strip_quotes(str(item.get("name") or ""))
+        if not name:
+            raise SystemExit("channel entry is missing name")
+        entry = {"name": name}
+        replaces = item.get("replaces")
+        if replaces:
+            entry["replaces"] = strip_quotes(str(replaces))
+        entries.append(entry)
+    return entries
+
+with open(path, encoding="utf-8") as handle:
+    entries = load_channel(handle.read())
 if not entries:
     raise SystemExit("channel.yaml has no entries")
 

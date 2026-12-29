@@ -65,7 +65,7 @@ for component in components:
     digest = component["digest"]
     image = component["image"]
     repository = image.split("@", 1)[0]
-    repo_path = repository.split("/", 1)[1]
+    repo_path = repository.split("/", 1)[-1]
     # e2e has already created the operands. Every validate:true image must
     # be running. Pods may show the stage host or the brew mirror; match sha256.
     in_related = digest in related_text
