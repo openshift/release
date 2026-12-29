@@ -69,14 +69,16 @@ ssh "${SSHOPTS[@]}" "${remote}" sudo env HOME=/root bash -s -- "${workdir}" "${R
 set -euo pipefail
 umask 077
 cd "$1"
-heartbeat_pid=''
+monitor_pids=()
 
 stop_install_progress() {
-  if [[ -n "${heartbeat_pid}" ]]; then
-    kill "${heartbeat_pid}" 2>/dev/null || true
-    wait "${heartbeat_pid}" 2>/dev/null || true
-    heartbeat_pid=''
-  fi
+  local pid
+
+  for pid in "${monitor_pids[@]}"; do
+    kill "${pid}" 2>/dev/null || true
+    wait "${pid}" 2>/dev/null || true
+  done
+  monitor_pids=()
 }
 
 cleanup_remote() {
@@ -175,16 +177,60 @@ printf 'export ADDN_DNS=%q\n' "${upstream_dns}" >> dev-scripts/config_root.sh
 # Dev-scripts uses xtrace internally. Keep its full output private on the host;
 # gather publishes only known public files and the redacted installer log.
 echo 'Starting dev-scripts Agent HA install (150 minute limit)'
-python3 -u - <<'PROGRESS' &
-import time
+# Record host disk, memory and load balancer backend state every minute so an
+# install timeout can be traced to API backends going down or to host resource
+# pressure. These files hold device counters and VM network addresses only.
+monitor=results/host/monitor
+mkdir -p "${monitor}"
+iostat -dxmt 60 > "${monitor}/iostat.log" 2>&1 &
+monitor_pids+=("$!")
+vmstat -t -w 60 > "${monitor}/vmstat.log" 2>&1 &
+monitor_pids+=("$!")
+(
+  started=${SECONDS}
+  while true; do
+    # Detach sleep from the SSH channel so an orphaned sleep cannot hold it open.
+    sleep 60 < /dev/null > /dev/null 2>&1
+    printf 'Dev-scripts Agent HA install: still running, elapsed %ss of 9000s\n' "$((SECONDS - started))"
+    # Dev-scripts' HAProxy publishes backend health on its stats port with fixed
+    # local credentials. Keep the proxy, server and status columns only.
+    printf '== %s\n' "$(date -u +%FT%TZ)" >> "${monitor}/haproxy-backends.log"
+    curl -sf --max-time 5 -u admin:ocp4 'http://127.0.0.1:1936/stats;csv' 2>/dev/null |
+      awk -F, '!/^#/ && $2 != "FRONTEND" {print $1, $2, $18}' >> "${monitor}/haproxy-backends.log" ||
+      echo 'stats unavailable' >> "${monitor}/haproxy-backends.log"
+  done
+) &
+monitor_pids+=("$!")
 
-started = time.monotonic()
-while True:
-    time.sleep(60)
-    print(f'Dev-scripts Agent HA install: still running, elapsed {int(time.monotonic() - started)}s of 9000s', flush=True)
-PROGRESS
-heartbeat_pid=$!
-if (umask 022; cd dev-scripts && timeout --kill-after=5m 150m make agent) > dev-scripts.log 2>&1; then
+# Dev-scripts' agent-config.yaml sets no host roles, so the assisted installer
+# auto-assigns every host but the rendezvous one and tends to choose the
+# smaller worker VMs as control plane. Its HAProxy sends API and MCS traffic to
+# master-0..2 by name, so a swapped role leaves api-int without a live backend
+# once bootstrap hands off. Run make agent's targets in two halves and pin the
+# roles by hostname before the ISO is built.
+pin_host_roles() {
+  local config=ocp/transition/agent-config.yaml
+
+  sed -E -i 's/^( *)- hostname: (master|worker)(-[0-9]+)$/&\n\1  role: \2/' "${config}"
+  [[ $(grep -cE '^ *role: master$' "${config}") -eq 3 && $(grep -cE '^ *role: worker$' "${config}") -eq 2 ]]
+}
+
+run_make_agent() {
+  local deadline=$((SECONDS + 9000))
+
+  timeout --kill-after=5m 150m make agent_requirements requirements configure \
+    agent_build_installer agent_prepare_release agent_configure || return
+  if ! pin_host_roles; then
+    echo 'Failed to pin three master and two worker host roles'
+    return 1
+  fi
+  echo 'Pinned agent-config.yaml host roles: three masters and two workers'
+  # timeout treats 0s as no limit, so stop if the shared budget is spent.
+  (( deadline > SECONDS )) || return 124
+  timeout --kill-after=5m "$((deadline - SECONDS))s" make agent_create_cluster
+}
+
+if (umask 022; cd dev-scripts && run_make_agent) > dev-scripts.log 2>&1; then
   stop_install_progress
   echo 'Dev-scripts Agent HA install completed'
 else
