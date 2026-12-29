@@ -216,6 +216,27 @@ tests:
     - chain: redhat-lp-chaos-lp-cnv-outage-pod-snapshot-kill--csi-driver
     workflow: redhat-lp-chaos-ocp-installer-aws-cnv
   timeout: 4h0m0s
+- as: cr--cnv--cdi-clone-resiliency--aws
+  cron: 0 7 * * *
+  reporter_config:
+    channel: '#lp-chaos--triage'
+    job_states_to_report:
+    - failure
+    - error
+    report_template: '{{if eq .Status.State "success"}} :slack-green: Job *{{.Spec.Job}}*
+      ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs> {{else}} :failed:
+      Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs>
+      {{end}}'
+  steps:
+    cluster_profile: aws-lp-chaos
+    env:
+      BASE_DOMAIN: chaos.lp.devcluster.openshift.com
+      CNV_VERSION: "5.0"
+      COMPUTE_NODE_TYPE: m8i.xlarge
+    test:
+    - ref: redhat-lp-chaos-lp-cnv-cdi-clone-resiliency
+    workflow: redhat-lp-chaos-ocp-installer-aws-cnv-nested
+  timeout: 4h0m0s
 zz_generated_metadata:
   branch: main
   org: redhat-chaos
