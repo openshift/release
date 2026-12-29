@@ -9,6 +9,12 @@ releases:
       product: ocp
       stream: nightly
       version: "5.0"
+  multi-latest:
+    candidate:
+      architecture: multi
+      product: ocp
+      stream: nightly
+      version: "5.0"
 resources:
   '*':
     requests:
@@ -41,30 +47,19 @@ tests:
       COMPUTE_NODE_TYPE: Standard_D4s_v5
       CONTROL_PLANE_INSTANCE_TYPE: Standard_D4s_v5
       CUSTOM_AZURE_REGION: westus2
+      INGRESS_ORION_CONFIG: https://raw.githubusercontent.com/sachinninganure/orion/refs/heads/main/examples/azure-ovn-multi-ingress-9nodes.yaml
+      NETPERF_ORION_CONFIG: https://raw.githubusercontent.com/sachinninganure/orion/refs/heads/main/examples/azure-ovn-multi-netperf-9nodes.yaml
       OCP_ARCH: amd64
       OPENSHIFT_INFRA_NODE_INSTANCE_TYPE: Standard_D4s_v5
+      OUTPUT_FORMAT: JSON
+      RUN_ORION: "true"
       SET_ENV_BY_PLATFORM: custom
-      WORKER_REPLICA_COUNT: "9"
     test:
     - ref: ipi-install-heterogeneous
     - ref: openshift-qe-perfscale-azu-data-path-nsg
     - chain: openshift-qe-data-path-tests
     - ref: openshift-qe-orion-network-perf
-      env:
-      - name: RUN_ORION
-        value: "true"
-      - name: OUTPUT_FORMAT
-        value: "JSON"
-      - name: ORION_CONFIG
-        value: "https://raw.githubusercontent.com/sachinninganure/orion/refs/heads/main/examples/azure-ovn-multi-netperf-9nodes.yaml"
     - ref: openshift-qe-orion-ingress-perf
-      env:
-      - name: RUN_ORION
-        value: "true"
-      - name: OUTPUT_FORMAT
-        value: "JSON"
-      - name: ORION_CONFIG
-        value: "https://raw.githubusercontent.com/sachinninganure/orion/refs/heads/main/examples/azure-ovn-multi-ingress-9nodes.yaml"
     workflow: openshift-qe-installer-azure
   timeout: 6h0m0s
 zz_generated_metadata:
