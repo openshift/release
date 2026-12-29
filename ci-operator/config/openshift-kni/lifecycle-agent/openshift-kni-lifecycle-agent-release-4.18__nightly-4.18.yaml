@@ -40,6 +40,16 @@ resources:
 tests:
 - as: seedgen-aws-ocp-4-18
   cron: 14 4 10 9 *
+  reporter_config:
+    channel: '#image-based-ci'
+    job_states_to_report:
+    - failure
+    - error
+    - aborted
+    report_template: '[LCA] *{{.Spec.Job}}* {{if eq .Status.State "failure"}}failed.{{else}}ended
+      with *{{.Status.State}}*. {{.Status.Description}}{{end}} <{{.Status.URL}}|View
+      logs> | <https://prow.ci.openshift.org/job-history/gs/test-platform-results-public/logs/{{.Spec.Job}}|Past
+      runs>'
   steps:
     cluster_profile: openshift-org-aws
     dependencies:
