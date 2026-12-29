@@ -226,8 +226,9 @@ run_make_agent() {
   fi
   echo 'Pinned agent-config.yaml host roles: three masters and two workers'
   # timeout treats 0s as no limit, so stop if the shared budget is spent.
-  (( deadline > SECONDS )) || return 124
-  timeout --kill-after=5m "$((deadline - SECONDS))s" make agent_create_cluster
+  remaining=$((deadline - SECONDS))
+  (( remaining > 0 )) || return 124
+  timeout --kill-after=5m "${remaining}s" make agent_create_cluster
 }
 
 if (umask 022; cd dev-scripts && run_make_agent) > dev-scripts.log 2>&1; then

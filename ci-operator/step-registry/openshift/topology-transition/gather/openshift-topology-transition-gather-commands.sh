@@ -130,15 +130,24 @@ NODE_LOGS
   done <<< "${nodes}"
 }
 
-# A failed install leaves a kubeconfig behind with no API serving. Probe once so
-# every request below does not wait out its own timeout.
+# A failed install leaves a kubeconfig behind with no API serving. Probe first so
+# every request below does not wait out its own timeout, retrying so a brief API
+# blip does not drop the cluster diagnostics (at most about 3 minutes).
 cluster_api=false
 if [[ -s "${KUBECONFIG}" ]]; then
-  if timeout 45s oc --request-timeout=30s get --raw=/version > /dev/null 2>&1; then
-    cluster_api=true
-  else
-    warn 'the cluster API is not answering; skipping cluster collection'
-  fi
+  for attempt in 1 2 3 4; do
+    if timeout 45s oc --request-timeout=30s get --raw=/version > /dev/null 2>&1; then
+      cluster_api=true
+      break
+    fi
+    printf 'Cluster API probe: attempt %s of 4 failed\n' "${attempt}"
+    (( attempt == 4 )) || sleep 15
+  done
+fi
+if [[ "${cluster_api}" != true ]]; then
+  # Tells the CI side to collect node logs over SSH instead.
+  touch results/host/cluster-api-unavailable
+  [[ -s "${KUBECONFIG}" ]] && warn 'the cluster API is not answering; skipping cluster collection'
 fi
 
 if [[ "${cluster_api}" == true ]]; then
@@ -395,11 +404,13 @@ if ! timeout --kill-after=10s 5m tar -xzf "${transfer_archive}" -C "${ARTIFACT_D
 fi
 echo 'Gathered files unpacked successfully'
 
-# Without a cluster handoff, must-gather cannot explain the failure. The nodes
-# trust the cluster profile key, which only this pod holds, so reach them
-# through the EC2 host. Collect control-plane container logs and node journals.
-if [[ ! -s "${SHARED_DIR}/kubeconfig" && -s "${ARTIFACT_DIR}/host/node-hosts.txt" ]]; then
-  echo 'Install did not hand off a cluster; collecting node logs through the EC2 host (up to 4 minutes per node)'
+# Without a cluster handoff or a reachable API, must-gather cannot explain the
+# failure. The nodes trust the cluster profile key, which only this pod holds,
+# so reach them through the EC2 host. Collect control-plane container logs and
+# node journals.
+if [[ ( ! -s "${SHARED_DIR}/kubeconfig" || -e "${ARTIFACT_DIR}/host/cluster-api-unavailable" ) &&
+  -s "${ARTIFACT_DIR}/host/node-hosts.txt" ]]; then
+  echo 'No reachable cluster API; collecting node logs through the EC2 host (up to 4 minutes per node)'
   printf -v proxy_command 'ssh %s-W %%h:%%p %q' "$(printf '%q ' "${SSHOPTS[@]}")" "${remote}"
   while read -r ip name _ || [[ -n "${ip:-}" ]]; do
     if [[ ! "${ip}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ || ! "${name}" =~ ^[a-z0-9-]+$ ]]; then
