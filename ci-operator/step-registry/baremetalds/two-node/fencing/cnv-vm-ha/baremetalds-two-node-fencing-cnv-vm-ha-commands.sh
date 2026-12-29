@@ -32,12 +32,28 @@ declare -A NODE_IP
 NODE_IP["${NODE_0}"]="${NODE_0_IP}"
 NODE_IP["${NODE_1}"]="${NODE_1_IP}"
 
+# SSH to a cluster node via the hypervisor, retrying on transient failures so
+# a brief sshd/network blip fails the step only when the node is genuinely
+# unreachable. All commands passed here are idempotent (pcs status/stonith
+# updates, journalctl reads, pcs resource cleanup).
 run_on_node() {
   local node="$1"
   shift
   local ip="${NODE_IP[${node}]}"
-  ssh "${SSHOPTS[@]}" "root@${IP}" \
-    "ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null core@${ip} 'sudo bash -c \"$*\"'"
+  local attempt rc
+  rc=0
+  for attempt in 1 2 3; do
+    if ssh "${SSHOPTS[@]}" "root@${IP}" \
+        "ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null core@${ip} 'sudo bash -c \"$*\"'"; then
+      return 0
+    fi
+    rc=$?
+    if [[ "${attempt}" -lt 3 ]]; then
+      echo "SSH to ${node} failed (rc=${rc}); retrying in 30s (attempt ${attempt}/3)..."
+      sleep 30
+    fi
+  done
+  return "${rc}"
 }
 
 collect_rbd_diagnostics() {
@@ -165,6 +181,31 @@ etcd_start_timeout_count() {
   fi
   { grep -i etcd || true; } | scan_etcd_start_timeouts "${node}"
 }
+
+# -------------------------------------------------------------------------
+# Wait out the MCO rollout triggered by CNV's psi-karg MachineConfigs
+#
+# HCO applies 99-openshift-machineconfig-{master,worker}-psi-karg (psi=1)
+# shortly after CNV deployment, which re-renders the machine configs and
+# forces an MCO rolling reboot of every node. Fencing a node in the middle
+# of that rollout breaks the pcs SSH access: in rehearse 90327 build
+# 2132848829815328768 the update rebooted the surviving node 75 seconds
+# into this step and every ssh to it returned "Connection refused".
+# Give the MCO a grace period to start (or skip) the update, then require
+# the master pool Updated and both nodes Ready before touching pacemaker.
+# -------------------------------------------------------------------------
+echo "--- Waiting for MachineConfigPools to settle ---"
+deadline=$((SECONDS + 300))
+while [[ ${SECONDS} -lt ${deadline} ]]; do
+  updating=$(oc get mcp master -o jsonpath='{.status.conditions[?(@.type=="Updating")].status}' 2>/dev/null || true)
+  if [[ "${updating}" == "True" ]]; then
+    echo "MCO update in progress on the master pool; waiting for the rollout to complete..."
+    break
+  fi
+  sleep 20
+done
+oc wait mcp/master --for=condition=Updated --timeout=45m
+oc wait "node/${NODE_0}" "node/${NODE_1}" --for=condition=Ready --timeout=15m
 
 # -------------------------------------------------------------------------
 # Wait for the virtualization StorageClass
@@ -314,8 +355,7 @@ recover_fenced_node() {
 
   sleep 30
 
-  run_on_node "${SURVIVE_NODE}" \
-    "pcs stonith update ${FENCE_NODE}_redfish action=reboot --force" || true
+  run_on_node "${SURVIVE_NODE}" "pcs property set stonith-action=reboot" || true
 
   oc wait "node/${FENCE_NODE}" --for=condition=Ready --timeout=10m || true
 
@@ -333,14 +373,17 @@ echo "--- Fencing ${FENCE_NODE} ---"
 echo "Pre-fence pcs status:"
 run_on_node "${SURVIVE_NODE}" "pcs status" || true
 
-echo "Setting STONITH action to off for ${FENCE_NODE}..."
-run_on_node "${SURVIVE_NODE}" \
-  "pcs stonith update ${FENCE_NODE}_redfish action=off --force"
+# Force power-off fencing cluster-wide. pacemaker's stonith-action property
+# defaults to reboot: if the cluster triggers fencing during the test, the
+# node would be powered off and straight back on. With stonith-action=off
+# the fenced node stays powered off until recover_fenced_node restores the
+# default.
+run_on_node "${SURVIVE_NODE}" "pcs property set stonith-action=off"
 RECOVERY_NEEDED=true
 
-echo "Fencing ${FENCE_NODE}..."
+echo "Fencing ${FENCE_NODE} (power-off)..."
 run_on_node "${SURVIVE_NODE}" \
-  "pcs stonith fence ${FENCE_NODE}"
+  "pcs stonith fence ${FENCE_NODE} --off"
 
 echo "Waiting for pcs to confirm etcd running on ${SURVIVE_NODE} and stopped on ${FENCE_NODE}..."
 FENCE_CONFIRMED=false
@@ -365,6 +408,16 @@ if [[ "${FENCE_CONFIRMED}" != "true" ]]; then
   exit 1
 fi
 
+echo "Verifying ${FENCE_NODE} stays powered off..."
+FENCE_VM="ostest_${FENCE_NODE//-/_}"
+FENCE_STATE=$(ssh "${SSHOPTS[@]}" "root@${IP}" "virsh -c qemu:///system domstate ${FENCE_VM}" 2>/dev/null || true)
+echo "Fenced node domain state: ${FENCE_STATE:-unreachable}"
+if [[ "${FENCE_STATE}" != "shut off" ]]; then
+  echo "ERROR: ${FENCE_NODE} did not stay powered off after fencing (state: ${FENCE_STATE:-unknown}). The failover scenario is invalid: a node that comes back lets the scheduler place the replacement VM onto it."
+  collect_rbd_diagnostics "fence-did-not-hold"
+  exit 1
+fi
+
 echo "Waiting for ${FENCE_NODE} to become NotReady..."
 oc wait "node/${FENCE_NODE}" --for=condition=Ready=False --timeout=5m || \
   oc wait "node/${FENCE_NODE}" --for=condition=Ready=Unknown --timeout=5m || true
@@ -381,8 +434,11 @@ collect_rbd_diagnostics "post-fencing"
 # Verify VM migrated to the surviving node
 # -------------------------------------------------------------------------
 echo "--- Verifying VM migration ---"
-echo "Waiting up to 600s for VM to be Running on ${SURVIVE_NODE}..."
-VM_MIGRATE_DEADLINE=$((SECONDS + 600))
+# The surviving node must force a new etcd cluster after the fence (~6-9 min
+# observed) before the API server, scheduler, and ceph-csi stabilize enough
+# to place the replacement VM; 600s was too tight for that window.
+echo "Waiting up to 1200s for VM to be Running on ${SURVIVE_NODE}..."
+VM_MIGRATE_DEADLINE=$((SECONDS + 1200))
 while [[ ${SECONDS} -lt ${VM_MIGRATE_DEADLINE} ]]; do
   VMI_STATUS=$(oc get vmi test-vm-ha -n default -o jsonpath='{.status.phase}' 2>/dev/null || true)
   VMI_CURRENT_NODE=$(oc get vmi test-vm-ha -n default -o jsonpath='{.status.nodeName}' 2>/dev/null || true)

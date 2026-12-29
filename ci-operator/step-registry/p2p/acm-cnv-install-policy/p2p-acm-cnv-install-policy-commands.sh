@@ -568,14 +568,17 @@ ${cnvDecentralizedLiveMigrationLine}
                 spec:
                   imagePullPolicy: IfNotPresent
                   storagePools:
+                    # No pvcTemplate on purpose. With one, HPP provisions a PVC
+                    # per node and binds it to whatever StorageClass is default
+                    # when the pool is created. This policy runs before
+                    # p2p-install-odf-spokes, so no ODF class exists yet and the
+                    # pools land on gp3-csi. EBS is single-attach, so replacing a
+                    # pool pod during the upgrade's node drain yields
+                    # FailedAttachVolume "volume attachment is being deleted".
+                    # Without a pvcTemplate, HPP serves straight from the host
+                    # path and creates no PVC to attach.
                     - name: local
                       path: /var/hpvolumes
-                      pvcTemplate:
-                        accessModes:
-                          - ReadWriteOnce
-                        resources:
-                          requests:
-                            storage: 50Gi
                   workload:
                     nodeSelector:
                       kubernetes.io/os: linux

@@ -54,49 +54,25 @@ resolve_must_gather_image() {
 }
 
 echo "=========================================="
-echo "Sandboxed Containers Operator - Optional Must-Gather"
+echo "Sandboxed Containers Operator - Must-Gather"
 echo "=========================================="
 
 # Check if must-gather is enabled
-if [[ "${ENABLE_MUST_GATHER:-true}" != "true" ]]; then
+if [[ "${ENABLE_MUST_GATHER:-true}" == "false" ]]; then
     echo "Must-gather collection is disabled (ENABLE_MUST_GATHER=${ENABLE_MUST_GATHER:-})"
     echo "Skipping must-gather step"
     exit 0
 fi
 
-# Check if we should only run on failure
-if [[ "${MUST_GATHER_ON_FAILURE_ONLY:-false}" == "true" ]]; then
-    echo "Must-gather configured to run only on test failures"
-
-    # Check for test failure indicators
-    # Method 1: Check for JUnit test results with failures
-    if find "${ARTIFACT_DIR}" -name "junit_*.xml" -type f 2>/dev/null | head -1 | xargs grep -q 'failures="[1-9]' 2>/dev/null; then
-        echo "Found JUnit test failures"
-    # Method 2: Check for specific failure marker files that might be created by test steps
-    elif [[ -f "${SHARED_DIR}/test-failures" ]] || [[ -f "${ARTIFACT_DIR}/test-failures" ]]; then
-        echo "Found test failure marker file"
-    # Method 3: Check for non-zero exit codes in test logs (common pattern)
-    elif find "${ARTIFACT_DIR}" -name "*test*.log" -type f -exec grep -l "exit code: [1-9]" {} \; 2>/dev/null | head -1 >/dev/null; then
-        echo "Found non-zero exit codes in test logs"
-    else
-        echo "No test failures detected, skipping must-gather collection"
-        echo "Use MUST_GATHER_ON_FAILURE_ONLY=false to always collect must-gather"
-        exit 0
-    fi
-
-    echo "Test failures detected, proceeding with must-gather collection"
-fi
-
 echo "Must-gather collection is enabled"
 echo "MUST_GATHER_IMAGE: ${MUST_GATHER_IMAGE:-}"
 echo "MUST_GATHER_TIMEOUT: ${MUST_GATHER_TIMEOUT:-35m}"
-echo "MUST_GATHER_ON_FAILURE_ONLY: ${MUST_GATHER_ON_FAILURE_ONLY:-false}"
 
 # Ensure we have a kubeconfig
 if test ! -f "${KUBECONFIG}"
 then
-	echo "No kubeconfig, so no point in calling must-gather."
-	exit 0
+	echo "ERROR: No kubeconfig; cannot collect must-gather." >&2
+	exit 1
 fi
 
 # For disconnected or otherwise unreachable environments, we want to

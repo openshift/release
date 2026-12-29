@@ -11,16 +11,29 @@ resources:
 tests:
 - as: bulk-triage-regressions
   cron: 0 7 * * 1-5
+  job_queue_name: openshift-eng-ai-helpers-bulk-triage-writers
   steps:
     env:
       CLAUDE_MODEL: claude-opus-5
       TRIAGE_COMPONENTS: all
       TRIAGE_EXISTING_ONLY: "true"
-      TRIAGE_VIEW: 5.1-main
+      TRIAGE_RELEASE_ROLE: dev
+    test:
+    - ref: openshift-claude-bulk-triage
+- as: bulk-triage-regressions-stabilization
+  cron: 0 9 * * 1-5
+  job_queue_name: openshift-eng-ai-helpers-bulk-triage-writers
+  steps:
+    env:
+      CLAUDE_MODEL: claude-opus-5
+      TRIAGE_COMPONENTS: all
+      TRIAGE_EXISTING_ONLY: "true"
+      TRIAGE_RELEASE_ROLE: stabilization
     test:
     - ref: openshift-claude-bulk-triage
 - as: bulk-triage-ga
   cron: 0 5 * * 1,3,5
+  job_queue_name: openshift-eng-ai-helpers-bulk-triage-writers
   steps:
     env:
       CLAUDE_MODEL: claude-opus-5

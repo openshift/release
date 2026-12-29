@@ -18,6 +18,13 @@ else
     cp test/e2e/manifest.yaml ${SHARED_DIR}/${TEST_CSI_DRIVER_MANIFEST}
 fi
 
+# Prefer the new job parameter, then the legacy alias while private configs sync.
+# Both explicit parameters take precedence over the provider default.
+MANILA_SHARE_NETWORK_ID="${OPENSTACK_SHARE_NETWORK_ID:-${MANILA_SHARE_NETWORK_ID:-}}"
+if [[ -z "${MANILA_SHARE_NETWORK_ID:-}" && -f "${SHARED_DIR}/OPENSTACK_SHARE_NETWORK_ID" ]]; then
+    MANILA_SHARE_NETWORK_ID="$(<"${SHARED_DIR}/OPENSTACK_SHARE_NETWORK_ID")"
+fi
+
 # For DHSS=true environments (driver_handles_share_servers=true), we need to create
 # a new StorageClass with the shareNetworkID parameter. StorageClass parameters are
 # immutable, so we can't patch the existing csi-manila-default StorageClass.
@@ -48,6 +55,15 @@ EOF
 
     echo "StorageClass manifest created at ${SHARED_DIR}/manila-sharenetwork-storageclass.yaml:"
     cat ${SHARED_DIR}/manila-sharenetwork-storageclass.yaml
+
+    # Workflows can explicitly select the cluster that runs the Manila tests.
+    if [[ -n "${MANILA_KUBECONFIG_FILE:-}" ]]; then
+        export KUBECONFIG="${SHARED_DIR}/${MANILA_KUBECONFIG_FILE}"
+        if [[ ! -s "${KUBECONFIG}" ]]; then
+            echo "Missing or empty kubeconfig for Manila tests: ${MANILA_KUBECONFIG_FILE}" >&2
+            exit 1
+        fi
+    fi
 
     # Apply the StorageClass to the cluster
     echo "Applying StorageClass to the cluster..."

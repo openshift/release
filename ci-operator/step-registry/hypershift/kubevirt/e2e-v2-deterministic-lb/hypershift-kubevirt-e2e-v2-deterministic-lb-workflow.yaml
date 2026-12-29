@@ -1,0 +1,57 @@
+workflow:
+  as: hypershift-kubevirt-e2e-v2-deterministic-lb
+  documentation: |-
+    Verifies Day 1 deterministic API LoadBalancer IPv4 assignment for a
+    KubeVirt HostedCluster with MetalLB on bare-metal OVN (CNTRLPLANE-5201,
+    TC-001). The dedicated IPv4 pool belongs to the leased management cluster.
+  steps:
+    allow_best_effort_post_steps: false
+    pre:
+    - chain: baremetalds-ofcir-pre
+    - ref: enable-qe-catalogsource
+    - ref: deploy-konflux-operator
+    - chain: hypershift-kubevirt-baremetalds-lvm
+    - chain: hypershift-kubevirt-baremetalds-metallb
+    - chain: hypershift-kubevirt-baremetalds-odf
+    - ref: hypershift-kubevirt-install
+    - ref: hypershift-install
+    - ref: hypershift-kubevirt-deterministic-lb-create
+    - ref: hypershift-kubevirt-baremetalds-proxy
+    - ref: hypershift-kubevirt-health-check
+    test:
+    - ref: hypershift-kubevirt-deterministic-lb-run
+    post:
+    - chain: hypershift-dump
+    - chain: hypershift-kubevirt-destroy
+    - chain: baremetalds-ofcir-post
+    env:
+      CLUSTERTYPE: host_384gb_el9
+      CLOUD_PROVIDER: BareMetal
+      CNV_SUBSCRIPTION_SOURCE: redhat-operators
+      DEVSCRIPTS_CONFIG: |
+        IP_STACK=v4
+        NETWORK_TYPE=OVNKubernetes
+        NUM_WORKERS=0
+        NUM_MASTERS=3
+        MASTER_VCPU=16
+        MASTER_MEMORY=81920
+        MASTER_DISK=300
+        VM_EXTRADISKS=true
+        VM_EXTRADISKS_LIST="vda vdb"
+        VM_EXTRADISKS_SIZE=250G
+      KONFLUX_DEPLOY_CATALOG_SOURCE: "true"
+      KONFLUX_DEPLOY_OPERATORS: "true"
+      KONFLUX_DEPLOY_SUBSCRIPTION: "false"
+      KONFLUX_TARGET_FBC_TAGS: ocp__5.1__metallb-rhel9-operator,ocp__5.1__ose-local-storage-rhel9-operator
+      KONFLUX_TARGET_OPERATORS: ""
+      LOCAL_STORAGE_OPERATOR_SUB_SOURCE: ocp--5.1--ose-local-storage-rhel9-operator-konflux
+      LVM_OPERATOR_SUB_CHANNEL: stable-5.1
+      LVM_OPERATOR_SUB_INSTALL_NAMESPACE: openshift-lvm-storage
+      LVM_OPERATOR_SUB_SOURCE: lvm-catalogsource
+      LVM_SUB_TARGET_NAMESPACES: openshift-lvm-storage
+      METALLB_OPERATOR_SUB_SOURCE: ocp--5.1--metallb-rhel9-operator-konflux
+      ODF_OPERATOR_SUB_CHANNEL: stable-4.22
+      ODF_OPERATOR_SUB_SOURCE: redhat-operators-v4-22
+      REDHAT_OPERATORS_INDEX_TAG: v4.22
+      SKIP_QE_APP_REGISTRY: "true"
+      TECH_PREVIEW_NO_UPGRADE: "true"

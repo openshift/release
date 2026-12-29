@@ -57,7 +57,8 @@ ref:
     post-step. When tests failed it also copies the JUnit XMLs there as qe-agent-junit-<i>.xml, reduced
     with xsltproc so they fit SHARED_DIR's 1 MiB Kubernetes Secret limit: <system-out>/<system-err> is
     stripped from passing testcases and failing testcases stay complete. Images built before libxslt was
-    installed have no xsltproc and skip the copy. The qe-agent wrapper moves the copies out of SHARED_DIR
-    before the agent runs. The copies are dropped when they still do not fit, which is recorded as
-    junit_truncated in the context file, and the full reports always stay in ARTIFACT_DIR, where Prow
-    uploads them.
+    installed have no xsltproc and skip the copy. The output of the failed tests is copied too, as
+    qe-agent-test-output.log.gz, unless SHARED_DIR would reach 700 KiB with it. The qe-agent wrapper
+    moves the copies out of SHARED_DIR before the agent runs. The JUnit copies are dropped when they
+    still do not fit, which is recorded as junit_truncated in the context file, and the full reports
+    always stay in ARTIFACT_DIR, where Prow uploads them.

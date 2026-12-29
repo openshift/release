@@ -650,6 +650,7 @@ periodics:
       - |-
         --query=org:openshift
         -repo:openshift/hypershift
+        -repo:openshift/image-based-install-operator
         is:pr
         is:open
         comments:<2500
@@ -711,6 +712,7 @@ periodics:
       - |-
         --query=org:openshift
         -repo:openshift/hypershift
+        -repo:openshift/image-based-install-operator
         is:pr
         is:open
         comments:<2500
@@ -770,6 +772,7 @@ periodics:
         repo:openshift-eng/ai-helpers
         repo:openshift-kni/cnf-features-deploy
         repo:ComplianceAsCode/compliance-operator
+        repo:stolostron/siteconfig
         is:pr
         is:open
         comments:<2500
@@ -834,6 +837,8 @@ periodics:
         repo:openshift-eng/ai-helpers
         repo:openshift-kni/cnf-features-deploy
         repo:ComplianceAsCode/compliance-operator
+        repo:openshift/image-based-install-operator
+        repo:stolostron/siteconfig
         is:pr
         is:open
         comments:<2500
@@ -897,6 +902,8 @@ periodics:
         repo:openshift-eng/ai-helpers
         repo:openshift-kni/cnf-features-deploy
         repo:ComplianceAsCode/compliance-operator
+        repo:openshift/image-based-install-operator
+        repo:stolostron/siteconfig
         is:pr
         is:open
         comments:<2500
@@ -1385,7 +1392,7 @@ periodics:
       - --config=core-services/prow/02_config/_release-bumper.yaml
       command:
       - /ko-app/generic-autobumper
-      image: us-docker.pkg.dev/k8s-infra-prow/images/generic-autobumper:v20261214-b8e11f064
+      image: us-docker.pkg.dev/k8s-infra-prow/images/generic-autobumper:v20261227-52df65096
       imagePullPolicy: IfNotPresent
       name: autobump
       resources:
@@ -1420,7 +1427,7 @@ periodics:
       - --config=../release/core-services/prow/02_config/_ci-tools-bumper.yaml
       command:
       - /ko-app/generic-autobumper
-      image: us-docker.pkg.dev/k8s-infra-prow/images/generic-autobumper:v20261214-b8e11f064
+      image: us-docker.pkg.dev/k8s-infra-prow/images/generic-autobumper:v20261227-52df65096
       imagePullPolicy: IfNotPresent
       name: autobump
       resources:
@@ -1642,6 +1649,7 @@ periodics:
       - --plugin-config=core-services/prow/02_config/_plugins.yaml
       - --ignore-repo=ci-operator/config/openshift/velero
       - --ignore-repo=opendatahub-io/manifests
+      - --ignore-repo=openshift-kni/lifecycle-agent
       - --ignore-repo=openshift/cloud-network-config-controller
       - --ignore-repo=openshift/cluster-api-provider-kubevirt
       - --ignore-repo=openshift/cluster-network-operator
@@ -1739,7 +1747,7 @@ periodics:
           secretKeyRef:
             key: appid
             name: openshift-prow-github-app
-      image: us-docker.pkg.dev/k8s-infra-prow/images/branchprotector:v20261214-b8e11f064
+      image: us-docker.pkg.dev/k8s-infra-prow/images/branchprotector:v20261227-52df65096
       imagePullPolicy: Always
       name: ""
       resources:
@@ -1797,7 +1805,7 @@ periodics:
           secretKeyRef:
             key: appid
             name: openshift-prow-github-app
-      image: us-docker.pkg.dev/k8s-infra-prow/images/branchprotector:v20261214-b8e11f064
+      image: us-docker.pkg.dev/k8s-infra-prow/images/branchprotector:v20261227-52df65096
       imagePullPolicy: Always
       name: ""
       resources:
@@ -1902,7 +1910,7 @@ periodics:
           --github-allowed-burst=600 \
           --allow-repo-archival \
           --ignore-enterprise-teams
-      image: us-docker.pkg.dev/k8s-infra-prow/images/peribolos:v20261214-b8e11f064
+      image: us-docker.pkg.dev/k8s-infra-prow/images/peribolos:v20261227-52df65096
       imagePullPolicy: Always
       name: ""
       resources:
@@ -1934,7 +1942,7 @@ periodics:
       - --kubeconfig-suffix=config
       command:
       - hack/config-bootstrapper.sh
-      image: us-docker.pkg.dev/k8s-infra-prow/images/config-bootstrapper:v20261214-b8e11f064
+      image: us-docker.pkg.dev/k8s-infra-prow/images/config-bootstrapper:v20261227-52df65096
       imagePullPolicy: Always
       name: ""
       resources:
@@ -2045,7 +2053,6 @@ periodics:
         set -o errexit
         set -o nounset
         set -o pipefail
-        dnf install -y git
         export HOME=/tmp
         cd /tmp
         # Avoid putting credentials in argv/env/logs
@@ -2062,7 +2069,7 @@ periodics:
         git_cmd push
       command:
       - /bin/bash
-      image: quay-proxy.ci.openshift.org/openshift/ci:ocp_cli-jq_latest
+      image: quay.io/openshift/ci:ci_git_latest
       imagePullPolicy: Always
       name: ""
       resources:
@@ -2145,6 +2152,7 @@ periodics:
       - --current-release=5.2
       - --future-release=4.23
       - --future-release=5.3
+      - --exclude-repo=openshift/openshift-tests-private
       command:
       - blocking-issue-creator
       env:
@@ -2514,7 +2522,7 @@ periodics:
       - --dry-run=false
       command:
       - /ko-app/invitations-accepter
-      image: us-docker.pkg.dev/k8s-infra-prow/images/invitations-accepter:v20261214-b8e11f064
+      image: us-docker.pkg.dev/k8s-infra-prow/images/invitations-accepter:v20261227-52df65096
       imagePullPolicy: Always
       name: ""
       resources:
@@ -2546,7 +2554,7 @@ periodics:
       - --dry-run=false
       command:
       - /ko-app/invitations-accepter
-      image: us-docker.pkg.dev/k8s-infra-prow/images/invitations-accepter:v20261214-b8e11f064
+      image: us-docker.pkg.dev/k8s-infra-prow/images/invitations-accepter:v20261227-52df65096
       imagePullPolicy: Always
       name: ""
       resources:
@@ -2578,7 +2586,7 @@ periodics:
       - --dry-run=false
       command:
       - /ko-app/invitations-accepter
-      image: us-docker.pkg.dev/k8s-infra-prow/images/invitations-accepter:v20261214-b8e11f064
+      image: us-docker.pkg.dev/k8s-infra-prow/images/invitations-accepter:v20261227-52df65096
       imagePullPolicy: Always
       name: ""
       resources:
@@ -3545,7 +3553,7 @@ periodics:
         requests:
           cpu: 500m
 - agent: kubernetes
-  cluster: app.ci
+  cluster: core-ci
   cron: '@daily'
   decorate: true
   decoration_config:
@@ -3767,7 +3775,7 @@ periodics:
         git remote add origin "https://openshift-ci-robot:${GH_TOKEN}@github.com/openshift/openshift-mcp-server.git" 2>/dev/null \
             || git remote set-url origin "https://openshift-ci-robot:${GH_TOKEN}@github.com/openshift/openshift-mcp-server.git"
 
-        make sync-upstream-pr
+        XDG_DATA_HOME=/tmp/.local/share make sync-upstream-pr
       command:
       - /bin/bash
       image: quay-proxy.ci.openshift.org/openshift/ci:ocp_builder_rhel-9-golang-1.27-openshift-5.2

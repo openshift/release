@@ -37,6 +37,21 @@ tests:
     group: ols-codecov-token
     mount_path: /tmp/secret
   skip_if_only_changed: ^docs/|\.md$|^\.tekton/|^\.github/|^hack/|^(?:.*/)?(?:\.gitignore|\.snyk|\.dockerignore|OWNERS|PROJECT|LICENSE)$
+- as: integration
+  capabilities:
+  - arm64
+  commands: |
+    export CODECOV_TOKEN=$(cat /tmp/secret/CODECOV_TOKEN)
+    make install-deps && make install-deps-test && make test-integration
+  container:
+    from: src
+  node_architecture: arm64
+  optional: true
+  secret:
+    collection: openshift-lightspeed-service-creds
+    group: ols-codecov-token
+    mount_path: /tmp/secret
+  skip_if_only_changed: ^docs/|\.md$|^\.tekton/|^\.github/|^hack/|^(?:.*/)?(?:\.gitignore|\.snyk|\.dockerignore|OWNERS|PROJECT|LICENSE)$
 - as: e2e-ols-cluster-periodics
   cluster_claim:
     architecture: arm64

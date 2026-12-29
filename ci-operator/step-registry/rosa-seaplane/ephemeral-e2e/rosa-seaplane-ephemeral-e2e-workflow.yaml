@@ -7,29 +7,34 @@ workflow:
     - ref: rosa-seaplane-image-push
     - ref: rosa-seaplane-provision
     test:
-    - ref: rosa-seaplane-e2e
+    - ref: rosa-seaplane-e2e-env
+    - ref: rosa-seaplane-e2e-run
     post:
     - ref: rosa-seaplane-teardown
   documentation: |-
-    Provisions an ephemeral rosa-seaplane environment with an optional
-    component image override, runs e2e tests, and tears down the environment.
+    Provisions an ephemeral rosa-seaplane environment and runs the parallel
+    e2e flow: rosa-seaplane-e2e-env resolves the environment and the pinned
+    suite commits into e2e.env (readiness-gated), then rosa-seaplane-e2e-run
+    checks out each suite repo at its pin — or the job's own source (PR
+    merged into base) for the repo whose CI runs the job — and runs the
+    selected suites in parallel via their ci/e2e/<suite>/run entry points,
+    with per-suite artifacts, timeouts and the platform hooks
+    (before-suites.sh / after-suites.sh).
 
-    When triggered from rosa-seaplane-api, the e2e step auto-detects
-    the PR's fork repo and branch via the GitHub API, so test changes in the
-    PR are picked up automatically (including from forks). A component can
-    also set a child chart's source.targetRevision to PR_SOURCE_SHA in its
-    override so Argo CD deploys the chart from the same PR. When triggered
-    from rosa-seaplane itself, the environment is provisioned from the PR's
-    head branch and every step runs the PR's code.
+    Component image overrides (ROSA_REGIONAL_COMPONENTS): CI images are
+    pushed and deep-merged into their target values files before
+    provisioning.
 
     Usage from a CI config:
       tests:
       - as: on-demand-e2e
+        always_run: false
         steps:
           workflow: rosa-seaplane-ephemeral-e2e
           dependencies:
             CI_IMAGE_1: <pipeline-image-name>
           env:
+            E2E_SUITES: <space-separated-suites>
             ROSA_REGIONAL_COMPONENTS: |
               - image: CI_IMAGE_1
                 repo: quay.io/rrp-dev-ci/<component>
@@ -40,8 +45,16 @@ workflow:
     For chart changes in the component PR, include
     `seaplane.source.targetRevision: PR_SOURCE_SHA` in the override.
 
+    E2E_SUITES selects suites (default: api zoa rosa-cli monitoring
+    lifecycle); pick the subset a repo's changes can affect.
+    E2E_SUITE_ENV passes KEY=VALUE overrides through to the suites (for
+    example ZOA_E2E_TARGET=test-e2e-smoke for the cheap zoa subset), and
+    E2E_SUITE_TIMEOUT bounds each suite. See the rosa-seaplane e2e
+    documentation for the full contract.
+
     Set OCP_RELEASE_STREAM (e.g. "5.1.0-0.nightly-multi") to run against the
     latest accepted OCP payload of a release controller stream instead of the
     e2e default. See rosa-seaplane-resolve-ocp-image for the values,
     including "ocp-branch-nightly" and "ocp-branch-candidate" for repos whose
-    branches track OCP versions.
+    branches track OCP versions. The resolved pullspec reaches the suites as
+    OCP_IMAGE through e2e.env; the rosa-cli suite family consumes it.

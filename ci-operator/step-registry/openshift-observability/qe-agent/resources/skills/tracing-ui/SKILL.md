@@ -34,16 +34,13 @@ Read `${SHARED_DIR}/qe-agent-context.json`, written by the test step at exit:
 
 Fetch `https://raw.githubusercontent.com/openshift/release/main/ci-operator/step-registry/<step_script_ref>`. Everything before the first `npx cypress run` / `npm run` is **setup** (clone, IDP/htpasswd, env vars, `npm install`); the rest is **test execution**.
 
-## Step 0a — Verify Cluster Stability
-
-Mandatory, before Step 0b. Read `/tmp/qe-agent-modules/cluster-stability.md` and follow it. If missing: poll `oc get machineconfigpools.machineconfiguration.openshift.io` every 60s for up to 20 minutes until every pool is `UPDATED=True`, `UPDATING=False`, `DEGRADED=False`; if pools are listed but never become ready, classify `CLUSTER_INSTABILITY` (Step 5d) and skip to Step 6; if the query itself keeps failing, record the MCP status as unavailable, recommend a rerun and skip to Step 6.
-
 ## Step 0b — Re-establish the Test Environment
 
 Export the `env` vars, then run the script's setup section (up to the first `npx cypress run`) with these adaptations:
 
 | Script pattern | Adaptation |
 |---|---|
+| `copyArtifacts` and its `trap` | Skip — it writes to `SHARED_DIR` |
 | `cp -R /tmp/<name>` (image mount) | `git clone --branch main --single-branch <repo> <dest>` — URL/branch from the step script |
 | `kubectl create -f <url>` (CRDs) | `kubectl apply -f <url>` — `create` fails if it exists |
 | `oc patch csv ...` | Skip — already patched; verify with `oc get csv -n openshift-cluster-observability-operator` |
@@ -56,7 +53,7 @@ Then continue with Steps 1–6 in the cloned repo. If `qe-agent-context.json` is
 
 ## Step 1 — Parse JUnit XMLs and Identify Failures
 
-Mandatory. Read `/tmp/qe-agent-modules/junit-triage.md` and follow it. Typical shared root causes here: plugin not loaded, auth failure, UI not responding, network error, a failed `before` hook. Pattern signals: the same error string (`Cannot read properties of null`, `401 Unauthorized`) or the same failing Cypress command (`cy.visit`, `cy.get`). If missing: read `${QE_JUNIT_DIR}/qe-agent-junit-*.xml`, extract each suite name and failed `<testcase>` (`<failure>`/`<error>` message and full text), group by suite, and exit with a clear message if there are no files. If more than 5 tests fail, look for one shared root cause and diagnose the simplest failing test as the representative (Steps 2–5); with no pattern, diagnose individually, capped at 3. Write any pattern conclusion near the top of `${ARTIFACT_DIR}/qe-agent-analysis.md`.
+Mandatory. Read `/tmp/qe-agent-modules/junit-triage.md` and follow it. Typical shared root causes here: plugin not loaded, auth failure, UI not responding, network error, a failed `before` hook. Pattern signals: the same error string (`Cannot read properties of null`, `401 Unauthorized`) or the same failing Cypress command (`cy.visit`, `cy.get`). If missing: read `${QE_JUNIT_DIR}/qe-agent-junit-*.xml`, extract each suite name and failed `<testcase>` (`<failure>`/`<error>` message and full text), group by suite, and take the failures that the XML files do not show from `${QE_JUNIT_DIR}/qe-agent-test-output.log`. Exit with a clear message only if no XML file has a failure and that log does not exist. When `junit_truncated` is `true` in `${SHARED_DIR}/qe-agent-context.json`, some reports were not copied: say so and name the path in `junit_full_report`. If more than 5 tests fail, look for one shared root cause and diagnose the simplest failing test as the representative (Steps 2–5); with no pattern, diagnose individually, capped at 3. Write any pattern conclusion near the top of `${ARTIFACT_DIR}/qe-agent-analysis.md`.
 
 ---
 
@@ -176,7 +173,7 @@ Classify as `TEST_ISSUE` when the test itself is wrong or stale:
 
 ### Cluster Instability indicators
 
-Before `CLUSTER_INSTABILITY`, rule out a tight COO reconciliation loop with debug logging:
+Before `CLUSTER_INSTABILITY`, rule out a tight COO reconciliation loop with debug logging (when `settled=false`, read the existing logs instead):
 
 ```bash
 COO_NS="$(oc get pods --all-namespaces -l app.kubernetes.io/name=observability-operator \
@@ -195,7 +192,7 @@ oc logs -n "${COO_NS}" deploy/observability-operator --tail=500 \
   | grep -E '"reconcileID"|"Reconciling"|"requeue"|"error"' | head -100
 ```
 
-Mandatory. Read `/tmp/qe-agent-modules/cluster-instability.md` (loop indicators and the four conditions for `CLUSTER_INSTABILITY`) and follow it. If missing: classify `CLUSTER_INSTABILITY` only when the MCPs were updating (or operator restarts correlate with the rollout) at the original run, all reruns pass cleanly and faster, and neither a test defect nor a reconciliation loop explains the failure; a loop is a `PRODUCT_BUG` (Step 5b); otherwise it takes precedence over `FLAKY` (Step 5d).
+Mandatory. Read `/tmp/qe-agent-modules/cluster-instability.md` (the evidence `CLUSTER_INSTABILITY` needs, and the loop indicators) and follow it. If missing: classify `CLUSTER_INSTABILITY` (Step 5d) only when a cluster disruption (node drained or NotReady, pod evicted, API server unavailable) hit the failing step at the time it failed, shown by the output or events of the original run, and neither the failing test itself, a test defect nor a reconciliation loop (a `PRODUCT_BUG`, Step 5b) explains it. MachineConfigPools that are updating now, or reruns that pass, are not evidence. No cause found and no complete, mixed loop: `UNDETERMINED`, no fix.
 
 ---
 
@@ -211,19 +208,19 @@ Mandatory. Read `/tmp/qe-agent-modules/test-fix-export.md` and follow "Fix a tes
 
 ## Step 5b — If PRODUCT_BUG: Write Bug Report
 
-Mandatory. Read `/tmp/qe-agent-modules/product-bug-report.md` and follow it. Affected component: Cluster Observability Operator / Distributed Tracing Console Plugin, namespace: the COO namespace. If missing: write `${ARTIFACT_DIR}/bug-report.md` (AI-Generated Content banner as in Step 5a; Summary, Affected component, Reproduction, Observed behavior, Expected behavior, Evidence, Suggested severity) and `${ARTIFACT_DIR}/jira-payload.json` via `jq -n --arg`: `summary` (`[qe-agent]` prefix, ≤ 255 characters), `description` (the report in Jira wiki notation, starting with `*Severity:* <level>`) and `severity`. Redact credentials, tokens, passwords and SHA-256 digests as `[REDACTED]`.
+Mandatory. Read `/tmp/qe-agent-modules/product-bug-report.md` and follow it. Affected component: Cluster Observability Operator / Distributed Tracing Console Plugin, namespace: the COO namespace. If missing: write `${ARTIFACT_DIR}/bug-report.md` (AI-Generated Content banner as in Step 5a; Summary, Affected component, Reproduction, Observed behavior, Expected behavior, Evidence, Suggested severity) and `${ARTIFACT_DIR}/jira-payload.json` via `jq -n --arg`: `summary` (`[qe-agent]` prefix, ≤ 255 characters), `description` (the report in Jira wiki notation, starting with `*Severity:* <level>`), `severity` and `tests` (`$ARGS.positional`, with the exact JUnit `name` of each `PRODUCT_BUG` test, and of every test that shares its root cause, after `--args`). Redact credentials, tokens, passwords and SHA-256 digests as `[REDACTED]`.
 
 ---
 
 ## Step 5c — If FLAKY: Fix and Export
 
-Mandatory. Read `/tmp/qe-agent-modules/test-fix-export.md` and follow "Fix a flaky test" and "Export the fix". If missing: make the minimal change that removes the race (no blanket retries), export as in Step 5a, and put the pass/fail pattern from the 4 reruns in `CHANGES.md`. Typical fixes: `cy.intercept()` + `cy.wait('@alias')` before asserting post-API UI state, `.should('be.visible')` with a timeout, condition-based waits instead of `cy.wait(<ms>)`.
+Mandatory. Read `/tmp/qe-agent-modules/test-fix-export.md` and follow "Fix a flaky test" and "Export the fix". If missing: only if you can name the race, make the minimal change that removes it (no blanket retries), export as in Step 5a, and put the pass/fail pattern from the 4 reruns in `CHANGES.md`. Typical fixes: `cy.intercept()` + `cy.wait('@alias')` before asserting post-API UI state, `.should('be.visible')` with a timeout, condition-based waits instead of `cy.wait(<ms>)`.
 
 ---
 
 ## Step 5d — If CLUSTER_INSTABILITY: Write Incident Note
 
-Mandatory. Follow "Incident note" in `/tmp/qe-agent-modules/analysis-summary.md`. If missing: write `${ARTIFACT_DIR}/cluster-instability-report.md` with the AI-Generated Content banner, a one-sentence summary, an affected-tests table (suite / test case / original vs rerun duration), the root cause (include the Step 0a MCP snapshot), evidence, and a recommendation to rerun the CI job.
+Mandatory. Follow "Incident note" in `/tmp/qe-agent-modules/analysis-summary.md`. If missing: write `${ARTIFACT_DIR}/cluster-instability-report.md` with the AI-Generated Content banner, a one-sentence summary, an affected-tests table (suite / test case / original vs rerun duration), the root cause (the disruption, with its time next to the time of the failure), evidence, and a recommendation to rerun the CI job.
 
 ---
 
@@ -242,7 +239,7 @@ Mandatory. Follow "Analysis summary" in `/tmp/qe-agent-modules/analysis-summary.
 ## Notes for CI context
 
 - The cluster is already provisioned with COO and the Tracing UI console plugin installed — do not reinstall them
-- The qe-agent runs in a fresh pod — `/tmp/` is empty at start; Step 0b clones the test repo there
+- Step 0b clones the test repo to `/tmp/`
 - `$KUBECONFIG` points to the test cluster; `oc`, `kubectl`, `jq`, `npm`/`npx` are in PATH
 - Do **not** copy screenshots/videos anywhere. Write output to `$ARTIFACT_DIR` (GCS). Never write into `$SHARED_DIR`: it is a 1 MiB Kubernetes Secret synced when this pod exits, and files written there can fail the step.
 - **Namespace restriction**: MUST NOT access, read, list, or modify any `kube-system` resource — an all-namespaces query filtered afterward still fetches it, so scope every command to named namespaces or a label selector that excludes it (e.g. `-l app.kubernetes.io/name=...`, as used above), not `-A` piped to `grep -v kube-system`

@@ -16,6 +16,8 @@ ref:
       for example "tests/e2e/smoke-deletion tests/e2e-crd-validations tests/e2e-sidecar". Exactly these directories
       run; a directory that does not exist fails the job. Empty (the default) runs the full suite, minus SKIP_TESTS.
       tests/e2e-openshift/must-gather is skipped in every job until TRACING-7108 is fixed, also when RUN_TESTS names it.
+      The tests of features that the product does not ship (the cgroup_runtime extension) are removed in every job, and
+      RUN_TESTS cannot name them.
       Exactly one of RUN_TESTS and SKIP_TESTS must be set: both, or neither, fail the job.
   - name: SKIP_TESTS
     default: ""
@@ -33,6 +35,17 @@ ref:
   - name: OPERATOR_IMG
     default: ""
     documentation: The OpenTelemetry Operator image that must run in the test. Filled from the opentelemetry-operator-art pipeline image and checked against the installed operator.
+  - name: GO_INSTRUMENTATION_SKIP_CASES
+    default: ""
+    documentation: |-
+      Cases of TestInstrumentation in tests/e2e-instrumentation-go to skip in addition to php and ruby, separated by "|",
+      for example "apache-httpd|nginx". The arm64 job skips the cases that cannot run on arm64.
+  - name: OTLPSINK_IMG
+    default: ""
+    documentation: |-
+      The OTLP sink image that the Go instrumentation suite (tests/e2e-instrumentation-go) deploys as the backend of its
+      collectors. Empty (the default) uses ghcr.io/open-telemetry/opentelemetry-operator/e2e-test-app-otlp-sink:main,
+      the image that the operator repository publishes and the default of its Makefile.
   dependencies:
   - name: "opentelemetry-collector"
     env: OTEL_COLLECTOR_IMAGE
@@ -57,8 +70,20 @@ ref:
     tests/e2e-openshift-tls-profile last, because it changes the cluster-wide TLS profile and the MachineConfig
     rollout that follows would disrupt other tests.
 
+    On the branches that have them, the full suite also runs two suites on their own, which are not in the list above so
+    that a branch without them still runs: the Go instrumentation suite (tests/e2e-instrumentation-go) after the
+    chainsaw tests, through gotestsum, with the default auto-instrumentation images of the operator and without its PHP
+    and Ruby cases, which the product does not enable; and the automatic RBAC tests (tests/e2e-automatic-rbac) after
+    tests/e2e-metadata-filters, once the operator was granted the permissions that the tests make it grant and was
+    restarted. RUN_TESTS can name tests/e2e-instrumentation-go; SKIP_TESTS can remove either suite.
+
     Unlike the downstream step, the tests are taken from the pull request source that is baked into the
     obs-tests-runner image (tests/e2e-openshift/Dockerfile) instead of being cloned from a branch.
+
+    Before any test runs, the step prepares the tests for the product, so that the product branch keeps them as they are
+    upstream: it removes the image fields that pin the community contrib collector, so that the operator runs the Red Hat
+    collector, and the nodeAffinity of the target allocator tests that requires ingress-ready nodes. It fails if either
+    is left. The Konflux integration pipelines of openshift/distributed-tracing-qe do the same.
 
     This step requires the following pipeline images to be built by the ci-operator config:
     - obs-tests-runner: test runner image that contains the operator repository in /tmp/opentelemetry-operator

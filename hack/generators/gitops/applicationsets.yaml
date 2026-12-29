@@ -145,6 +145,19 @@ applicationsets:
           name: '{{.name}}'
           namespace: openshift-gitops
         project: build-clusters-common
+        # DPTP-5387: ignore API-filled aggregated ClusterRole.rules and
+        # OpenShift-managed SA dockercfg/token entries only (keep Git pull secrets syncable).
+        ignoreDifferences:
+        - group: rbac.authorization.k8s.io
+          kind: ClusterRole
+          name: ci-admins-aggregated
+          jsonPointers:
+          - /rules
+        - kind: ServiceAccount
+          jqPathExpressions:
+          - .imagePullSecrets[]? | select(.name | test("-dockercfg-"))
+          - .secrets[]? | select(.name | test("-dockercfg-|-token-"))
+          - .metadata.annotations["openshift.io/internal-registry-pull-secret-ref"]
         source:
           directory:
             exclude: '{OWNERS,*.md}'
@@ -163,6 +176,7 @@ applicationsets:
           - CreateNamespace=true
           - PruneLast=true
           - ServerSideApply=true
+          - RespectIgnoreDifferences=true
 - filename: appset-cluster-build.yaml
   name: appset-cluster-build
   spec:
@@ -300,6 +314,11 @@ applicationsets:
           jqPathExpressions:
           - .spec.template.spec.providerSpec.value.ami
           - .spec.template.spec.providerSpec.value.disks[]? | select(.boot == true) | .image
+        - group: rbac.authorization.k8s.io
+          kind: ClusterRole
+          name: ci-admins-aggregated
+          jsonPointers:
+          - /rules
         source:
           directory:
             exclude: '{OWNERS,*.md}'

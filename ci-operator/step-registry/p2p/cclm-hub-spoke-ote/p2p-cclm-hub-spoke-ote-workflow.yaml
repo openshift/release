@@ -1,0 +1,42 @@
+# Derived from p2p-cclm-hub-spoke-workflow.yaml (same pre/post + infra prep).
+# Only the Phase-2 test chain differs: p2p-cclm-hub-spoke-migration-test-ote
+# (OTE suite) instead of classic p2p-mtv-execute/verify legs. Keep infra steps
+# in sync with the original hub-spoke workflow when that chain changes.
+workflow:
+  as: p2p-cclm-hub-spoke-ote
+  steps:
+    pre:
+    - ref: ipi-conf
+    - ref: ipi-conf-telemetry
+    - ref: ipi-conf-aws-custom-az
+    - ref: ipi-conf-aws
+    - ref: ipi-install-monitoringpvc
+    - chain: ipi-install
+    test:
+    - chain: cucushift-installer-check-cluster-health
+    - ref: install-operators
+    - ref: acm-mch
+    - ref: p2p-install-odf-hub
+    - ref: acm-interop-p2p-cluster-install
+    - ref: acm-fetch-managed-clusters
+    - ref: p2p-install-cnv-hub
+    - ref: p2p-acm-cnv-install-policy
+    - ref: p2p-install-odf-spokes
+    - chain: acm-interop-p2p-submariner-install
+    - ref: p2p-mtv-additional-config
+    - ref: p2p-mtv-register-providers
+    - ref: p2p-cnv-exchange-kubevirt-ca
+    - chain: p2p-cclm-hub-spoke-migration-test-ote
+    post:
+    - ref: acm-fetch-operator-versions
+    - ref: acm-must-gather
+    - ref: gather-aws-console
+    - ref: acm-interop-p2p-cluster-uninstall
+    - chain: ipi-deprovision
+    - ref: firewatch-report-issues
+  documentation: |-
+    End-to-end hub-spoke CCLM workflow using ote--interop for migration legs.
+
+    Same infrastructure as p2p-cclm-hub-spoke, but Phase 2 uses
+    p2p-cclm-hub-spoke-migration-test-ote (create VMs + maps + OTE suite
+    preset//acm//cclm--hub-spoke) instead of classic MTV execute/verify steps.

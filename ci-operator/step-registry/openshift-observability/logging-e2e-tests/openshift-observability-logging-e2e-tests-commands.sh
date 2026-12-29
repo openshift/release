@@ -46,6 +46,9 @@ TESTS_EXT=openshift-logging-e2e-tests-tests-ext
 # SHARED_DIR is a Kubernetes Secret (1 MiB total): stay well below that.
 readonly QE_AGENT_SHARED_DIR_BUDGET=$((900 * 1024))
 
+# The output of run-suite, kept for the qe-agent.
+readonly TEST_OUTPUT="/tmp/qe-agent-test-output.log"
+
 # Dump the operator state next to the test results to ease debugging of failures.
 function collect_operator_state() {
     echo "Collecting operator state into ${ARTIFACT_DIR}"
@@ -126,6 +129,34 @@ EOF
     fi
 }
 
+# Share the output of the failed tests with the qe-agent. For a failed test, the JUnit report has only the final error.
+# SHARED_DIR has to stay below 700 KiB with it, 16 KiB of which are left for qe-agent-context.json.
+# Must never fail the step.
+function copy_test_output_for_qe_agent() {
+    rm -f "${SHARED_DIR}/qe-agent-test-output.log.gz" 2>/dev/null || true
+    [[ -s "${TEST_OUTPUT}" ]] || return 0
+
+    # run-suite prints one JSON object per test. Only the end of a long output is kept.
+    local failed_output="${TEST_OUTPUT}.failed" output_gz="${TEST_OUTPUT}.gz"
+    if ! jq -Rr 'fromjson? | objects | select(.result != "passed" and .result != "skipped")
+        | "=== \(.name): \(.result), \(.startTime) to \(.endTime)\n\(.output // "")\n\(.error // "")\n"' "${TEST_OUTPUT}" \
+        | tail -c 2097152 > "${failed_output}"; then
+        echo "WARNING: could not extract the output of the failed tests for the qe-agent." >&2
+        return 0
+    fi
+    [[ -s "${failed_output}" ]] || return 0
+    gzip -c "${failed_output}" > "${output_gz}" || return 0
+
+    local size shared_bytes
+    size="$(wc -c < "${output_gz}")" || return 0
+    shared_bytes="$(du -sb "${SHARED_DIR}" 2>/dev/null | cut -f1)" || return 0
+    if ((size + shared_bytes >= 700416)); then
+        echo "WARNING: the test output (${size} bytes) does not fit SHARED_DIR (${shared_bytes} bytes used), not sharing it with the qe-agent." >&2
+        return 0
+    fi
+    cp "${output_gz}" "${SHARED_DIR}/qe-agent-test-output.log.gz" || true
+}
+
 # Write a flat context file and JUnit XMLs to SHARED_DIR for the qe-agent post-step.
 # SHARED_DIR only supports flat files (no subdirectories); subdirs are not propagated between steps.
 function notify_qe_agent() {
@@ -138,6 +169,7 @@ function notify_qe_agent() {
     local junit_skipped=""
     if [[ "${has_failures}" == "true" ]]; then
         copy_junit_xmls_for_qe_agent
+        copy_test_output_for_qe_agent
     fi
 
     # Where humans find the unreduced report: the artifacts of this step's pod.
@@ -174,7 +206,7 @@ echo "Running suite ${TEST_SUITE}"
 # --output jsonl streams results as they complete rather than batching to the end.
 # timeout -s INT at 5h45m (20700s) gives run-suite time to flush junit and trigger
 # the EXIT trap before Prow's 6h pod timeout fires a SIGKILL.
-timeout -s INT 20700 "${TESTS_EXT}" run-suite "${TEST_SUITE}" --max-concurrency "${TEST_MAX_CONCURRENCY:-1}" --output jsonl --junit-path "${ARTIFACT_DIR}/${report_name}" || true
+timeout -s INT 20700 "${TESTS_EXT}" run-suite "${TEST_SUITE}" --max-concurrency "${TEST_MAX_CONCURRENCY:-1}" --output jsonl --junit-path "${ARTIFACT_DIR}/${report_name}" | tee "${TEST_OUTPUT}" || true
 
 # run-suite exits 0 even when individual tests fail, because every spec in this
 # extension is tagged with an "informing" lifecycle (see the openshift-logging-e2e-tests

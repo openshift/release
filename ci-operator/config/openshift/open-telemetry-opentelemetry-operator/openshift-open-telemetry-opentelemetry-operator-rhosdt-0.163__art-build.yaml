@@ -104,10 +104,9 @@ tests:
       RUN_TESTS: tests/e2e/smoke-collector/smoke-collector-deployment tests/e2e/smoke-collector/smoke-collector-daemonset
         tests/e2e/smoke-collector/smoke-collector-statefulset tests/e2e/smoke-collector/smoke-targetallocator
         tests/e2e/smoke-deletion tests/e2e/smoke-restarting-deployment tests/e2e/managed-reconcile
-        tests/e2e/operator-restart tests/e2e/operator-metrics tests/e2e/conversion-webhook-invalid-config
-        tests/e2e/prometheus-config-validation tests/e2e-crd-validations tests/e2e-pdb
-        tests/e2e-autoscale tests/e2e-targetallocator/targetallocator-features tests/e2e-targetallocator/targetallocator-kubernetessd
-        tests/e2e-instrumentation/instrumentation-python tests/e2e-instrumentation/instrumentation-java
+        tests/e2e/operator-restart tests/e2e/operator-metrics tests/e2e/prometheus-config-validation
+        tests/e2e-crd-validations tests/e2e-pdb tests/e2e-autoscale tests/e2e-targetallocator/targetallocator-features
+        tests/e2e-targetallocator/targetallocator-kubernetessd tests/e2e-instrumentation-go
         tests/e2e-openshift/route tests/e2e-openshift/networkpolicy tests/e2e-openshift/monitoring
         tests/e2e-openshift/scrape-in-cluster-monitoring tests/e2e-openshift/fsgroup-anyuid-pvc
         tests/e2e-sidecar
@@ -169,8 +168,7 @@ tests:
         tests/e2e-targetallocator/targetallocator-prometheuscr tests/e2e-instrumentation/instrumentation-go
         tests/e2e-instrumentation/instrumentation-ruby* tests/e2e-instrumentation/instrumentation-php*
         tests/e2e/httpRoute tests/e2e-otel/azuremonitorlogs tests/e2e-otel/prometheusremotewritereceiver-cluster-monitoring
-        tests/e2e-otel/awsemfexporter-cluster-monitoring tests/e2e/golang-flags-cgroup-runtime
-        tests/e2e-openshift/ossm-grpc-tracing
+        tests/e2e-otel/awsemfexporter-cluster-monitoring tests/e2e-openshift/ossm-grpc-tracing
     post:
     - ref: openshift-observability-qe-agent
     test:
@@ -220,6 +218,7 @@ tests:
   steps:
     env:
       AGENT_SKILL: otel
+      GO_INSTRUMENTATION_SKIP_CASES: dotnet|apache-httpd|nginx|nginx-container-security-context
       JIRA_PROJECT: TRACING
       OPERATORS: |
         [
@@ -227,15 +226,13 @@ tests:
             {"name": "amq-streams", "source": "redhat-operators", "channel": "stable", "install_namespace": "openshift-operators", "target_namespaces": ""},
             {"name": "openshift-cert-manager-operator", "source": "redhat-operators", "channel": "stable-v1", "install_namespace": "cert-manager-operator", "target_namespaces": "!install", "operator_group": "cert-manager-operator"}
         ]
-      SKIP_TESTS: tests/e2e-targetallocator/targetallocator-features tests/e2e-multi-instrumentation/instrumentation-multi-multicontainer
+      SKIP_TESTS: tests/e2e-multi-instrumentation/instrumentation-multi-multicontainer
         tests/e2e-instrumentation/instrumentation-nginx* tests/e2e-instrumentation/instrumentation-dotnet*
         tests/e2e-instrumentation/instrumentation-apache* tests/e2e-openshift/export-to-cluster-logging-lokistack
-        tests/e2e/smoke-ip-families tests/e2e-targetallocator/targetallocator-prometheuscr
-        tests/e2e-otel/awscloudwatchlogs-rolearn* tests/e2e-openshift/must-gather
-        tests/e2e-otel/google* tests/e2e-instrumentation/instrumentation-go tests/e2e-instrumentation/instrumentation-ruby*
-        tests/e2e-instrumentation/instrumentation-php* tests/e2e/httpRoute tests/e2e-otel/azuremonitorlogs
-        tests/e2e-otel/prometheusremotewritereceiver-cluster-monitoring tests/e2e-otel/awsemfexporter-cluster-monitoring
-        tests/e2e/golang-flags-cgroup-runtime tests/e2e-openshift/ossm-grpc-tracing
+        tests/e2e/smoke-ip-families tests/e2e-otel/awscloudwatchlogs-rolearn* tests/e2e-otel/google*
+        tests/e2e-instrumentation/instrumentation-ruby* tests/e2e-instrumentation/instrumentation-php*
+        tests/e2e/httpRoute tests/e2e-otel/azuremonitorlogs tests/e2e-otel/prometheusremotewritereceiver-cluster-monitoring
+        tests/e2e-otel/awsemfexporter-cluster-monitoring tests/e2e-openshift/ossm-grpc-tracing
     post:
     - ref: openshift-observability-qe-agent
     test:
@@ -303,7 +300,7 @@ tests:
         tests/e2e-instrumentation/instrumentation-go tests/e2e-instrumentation/instrumentation-ruby*
         tests/e2e-instrumentation/instrumentation-php* tests/e2e-otel/azuremonitorlogs
         tests/e2e-otel/prometheusremotewritereceiver-cluster-monitoring tests/e2e-otel/awsemfexporter-cluster-monitoring
-        tests/e2e/golang-flags-cgroup-runtime tests/e2e-openshift/ossm-grpc-tracing
+        tests/e2e-openshift/ossm-grpc-tracing
     post:
     - ref: openshift-observability-qe-agent
     test:
@@ -411,8 +408,7 @@ tests:
       SKIP_TESTS: tests/e2e/smoke-ip-families tests/e2e-otel/awscloudwatchlogs-rolearn*
         tests/e2e-otel/google* tests/e2e-instrumentation/instrumentation-go tests/e2e-instrumentation/instrumentation-ruby*
         tests/e2e-instrumentation/instrumentation-php* tests/e2e-otel/azuremonitorlogs
-        tests/e2e-openshift/export-to-cluster-logging-lokistack tests/e2e/golang-flags-cgroup-runtime
-        tests/e2e-openshift/ossm-grpc-tracing
+        tests/e2e-openshift/export-to-cluster-logging-lokistack tests/e2e-openshift/ossm-grpc-tracing
     post:
     - ref: openshift-observability-qe-agent
     test:

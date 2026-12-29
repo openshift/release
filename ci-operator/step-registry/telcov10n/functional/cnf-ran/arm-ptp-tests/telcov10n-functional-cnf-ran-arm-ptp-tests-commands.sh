@@ -47,6 +47,15 @@ mkdir -p "${INVENTORY_PATH}/host_vars"
 echo "Process hub bastion host variables"
 process_inventory "/var/host_variables/${CLUSTER_NAME}/bastion" "${INVENTORY_PATH}/host_vars/bastion"
 
+echo "Copy processed inventory files to SHARED_DIR for later steps"
+# telcov10n-functional-report re-reads the inventory from SHARED_DIR. The
+# vault-processed files carry the Report Portal credentials
+# (report_portal_url, report_portal_key) that the image inventory copy
+# staged by hub-deploy does not.
+cp "${INVENTORY_PATH}/group_vars/all"      "${SHARED_DIR}/all"
+cp "${INVENTORY_PATH}/group_vars/bastions" "${SHARED_DIR}/bastions"
+cp "${INVENTORY_PATH}/host_vars/bastion"   "${SHARED_DIR}/bastion"
+
 # The spoke kubeconfig lives at this path on the bastion; the step extracts
 # it below. The NTO tests step writes the same path when it runs, so the
 # extraction is idempotent and the step does not depend on it.
@@ -135,6 +144,11 @@ OCP_VERSION="$(cat "${SHARED_DIR}/cluster_version" 2>/dev/null || echo unknown)"
 K8S_REPORTER_DIR="/tmp/k8sreporter-${OCP_VERSION}"
 # Where the collector stages junit_eco_gotests_<suite>/ dirs, fetched below.
 BASTION_ARTIFACTS_DIR="/tmp/eco_gotests_artifacts"
+# Where the collector publishes the renamed Ginkgo JUnit for the single
+# ptp_0 suite run; passed explicitly to the collector below, which resets
+# the dir on every run. telcov10n-functional-cnf-ran-arm-process-junit-reports
+# merges it with the NTO reports into the Report Portal upload set.
+BASTION_PTP_JUNIT_DIR="/tmp/eco_gotests_junit_ptp"
 
 # ptp_0 is the run dir the test script renders for the single run against the
 # ZTP-deployed configuration.
@@ -143,12 +157,13 @@ ECO_GOTESTS_ARTIFACT_SUITES="ptp_0"
 echo "Run artifact collection on bastion"
 # The collector gathers the JUnit XMLs, zips the k8sreporter artifacts into
 # the versioned /tmp/k8sreporter-<version> directory that is reset on every
-# run, prepares /tmp/test_reports for telcov10n-functional-report and stages
-# junit_eco_gotests_<suite>/ dirs for the fetch below.
+# run, publishes the renamed suite JUnit to ${BASTION_PTP_JUNIT_DIR} and
+# stages junit_eco_gotests_<suite>/ dirs for the fetch below.
 collect_rc=0
 ssh "${SSH_OPTS[@]}" "${BASTION_USER}@${BASTION_IP}" -i "${PROJECT_DIR}/temp_ssh_key" \
   "python3 /tmp/collect-eco-gotests-artifacts.py \
      --suites '${ECO_GOTESTS_ARTIFACT_SUITES}' \
+     --junit-dir '${BASTION_PTP_JUNIT_DIR}' \
      --k8s-reporter-dir '${K8S_REPORTER_DIR}'" || collect_rc=$?
 if [[ ${collect_rc} -ne 0 ]]; then
   echo "ERROR: artifact collection failed on bastion (exit code ${collect_rc})"
@@ -169,7 +184,7 @@ if ! fetch_scp=$(scp -r "${SSH_OPTS[@]}" -i "${PROJECT_DIR}/temp_ssh_key" \
 fi
 
 # The JUnit reports are not copied to SHARED_DIR: they exceed the Kubernetes
-# secret size limit it is backed by. telcov10n-verify-junit-reports-bastion
-# verifies them on the bastion against /tmp/eco_gotests_junit, where the
-# collector publishes the renamed Ginkgo JUnit for every suite (the workflow
-# sets JUNIT_REPORT_DIR accordingly).
+# secret size limit it is backed by.
+# telcov10n-functional-cnf-ran-arm-process-junit-reports merges this step's
+# and the NTO step's reports into the upload set and records its directory
+# in SHARED_DIR/bastion_junit_report_dir for the report and verify steps.

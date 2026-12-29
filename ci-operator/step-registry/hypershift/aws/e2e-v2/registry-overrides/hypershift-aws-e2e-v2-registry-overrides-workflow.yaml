@@ -1,27 +1,27 @@
 workflow:
   as: hypershift-aws-e2e-v2-registry-overrides
   documentation: |-
-    The HyperShift AWS e2e v2 registry overrides workflow is hypershift-aws-e2e-v2 with a management cluster and a
-    HyperShift operator that trust the CA of the e2e v2 mirror registry fixture
-    (test/e2e/v2/util/mirrorregistry in openshift/hypershift). It exists for the HyperShift operator
-    --registry-overrides tests (CNTRLPLANE-3923), which deploy the mirror from the test, point the operator at it and
-    assert that control plane images are pulled from it. Those tests change management-cluster-wide state, so they
-    run in their own job instead of e2e-v2-aws.
+    The HyperShift AWS e2e v2 registry overrides workflow is hypershift-aws-e2e-v2 with a mirror registry on the
+    management cluster and a HyperShift operator installed with --registry-overrides pointing at it, so the hosted
+    clusters are created under the overrides (CNTRLPLANE-3923). The tests only verify (openshift/hypershift
+    test/e2e/v2/tests/registry_overrides*_test.go); this workflow sets everything up. The overrides are global to the
+    operator, so this is its own job instead of e2e-v2-aws.
 
     Differences from hypershift-aws-e2e-v2:
-    - hypershift-mirror-registry-ca-generate writes a CA to SHARED_DIR (mirror-registry-ho-ca.crt and .key, fixed
-      names shared with the tests) before anything else. The tests sign the mirror's serving certificate with it.
-    - The nested management cluster is created with that CA (HYPERSHIFT_MGMT_ADDITIONAL_TRUST_BUNDLE) both as
-      additional trust bundle, so its kubelets can pull the overridden control plane images from the mirror, and in
-      its image.config.openshift.io/cluster spec.additionalTrustedCA, so the HyperShift operator installed next and,
-      through its trust bundle, every control plane operator trust it.
+    - hypershift-mirror-registry-ca-generate writes a CA to SHARED_DIR (mirror-registry-ho-ca.crt and .key).
+    - The nested management cluster is created trusting that CA (HYPERSHIFT_MGMT_ADDITIONAL_TRUST_BUNDLE): as
+      additional trust bundle, so its kubelets can pull the overridden control plane images, and in its
+      image.config.openshift.io/cluster spec.additionalTrustedCA, so the HyperShift operator and the control plane
+      operators trust the mirror.
+    - hypershift-mirror-registry-setup deploys the mirror with a serving certificate signed by that CA, mirrors the
+      tested release, and writes the overrides to SHARED_DIR (hypershift_operator_registry_overrides and
+      registry-overrides.env).
+    - hypershift-install passes --registry-overrides from that file.
+    - hypershift-aws-create-guests sources registry-overrides.env: the registry-overrides variant requires
+      E2E_REGISTRY_OVERRIDES and makes the guests trust the same CA.
+    - The tests step sources registry-overrides.env and fails when the registry-overrides specs were all skipped.
 
     Test selection comes from TEST_PLAN in the job configuration.
-
-    The registry-overrides specs come from openshift/hypershift#10206. Until that change is on the tested branch,
-    the registry-overrides label filter selects no specs and Ginkgo passes an empty selection, so a green run covers
-    only the setup path and the smoke step. The test plan steps will set failOnEmpty (added by the same change) so
-    that an empty selection fails the job.
 
     The HyperShift launch capability is currently supported by the HyperShift
     team. For now, please direct all questions and comments to:
@@ -39,12 +39,13 @@ workflow:
     - ref: ipi-install-rbac
     - ref: hypershift-mirror-registry-ca-generate
     - chain: hypershift-setup-nested-management-cluster
+    - ref: hypershift-mirror-registry-setup
     - ref: hypershift-install
     - ref: hypershift-resolve-nodepool-releases
     - ref: hypershift-write-test-plan
     - chain: hypershift-aws-create-guests
     test:
-    - chain: hypershift-aws-run-e2e-v2
+    - ref: hypershift-aws-e2e-v2-registry-overrides-tests
     post:
     - chain: hypershift-aws-dump-guests
     - chain: hypershift-aws-destroy-guests

@@ -85,6 +85,27 @@ if ! (oc get clusteroperator console --kubeconfig=${KUBECONFIG}) ; then
   exit 0
 fi
 
+# Copies a file to SHARED_DIR. SHARED_DIR is limited to 1 MiB in total, for all steps of the job, and going over it
+# loses everything this step shares: a file is copied only if the total stays below 700 KiB.
+function share_file() {
+    local size shared_size
+    size=$(wc -c < "$1") || return 1
+    shared_size=$(find -L "${SHARED_DIR}" -type f -exec cat {} + 2>/dev/null | wc -c) || true
+    # 700 KiB, less 16 KiB for qe-agent-context.json, which is written last.
+    if (( size + shared_size >= 700416 )); then
+        echo "Not shared with the qe-agent: $1 (${size} bytes, SHARED_DIR already holds ${shared_size} bytes)."
+        return 1
+    fi
+    cp "$1" "${SHARED_DIR}/$2" 2>/dev/null
+}
+
+TEST_OUTPUT="/tmp/qe-agent-test-output.log"
+CYPRESS_FAILED=false
+# Copies the output to TEST_OUTPUT too. A failed write must not fail the tests.
+function keep_output() {
+    tee -a "${TEST_OUTPUT}" || true
+}
+
 # Function to copy artifacts to the artifact directory and SHARED_DIR/qe-agent after test run.
 function copyArtifacts {
   if [ -d "gui_test_screenshots" ]; then
@@ -98,21 +119,35 @@ function copyArtifacts {
     echo "Directory gui_test_screenshots does not exist. Nothing to copy."
   fi
 
-  # Write flat context file and JUnit XMLs to SHARED_DIR for the qe-agent post-step.
+  # Write flat context file and the JUnit XMLs with a failure to SHARED_DIR for the qe-agent post-step.
   # SHARED_DIR only supports flat files (no subdirectories); subdirs are not propagated between steps.
   local has_failures=false
   grep -rqE '<(failure|error)[ >]' "${ARTIFACT_DIR}" 2>/dev/null && has_failures=true
+  # Cypress can end before it writes a report.
+  [[ "${CYPRESS_FAILED}" == "true" ]] && has_failures=true
 
-  local i=0
-  while IFS= read -r xml; do
-      cp "${xml}" "${SHARED_DIR}/qe-agent-junit-${i}.xml" 2>/dev/null || true
-      i=$((i + 1))
-  done < <(find "${ARTIFACT_DIR}" -name "*.xml" 2>/dev/null)
+  local i=0 junit_truncated=false xml
+  if [[ "${has_failures}" == "true" ]]; then
+      while IFS= read -r xml; do
+          if share_file "${xml}" "qe-agent-junit-${i}.xml"; then i=$((i + 1)); else junit_truncated=true; fi
+      done < <(grep -rlE --include='*.xml' '<(failure|error)[ >]' "${ARTIFACT_DIR}" 2>/dev/null)
+
+      # The JUnit report holds only the assertion error. The Cypress output has what the test commands printed too.
+      # Only the end of a long log is kept, and less of it when SHARED_DIR has no room.
+      local test_output="/tmp/qe-agent-test-output.log.gz" bytes
+      for bytes in 2097152 262144; do
+          [[ -s "${TEST_OUTPUT}" ]] && tail -c "${bytes}" "${TEST_OUTPUT}" | gzip > "${test_output}" &&
+              share_file "${test_output}" "qe-agent-test-output.log.gz" &&
+              echo "Shared up to the last ${bytes} bytes of the test output with the qe-agent." && break
+      done
+  fi
 
   cat > "${SHARED_DIR}/qe-agent-context.json" <<EOF
 {
   "step_script_ref": "distributed-tracing/tests/tracing-ui/integration/distributed-tracing-tests-tracing-ui-integration-commands.sh",
   "has_test_failures": ${has_failures},
+  "junit_truncated": ${junit_truncated},
+  "junit_full_report": "${ARTIFACT_DIR}",
   "env": {
     "CYPRESS_SKIP_TESTS": "${CYPRESS_SKIP_TESTS:-}"
   }
@@ -214,8 +249,8 @@ npm install || true
 # Run the Cypress tests with grep filter if CYPRESS_SKIP_TESTS is set
 if [[ -n "${CYPRESS_SKIP_TESTS:-}" ]]; then
   echo "Running Cypress tests with grep pattern: ${CYPRESS_SKIP_TESTS}"
-  npx cypress run --browser chrome --headless --env grep="${CYPRESS_SKIP_TESTS}",grepOmitFiltered=true || true
+  npx cypress run --browser chrome --headless --env grep="${CYPRESS_SKIP_TESTS}",grepOmitFiltered=true 2>&1 | keep_output || CYPRESS_FAILED=true
 else
   echo "Running all Cypress tests"
-  npm run test-cypress-console-headless || true
+  npm run test-cypress-console-headless 2>&1 | keep_output || CYPRESS_FAILED=true
 fi

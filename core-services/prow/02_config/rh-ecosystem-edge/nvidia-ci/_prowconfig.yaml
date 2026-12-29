@@ -15,6 +15,11 @@ slack_reporter_configs:
       {{- if eq .Status.State "aborted" }}
         The job was aborted, check for orphaned cloud resources.
       {{- end }}
+      {{- if and (eq .Status.State "failure") (index .Labels "ci-operator.openshift.io/variant") }}
+        <@U0AKNPBBVT7> Read-only triage. Open the linked Prow run. Read `finished.json` for the result and job timing, then use `build-log.txt` to find the first error that stopped the job. Confirm the failure with the relevant JUnit XML and step logs under `artifacts/`. Ignore later cancellation and cleanup errors.
+
+        Reply in this thread with the job type (GPU Operator or Network Operator), failed step and test suite, exact error and timestamp, and a short log excerpt with the artifact path or link. Classify the likely cause as GPU Operator, Network Operator, test code, cluster/infrastructure, or product dependency. Include your confidence and next action, whether this was a PR or periodic job, and the OCP, operator, and image versions recorded in the artifacts. Flag missing evidence and mark unrecorded details as unknown.
+      {{- end }}
 tide:
   merge_method:
     rh-ecosystem-edge/nvidia-ci: squash

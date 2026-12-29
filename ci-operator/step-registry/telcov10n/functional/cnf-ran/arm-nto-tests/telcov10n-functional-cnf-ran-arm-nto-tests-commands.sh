@@ -135,6 +135,32 @@ curl -o /tmp/j2html.py ${script_url}
 
 cd "${OUTPUT_DIR}"
 python3 /tmp/j2html.py --format xml *.xml --output /tmp/artifacts/nto_test_report.html 2>/dev/null || echo "No JUnit files found to generate HTML report"
+
+echo "Publish the JUnit reports for the Report Portal upload"
+# telcov10n-functional-cnf-ran-arm-process-junit-reports merges this directory
+# with the PTP collector output (/tmp/eco_gotests_junit_ptp, which the
+# collector resets on every run) into the single upload set that
+# telcov10n-functional-report uploads. Only a complete publish is marked
+# (.published): the merge step copies the reports only when the marker
+# exists, so partial or stale sets are never merged. Never fail the step
+# over the publish: the remote script runs with errexit (bash -se), so
+# every path below is guarded — a failure warns and skips the publish
+# instead of failing the step and blocking the PTP go tests.
+NTO_JUNIT_DIR=/tmp/eco_gotests_junit_nto
+if rm -rf "${NTO_JUNIT_DIR}" && mkdir -p "${NTO_JUNIT_DIR}"; then
+  if compgen -G "${OUTPUT_DIR}/*.xml" > /dev/null; then
+    if cp "${OUTPUT_DIR}"/*.xml "${NTO_JUNIT_DIR}/"; then
+      touch "${NTO_JUNIT_DIR}/.published" || true
+    else
+      rm -rf "${NTO_JUNIT_DIR}" || true
+      echo "WARNING: failed to publish the NTO JUnit reports — discarding the partial set"
+    fi
+  else
+    echo "No JUnit XML files to publish"
+  fi
+else
+  echo "WARNING: failed to prepare ${NTO_JUNIT_DIR} — skipping the publish"
+fi
 EOF
 
 

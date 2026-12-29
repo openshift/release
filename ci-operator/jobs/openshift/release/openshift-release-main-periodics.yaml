@@ -93814,6 +93814,109 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build03
+  cron: 37 2,6,10,14,18,22 * * *
+  decorate: true
+  decoration_config:
+    skip_cloning: true
+  extra_refs:
+  - base_ref: main
+    org: openshift
+    repo: release
+  labels:
+    capability/aws: aws
+    ci-operator.openshift.io/cloud: aws
+    ci-operator.openshift.io/cloud-cluster-profile: aws-cspi-qe
+    ci-operator.openshift.io/variant: deprovision
+    ci.openshift.io/generator: prowgen
+    ci.openshift.io/no-builds: "true"
+    pj-rehearse.openshift.io/can-be-rehearsed: "true"
+  name: periodic-ci-openshift-release-main-deprovision-deprovision-aws-cspi-qe
+  spec:
+    containers:
+    - args:
+      - --enable-secrets-store-csi-driver=true
+      - --gcs-upload-secret=/secrets/gcs/service-account.json
+      - --gsm-config=/etc/gsm-config/gsm-config.yaml
+      - --gsm-credentials-file=/etc/gsm-credentials/key.json
+      - --gsm-project-config=/etc/gsm-config/gsm-project-config.yaml
+      - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
+      - --lease-server-credentials-file=/etc/boskos/credentials
+      - --report-credentials-file=/etc/report/credentials
+      - --secret-dir=/secrets/ci-pull-credentials
+      - --target=deprovision-aws-cspi-qe
+      - --variant=deprovision
+      command:
+      - ci-operator
+      env:
+      - name: HTTP_SERVER_IP
+        valueFrom:
+          fieldRef:
+            fieldPath: status.podIP
+      image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
+      imagePullPolicy: Always
+      name: ""
+      ports:
+      - containerPort: 8080
+        name: http
+      resources:
+        requests:
+          cpu: 10m
+      volumeMounts:
+      - mountPath: /etc/boskos
+        name: boskos
+        readOnly: true
+      - mountPath: /secrets/ci-pull-credentials
+        name: ci-pull-credentials
+        readOnly: true
+      - mountPath: /secrets/gcs
+        name: gcs-credentials
+        readOnly: true
+      - mountPath: /etc/gsm-config
+        name: gsm-config
+        readOnly: true
+      - mountPath: /etc/gsm-credentials
+        name: gsm-sa-key
+        readOnly: true
+      - mountPath: /secrets/manifest-tool
+        name: manifest-tool-local-pusher
+        readOnly: true
+      - mountPath: /etc/pull-secret
+        name: pull-secret
+        readOnly: true
+      - mountPath: /etc/report
+        name: result-aggregator
+        readOnly: true
+    serviceAccountName: ci-operator
+    volumes:
+    - name: boskos
+      secret:
+        items:
+        - key: credentials
+          path: credentials
+        secretName: boskos-credentials
+    - name: ci-pull-credentials
+      secret:
+        secretName: ci-pull-credentials
+    - configMap:
+        name: gsm-config
+      name: gsm-config
+    - csi:
+        driver: secrets-store.csi.k8s.io
+        readOnly: true
+        volumeAttributes:
+          secretProviderClass: ci-operator-sa-key-spc
+      name: gsm-sa-key
+    - name: manifest-tool-local-pusher
+      secret:
+        secretName: manifest-tool-local-pusher
+    - name: pull-secret
+      secret:
+        secretName: registry-pull-credentials
+    - name: result-aggregator
+      secret:
+        secretName: result-aggregator
+- agent: kubernetes
+  cluster: build03
   cron: '@yearly'
   decorate: true
   decoration_config:
@@ -147874,7 +147977,7 @@ periodics:
   name: periodic-ci-openshift-release-main-nightly-4.17-e2e-external-aws
   reporter_config:
     slack:
-      channel: '#forum-ocp-splat-alerts-aws'
+      channel: '#forum-ocp-platform-external-ci'
       job_states_to_report:
       - failure
       - error
@@ -147985,7 +148088,7 @@ periodics:
   name: periodic-ci-openshift-release-main-nightly-4.17-e2e-external-aws-ccm
   reporter_config:
     slack:
-      channel: '#forum-ocp-splat-alerts-aws'
+      channel: '#forum-ocp-platform-external-ci'
       job_states_to_report:
       - failure
       - error
@@ -148096,7 +148199,7 @@ periodics:
   name: periodic-ci-openshift-release-main-nightly-4.17-e2e-external-vsphere-ccm
   reporter_config:
     slack:
-      channel: '#forum-ocp-splat-alerts'
+      channel: '#forum-ocp-platform-external-ci'
       job_states_to_report:
       - failure
       - error
@@ -162946,7 +163049,7 @@ periodics:
   name: periodic-ci-openshift-release-main-nightly-4.18-e2e-external-aws
   reporter_config:
     slack:
-      channel: '#forum-ocp-splat-alerts-aws'
+      channel: '#forum-ocp-platform-external-ci'
       job_states_to_report:
       - failure
       - error
@@ -163057,7 +163160,7 @@ periodics:
   name: periodic-ci-openshift-release-main-nightly-4.18-e2e-external-aws-ccm
   reporter_config:
     slack:
-      channel: '#forum-ocp-splat-alerts-aws'
+      channel: '#forum-ocp-platform-external-ci'
       job_states_to_report:
       - failure
       - error
@@ -163168,7 +163271,7 @@ periodics:
   name: periodic-ci-openshift-release-main-nightly-4.18-e2e-external-vsphere-ccm
   reporter_config:
     slack:
-      channel: '#forum-ocp-splat-alerts'
+      channel: '#forum-ocp-platform-external-ci'
       job_states_to_report:
       - failure
       - error
@@ -178628,7 +178731,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build03
-  cron: 0 8 * * Fri
+  cron: 20 10 1,15 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -181953,7 +182056,7 @@ periodics:
   name: periodic-ci-openshift-release-main-nightly-4.19-e2e-external-aws
   reporter_config:
     slack:
-      channel: '#forum-ocp-splat-alerts-aws'
+      channel: '#forum-ocp-platform-external-ci'
       job_states_to_report:
       - failure
       - error
@@ -182064,7 +182167,7 @@ periodics:
   name: periodic-ci-openshift-release-main-nightly-4.19-e2e-external-aws-ccm
   reporter_config:
     slack:
-      channel: '#forum-ocp-splat-alerts-aws'
+      channel: '#forum-ocp-platform-external-ci'
       job_states_to_report:
       - failure
       - error
@@ -182175,7 +182278,7 @@ periodics:
   name: periodic-ci-openshift-release-main-nightly-4.19-e2e-external-vsphere-ccm
   reporter_config:
     slack:
-      channel: '#forum-ocp-splat-alerts'
+      channel: '#forum-ocp-platform-external-ci'
       job_states_to_report:
       - failure
       - error
@@ -186004,7 +186107,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 20 20 14,28 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -186107,7 +186210,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 3 13,27 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -186210,7 +186313,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 3 14,28 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -186313,7 +186416,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 20 20 5,19 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -186416,7 +186519,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 20 20 6,20 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -186519,7 +186622,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 20 10,24 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -186622,7 +186725,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 20 20 7,21 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -186725,7 +186828,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 20 3 8,22 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -186828,7 +186931,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 20 10 9,23 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -186931,7 +187034,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 3 11,25 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -187034,7 +187137,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 20 17 10,24 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -187137,7 +187240,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 20 20 11,25 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -187240,7 +187343,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 20 20 12,26 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -187343,7 +187446,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 3 12,26 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -187446,7 +187549,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 20 20 13,27 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -187549,7 +187652,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 20 8,22 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -187652,7 +187755,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 20 9,23 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -187755,7 +187858,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 3 5,19 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -187858,7 +187961,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 3 6,20 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -187961,7 +188064,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 3 7,21 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -188375,7 +188478,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 20 4,18 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -188478,7 +188581,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 3 3,17 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -188581,7 +188684,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 13 8,22 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -188684,7 +188787,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 3 4,18 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -188787,7 +188890,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 13 9,23 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -188890,7 +188993,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 13 10,24 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -188993,7 +189096,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 13 6,20 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -189096,7 +189199,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 13 11,25 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -189199,7 +189302,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 13 12,26 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -189302,7 +189405,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 13 13,27 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -189405,7 +189508,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 3 1,15 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -189508,7 +189611,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 13 14,28 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -189611,7 +189714,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 20 1,15 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -189714,7 +189817,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 20 2,16 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -189817,7 +189920,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 3 2,16 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -189920,7 +190023,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 13 7,21 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -190023,7 +190126,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 20 3,17 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -190126,7 +190229,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 13 4,18 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -190229,7 +190332,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 13 5,19 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -190332,7 +190435,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 13 1,15 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -190435,7 +190538,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 13 2,16 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -190538,7 +190641,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 13 3,17 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -198859,7 +198962,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build03
-  cron: 0 8 * * Fri
+  cron: 20 9 8,22 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -202392,7 +202495,7 @@ periodics:
   name: periodic-ci-openshift-release-main-nightly-4.20-e2e-external-aws
   reporter_config:
     slack:
-      channel: '#forum-ocp-splat-alerts-aws'
+      channel: '#forum-ocp-platform-external-ci'
       job_states_to_report:
       - failure
       - error
@@ -202503,7 +202606,7 @@ periodics:
   name: periodic-ci-openshift-release-main-nightly-4.20-e2e-external-aws-ccm
   reporter_config:
     slack:
-      channel: '#forum-ocp-splat-alerts-aws'
+      channel: '#forum-ocp-platform-external-ci'
       job_states_to_report:
       - failure
       - error
@@ -202522,6 +202625,117 @@ periodics:
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
       - --target=e2e-external-aws-ccm
+      - --variant=nightly-4.20
+      command:
+      - ci-operator
+      env:
+      - name: HTTP_SERVER_IP
+        valueFrom:
+          fieldRef:
+            fieldPath: status.podIP
+      image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
+      imagePullPolicy: Always
+      name: ""
+      ports:
+      - containerPort: 8080
+        name: http
+      resources:
+        requests:
+          cpu: 10m
+      volumeMounts:
+      - mountPath: /etc/boskos
+        name: boskos
+        readOnly: true
+      - mountPath: /secrets/ci-pull-credentials
+        name: ci-pull-credentials
+        readOnly: true
+      - mountPath: /secrets/gcs
+        name: gcs-credentials
+        readOnly: true
+      - mountPath: /etc/gsm-config
+        name: gsm-config
+        readOnly: true
+      - mountPath: /etc/gsm-credentials
+        name: gsm-sa-key
+        readOnly: true
+      - mountPath: /secrets/manifest-tool
+        name: manifest-tool-local-pusher
+        readOnly: true
+      - mountPath: /etc/pull-secret
+        name: pull-secret
+        readOnly: true
+      - mountPath: /etc/report
+        name: result-aggregator
+        readOnly: true
+    serviceAccountName: ci-operator
+    volumes:
+    - name: boskos
+      secret:
+        items:
+        - key: credentials
+          path: credentials
+        secretName: boskos-credentials
+    - name: ci-pull-credentials
+      secret:
+        secretName: ci-pull-credentials
+    - configMap:
+        name: gsm-config
+      name: gsm-config
+    - csi:
+        driver: secrets-store.csi.k8s.io
+        readOnly: true
+        volumeAttributes:
+          secretProviderClass: ci-operator-sa-key-spc
+      name: gsm-sa-key
+    - name: manifest-tool-local-pusher
+      secret:
+        secretName: manifest-tool-local-pusher
+    - name: pull-secret
+      secret:
+        secretName: registry-pull-credentials
+    - name: result-aggregator
+      secret:
+        secretName: result-aggregator
+- agent: kubernetes
+  cluster: build03
+  cron: 42 9 2,17 * 5
+  decorate: true
+  decoration_config:
+    skip_cloning: true
+  extra_refs:
+  - base_ref: main
+    org: openshift
+    repo: release
+  labels:
+    ci-operator.openshift.io/cloud: aws
+    ci-operator.openshift.io/cloud-cluster-profile: openshift-org-aws
+    ci-operator.openshift.io/variant: nightly-4.20
+    ci.openshift.io/generator: prowgen
+    ci.openshift.io/no-builds: "true"
+    job-release: "4.20"
+    pj-rehearse.openshift.io/can-be-rehearsed: "true"
+  name: periodic-ci-openshift-release-main-nightly-4.20-e2e-external-aws-disconnected
+  reporter_config:
+    slack:
+      channel: '#forum-ocp-platform-external-ci'
+      job_states_to_report:
+      - failure
+      - error
+      report_template: |
+        :red_jenkins_circle: :external-link::aws: Periodical job *{{.Spec.Job}}* ended with *{{.Status.State}}*. (<{{.Status.URL}}|View logs>) (<https://prow.ci.openshift.org/job-history/gs/test-platform-results-public/logs/{{.Spec.Job}}|View history>)
+  spec:
+    containers:
+    - args:
+      - --enable-secrets-store-csi-driver=true
+      - --gcs-upload-secret=/secrets/gcs/service-account.json
+      - --gsm-config=/etc/gsm-config/gsm-config.yaml
+      - --gsm-credentials-file=/etc/gsm-credentials/key.json
+      - --gsm-project-config=/etc/gsm-config/gsm-project-config.yaml
+      - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
+      - --lease-server-credentials-file=/etc/boskos/credentials
+      - --report-credentials-file=/etc/report/credentials
+      - --secret-dir=/secrets/ci-pull-credentials
+      - --target=e2e-external-aws-disconnected
       - --variant=nightly-4.20
       command:
       - ci-operator
@@ -206549,7 +206763,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 20 17 7,21 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -206652,7 +206866,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 19 6,20 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -206755,7 +206969,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 20 17 12,26 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -206858,7 +207072,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 20 17 13,27 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -206961,7 +207175,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 22 3,17 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -207064,7 +207278,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 2 7,21 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -207167,7 +207381,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 20 17 14,28 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -207270,7 +207484,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 20 6 1,15 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -207373,7 +207587,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 20 17 2,16 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -207476,7 +207690,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 5 4,18 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -207579,7 +207793,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 20 17 3,17 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -207682,7 +207896,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 20 17 4,18 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -207785,7 +207999,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 20 17 5,19 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -207888,7 +208102,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 12 5,19 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -207991,7 +208205,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 20 17 6,20 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -208094,7 +208308,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 8 1,15 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -208197,7 +208411,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 15 2,16 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -208300,7 +208514,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 11 12,26 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -208403,7 +208617,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 18 13,27 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -208506,7 +208720,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 1 14,28 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -208920,7 +209134,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 17 11,25 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -209023,7 +209237,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 21 10,24 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -209126,7 +209340,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 17 1,15 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -209229,7 +209443,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 4 11,25 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -209332,7 +209546,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 10 2,16 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -209435,7 +209649,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 10 3,17 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -209538,7 +209752,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 10 13,27 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -209641,7 +209855,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 10 4,18 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -209744,7 +209958,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 10 5,19 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -209847,7 +210061,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 10 6,20 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -209950,7 +210164,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 7 8,22 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -210053,7 +210267,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 10 7,21 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -210156,7 +210370,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 17 8,22 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -210259,7 +210473,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 3 9,23 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -210362,7 +210576,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 14 9,23 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -210465,7 +210679,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 10 14,28 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -210568,7 +210782,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 10 10,24 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -210671,7 +210885,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 10 11,25 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -210774,7 +210988,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 10 12,26 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -210877,7 +211091,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 10 8,22 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -210980,7 +211194,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 17 9,23 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -211083,7 +211297,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 20 3 10,24 * *
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -220677,7 +220891,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build03
-  cron: 0 8 * * Fri
+  cron: 5 22 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -224936,7 +225150,7 @@ periodics:
   name: periodic-ci-openshift-release-main-nightly-4.21-e2e-external-aws
   reporter_config:
     slack:
-      channel: '#forum-ocp-splat-alerts-aws'
+      channel: '#forum-ocp-platform-external-ci'
       job_states_to_report:
       - failure
       - error
@@ -225047,7 +225261,7 @@ periodics:
   name: periodic-ci-openshift-release-main-nightly-4.21-e2e-external-aws-ccm
   reporter_config:
     slack:
-      channel: '#forum-ocp-splat-alerts-aws'
+      channel: '#forum-ocp-platform-external-ci'
       job_states_to_report:
       - failure
       - error
@@ -225066,6 +225280,117 @@ periodics:
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
       - --target=e2e-external-aws-ccm
+      - --variant=nightly-4.21
+      command:
+      - ci-operator
+      env:
+      - name: HTTP_SERVER_IP
+        valueFrom:
+          fieldRef:
+            fieldPath: status.podIP
+      image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
+      imagePullPolicy: Always
+      name: ""
+      ports:
+      - containerPort: 8080
+        name: http
+      resources:
+        requests:
+          cpu: 10m
+      volumeMounts:
+      - mountPath: /etc/boskos
+        name: boskos
+        readOnly: true
+      - mountPath: /secrets/ci-pull-credentials
+        name: ci-pull-credentials
+        readOnly: true
+      - mountPath: /secrets/gcs
+        name: gcs-credentials
+        readOnly: true
+      - mountPath: /etc/gsm-config
+        name: gsm-config
+        readOnly: true
+      - mountPath: /etc/gsm-credentials
+        name: gsm-sa-key
+        readOnly: true
+      - mountPath: /secrets/manifest-tool
+        name: manifest-tool-local-pusher
+        readOnly: true
+      - mountPath: /etc/pull-secret
+        name: pull-secret
+        readOnly: true
+      - mountPath: /etc/report
+        name: result-aggregator
+        readOnly: true
+    serviceAccountName: ci-operator
+    volumes:
+    - name: boskos
+      secret:
+        items:
+        - key: credentials
+          path: credentials
+        secretName: boskos-credentials
+    - name: ci-pull-credentials
+      secret:
+        secretName: ci-pull-credentials
+    - configMap:
+        name: gsm-config
+      name: gsm-config
+    - csi:
+        driver: secrets-store.csi.k8s.io
+        readOnly: true
+        volumeAttributes:
+          secretProviderClass: ci-operator-sa-key-spc
+      name: gsm-sa-key
+    - name: manifest-tool-local-pusher
+      secret:
+        secretName: manifest-tool-local-pusher
+    - name: pull-secret
+      secret:
+        secretName: registry-pull-credentials
+    - name: result-aggregator
+      secret:
+        secretName: result-aggregator
+- agent: kubernetes
+  cluster: build03
+  cron: 42 9 3,18 * 0
+  decorate: true
+  decoration_config:
+    skip_cloning: true
+  extra_refs:
+  - base_ref: main
+    org: openshift
+    repo: release
+  labels:
+    ci-operator.openshift.io/cloud: aws
+    ci-operator.openshift.io/cloud-cluster-profile: openshift-org-aws
+    ci-operator.openshift.io/variant: nightly-4.21
+    ci.openshift.io/generator: prowgen
+    ci.openshift.io/no-builds: "true"
+    job-release: "4.21"
+    pj-rehearse.openshift.io/can-be-rehearsed: "true"
+  name: periodic-ci-openshift-release-main-nightly-4.21-e2e-external-aws-disconnected
+  reporter_config:
+    slack:
+      channel: '#forum-ocp-platform-external-ci'
+      job_states_to_report:
+      - failure
+      - error
+      report_template: |
+        :red_jenkins_circle: :external-link::aws: Periodical job *{{.Spec.Job}}* ended with *{{.Status.State}}*. (<{{.Status.URL}}|View logs>) (<https://prow.ci.openshift.org/job-history/gs/test-platform-results-public/logs/{{.Spec.Job}}|View history>)
+  spec:
+    containers:
+    - args:
+      - --enable-secrets-store-csi-driver=true
+      - --gcs-upload-secret=/secrets/gcs/service-account.json
+      - --gsm-config=/etc/gsm-config/gsm-config.yaml
+      - --gsm-credentials-file=/etc/gsm-credentials/key.json
+      - --gsm-project-config=/etc/gsm-config/gsm-project-config.yaml
+      - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
+      - --lease-server-credentials-file=/etc/boskos/credentials
+      - --report-credentials-file=/etc/report/credentials
+      - --secret-dir=/secrets/ci-pull-credentials
+      - --target=e2e-external-aws-disconnected
       - --variant=nightly-4.21
       command:
       - ci-operator
@@ -230034,7 +230359,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 5 18 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -230137,7 +230462,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 22 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -230240,7 +230565,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 5 4 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -230343,7 +230668,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 5 4 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -230446,7 +230771,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 15 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -230549,7 +230874,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 22 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -230652,7 +230977,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 5 11 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -230755,7 +231080,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 5 11 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -230858,7 +231183,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 5 11 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -230961,7 +231286,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 15 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -231064,7 +231389,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 5 11 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -231167,7 +231492,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 5 18 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -231270,7 +231595,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 5 18 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -231373,7 +231698,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 15 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -231476,7 +231801,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 5 18 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -231579,7 +231904,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 8 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -231682,7 +232007,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 8 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -231785,7 +232110,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 15 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -231888,7 +232213,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 8 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -231991,7 +232316,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 8 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -232405,7 +232730,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 4 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -232508,7 +232833,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 1 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -232611,7 +232936,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 7 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -232714,7 +233039,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 14 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -232817,7 +233142,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 14 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -232920,7 +233245,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 7 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -233023,7 +233348,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 1 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -233126,7 +233451,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 14 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -233229,7 +233554,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 14 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -233332,7 +233657,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 21 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -233435,7 +233760,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 1 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -233538,7 +233863,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 21 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -233641,7 +233966,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 21 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -233744,7 +234069,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 21 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -233847,7 +234172,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 1 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -233950,7 +234275,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 7 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -234053,7 +234378,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 4 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -234156,7 +234481,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 0 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -234259,7 +234584,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 0 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -234362,7 +234687,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 7 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -234465,7 +234790,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 0 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -234568,7 +234893,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 0 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -246772,7 +247097,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build03
-  cron: 0 8 * * Fri
+  cron: 5 20 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -251870,7 +252195,7 @@ periodics:
   name: periodic-ci-openshift-release-main-nightly-4.22-e2e-external-aws
   reporter_config:
     slack:
-      channel: '#forum-ocp-splat-alerts-aws'
+      channel: '#forum-ocp-platform-external-ci'
       job_states_to_report:
       - failure
       - error
@@ -251981,7 +252306,7 @@ periodics:
   name: periodic-ci-openshift-release-main-nightly-4.22-e2e-external-aws-ccm
   reporter_config:
     slack:
-      channel: '#forum-ocp-splat-alerts-aws'
+      channel: '#forum-ocp-platform-external-ci'
       job_states_to_report:
       - failure
       - error
@@ -252000,6 +252325,117 @@ periodics:
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
       - --target=e2e-external-aws-ccm
+      - --variant=nightly-4.22
+      command:
+      - ci-operator
+      env:
+      - name: HTTP_SERVER_IP
+        valueFrom:
+          fieldRef:
+            fieldPath: status.podIP
+      image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
+      imagePullPolicy: Always
+      name: ""
+      ports:
+      - containerPort: 8080
+        name: http
+      resources:
+        requests:
+          cpu: 10m
+      volumeMounts:
+      - mountPath: /etc/boskos
+        name: boskos
+        readOnly: true
+      - mountPath: /secrets/ci-pull-credentials
+        name: ci-pull-credentials
+        readOnly: true
+      - mountPath: /secrets/gcs
+        name: gcs-credentials
+        readOnly: true
+      - mountPath: /etc/gsm-config
+        name: gsm-config
+        readOnly: true
+      - mountPath: /etc/gsm-credentials
+        name: gsm-sa-key
+        readOnly: true
+      - mountPath: /secrets/manifest-tool
+        name: manifest-tool-local-pusher
+        readOnly: true
+      - mountPath: /etc/pull-secret
+        name: pull-secret
+        readOnly: true
+      - mountPath: /etc/report
+        name: result-aggregator
+        readOnly: true
+    serviceAccountName: ci-operator
+    volumes:
+    - name: boskos
+      secret:
+        items:
+        - key: credentials
+          path: credentials
+        secretName: boskos-credentials
+    - name: ci-pull-credentials
+      secret:
+        secretName: ci-pull-credentials
+    - configMap:
+        name: gsm-config
+      name: gsm-config
+    - csi:
+        driver: secrets-store.csi.k8s.io
+        readOnly: true
+        volumeAttributes:
+          secretProviderClass: ci-operator-sa-key-spc
+      name: gsm-sa-key
+    - name: manifest-tool-local-pusher
+      secret:
+        secretName: manifest-tool-local-pusher
+    - name: pull-secret
+      secret:
+        secretName: registry-pull-credentials
+    - name: result-aggregator
+      secret:
+        secretName: result-aggregator
+- agent: kubernetes
+  cluster: build03
+  cron: 42 9 1,15 * *
+  decorate: true
+  decoration_config:
+    skip_cloning: true
+  extra_refs:
+  - base_ref: main
+    org: openshift
+    repo: release
+  labels:
+    ci-operator.openshift.io/cloud: aws
+    ci-operator.openshift.io/cloud-cluster-profile: openshift-org-aws
+    ci-operator.openshift.io/variant: nightly-4.22
+    ci.openshift.io/generator: prowgen
+    ci.openshift.io/no-builds: "true"
+    job-release: "4.22"
+    pj-rehearse.openshift.io/can-be-rehearsed: "true"
+  name: periodic-ci-openshift-release-main-nightly-4.22-e2e-external-aws-disconnected
+  reporter_config:
+    slack:
+      channel: '#forum-ocp-platform-external-ci'
+      job_states_to_report:
+      - failure
+      - error
+      report_template: |
+        :red_jenkins_circle: :external-link::aws: Periodical job *{{.Spec.Job}}* ended with *{{.Status.State}}*. (<{{.Status.URL}}|View logs>) (<https://prow.ci.openshift.org/job-history/gs/test-platform-results-public/logs/{{.Spec.Job}}|View history>)
+  spec:
+    containers:
+    - args:
+      - --enable-secrets-store-csi-driver=true
+      - --gcs-upload-secret=/secrets/gcs/service-account.json
+      - --gsm-config=/etc/gsm-config/gsm-config.yaml
+      - --gsm-credentials-file=/etc/gsm-credentials/key.json
+      - --gsm-project-config=/etc/gsm-config/gsm-project-config.yaml
+      - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
+      - --lease-server-credentials-file=/etc/boskos/credentials
+      - --report-credentials-file=/etc/report/credentials
+      - --secret-dir=/secrets/ci-pull-credentials
+      - --target=e2e-external-aws-disconnected
       - --variant=nightly-4.22
       command:
       - ci-operator
@@ -257488,7 +257924,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 5 23 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -257591,7 +258027,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 3 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -257694,7 +258130,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 5 2 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -257797,7 +258233,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 5 9 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -257900,7 +258336,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 20 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -258003,7 +258439,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 3 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -258106,7 +258542,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 5 16 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -258209,7 +258645,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 5 16 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -258312,7 +258748,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 5 9 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -258415,7 +258851,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 13 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -258518,7 +258954,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 5 16 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -258621,7 +259057,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 5 23 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -258724,7 +259160,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 5 23 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -258827,7 +259263,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 20 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -258930,7 +259366,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 5 16 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -259033,7 +259469,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 13 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -259136,7 +259572,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 13 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -259239,7 +259675,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 20 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -259342,7 +259778,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 13 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -259445,7 +259881,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 6 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -259859,7 +260295,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 9 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -259962,7 +260398,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 23 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -260065,7 +260501,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 12 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -260168,7 +260604,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 19 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -260271,7 +260707,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 19 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -260374,7 +260810,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 12 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -260477,7 +260913,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 6 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -260580,7 +261016,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 12 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -260683,7 +261119,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 19 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -260786,7 +261222,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 2 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -260889,7 +261325,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 6 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -260992,7 +261428,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 2 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -261095,7 +261531,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 19 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -261198,7 +261634,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 2 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -261301,7 +261737,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 6 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -261404,7 +261840,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 5 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -261507,7 +261943,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 9 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -261610,7 +262046,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 5 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -261713,7 +262149,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 5 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -261816,7 +262252,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 12 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -261919,7 +262355,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 5 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -262022,7 +262458,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 22 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -282878,7 +283314,7 @@ periodics:
   name: periodic-ci-openshift-release-main-nightly-4.23-e2e-external-aws
   reporter_config:
     slack:
-      channel: '#forum-ocp-splat-alerts-aws'
+      channel: '#forum-ocp-platform-external-ci'
       job_states_to_report:
       - failure
       - error
@@ -282989,7 +283425,7 @@ periodics:
   name: periodic-ci-openshift-release-main-nightly-4.23-e2e-external-aws-ccm
   reporter_config:
     slack:
-      channel: '#forum-ocp-splat-alerts-aws'
+      channel: '#forum-ocp-platform-external-ci'
       job_states_to_report:
       - failure
       - error
@@ -308833,7 +309269,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build03
-  cron: 0 8 * * Fri
+  cron: 35 1 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -314971,7 +315407,7 @@ periodics:
   name: periodic-ci-openshift-release-main-nightly-5.0-e2e-external-aws
   reporter_config:
     slack:
-      channel: '#forum-ocp-splat-alerts-aws'
+      channel: '#forum-ocp-platform-external-ci'
       job_states_to_report:
       - failure
       - error
@@ -315082,7 +315518,7 @@ periodics:
   name: periodic-ci-openshift-release-main-nightly-5.0-e2e-external-aws-ccm
   reporter_config:
     slack:
-      channel: '#forum-ocp-splat-alerts-aws'
+      channel: '#forum-ocp-platform-external-ci'
       job_states_to_report:
       - failure
       - error
@@ -315101,6 +315537,117 @@ periodics:
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
       - --target=e2e-external-aws-ccm
+      - --variant=nightly-5.0
+      command:
+      - ci-operator
+      env:
+      - name: HTTP_SERVER_IP
+        valueFrom:
+          fieldRef:
+            fieldPath: status.podIP
+      image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
+      imagePullPolicy: Always
+      name: ""
+      ports:
+      - containerPort: 8080
+        name: http
+      resources:
+        requests:
+          cpu: 10m
+      volumeMounts:
+      - mountPath: /etc/boskos
+        name: boskos
+        readOnly: true
+      - mountPath: /secrets/ci-pull-credentials
+        name: ci-pull-credentials
+        readOnly: true
+      - mountPath: /secrets/gcs
+        name: gcs-credentials
+        readOnly: true
+      - mountPath: /etc/gsm-config
+        name: gsm-config
+        readOnly: true
+      - mountPath: /etc/gsm-credentials
+        name: gsm-sa-key
+        readOnly: true
+      - mountPath: /secrets/manifest-tool
+        name: manifest-tool-local-pusher
+        readOnly: true
+      - mountPath: /etc/pull-secret
+        name: pull-secret
+        readOnly: true
+      - mountPath: /etc/report
+        name: result-aggregator
+        readOnly: true
+    serviceAccountName: ci-operator
+    volumes:
+    - name: boskos
+      secret:
+        items:
+        - key: credentials
+          path: credentials
+        secretName: boskos-credentials
+    - name: ci-pull-credentials
+      secret:
+        secretName: ci-pull-credentials
+    - configMap:
+        name: gsm-config
+      name: gsm-config
+    - csi:
+        driver: secrets-store.csi.k8s.io
+        readOnly: true
+        volumeAttributes:
+          secretProviderClass: ci-operator-sa-key-spc
+      name: gsm-sa-key
+    - name: manifest-tool-local-pusher
+      secret:
+        secretName: manifest-tool-local-pusher
+    - name: pull-secret
+      secret:
+        secretName: registry-pull-credentials
+    - name: result-aggregator
+      secret:
+        secretName: result-aggregator
+- agent: kubernetes
+  cluster: build03
+  cron: 42 9 * * 6
+  decorate: true
+  decoration_config:
+    skip_cloning: true
+  extra_refs:
+  - base_ref: main
+    org: openshift
+    repo: release
+  labels:
+    ci-operator.openshift.io/cloud: aws
+    ci-operator.openshift.io/cloud-cluster-profile: openshift-org-aws
+    ci-operator.openshift.io/variant: nightly-5.0
+    ci.openshift.io/generator: prowgen
+    ci.openshift.io/no-builds: "true"
+    job-release: "5.0"
+    pj-rehearse.openshift.io/can-be-rehearsed: "true"
+  name: periodic-ci-openshift-release-main-nightly-5.0-e2e-external-aws-disconnected
+  reporter_config:
+    slack:
+      channel: '#forum-ocp-platform-external-ci'
+      job_states_to_report:
+      - failure
+      - error
+      report_template: |
+        :red_jenkins_circle: :external-link::aws: Periodical job *{{.Spec.Job}}* ended with *{{.Status.State}}*. (<{{.Status.URL}}|View logs>) (<https://prow.ci.openshift.org/job-history/gs/test-platform-results-public/logs/{{.Spec.Job}}|View history>)
+  spec:
+    containers:
+    - args:
+      - --enable-secrets-store-csi-driver=true
+      - --gcs-upload-secret=/secrets/gcs/service-account.json
+      - --gsm-config=/etc/gsm-config/gsm-config.yaml
+      - --gsm-credentials-file=/etc/gsm-credentials/key.json
+      - --gsm-project-config=/etc/gsm-config/gsm-project-config.yaml
+      - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
+      - --lease-server-credentials-file=/etc/boskos/credentials
+      - --report-credentials-file=/etc/report/credentials
+      - --secret-dir=/secrets/ci-pull-credentials
+      - --target=e2e-external-aws-disconnected
       - --variant=nightly-5.0
       command:
       - ci-operator
@@ -321213,7 +321760,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 35 4 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -321316,7 +321863,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 8 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -321419,7 +321966,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 35 7 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -321522,7 +322069,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 35 14 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -321625,7 +322172,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 18 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -321728,7 +322275,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 1 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -321831,7 +322378,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 35 21 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -321934,7 +322481,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 35 14 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -322037,7 +322584,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 35 14 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -322140,7 +322687,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 18 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -322243,7 +322790,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 35 21 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -322346,7 +322893,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 35 4 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -322449,7 +322996,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 35 21 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -322552,7 +323099,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 1 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -322655,7 +323202,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 35 21 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -322758,7 +323305,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 18 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -322861,7 +323408,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 18 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -322964,7 +323511,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 1 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -323067,7 +323614,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 11 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -323170,7 +323717,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 11 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -323584,7 +324131,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 7 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -323687,7 +324234,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 4 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -323790,7 +324337,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 17 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -323893,7 +324440,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 0 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -323996,7 +324543,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 17 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -324099,7 +324646,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 10 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -324202,7 +324749,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 11 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -324305,7 +324852,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 17 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -324408,7 +324955,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 0 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -324511,7 +325058,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 7 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -324614,7 +325161,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 11 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -324717,7 +325264,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 0 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -324820,7 +325367,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 0 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -324923,7 +325470,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 7 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -325026,7 +325573,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 4 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -325129,7 +325676,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 10 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -325232,7 +325779,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 14 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -325335,7 +325882,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 10 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -325438,7 +325985,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 10 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -325541,7 +326088,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 17 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -325644,7 +326191,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 3 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -325747,7 +326294,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 5 3 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -326609,6 +327156,110 @@ periodics:
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
       - --target=e2e-metal-ovn-two-node-fencing
+      - --variant=nightly-5.0
+      command:
+      - ci-operator
+      env:
+      - name: HTTP_SERVER_IP
+        valueFrom:
+          fieldRef:
+            fieldPath: status.podIP
+      image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
+      imagePullPolicy: Always
+      name: ""
+      ports:
+      - containerPort: 8080
+        name: http
+      resources:
+        requests:
+          cpu: 10m
+      volumeMounts:
+      - mountPath: /etc/boskos
+        name: boskos
+        readOnly: true
+      - mountPath: /secrets/ci-pull-credentials
+        name: ci-pull-credentials
+        readOnly: true
+      - mountPath: /secrets/gcs
+        name: gcs-credentials
+        readOnly: true
+      - mountPath: /etc/gsm-config
+        name: gsm-config
+        readOnly: true
+      - mountPath: /etc/gsm-credentials
+        name: gsm-sa-key
+        readOnly: true
+      - mountPath: /secrets/manifest-tool
+        name: manifest-tool-local-pusher
+        readOnly: true
+      - mountPath: /etc/pull-secret
+        name: pull-secret
+        readOnly: true
+      - mountPath: /etc/report
+        name: result-aggregator
+        readOnly: true
+    serviceAccountName: ci-operator
+    volumes:
+    - name: boskos
+      secret:
+        items:
+        - key: credentials
+          path: credentials
+        secretName: boskos-credentials
+    - name: ci-pull-credentials
+      secret:
+        secretName: ci-pull-credentials
+    - configMap:
+        name: gsm-config
+      name: gsm-config
+    - csi:
+        driver: secrets-store.csi.k8s.io
+        readOnly: true
+        volumeAttributes:
+          secretProviderClass: ci-operator-sa-key-spc
+      name: gsm-sa-key
+    - name: manifest-tool-local-pusher
+      secret:
+        secretName: manifest-tool-local-pusher
+    - name: pull-secret
+      secret:
+        secretName: registry-pull-credentials
+    - name: result-aggregator
+      secret:
+        secretName: result-aggregator
+- agent: kubernetes
+  cluster: build10
+  cron: '@weekly'
+  decorate: true
+  decoration_config:
+    skip_cloning: true
+  extra_refs:
+  - base_ref: main
+    org: openshift
+    repo: release
+  labels:
+    capability/intranet: intranet
+    ci-operator.openshift.io/cloud: equinix-edge-enablement
+    ci-operator.openshift.io/cloud-cluster-profile: equinix-edge-enablement
+    ci-operator.openshift.io/variant: nightly-5.0
+    ci.openshift.io/generator: prowgen
+    ci.openshift.io/no-builds: "true"
+    job-release: "5.0"
+    pj-rehearse.openshift.io/can-be-rehearsed: "true"
+  name: periodic-ci-openshift-release-main-nightly-5.0-e2e-metal-ovn-two-node-fencing-cnv-odf-ha
+  spec:
+    containers:
+    - args:
+      - --enable-secrets-store-csi-driver=true
+      - --gcs-upload-secret=/secrets/gcs/service-account.json
+      - --gsm-config=/etc/gsm-config/gsm-config.yaml
+      - --gsm-credentials-file=/etc/gsm-credentials/key.json
+      - --gsm-project-config=/etc/gsm-config/gsm-project-config.yaml
+      - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
+      - --lease-server-credentials-file=/etc/boskos/credentials
+      - --report-credentials-file=/etc/report/credentials
+      - --secret-dir=/secrets/ci-pull-credentials
+      - --target=e2e-metal-ovn-two-node-fencing-cnv-odf-ha
       - --variant=nightly-5.0
       command:
       - ci-operator
@@ -342317,6 +342968,109 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build03
+  decorate: true
+  decoration_config:
+    skip_cloning: true
+  extra_refs:
+  - base_ref: main
+    org: openshift
+    repo: release
+  interval: 24h
+  labels:
+    ci-operator.openshift.io/cloud: aws
+    ci-operator.openshift.io/cloud-cluster-profile: openshift-org-aws
+    ci-operator.openshift.io/variant: nightly-5.1
+    ci.openshift.io/generator: prowgen
+    ci.openshift.io/no-builds: "true"
+    job-release: "5.1"
+    pj-rehearse.openshift.io/can-be-rehearsed: "true"
+  name: periodic-ci-openshift-release-main-nightly-5.1-e2e-aws-netedge-disruptive
+  spec:
+    containers:
+    - args:
+      - --enable-secrets-store-csi-driver=true
+      - --gcs-upload-secret=/secrets/gcs/service-account.json
+      - --gsm-config=/etc/gsm-config/gsm-config.yaml
+      - --gsm-credentials-file=/etc/gsm-credentials/key.json
+      - --gsm-project-config=/etc/gsm-config/gsm-project-config.yaml
+      - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
+      - --lease-server-credentials-file=/etc/boskos/credentials
+      - --report-credentials-file=/etc/report/credentials
+      - --secret-dir=/secrets/ci-pull-credentials
+      - --target=e2e-aws-netedge-disruptive
+      - --variant=nightly-5.1
+      command:
+      - ci-operator
+      env:
+      - name: HTTP_SERVER_IP
+        valueFrom:
+          fieldRef:
+            fieldPath: status.podIP
+      image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
+      imagePullPolicy: Always
+      name: ""
+      ports:
+      - containerPort: 8080
+        name: http
+      resources:
+        requests:
+          cpu: 10m
+      volumeMounts:
+      - mountPath: /etc/boskos
+        name: boskos
+        readOnly: true
+      - mountPath: /secrets/ci-pull-credentials
+        name: ci-pull-credentials
+        readOnly: true
+      - mountPath: /secrets/gcs
+        name: gcs-credentials
+        readOnly: true
+      - mountPath: /etc/gsm-config
+        name: gsm-config
+        readOnly: true
+      - mountPath: /etc/gsm-credentials
+        name: gsm-sa-key
+        readOnly: true
+      - mountPath: /secrets/manifest-tool
+        name: manifest-tool-local-pusher
+        readOnly: true
+      - mountPath: /etc/pull-secret
+        name: pull-secret
+        readOnly: true
+      - mountPath: /etc/report
+        name: result-aggregator
+        readOnly: true
+    serviceAccountName: ci-operator
+    volumes:
+    - name: boskos
+      secret:
+        items:
+        - key: credentials
+          path: credentials
+        secretName: boskos-credentials
+    - name: ci-pull-credentials
+      secret:
+        secretName: ci-pull-credentials
+    - configMap:
+        name: gsm-config
+      name: gsm-config
+    - csi:
+        driver: secrets-store.csi.k8s.io
+        readOnly: true
+        volumeAttributes:
+          secretProviderClass: ci-operator-sa-key-spc
+      name: gsm-sa-key
+    - name: manifest-tool-local-pusher
+      secret:
+        secretName: manifest-tool-local-pusher
+    - name: pull-secret
+      secret:
+        secretName: registry-pull-credentials
+    - name: result-aggregator
+      secret:
+        secretName: result-aggregator
+- agent: kubernetes
+  cluster: build03
   cron: 42 2 * * 6
   decorate: true
   decoration_config:
@@ -344028,7 +344782,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build03
-  cron: 0 8 * * Fri
+  cron: 35 6 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -350061,7 +350815,7 @@ periodics:
   name: periodic-ci-openshift-release-main-nightly-5.1-e2e-external-aws
   reporter_config:
     slack:
-      channel: '#forum-ocp-splat-alerts-aws'
+      channel: '#forum-ocp-platform-external-ci'
       job_states_to_report:
       - failure
       - error
@@ -350172,7 +350926,7 @@ periodics:
   name: periodic-ci-openshift-release-main-nightly-5.1-e2e-external-aws-ccm
   reporter_config:
     slack:
-      channel: '#forum-ocp-splat-alerts-aws'
+      channel: '#forum-ocp-platform-external-ci'
       job_states_to_report:
       - failure
       - error
@@ -350283,7 +351037,7 @@ periodics:
   name: periodic-ci-openshift-release-main-nightly-5.1-e2e-external-aws-disconnected
   reporter_config:
     slack:
-      channel: '#forum-ocp-splat-alerts-aws'
+      channel: '#forum-ocp-platform-external-ci'
       job_states_to_report:
       - failure
       - error
@@ -356738,7 +357492,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 35 9 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -356841,7 +357595,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 6 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -356944,7 +357698,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 35 12 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -357047,7 +357801,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 35 19 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -357150,7 +357904,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 23 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -357253,7 +358007,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 6 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -357356,7 +358110,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 35 19 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -357459,7 +358213,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 35 19 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -357562,7 +358316,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 35 19 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -357665,7 +358419,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 23 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -357768,7 +358522,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 35 2 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -357871,7 +358625,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 35 2 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -357974,7 +358728,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 35 2 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -358077,7 +358831,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 6 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -358180,7 +358934,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 16 * * Fri
+  cron: 35 2 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -358283,7 +359037,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 23 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -358386,7 +359140,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 16 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -358489,7 +359243,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 23 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -358592,7 +359346,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 16 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -358695,7 +359449,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 16 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -359422,7 +360176,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 12 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -359525,7 +360279,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 9 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -359628,7 +360382,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 22 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -359731,7 +360485,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 22 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -359834,7 +360588,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 22 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -359937,7 +360691,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 15 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -360040,7 +360794,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 16 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -360143,7 +360897,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 22 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -360246,7 +361000,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 5 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -360349,7 +361103,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 5 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -360452,7 +361206,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 9 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -360555,7 +361309,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 5 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -360658,7 +361412,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 5 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -360761,7 +361515,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 12 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -360864,7 +361618,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 9 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -360967,7 +361721,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 15 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -361070,7 +361824,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 12 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -361173,7 +361927,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 15 * * Wed
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -361276,7 +362030,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 8 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -361379,7 +362133,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 15 * * Thu
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -361482,7 +362236,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 8 * * Mon
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -361585,7 +362339,7 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build04
-  cron: 0 8 * * Fri
+  cron: 35 8 * * Tue
   decorate: true
   decoration_config:
     skip_cloning: true
@@ -362447,6 +363201,110 @@ periodics:
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
       - --target=e2e-metal-ovn-two-node-fencing
+      - --variant=nightly-5.1
+      command:
+      - ci-operator
+      env:
+      - name: HTTP_SERVER_IP
+        valueFrom:
+          fieldRef:
+            fieldPath: status.podIP
+      image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
+      imagePullPolicy: Always
+      name: ""
+      ports:
+      - containerPort: 8080
+        name: http
+      resources:
+        requests:
+          cpu: 10m
+      volumeMounts:
+      - mountPath: /etc/boskos
+        name: boskos
+        readOnly: true
+      - mountPath: /secrets/ci-pull-credentials
+        name: ci-pull-credentials
+        readOnly: true
+      - mountPath: /secrets/gcs
+        name: gcs-credentials
+        readOnly: true
+      - mountPath: /etc/gsm-config
+        name: gsm-config
+        readOnly: true
+      - mountPath: /etc/gsm-credentials
+        name: gsm-sa-key
+        readOnly: true
+      - mountPath: /secrets/manifest-tool
+        name: manifest-tool-local-pusher
+        readOnly: true
+      - mountPath: /etc/pull-secret
+        name: pull-secret
+        readOnly: true
+      - mountPath: /etc/report
+        name: result-aggregator
+        readOnly: true
+    serviceAccountName: ci-operator
+    volumes:
+    - name: boskos
+      secret:
+        items:
+        - key: credentials
+          path: credentials
+        secretName: boskos-credentials
+    - name: ci-pull-credentials
+      secret:
+        secretName: ci-pull-credentials
+    - configMap:
+        name: gsm-config
+      name: gsm-config
+    - csi:
+        driver: secrets-store.csi.k8s.io
+        readOnly: true
+        volumeAttributes:
+          secretProviderClass: ci-operator-sa-key-spc
+      name: gsm-sa-key
+    - name: manifest-tool-local-pusher
+      secret:
+        secretName: manifest-tool-local-pusher
+    - name: pull-secret
+      secret:
+        secretName: registry-pull-credentials
+    - name: result-aggregator
+      secret:
+        secretName: result-aggregator
+- agent: kubernetes
+  cluster: build10
+  cron: '@weekly'
+  decorate: true
+  decoration_config:
+    skip_cloning: true
+  extra_refs:
+  - base_ref: main
+    org: openshift
+    repo: release
+  labels:
+    capability/intranet: intranet
+    ci-operator.openshift.io/cloud: equinix-edge-enablement
+    ci-operator.openshift.io/cloud-cluster-profile: equinix-edge-enablement
+    ci-operator.openshift.io/variant: nightly-5.1
+    ci.openshift.io/generator: prowgen
+    ci.openshift.io/no-builds: "true"
+    job-release: "5.1"
+    pj-rehearse.openshift.io/can-be-rehearsed: "true"
+  name: periodic-ci-openshift-release-main-nightly-5.1-e2e-metal-ovn-two-node-fencing-cnv-odf-ha
+  spec:
+    containers:
+    - args:
+      - --enable-secrets-store-csi-driver=true
+      - --gcs-upload-secret=/secrets/gcs/service-account.json
+      - --gsm-config=/etc/gsm-config/gsm-config.yaml
+      - --gsm-credentials-file=/etc/gsm-credentials/key.json
+      - --gsm-project-config=/etc/gsm-config/gsm-project-config.yaml
+      - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
+      - --lease-server-credentials-file=/etc/boskos/credentials
+      - --report-credentials-file=/etc/report/credentials
+      - --secret-dir=/secrets/ci-pull-credentials
+      - --target=e2e-metal-ovn-two-node-fencing-cnv-odf-ha
       - --variant=nightly-5.1
       command:
       - ci-operator
@@ -377832,6 +378690,109 @@ periodics:
         secretName: result-aggregator
 - agent: kubernetes
   cluster: build03
+  decorate: true
+  decoration_config:
+    skip_cloning: true
+  extra_refs:
+  - base_ref: main
+    org: openshift
+    repo: release
+  interval: 24h
+  labels:
+    ci-operator.openshift.io/cloud: aws
+    ci-operator.openshift.io/cloud-cluster-profile: openshift-org-aws
+    ci-operator.openshift.io/variant: nightly-5.2
+    ci.openshift.io/generator: prowgen
+    ci.openshift.io/no-builds: "true"
+    job-release: "5.2"
+    pj-rehearse.openshift.io/can-be-rehearsed: "true"
+  name: periodic-ci-openshift-release-main-nightly-5.2-e2e-aws-netedge-disruptive
+  spec:
+    containers:
+    - args:
+      - --enable-secrets-store-csi-driver=true
+      - --gcs-upload-secret=/secrets/gcs/service-account.json
+      - --gsm-config=/etc/gsm-config/gsm-config.yaml
+      - --gsm-credentials-file=/etc/gsm-credentials/key.json
+      - --gsm-project-config=/etc/gsm-config/gsm-project-config.yaml
+      - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
+      - --lease-server-credentials-file=/etc/boskos/credentials
+      - --report-credentials-file=/etc/report/credentials
+      - --secret-dir=/secrets/ci-pull-credentials
+      - --target=e2e-aws-netedge-disruptive
+      - --variant=nightly-5.2
+      command:
+      - ci-operator
+      env:
+      - name: HTTP_SERVER_IP
+        valueFrom:
+          fieldRef:
+            fieldPath: status.podIP
+      image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
+      imagePullPolicy: Always
+      name: ""
+      ports:
+      - containerPort: 8080
+        name: http
+      resources:
+        requests:
+          cpu: 10m
+      volumeMounts:
+      - mountPath: /etc/boskos
+        name: boskos
+        readOnly: true
+      - mountPath: /secrets/ci-pull-credentials
+        name: ci-pull-credentials
+        readOnly: true
+      - mountPath: /secrets/gcs
+        name: gcs-credentials
+        readOnly: true
+      - mountPath: /etc/gsm-config
+        name: gsm-config
+        readOnly: true
+      - mountPath: /etc/gsm-credentials
+        name: gsm-sa-key
+        readOnly: true
+      - mountPath: /secrets/manifest-tool
+        name: manifest-tool-local-pusher
+        readOnly: true
+      - mountPath: /etc/pull-secret
+        name: pull-secret
+        readOnly: true
+      - mountPath: /etc/report
+        name: result-aggregator
+        readOnly: true
+    serviceAccountName: ci-operator
+    volumes:
+    - name: boskos
+      secret:
+        items:
+        - key: credentials
+          path: credentials
+        secretName: boskos-credentials
+    - name: ci-pull-credentials
+      secret:
+        secretName: ci-pull-credentials
+    - configMap:
+        name: gsm-config
+      name: gsm-config
+    - csi:
+        driver: secrets-store.csi.k8s.io
+        readOnly: true
+        volumeAttributes:
+          secretProviderClass: ci-operator-sa-key-spc
+      name: gsm-sa-key
+    - name: manifest-tool-local-pusher
+      secret:
+        secretName: manifest-tool-local-pusher
+    - name: pull-secret
+      secret:
+        secretName: registry-pull-credentials
+    - name: result-aggregator
+      secret:
+        secretName: result-aggregator
+- agent: kubernetes
+  cluster: build03
   cron: 42 2 * * *
   decorate: true
   decoration_config:
@@ -385397,6 +386358,117 @@ periodics:
       - --report-credentials-file=/etc/report/credentials
       - --secret-dir=/secrets/ci-pull-credentials
       - --target=e2e-external-aws-ccm
+      - --variant=nightly-5.2
+      command:
+      - ci-operator
+      env:
+      - name: HTTP_SERVER_IP
+        valueFrom:
+          fieldRef:
+            fieldPath: status.podIP
+      image: quay-proxy.ci.openshift.org/openshift/ci:ci_ci-operator_latest
+      imagePullPolicy: Always
+      name: ""
+      ports:
+      - containerPort: 8080
+        name: http
+      resources:
+        requests:
+          cpu: 10m
+      volumeMounts:
+      - mountPath: /etc/boskos
+        name: boskos
+        readOnly: true
+      - mountPath: /secrets/ci-pull-credentials
+        name: ci-pull-credentials
+        readOnly: true
+      - mountPath: /secrets/gcs
+        name: gcs-credentials
+        readOnly: true
+      - mountPath: /etc/gsm-config
+        name: gsm-config
+        readOnly: true
+      - mountPath: /etc/gsm-credentials
+        name: gsm-sa-key
+        readOnly: true
+      - mountPath: /secrets/manifest-tool
+        name: manifest-tool-local-pusher
+        readOnly: true
+      - mountPath: /etc/pull-secret
+        name: pull-secret
+        readOnly: true
+      - mountPath: /etc/report
+        name: result-aggregator
+        readOnly: true
+    serviceAccountName: ci-operator
+    volumes:
+    - name: boskos
+      secret:
+        items:
+        - key: credentials
+          path: credentials
+        secretName: boskos-credentials
+    - name: ci-pull-credentials
+      secret:
+        secretName: ci-pull-credentials
+    - configMap:
+        name: gsm-config
+      name: gsm-config
+    - csi:
+        driver: secrets-store.csi.k8s.io
+        readOnly: true
+        volumeAttributes:
+          secretProviderClass: ci-operator-sa-key-spc
+      name: gsm-sa-key
+    - name: manifest-tool-local-pusher
+      secret:
+        secretName: manifest-tool-local-pusher
+    - name: pull-secret
+      secret:
+        secretName: registry-pull-credentials
+    - name: result-aggregator
+      secret:
+        secretName: result-aggregator
+- agent: kubernetes
+  cluster: build03
+  cron: 42 9 * * 3
+  decorate: true
+  decoration_config:
+    skip_cloning: true
+  extra_refs:
+  - base_ref: main
+    org: openshift
+    repo: release
+  labels:
+    ci-operator.openshift.io/cloud: aws
+    ci-operator.openshift.io/cloud-cluster-profile: openshift-org-aws
+    ci-operator.openshift.io/variant: nightly-5.2
+    ci.openshift.io/generator: prowgen
+    ci.openshift.io/no-builds: "true"
+    job-release: "5.2"
+    pj-rehearse.openshift.io/can-be-rehearsed: "true"
+  name: periodic-ci-openshift-release-main-nightly-5.2-e2e-external-aws-disconnected
+  reporter_config:
+    slack:
+      channel: '#forum-ocp-platform-external-ci'
+      job_states_to_report:
+      - failure
+      - error
+      report_template: |
+        :red_jenkins_circle: :external-link::aws: Periodical job *{{.Spec.Job}}* ended with *{{.Status.State}}*. (<{{.Status.URL}}|View logs>) (<https://prow.ci.openshift.org/job-history/gs/test-platform-results-public/logs/{{.Spec.Job}}|View history>)
+  spec:
+    containers:
+    - args:
+      - --enable-secrets-store-csi-driver=true
+      - --gcs-upload-secret=/secrets/gcs/service-account.json
+      - --gsm-config=/etc/gsm-config/gsm-config.yaml
+      - --gsm-credentials-file=/etc/gsm-credentials/key.json
+      - --gsm-project-config=/etc/gsm-config/gsm-project-config.yaml
+      - --image-import-pull-secret=/etc/pull-secret/.dockerconfigjson
+      - --lease-server-credentials-file=/etc/boskos/credentials
+      - --report-credentials-file=/etc/report/credentials
+      - --secret-dir=/secrets/ci-pull-credentials
+      - --target=e2e-external-aws-disconnected
       - --variant=nightly-5.2
       command:
       - ci-operator

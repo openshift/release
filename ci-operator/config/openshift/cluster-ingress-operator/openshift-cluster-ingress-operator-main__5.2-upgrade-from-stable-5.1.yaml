@@ -1,0 +1,37 @@
+build_root:
+  from_repository: true
+images:
+  items:
+  - to: cluster-ingress-operator
+  run_if_changed: ^non-existing$
+releases:
+  initial:
+    candidate:
+      product: ocp
+      stream: ci
+      version: "5.1"
+  latest:
+    integration:
+      include_built_images: true
+      name: "5.2"
+      namespace: ocp
+resources:
+  '*':
+    requests:
+      cpu: 100m
+      memory: 200Mi
+tests:
+- always_run: false
+  as: e2e-aws-ovn-upgrade-gateway-api-unmanaged
+  optional: true
+  steps:
+    cluster_profile: openshift-org-aws
+    test:
+    - ref: openshift-e2e-test-gateway-api-unmanaged-upgrade-setup
+    - ref: openshift-e2e-test
+    workflow: openshift-upgrade-aws
+zz_generated_metadata:
+  branch: main
+  org: openshift
+  repo: cluster-ingress-operator
+  variant: 5.2-upgrade-from-stable-5.1

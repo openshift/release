@@ -34,7 +34,17 @@ _junit_emit() {
   _je=$(date +%s) || _je=${_junit_start}
   local _jd=$((_je - _junit_start))
   local _jn="odf-upgrade"
-  local _jf="${ARTIFACT_DIR:-/tmp}/junit_lp-interop--OPP--${_jn}.xml"
+  # Suite naming (INTEROP-9601): honor the component-suffixed prefix variable so
+  # consuming jobs can route this step's results to their own family in
+  # ci-test-mapping. Follows interop-opp-odf-health: the prefix is empty by
+  # default and, when empty, the historical "lp-interop--OPP" name is kept so
+  # consumers that do not set it (e.g. stolostron/policy-collection) are
+  # unaffected. This is a legacy-name fallback, not a duplicated ref default.
+  local _jp="${LP_QE__CR__TS_NAME__PFX__ODF:-}"
+  [[ -n "${_jp}" ]] || _jp="lp-interop--OPP"
+  # classname mirrors the suite name with "--" separators rendered as dots.
+  local _jc="${_jp//--/.}.${_jn}"
+  local _jf="${ARTIFACT_DIR:-/tmp}/junit_${_jp}--${_jn}.xml"
   local _fc=0 _fx=""
   if (( _jr != 0 )); then
     _fc=1
@@ -42,8 +52,8 @@ _junit_emit() {
   fi
   cat > "${_jf}" <<JUNITEOF || true
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="lp-interop--OPP--${_jn}" tests="1" failures="${_fc}" errors="0" skipped="0" time="${_jd}">
-  <testcase name="${_jn}" classname="lp-interop.OPP.${_jn}" time="${_jd}">
+<testsuite name="${_jp}--${_jn}" tests="1" failures="${_fc}" errors="0" skipped="0" time="${_jd}">
+  <testcase name="${_jn}" classname="${_jc}" time="${_jd}">
     ${_fx}
   </testcase>
 </testsuite>

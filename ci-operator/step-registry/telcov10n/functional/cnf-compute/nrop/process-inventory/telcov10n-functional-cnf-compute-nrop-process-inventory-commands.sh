@@ -45,10 +45,38 @@ process_inventory() {
     echo "Processing complete. Check \"${dest_file}\""
 }
 
+save_param_overrides() {
+    local overrides_file="${SHARED_DIR}/nrop-param-overrides.sh"
+    local override name
+    : > "${overrides_file}"
+    NROP_CLUSTER_NAME_OVERRIDDEN=
+    for override in ${!MULTISTAGE_PARAM_OVERRIDE_@}; do
+        name=${override#MULTISTAGE_PARAM_OVERRIDE_}
+        if [[ -n ${!override} ]]; then
+            printf -v "${name}" '%s' "${!override}"
+            export "${name?}"
+            printf 'export %s=%q\n' "${name}" "${!override}" >> "${overrides_file}"
+            if [[ ${name} == CLUSTER_NAME ]]; then
+                NROP_CLUSTER_NAME_OVERRIDDEN=true
+                printf 'export NROP_CLUSTER_NAME_OVERRIDDEN=true\n' >> "${overrides_file}"
+            fi
+        fi
+    done
+}
+
 main() {
+    save_param_overrides
+
+    echo "RUN_POD_TESTS=${RUN_POD_TESTS}"
+    echo "RUN_CONTAINER_TESTS=${RUN_CONTAINER_TESTS}"
+    echo "RUN_REBOOT_TESTS=${RUN_REBOOT_TESTS}"
+    if [[ "${RUN_POD_TESTS}" != "true" && "${RUN_CONTAINER_TESTS}" != "true" && "${RUN_REBOOT_TESTS}" != "true" ]]; then
+        echo "No e2e phase is enabled, skipping e2e steps."
+        touch "${SHARED_DIR}/skip.txt"
+    fi
 
     echo "Set CLUSTER_NAME env var"
-    if [[ -f "${SHARED_DIR}/cluster_name" ]]; then
+    if [[ -z ${NROP_CLUSTER_NAME_OVERRIDDEN:-} && -f ${SHARED_DIR}/cluster_name ]]; then
         CLUSTER_NAME=$(cat "${SHARED_DIR}/cluster_name")
     fi
     export CLUSTER_NAME=${CLUSTER_NAME}
@@ -71,7 +99,13 @@ main() {
     mkdir -pv /eco-ci-cd/inventories/ocp-deployment/host_vars
 
     mkdir -pv /tmp/"${CLUSTER_NAME}"
-    cp -r "${MOUNTED_HOST_INVENTORY}/${CLUSTER_NAME}/hypervisor" /tmp/"${CLUSTER_NAME}"/hypervisor
+    # helix14 and helix17 share hlxcl9's hypervisor. ci-operator cannot mount it twice.
+    if [[ "${CLUSTER_NAME}" == "helix14" || "${CLUSTER_NAME}" == "helix17" ]]; then
+        echo "Using shared hypervisor from hlxcl9 for ${CLUSTER_NAME}"
+        cp -r "${MOUNTED_HOST_INVENTORY}/hlxcl9/hypervisor" /tmp/"${CLUSTER_NAME}"/hypervisor
+    else
+        cp -r "${MOUNTED_HOST_INVENTORY}/${CLUSTER_NAME}/hypervisor" /tmp/"${CLUSTER_NAME}"/hypervisor
+    fi
     cp -r "${MOUNTED_HOST_INVENTORY}/${CLUSTER_NAME}/"* /tmp/"${CLUSTER_NAME}"/
     ls -l /tmp/"${CLUSTER_NAME}"/
     MOUNTED_HOST_INVENTORY="/tmp"
@@ -80,11 +114,6 @@ main() {
         echo "Process group inventory file: ${dir}"
         process_inventory "$dir" /eco-ci-cd/inventories/ocp-deployment/host_vars/"$(basename "${dir}")"
     done
-
-    # # shared hypervisor helilx47
-    # if [[ "${CLUSTER_NAME}" == "kni-qe-135" ]]; then
-    #     process_inventory "/var/host_variables/helix47" /eco-ci-cd/inventories/ocp-deployment/host_vars/hypervisor
-    # fi
 
     echo "Store inventory in SHARED_DIR"
     copy_to_shared_dir /eco-ci-cd/inventories/ocp-deployment/host_vars

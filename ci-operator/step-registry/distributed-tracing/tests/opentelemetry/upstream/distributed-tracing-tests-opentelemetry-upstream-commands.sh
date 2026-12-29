@@ -4,6 +4,20 @@ set -o nounset
 set -o errexit
 set -o pipefail
 
+# Copies a file to SHARED_DIR. SHARED_DIR is limited to 1 MiB in total, for all steps of the job, and going over it
+# loses everything this step shares: a file is copied only if the total stays below 700 KiB.
+function share_file() {
+    local size shared_size
+    size=$(wc -c < "$1") || return 1
+    shared_size=$(find -L "${SHARED_DIR}" -type f -exec cat {} + 2>/dev/null | wc -c) || true
+    # 700 KiB, less 16 KiB for qe-agent-context.json, which is written last.
+    if (( size + shared_size >= 700416 )); then
+        echo "Not shared with the qe-agent: $1 (${size} bytes, SHARED_DIR already holds ${shared_size} bytes)."
+        return 1
+    fi
+    cp "$1" "${SHARED_DIR}/$2" 2>/dev/null
+}
+
 # Write a flat context file to SHARED_DIR so the qe-agent post-step can detect failures.
 # SHARED_DIR only supports flat files (no subdirectories); subdirs are not propagated between steps.
 function notify_qe_agent() {
@@ -14,26 +28,31 @@ function notify_qe_agent() {
     grep -rqE --include='*.xml' '<(failure|error)[ >]' "${ARTIFACT_DIR}" 2>/dev/null && has_failures=true
     [[ "${rc}" -ne 0 ]] && has_failures=true
 
-    local i=0
-    while IFS= read -r xml; do
-        cp "${xml}" "${SHARED_DIR}/qe-agent-junit-${i}.xml" 2>/dev/null || true
-        i=$((i + 1))
-    done < <(find "${ARTIFACT_DIR}" -name "*.xml" 2>/dev/null)
+    local i=0 junit_truncated=false xml
+    if [[ "${has_failures}" == "true" ]]; then
+        while IFS= read -r xml; do
+            if share_file "${xml}" "qe-agent-junit-${i}.xml"; then i=$((i + 1)); else junit_truncated=true; fi
+        done < <(grep -rlE --include='*.xml' '<(failure|error)[ >]' "${ARTIFACT_DIR}" 2>/dev/null)
+
+        # The JUnit reports hold only the assertion error. The test output has the times, events and pod logs too.
+        # Only the end of a long log is kept, and less of it when SHARED_DIR has no room.
+        local test_output="/tmp/qe-agent-test-output.log.gz" bytes
+        for bytes in 2097152 262144; do
+            [[ -s "${TEST_OUTPUT}" ]] && tail -c "${bytes}" "${TEST_OUTPUT}" | gzip > "${test_output}" &&
+                share_file "${test_output}" "qe-agent-test-output.log.gz" &&
+                echo "Shared up to the last ${bytes} bytes of the test output with the qe-agent." && break
+        done
+    fi
 
     cat > "${SHARED_DIR}/qe-agent-context.json" <<CONTEXT
 {
   "step_script_ref": "distributed-tracing/tests/opentelemetry/upstream/distributed-tracing-tests-opentelemetry-upstream-commands.sh",
   "has_test_failures": ${has_failures},
+  "junit_truncated": ${junit_truncated},
+  "junit_full_report": "${ARTIFACT_DIR}",
   "env": {
     "OPERATOR_IMG": "${OPERATOR_IMG:-}",
     "TARGETALLOCATOR_IMG": "${TARGETALLOCATOR_IMG:-}",
-    "OPERATOROPAMPBRIDGE_IMG": "${OPERATOROPAMPBRIDGE_IMG:-}",
-    "OPAMP_BRIDGE_SERVER": "${OPAMP_BRIDGE_SERVER:-}",
-    "INSTRUMENTATION_JAVA_IMG": "${INSTRUMENTATION_JAVA_IMG:-}",
-    "INSTRUMENTATION_NODEJS_IMG": "${INSTRUMENTATION_NODEJS_IMG:-}",
-    "INSTRUMENTATION_PYTHON_IMG": "${INSTRUMENTATION_PYTHON_IMG:-}",
-    "INSTRUMENTATION_DOTNET_IMG": "${INSTRUMENTATION_DOTNET_IMG:-}",
-    "INSTRUMENTATION_APACHE_HTTPD_IMG": "${INSTRUMENTATION_APACHE_HTTPD_IMG:-}",
     "OTLPSINK_IMG": "${OTLPSINK_IMG:-}",
     "RUN_TESTS": "${RUN_TESTS:-}",
     "SKIP_TESTS": "${SKIP_TESTS:-}"
@@ -42,38 +61,43 @@ function notify_qe_agent() {
 CONTEXT
     echo "QE agent context and ${i} JUnit XML(s) written to SHARED_DIR (has_test_failures=${has_failures})"
 }
+TEST_OUTPUT="/tmp/qe-agent-test-output.log"
+# Copies the output to TEST_OUTPUT too. A failed write must not fail the tests.
+function keep_output() {
+    tee -a "${TEST_OUTPUT}" || true
+}
 trap notify_qe_agent EXIT
 
 OPERATOR_NAMESPACE="opentelemetry-operator-system"
 OPERATOR_DEPLOYMENT="opentelemetry-operator-controller-manager"
 WEBHOOK_DEPLOYMENT="opentelemetry-operator-webhook"
-# The full suite. Four directories run on their own: tests/e2e-instrumentation-go and tests/e2e-ta-standalone are Go
-# test suites, not chainsaw tests (see below), tests/e2e-metadata-filters needs the metadata filter variables set on the
-# operator first, and tests/e2e-openshift-tls-profile changes the cluster-wide TLS profile, which rolls out a
-# MachineConfig update that disrupts any test running next to it, so it runs last.
+# The full suite: the suites of the product pre-merge jobs (step distributed-tracing-tests-opentelemetry-premerge), so
+# that main tests what the product ships (TRACING-7122). Not run: the OpAMP bridge (tests/e2e-opampbridge) and the
+# standalone target allocator suite (tests/e2e-ta-standalone), which the product does not ship. Three directories run on
+# their own: tests/e2e-instrumentation-go is a Go test suite, not chainsaw tests (see below), tests/e2e-metadata-filters
+# needs the metadata filter variables set on the operator first, and tests/e2e-openshift-tls-profile changes the
+# cluster-wide TLS profile, which rolls out a MachineConfig update that disrupts any test running next to it, so it runs
+# last.
 FULL_SUITE="tests/e2e tests/e2e-autoscale tests/e2e-crd-validations tests/e2e-openshift tests/e2e-instrumentation
-tests/e2e-instrumentation-go tests/e2e-pdb tests/e2e-opampbridge tests/e2e-otel tests/e2e-multi-instrumentation
-tests/e2e-targetallocator-cr tests/e2e-targetallocator tests/e2e-ta-collector-mtls tests/e2e-ta-standalone
-tests/e2e-prometheuscr tests/e2e-sidecar tests/e2e-metadata-filters tests/e2e-openshift-tls-profile"
+tests/e2e-instrumentation-go tests/e2e-pdb tests/e2e-otel tests/e2e-multi-instrumentation tests/e2e-targetallocator-cr
+tests/e2e-targetallocator tests/e2e-ta-collector-mtls tests/e2e-prometheuscr tests/e2e-sidecar tests/e2e-metadata-filters
+tests/e2e-openshift-tls-profile"
 METADATA_FILTERS_DIR="tests/e2e-metadata-filters"
-# The instrumentation tests run twice in the full suite: first with the default auto-instrumentation images of the
-# operator, then with the images built in this CI run (see below).
-INSTRUMENTATION_DIRS=("tests/e2e-instrumentation" "tests/e2e-multi-instrumentation")
-# The Go auto-instrumentation suite: each test deploys an OTLP sink (OTLPSINK_IMG), a collector and an instrumented app
-# into a namespace of its own, and asserts on the telemetry the sink received. It runs through the make targets of the
-# repository, which write a JUnit report: e2e-instrumentation-go-default with the default auto-instrumentation images
-# of the operator, e2e-instrumentation-go with the images built in this CI run.
+# The Go instrumentation suite (Java, Node.js, Python, .NET, Apache HTTPD, Nginx; PHP and Ruby skipped): each test
+# deploys an OTLP sink (OTLPSINK_IMG), a collector and an instrumented app into a namespace of its own, and asserts on
+# the telemetry the sink received. It runs once, with the default auto-instrumentation images of the operator, which
+# the product injects too.
 GO_INSTRUMENTATION_DIR="tests/e2e-instrumentation-go"
-# The standalone target allocator suite deploys the target allocator built in this CI run (TARGETALLOCATOR_IMG) and
-# collectors directly, not through the operator, into a namespace of its own per test, and asserts on how the target
-# allocator assigns the targets. The collector image is the default of the make target, the core collector release that
-# the repository pins. It runs through the make target e2e-ta-standalone, which writes a JUnit report.
-TA_STANDALONE_DIR="tests/e2e-ta-standalone"
+GO_INSTRUMENTATION_SKIP='^TestInstrumentation$/^(php|ruby)$'
 TLS_PROFILE_DIR="tests/e2e-openshift-tls-profile"
+# Not shipped in the product, removed in every job, also when RUN_TESTS names them (TRACING-7122): the OpAMP bridge and
+# the standalone target allocator, whose images the job does not build, PHP and Ruby auto-instrumentation, which the
+# OpenShift bundle does not enable, and the cgroup_runtime extension, which the Red Hat collector does not include.
+NOT_SHIPPED_TESTS="tests/e2e-opampbridge tests/e2e-ta-standalone tests/e2e-instrumentation/instrumentation-php*
+tests/e2e-instrumentation/instrumentation-ruby* tests/e2e-multi-instrumentation/*php* tests/e2e-multi-instrumentation/*ruby*
+tests/e2e/golang-flags-cgroup-runtime"
 
-for required in OPERATOR_IMG TARGETALLOCATOR_IMG OPERATOROPAMPBRIDGE_IMG OPAMP_BRIDGE_SERVER INSTRUMENTATION_JAVA_IMG \
-  INSTRUMENTATION_NODEJS_IMG INSTRUMENTATION_PYTHON_IMG INSTRUMENTATION_DOTNET_IMG INSTRUMENTATION_APACHE_HTTPD_IMG \
-  OTLPSINK_IMG; do
+for required in OPERATOR_IMG TARGETALLOCATOR_IMG OTLPSINK_IMG; do
   if [[ -z "${!required:-}" ]]; then
     echo "ERROR: ${required} must be set. The image variables are filled from the pipeline images that the ci-operator config builds."
     exit 1
@@ -94,15 +118,15 @@ echo "Target allocator image under test: ${TARGETALLOCATOR_IMG}"
 cp -R /tmp/opentelemetry-operator /tmp/otel-tests
 cd /tmp/otel-tests
 
-# The upstream repository does not have the additional OpenTelemetry tests (tests/e2e-otel): take them from the main
-# branch of the QE repository.
-git clone --depth 1 --branch main https://github.com/openshift/distributed-tracing-qe.git /tmp/distributed-tracing-qe
-rm -rf tests/e2e-otel
-mv /tmp/distributed-tracing-qe/tests/e2e-otel tests/
-
-# Set the OpAMP bridge server image of the tests to the image built in this CI run. Any tag is replaced: the tests used
-# the ve2e tag, and use main since the e2e test apps were moved to tests/test-e2e-apps.
-find . -path ./.git -prune -o -type f -exec sed -i -E "s|ghcr.io/open-telemetry/opentelemetry-operator/e2e-test-app-bridge-server:[A-Za-z0-9._-]+|${OPAMP_BRIDGE_SERVER}|g" {} +
+# Remove the tests of what the product does not ship (see NOT_SHIPPED_TESTS). The globs are expanded here, in the
+# repository; a pattern that matches nothing stays as it is and is not a directory.
+# shellcheck disable=SC2086 # NOT_SHIPPED_TESTS is a space separated list of globs
+for path in ${NOT_SHIPPED_TESTS}; do
+  if [[ -d "${path}" ]]; then
+    echo "Removing ${path}: not shipped in the product (TRACING-7122)."
+    rm -rf -- "${path}"
+  fi
+done
 
 # Skipped in every job: the must-gather test, until the jobs pass it a must-gather image with the fix for TRACING-7108
 # (open-telemetry/opentelemetry-operator#6042). The released image stops gathering at a collector pod whose logs cannot
@@ -129,7 +153,7 @@ if [[ -n "${RUN_TESTS:-}" ]]; then
       continue
     fi
     if [[ ! -d "${dir}" ]]; then
-      echo "ERROR: the test directory ${dir} of RUN_TESTS does not exist in the repository."
+      echo "ERROR: the test directory ${dir} of RUN_TESTS does not exist in the repository, or tests a feature that the product does not ship (see NOT_SHIPPED_TESTS)."
       exit 1
     fi
     selected+=("${dir}")
@@ -179,16 +203,14 @@ else
   done
 fi
 
-# The standalone target allocator suite, the Go instrumentation suite, the metadata filters and the TLS profile tests
-# run on their own after the rest, in that order (see FULL_SUITE).
+# The Go instrumentation suite, the metadata filters and the TLS profile tests run on their own after the rest, in that
+# order (see FULL_SUITE).
 main_dirs=()
-run_ta_standalone=false
 run_go_instrumentation=false
 run_metadata_filters=false
 run_tls_profile=false
 for dir in "${selected[@]}"; do
   case "${dir}" in
-    "${TA_STANDALONE_DIR}") run_ta_standalone=true ;;
     "${GO_INSTRUMENTATION_DIR}") run_go_instrumentation=true ;;
     "${METADATA_FILTERS_DIR}") run_metadata_filters=true ;;
     "${TLS_PROFILE_DIR}") run_tls_profile=true ;;
@@ -369,64 +391,9 @@ function set_operator_env() {
   done
 }
 
-# The auto-instrumentation images built in this CI run.
-instrumentation_env=(
-  "RELATED_IMAGE_AUTO_INSTRUMENTATION_JAVA=${INSTRUMENTATION_JAVA_IMG}"
-  "RELATED_IMAGE_AUTO_INSTRUMENTATION_NODEJS=${INSTRUMENTATION_NODEJS_IMG}"
-  "RELATED_IMAGE_AUTO_INSTRUMENTATION_PYTHON=${INSTRUMENTATION_PYTHON_IMG}"
-  "RELATED_IMAGE_AUTO_INSTRUMENTATION_DOTNET=${INSTRUMENTATION_DOTNET_IMG}"
-  "RELATED_IMAGE_AUTO_INSTRUMENTATION_APACHE_HTTPD=${INSTRUMENTATION_APACHE_HTTPD_IMG}"
-)
-
-# Runs a Go test suite: go_suite DIR TARGET REPORT COMMAND... runs COMMAND, which runs the make target TARGET of the
-# suite directory DIR, and copies the JUnit report of the target to ARTIFACT_DIR as REPORT.xml, also when tests failed.
-# Returns non-zero when the tests failed or no report was written.
-function go_suite() {
-  local dir=$1 target=$2 report=$3 rc=0
-  shift 3
-  local junit=".testresults/e2e/${target}.xml"
-  echo "=== Running: ${dir} (make ${target})"
-  rm -f "${junit}"
-  "$@" || rc=$?
-  if [[ -s "${junit}" ]]; then
-    cp "${junit}" "${ARTIFACT_DIR}/${report}.xml" || rc=1
-  else
-    echo "ERROR: make ${target} did not write the JUnit report ${junit}."
-    rc=1
-  fi
-  return "${rc}"
-}
-
-# Runs the Go instrumentation suite through the make target $1 and copies its JUnit report to ARTIFACT_DIR as $2.xml.
-# e2e-instrumentation-go sets the images built in this CI run in the Instrumentation CRs. The suite sets every
-# INSTRUMENTATION_*_IMG variable of its environment in the CRs, so e2e-instrumentation-go-default runs without them, and
-# the agents come from the operator.
-function go_instrumentation_suite() {
-  local target=$1 report=$2
-  local make_env=(env)
-  if [[ "${target}" == "e2e-instrumentation-go-default" ]]; then
-    make_env+=(-u INSTRUMENTATION_JAVA_IMG -u INSTRUMENTATION_NODEJS_IMG -u INSTRUMENTATION_PYTHON_IMG
-      -u INSTRUMENTATION_DOTNET_IMG -u INSTRUMENTATION_APACHE_HTTPD_IMG)
-  fi
-  go_suite "${GO_INSTRUMENTATION_DIR}" "${target}" "${report}" \
-    "${make_env[@]}" make "${target}" OTLPSINK_IMG="${OTLPSINK_IMG}"
-}
-
-# Point the operator at the target allocator and OpAMP bridge images built in this CI run. The collector image is the
-# default of the operator. PHP and Ruby auto-instrumentation are not enabled in the OpenShift bundle and the PHP and Ruby
-# tests of tests/e2e-instrumentation fail without it, so enable them. A job that names its tests (RUN_TESTS) runs them
-# once, with the auto-instrumentation images built in this CI run; the full suite runs the instrumentation tests twice
-# (see below).
-operator_env=(
-  "RELATED_IMAGE_TARGET_ALLOCATOR=${TARGETALLOCATOR_IMG}"
-  "RELATED_IMAGE_OPERATOR_OPAMP_BRIDGE=${OPERATOROPAMPBRIDGE_IMG}"
-  "ENABLE_PHP_AUTO_INSTRUMENTATION=true"
-  "ENABLE_RUBY_AUTO_INSTRUMENTATION=true"
-)
-if [[ -n "${RUN_TESTS:-}" ]]; then
-  operator_env+=("${instrumentation_env[@]}")
-fi
-set_operator_env "${operator_env[@]}"
+# Point the operator at the target allocator image built in this CI run. The collector image is the default of the
+# operator, the upstream (community) collector. The auto-instrumentation images are the defaults of the operator.
+set_operator_env "RELATED_IMAGE_TARGET_ALLOCATOR=${TARGETALLOCATOR_IMG}"
 
 # The sidecar tests carry the label sidecar=native|legacy: native sidecars are used from OpenShift 4.16. The selector
 # keeps the variant of this OpenShift version and every test without the label.
@@ -441,7 +408,7 @@ fi
 any_errors=false
 
 if [[ ${#main_dirs[@]} -gt 0 ]]; then
-  echo "=== Running: ${main_dirs[*]} (selector ${selector})"
+  echo "=== Running: ${main_dirs[*]} (selector ${selector}), $(date -u +%Y-%m-%dT%H:%M:%SZ)" | keep_output
   chainsaw test \
     --quiet \
     --report-name "junit_otel_e2e" \
@@ -449,30 +416,36 @@ if [[ ${#main_dirs[@]} -gt 0 ]]; then
     --report-format "XML" \
     --selector "${selector}" \
     --test-dir \
-    "${main_dirs[@]}" || any_errors=true
+    "${main_dirs[@]}" 2>&1 | keep_output || any_errors=true
 fi
 
-# The standalone target allocator suite does not use the operator, so the operator state of the later phases does not
-# matter to it.
-if [[ "${run_ta_standalone}" == "true" ]]; then
-  go_suite "${TA_STANDALONE_DIR}" e2e-ta-standalone junit_otel_e2e_ta_standalone \
-    make e2e-ta-standalone TARGETALLOCATOR_IMG="${TARGETALLOCATOR_IMG}" || any_errors=true
-fi
-
-# The Go instrumentation suite runs once for a job with RUN_TESTS, with the auto-instrumentation images built in this CI
-# run, which are also the defaults of its operator. The full suite runs it here with the default images of the operator,
-# and a second time with the images built in this CI run (see below).
+# The Go instrumentation suite, with the default auto-instrumentation images of the operator: the suite sets every
+# INSTRUMENTATION_*_IMG variable of its environment in the Instrumentation CRs, so they are unset. The PHP and Ruby
+# cases are skipped (GO_INSTRUMENTATION_SKIP).
 if [[ "${run_go_instrumentation}" == "true" ]]; then
-  if [[ -n "${RUN_TESTS:-}" ]]; then
-    go_instrumentation_suite e2e-instrumentation-go junit_otel_e2e_instrumentation_go_pipeline_images || any_errors=true
-  else
-    go_instrumentation_suite e2e-instrumentation-go-default junit_otel_e2e_instrumentation_go_default || any_errors=true
+  echo "=== Running: ${GO_INSTRUMENTATION_DIR} (skip ${GO_INSTRUMENTATION_SKIP}), $(date -u +%Y-%m-%dT%H:%M:%SZ)" | keep_output
+  mkdir -p .testresults/e2e
+  junit=".testresults/e2e/e2e-instrumentation-go-default.xml"
+  rc=0
+  make gotestsum 2>&1 | keep_output || rc=$?
+  if [[ "${rc}" -eq 0 ]]; then
+    env -u INSTRUMENTATION_JAVA_IMG -u INSTRUMENTATION_NODEJS_IMG -u INSTRUMENTATION_PYTHON_IMG \
+      -u INSTRUMENTATION_DOTNET_IMG -u INSTRUMENTATION_APACHE_HTTPD_IMG OTLPSINK_IMG="${OTLPSINK_IMG}" \
+      ./bin/gotestsum --junitfile "${junit}" -- -tags e2e -count=1 -timeout 30m -skip "${GO_INSTRUMENTATION_SKIP}" \
+      "./${GO_INSTRUMENTATION_DIR}/..." 2>&1 | keep_output || rc=$?
   fi
+  if [[ -s "${junit}" ]]; then
+    cp "${junit}" "${ARTIFACT_DIR}/junit_otel_e2e_instrumentation_go_default.xml" || rc=1
+  else
+    echo "ERROR: the Go instrumentation suite did not write the JUnit report ${junit}."
+    rc=1
+  fi
+  [[ "${rc}" -eq 0 ]] || any_errors=true
 fi
 
 if [[ "${run_metadata_filters}" == "true" ]]; then
   set_operator_env "ANNOTATIONS_FILTER=.*filter.out,config.*.gke.io.*" "LABELS_FILTER=.*filter.out"
-  echo "=== Running: ${METADATA_FILTERS_DIR} (selector ${selector})"
+  echo "=== Running: ${METADATA_FILTERS_DIR} (selector ${selector}), $(date -u +%Y-%m-%dT%H:%M:%SZ)" | keep_output
   chainsaw test \
     --quiet \
     --report-name "junit_otel_e2e_metadata_filters" \
@@ -480,31 +453,7 @@ if [[ "${run_metadata_filters}" == "true" ]]; then
     --report-format "XML" \
     --selector "${selector}" \
     --test-dir \
-    "${METADATA_FILTERS_DIR}" || any_errors=true
-fi
-
-# The instrumentation tests of the full suite, chainsaw and Go, run a second time with the auto-instrumentation images
-# built in this CI run. The directories that SKIP_TESTS removed as a whole are left out.
-if [[ -z "${RUN_TESTS:-}" ]]; then
-  instrumentation_dirs=()
-  for dir in "${INSTRUMENTATION_DIRS[@]}"; do
-    [[ -d "${dir}" ]] && instrumentation_dirs+=("${dir}")
-  done
-  if [[ ${#instrumentation_dirs[@]} -gt 0 ]]; then
-    set_operator_env "${instrumentation_env[@]}"
-    echo "=== Running: ${instrumentation_dirs[*]} with the auto-instrumentation images of this CI run (selector ${selector})"
-    chainsaw test \
-      --quiet \
-      --report-name "junit_otel_e2e_instrumentation_pipeline_images" \
-      --report-path "$ARTIFACT_DIR" \
-      --report-format "XML" \
-      --selector "${selector}" \
-      --test-dir \
-      "${instrumentation_dirs[@]}" || any_errors=true
-  fi
-  if [[ "${run_go_instrumentation}" == "true" ]]; then
-    go_instrumentation_suite e2e-instrumentation-go junit_otel_e2e_instrumentation_go_pipeline_images || any_errors=true
-  fi
+    "${METADATA_FILTERS_DIR}" 2>&1 | keep_output || any_errors=true
 fi
 
 # The automatic RBAC tests run near the end: once the Operator can create the RBAC resources it adds a finalizer to the
@@ -549,7 +498,7 @@ if [[ -z "${RUN_TESTS:-}" && -d "${RBAC_TEST_DIR}/extra-permissions-operator" ]]
     oc -n "${OPERATOR_NAMESPACE}" rollout status "deployment/${operator_deployment}" --timeout=300s
   done
 
-  echo "=== Running: ${RBAC_TEST_DIR} (selector ${selector})"
+  echo "=== Running: ${RBAC_TEST_DIR} (selector ${selector}), $(date -u +%Y-%m-%dT%H:%M:%SZ)" | keep_output
   chainsaw test \
     --quiet \
     --report-name "junit_otel_e2e_automatic_rbac" \
@@ -557,12 +506,12 @@ if [[ -z "${RUN_TESTS:-}" && -d "${RBAC_TEST_DIR}/extra-permissions-operator" ]]
     --report-format "XML" \
     --selector "${selector}" \
     --test-dir \
-    "${RBAC_TEST_DIR}" || any_errors=true
+    "${RBAC_TEST_DIR}" 2>&1 | keep_output || any_errors=true
 fi
 
 # Last: the TLS profile tests change the cluster-wide TLS profile and wait for the MachineConfig rollout.
 if [[ "${run_tls_profile}" == "true" ]]; then
-  echo "=== Running: ${TLS_PROFILE_DIR} (selector ${selector})"
+  echo "=== Running: ${TLS_PROFILE_DIR} (selector ${selector}), $(date -u +%Y-%m-%dT%H:%M:%SZ)" | keep_output
   chainsaw test \
     --quiet \
     --report-name "junit_otel_e2e_tls_profile" \
@@ -570,7 +519,7 @@ if [[ "${run_tls_profile}" == "true" ]]; then
     --report-format "XML" \
     --selector "${selector}" \
     --test-dir \
-    "${TLS_PROFILE_DIR}" || any_errors=true
+    "${TLS_PROFILE_DIR}" 2>&1 | keep_output || any_errors=true
 fi
 
 if $any_errors; then

@@ -38,20 +38,40 @@ resources:
       memory: 200Mi
 tests:
 - as: unit-rhel9-py312
-  commands: HOME=`dirname .` tox -vv -e py3
+  commands: |
+    set -e
+    constraints_branch=$(python3 -c 'import json,os; s=json.loads(os.environ["JOB_SPEC"]); print((s.get("extra_refs") or [s["refs"]])[0]["base_ref"])')
+    constraints_branch=$(printf '%s\n' "$constraints_branch" | sed -E 's/^(main|release-[0-9]+\.[0-9]+)-.*$/\1/')
+    export TOX_CONSTRAINTS_FILE="https://raw.githubusercontent.com/openshift/openstack-requirements/${constraints_branch:?}/upper-constraints.txt"
+    HOME=`dirname .` tox -vv -e py3
   container:
     from: sushy-tester
 - as: pep8-rhel9-py312
-  commands: HOME=`dirname .` tox -vv -e pep8
+  commands: |
+    set -e
+    constraints_branch=$(python3 -c 'import json,os; s=json.loads(os.environ["JOB_SPEC"]); print((s.get("extra_refs") or [s["refs"]])[0]["base_ref"])')
+    constraints_branch=$(printf '%s\n' "$constraints_branch" | sed -E 's/^(main|release-[0-9]+\.[0-9]+)-.*$/\1/')
+    export TOX_CONSTRAINTS_FILE="https://raw.githubusercontent.com/openshift/openstack-requirements/${constraints_branch:?}/upper-constraints.txt"
+    HOME=`dirname .` tox -vv -e pep8
   container:
     from: sushy-tester
 - as: unit-rhel10-py314
-  commands: HOME=`dirname .` tox -vv -e py3
+  commands: |
+    set -e
+    constraints_branch=$(python3 -c 'import json,os; s=json.loads(os.environ["JOB_SPEC"]); print((s.get("extra_refs") or [s["refs"]])[0]["base_ref"])')
+    constraints_branch=$(printf '%s\n' "$constraints_branch" | sed -E 's/^(main|release-[0-9]+\.[0-9]+)-.*$/\1/')
+    export TOX_CONSTRAINTS_FILE="https://raw.githubusercontent.com/openshift/openstack-requirements/${constraints_branch:?}/upper-constraints.txt"
+    HOME=`dirname .` tox -vv -e py3
   container:
     clone: true
     from: sushy-tester-rhel10-py314
 - as: pep8-rhel10-py314
-  commands: HOME=`dirname .` tox -vv -e pep8
+  commands: |
+    set -e
+    constraints_branch=$(python3 -c 'import json,os; s=json.loads(os.environ["JOB_SPEC"]); print((s.get("extra_refs") or [s["refs"]])[0]["base_ref"])')
+    constraints_branch=$(printf '%s\n' "$constraints_branch" | sed -E 's/^(main|release-[0-9]+\.[0-9]+)-.*$/\1/')
+    export TOX_CONSTRAINTS_FILE="https://raw.githubusercontent.com/openshift/openstack-requirements/${constraints_branch:?}/upper-constraints.txt"
+    HOME=`dirname .` tox -vv -e pep8
   container:
     clone: true
     from: sushy-tester-rhel10-py314

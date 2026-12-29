@@ -1,0 +1,39 @@
+build_root:
+  image_stream_tag:
+    name: eco-ci-cd
+    namespace: telcov10n-ci
+    tag: eco-ci-cd
+prowgen:
+  enable_secrets_store_csi_driver: false
+resources:
+  '*':
+    limits:
+      cpu: 500m
+      memory: 4Gi
+    requests:
+      cpu: 500m
+      memory: 200Mi
+tests:
+- as: e2e-telcov10n-nrop-upgrades-dummy
+  capabilities:
+  - intranet
+  cron: 00 00 30 2 *
+  steps:
+    env:
+      APPLY_PERF_PROFILE: "true"
+      CLUSTER_NAME: ""
+      GINKGO_LABEL: tier0
+      NROP_CHANNEL: stable
+      RUN_CONTAINER_TESTS: "false"
+      RUN_POD_TESTS: "false"
+      RUN_REBOOT_TESTS: "false"
+      TO_OCP_VERSION: ""
+      UPGRADE_ENV: prod-stage
+      UPGRADE_TYPE: zstream
+      VERSION: "4.22"
+    workflow: telcov10n-functional-cnf-compute-nrop-upgrades
+zz_generated_metadata:
+  branch: main
+  org: openshift-kni
+  repo: eco-ci-cd
+  variant: cnf-compute-nrop-upgrades-dummy

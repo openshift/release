@@ -251,6 +251,18 @@ if [[ -n "${PAYLOAD_URL}" ]]; then
   rm -f /tmp/pull-secret.json
 fi
 
+generate_env_args=()
+case "${ZT_DEPLOY_TENANT_CLUSTER:-}" in
+  true|false) generate_env_args+=("ZT_DEPLOY_TENANT_CLUSTER=${ZT_DEPLOY_TENANT_CLUSTER}") ;;
+  "") ;;
+  *) echo "ERROR: ZT_DEPLOY_TENANT_CLUSTER must be true, false, or empty" >&2; exit 1 ;;
+esac
+if [[ ${VERIFY_MAX_RETRIES:-} =~ ^[1-9][0-9]*$ ]]; then
+  generate_env_args+=("VERIFY_MAX_RETRIES=${VERIFY_MAX_RETRIES}")
+elif [[ -n "${VERIFY_MAX_RETRIES:-}" ]]; then
+  echo "ERROR: VERIFY_MAX_RETRIES must be a positive integer" >&2
+  exit 1
+fi
 if ssh ${SSH_OPTS} root@${REMOTE_HOST} "export PAYLOAD_URL='${PAYLOAD_URL}'; \
   export DPF_OPENSHIFT_VERSION='${DPF_OPENSHIFT_VERSION:-}'; \
   cp ${REMOTE_MAIN_WORK_DIR}/env/env.user_${CLUSTER_NAME} ${REMOTE_WORK_DIR}/openshift-dpf; \
@@ -266,7 +278,7 @@ if ssh ${SSH_OPTS} root@${REMOTE_HOST} "export PAYLOAD_URL='${PAYLOAD_URL}'; \
     export OPENSHIFT_VERSION=\"\${DPF_OPENSHIFT_VERSION}\"; \
   fi; \
   set +a; \
-  make generate-env; \
+  make generate-env ${generate_env_args[*]} && \
   ls -ltra .env"; then
   echo ".env file from sourced env.user_${CLUSTER_NAME} was generated successfully"
 else
@@ -284,7 +296,7 @@ fi
 
 echo "Updating variables to use correct file paths with timestamps in .env file"
 # Using delimiter '|' since we have '/' in the patterns
-if ssh ${SSH_OPTS} root@${REMOTE_HOST} "cd ${REMOTE_WORK_DIR}/openshift-dpf; sed -i 's|KUBECONFIG=.*|KUBECONFIG=${REMOTE_WORK_DIR}/openshift-dpf/kubeconfig-mno|' ${REMOTE_WORK_DIR}/openshift-dpf/.env"; then
+if ssh ${SSH_OPTS} root@${REMOTE_HOST} "cd ${REMOTE_WORK_DIR}/openshift-dpf; sed -i 's|^KUBECONFIG=.*|KUBECONFIG=${REMOTE_WORK_DIR}/openshift-dpf/kubeconfig-mno|' ${REMOTE_WORK_DIR}/openshift-dpf/.env"; then
   echo "KUBECONFIG variable updated successfully in .env file"
 else
   echo "ERROR: Failed to update KUBECONFIG variable in .env file"
@@ -403,6 +415,7 @@ if ssh ${SSH_OPTS} root@${REMOTE_HOST} "set -euo pipefail; \
     DEPLOYMENT_SUCCESS=true
 
     echo "DPF deployment completed successfully, DEPLOYMENT_SUCCESS is set to: ${DEPLOYMENT_SUCCESS}"
+    printf '%s\n' "${REMOTE_WORK_DIR}/openshift-dpf" > "${SHARED_DIR}/dpf-deployment-dir"
 
   else
     DEPLOYMENT_SUCCESS=false

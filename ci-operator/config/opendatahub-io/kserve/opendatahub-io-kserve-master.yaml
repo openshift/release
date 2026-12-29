@@ -6,15 +6,15 @@ base_images:
   ubi_minimal:
     name: ubi-minimal
     namespace: ocp
-    tag: "9"
+    tag: "10"
 build_root:
   project_image:
     dockerfile_literal: |-
-      FROM registry.access.redhat.com/ubi9/python-311:1
-
+      FROM registry.access.redhat.com/ubi10/python-312-minimal:10.3
       # Prow expects to be able to check out a repo under /go
       USER 0:0
       WORKDIR /go
+      RUN microdnf install git make tar gzip openssl -y
       RUN chown 1001:0 .
 
       USER 1001:0
@@ -28,32 +28,49 @@ images:
   - build_args:
     - name: GOTAGS
       value: distro
+    - name: GOMAXPROCS
+      value: "16"
     dockerfile_path: Dockerfile
     from: ubi_minimal
     to: kserve-controller
   - build_args:
     - name: GOTAGS
       value: distro
+    - name: GOMAXPROCS
+      value: "16"
     dockerfile_path: llmisvc-controller.Dockerfile
     from: ubi_minimal
     to: llmisvc-controller
-  - dockerfile_path: agent.Dockerfile
+  - build_args:
+    - name: GOMAXPROCS
+      value: "16"
+    dockerfile_path: agent.Dockerfile
     from: ubi_minimal
     to: kserve-agent
-  - context_dir: .
+  - build_args:
+    - name: GOMAXPROCS
+      value: "16"
+    context_dir: .
     dockerfile_path: router.Dockerfile
     to: kserve-router
-  - dockerfile_path: kserve-module-controller.Dockerfile
+  - build_args:
+    - name: GOMAXPROCS
+      value: "16"
+    dockerfile_path: kserve-module-controller.Dockerfile
     to: kserve-module-controller
   - build_args:
     - name: GOTAGS
       value: distro
+    - name: GOMAXPROCS
+      value: "16"
     dockerfile_path: localmodel.Dockerfile
     from: ubi_minimal
     to: kserve-localmodel-controller
   - build_args:
     - name: GOTAGS
       value: distro
+    - name: GOMAXPROCS
+      value: "16"
     dockerfile_path: localmodel-agent.Dockerfile
     from: ubi_minimal
     to: kserve-localmodelnode-agent
@@ -114,7 +131,7 @@ releases:
 resources:
   '*':
     limits:
-      memory: 4Gi
+      memory: 8Gi
     requests:
       cpu: 100m
       memory: 200Mi

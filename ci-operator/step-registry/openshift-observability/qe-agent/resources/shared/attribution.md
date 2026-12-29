@@ -5,7 +5,7 @@ The skill you are running sends you here from its Step 4a. This module is **mand
 Run it **once per diagnosed root cause**, after the skill's Step 4 classification and **before** Step 5 output is written, so the result lands in the Step 5 artifacts and the Step 6 analysis. Cap at 3 root causes.
 
 - Applies to `PRODUCT_BUG`, `TEST_ISSUE`, `FLAKY`.
-- Skip for `CLUSTER_INSTABILITY` and `JOB_CONFIG` (set `status` to `skipped`, give the reason). Still write the improvement notes.
+- Skip for `CLUSTER_INSTABILITY`, `JOB_CONFIG`, `NOT_REPRODUCED` and `UNDETERMINED` (set `status` to `skipped`, give the reason). Still write the improvement notes.
 - Time-box: at most 10 minutes and about 15 git commands. If you run out, stop, use what you have, set `status` to `partial`, and continue with Step 5. Never let this module block or delay the skill's own outputs.
 
 ## Ground rules
@@ -25,7 +25,7 @@ Run it **once per diagnosed root cause**, after the skill's Step 4 classificatio
 | agent_skill | Product repo | Test repo |
 |---|---|---|
 | `tempo` | `https://github.com/grafana/tempo-operator` (forks: `openshift/grafana-tempo-operator`, `os-observability/tempo-operator`) | same repo, `tests/` |
-| `otel` | `https://github.com/openshift/open-telemetry-opentelemetry-operator` (fork of `open-telemetry/opentelemetry-operator`) | same repo `tests/`, plus `https://github.com/openshift/distributed-tracing-qe` (`tests/e2e-otel`) when the step script clones it |
+| `otel` | `https://github.com/openshift/open-telemetry-opentelemetry-operator` (fork of `open-telemetry/opentelemetry-operator`) | same repo `tests/` (including `tests/e2e-otel`); the UI step also clones `https://github.com/openshift/distributed-tracing-qe` for `tests/e2e-otel-ui` |
 | `tracing-ui` | `https://github.com/openshift/distributed-tracing-console-plugin` (only if the diagnosis implicates the operator: `https://github.com/rhobs/observability-operator`) | same repo, `tests/` |
 | `otel-ui` | `https://github.com/openshift/open-telemetry-opentelemetry-operator` (fork of `open-telemetry/opentelemetry-operator`; the dashboard is built in `internal/openshift/dashboards/`; only if the diagnosis implicates the console: `https://github.com/openshift/monitoring-plugin`) | `https://github.com/openshift/distributed-tracing-qe` (`tests/e2e-otel-ui/`) |
 | `cluster-logging` | `https://github.com/openshift/cluster-logging-operator` | `https://github.com/openshift-eng/openshift-logging-e2e-tests` (`test/e2e/`) |

@@ -4,8 +4,10 @@ set -o nounset
 set -o errexit
 set -o pipefail
 
-# Run the kit README quickstart against the host provisioned by
-# kit-infra-aws-ec2.
+# Run the kit README quickstart on the kit host exported by the
+# preceding steps (SSH details from ${SHARED_DIR}, the kit CLI and
+# kubectl installed on it; for example the host provisioned by
+# kit-infra-aws-ec2).
 #
 # When the ci-operator run provides a release image (RELEASE_IMAGE_LATEST,
 # exposed when the consuming config defines a "latest" release), the demo

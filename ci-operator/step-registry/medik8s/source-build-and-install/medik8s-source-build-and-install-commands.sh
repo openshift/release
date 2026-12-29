@@ -161,7 +161,11 @@ build_candidate() {
   )"
   test -n "$PREVIOUS_VERSION"
   PREVIOUS_VERSION="${PREVIOUS_VERSION#v}"
-  test "$SOURCE_VERSION" != "$PREVIOUS_VERSION"
+  if [[ "$SOURCE_VERSION" == "$PREVIOUS_VERSION" ]]; then
+    echo "ERROR: candidate DEFAULT_VERSION ($SOURCE_VERSION) must differ from latest GA ($PREVIOUS_VERSION)." >&2
+    echo "Bump DEFAULT_VERSION in the operator Makefile above the released GA (e.g. next z-stream on a release branch, or 99.9.9 on main)." >&2
+    exit 1
+  fi
 
   export "${SOURCE_OPERATOR^^}_VERSION=$SOURCE_VERSION"
   export "${SOURCE_OPERATOR^^}_PREVIOUS_VERSION=$PREVIOUS_VERSION"

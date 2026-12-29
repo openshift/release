@@ -91,11 +91,11 @@ releases:
       include_built_images: true
       name: "5.2"
       namespace: ocp
-  stable-latest:
+  previous-stable:
     release:
       architecture: amd64
       channel: candidate
-      version: "5.0"
+      version: "5.1"
 resources:
   '*':
     requests:
@@ -113,6 +113,9 @@ tests:
   optional: true
   steps:
     cluster_profile: openshift-org-aws
+    env:
+      KIT_CI_COMPONENTS: machine-config-operator
+      KIT_CI_SUITES: openshift/machine-config-operator/integration
     workflow: kit-it
 - always_run: false
   as: e2e-agent-compact-ipv4
@@ -251,11 +254,22 @@ tests:
   steps:
     cluster_profile: openshift-org-gcp
     dependencies:
-      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:stable-latest
+      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:previous-stable
       OPENSHIFT_UPGRADE_RELEASE_IMAGE_OVERRIDE: release:latest
     env:
       TEST_TYPE: mco-upgrade
     workflow: openshift-upgrade-gcp
+- always_run: true
+  as: e2e-azure-mco-upgrade
+  optional: true
+  steps:
+    cluster_profile: openshift-org-azure
+    dependencies:
+      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:previous-stable
+      OPENSHIFT_UPGRADE_RELEASE_IMAGE_OVERRIDE: release:latest
+    env:
+      TEST_TYPE: mco-upgrade
+    workflow: openshift-upgrade-azure
 - always_run: false
   as: e2e-gcp-rt-op
   optional: true
@@ -632,10 +646,10 @@ tests:
     workflow: openshift-e2e-openstack-ipi
 - always_run: false
   as: e2e-openstack-externallb
-  job_queue_name: openstack-vh-bm-rhos
+  job_queue_name: openstack-vexxhost
   optional: true
   steps:
-    cluster_profile: openstack-vh-bm-rhos
+    cluster_profile: openstack-vexxhost
     workflow: openshift-e2e-openstack-external-lb
 - always_run: false
   as: e2e-hypershift
@@ -653,17 +667,17 @@ tests:
     workflow: hypershift-aws-e2e-nested
 - always_run: false
   as: e2e-openstack-dualstack
-  job_queue_name: openstack-vh-bm-rhos
+  job_queue_name: openstack-hwoffload
   optional: true
   steps:
-    cluster_profile: openstack-vh-bm-rhos
+    cluster_profile: openstack-hwoffload
     workflow: openshift-e2e-openstack-dualstack
 - always_run: false
   as: e2e-openstack-singlestackv6
-  job_queue_name: openstack-vh-bm-rhos
+  job_queue_name: openstack-hwoffload
   optional: true
   steps:
-    cluster_profile: openstack-vh-bm-rhos
+    cluster_profile: openstack-hwoffload
     workflow: openshift-e2e-openstack-singlestackv6
 - always_run: false
   as: e2e-openstack-hypershift

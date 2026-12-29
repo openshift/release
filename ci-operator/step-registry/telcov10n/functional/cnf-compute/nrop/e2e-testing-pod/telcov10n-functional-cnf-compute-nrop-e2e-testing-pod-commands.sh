@@ -3,11 +3,21 @@ set -e
 set -o pipefail
 set -x
 
+if [[ -f ${SHARED_DIR}/nrop-param-overrides.sh ]]; then
+    source ${SHARED_DIR}/nrop-param-overrides.sh
+fi
+
 ECO_CI_CD_INVENTORY_PATH="/eco-ci-cd/inventories/ocp-deployment"
 
 echo "Checking if the job should be skipped..."
 if [ -f "${SHARED_DIR}/skip.txt" ]; then
   echo "Detected skip.txt file — skipping the job"
+  exit 0
+fi
+
+echo "RUN_POD_TESTS=${RUN_POD_TESTS}"
+if [[ "${RUN_POD_TESTS}" != "true" ]]; then
+  echo "RUN_POD_TESTS is not true, skipping pod e2e."
   exit 0
 fi
 
@@ -24,7 +34,7 @@ for file in ${SHARED_DIR}/*; do
 done
 
 echo "Set CLUSTER_NAME env var"
-if [[ -f "${SHARED_DIR}/cluster_name" ]]; then
+if [[ -z ${NROP_CLUSTER_NAME_OVERRIDDEN:-} && -f ${SHARED_DIR}/cluster_name ]]; then
     CLUSTER_NAME=$(cat "${SHARED_DIR}/cluster_name")
 fi
 
@@ -34,23 +44,17 @@ echo CLUSTER_NAME=${CLUSTER_NAME}
 if [[ -f "${SHARED_DIR}/disconnected" ]]; then
     DISCONNECTED=$(cat "${SHARED_DIR}/disconnected")
 fi
+DISCONNECTED=${DISCONNECTED:-}
 
-export DISCONNECTED=${DISCONNECTED}
+export DISCONNECTED
 echo DISCONNECTED=${DISCONNECTED}
 
 
 EXTRA_VARS="kubeconfig=/home/telcov10n/project/generated/${CLUSTER_NAME}/auth/kubeconfig"
 EXTRA_VARS="${EXTRA_VARS} test_env=${TEST_ENV}"
 EXTRA_VARS="${EXTRA_VARS} disconnected=${DISCONNECTED}"
-EXTRA_VARS="${EXTRA_VARS} scope=${SCOPE}"
-
-if [[ $SCOPE == "Reboot" ]]; then
-    EXTRA_VARS="${EXTRA_VARS} run_reboot_tests_only=true"
-    EXTRA_VARS="${EXTRA_VARS} topology_manager_scope=container"
-    EXTRA_VARS="${EXTRA_VARS} scope=container"
-else
-    EXTRA_VARS="${EXTRA_VARS} topology_manager_scope=${SCOPE}"
-fi
+EXTRA_VARS="${EXTRA_VARS} test_phase=${TEST_PHASE}"
+EXTRA_VARS="${EXTRA_VARS} ginkgo_label='${GINKGO_LABEL}'"
 
 
 cd /eco-ci-cd/
@@ -90,14 +94,14 @@ bash /tmp/wip/artifacts/${script_name} || true
 EOF
 }
 
-run_nrop_script "${SCOPE}_nrop_test_script.sh"
+run_nrop_script "${TEST_PHASE}_nrop_test_script.sh"
 
 echo "Collect must-gather before schedrst tests"
 ansible-playbook ./playbooks/compute/nrop_must_gather.yml -i ./inventories/ocp-deployment/build-inventory.py \
-    --extra-vars "kubeconfig=/home/telcov10n/project/generated/${CLUSTER_NAME}/auth/kubeconfig scope=${SCOPE} test_env=${TEST_ENV}" || true
+    --extra-vars "kubeconfig=/home/telcov10n/project/generated/${CLUSTER_NAME}/auth/kubeconfig test_phase=${TEST_PHASE} test_env=${TEST_ENV}" || true
 
-run_nrop_script "${SCOPE}_nrop_test_script_schedrst.sh"
-run_nrop_script "${SCOPE}_nrop_test_script_mustgather.sh"
+run_nrop_script "${TEST_PHASE}_nrop_test_script_schedrst.sh"
+run_nrop_script "${TEST_PHASE}_nrop_test_script_mustgather.sh"
 
 echo "Copy must gather to artifacts directory"
 
@@ -111,7 +115,7 @@ scp -r -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i /tmp/temp_
 echo "Copy junit test reports to shared directory for reporter step"
 if ls ${ARTIFACT_DIR}/tests/junit/*.xml 1> /dev/null 2>&1; then
     echo "Copy junit test reports to shared directory for reporter step"
-	tar -czvf "${SHARED_DIR}/${SCOPE}_junit.tar.gz"  -C "${ARTIFACT_DIR}/tests/junit" .
+	tar -czvf "${SHARED_DIR}/${TEST_PHASE}_junit.tar.gz"  -C "${ARTIFACT_DIR}/tests/junit" .
     touch "${SHARED_DIR}/gotest-completed"
 else
     echo "No junit test reports found to copy to SHARED_DIR"

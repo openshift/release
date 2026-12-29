@@ -1,0 +1,57 @@
+build_root:
+  project_image:
+    dockerfile_literal: |
+      FROM registry.access.redhat.com/hi/go:1.27.4-builder@sha256:d13bab862a001b80130e837be57ae574b24ba8d8b31f178074c7c08877f63967 AS go-builder
+      FROM registry.access.redhat.com/ubi9/python-311@sha256:a0bdb55576fc5b8d6704279307817828ef027e1065533ceba133fe9516003a6c
+      # ci-operator's source build must read its root-owned OAuth credential.
+      USER 0
+      COPY --from=go-builder /usr/lib/golang /usr/local/go
+      ENV PATH=/usr/local/go/bin:$PATH
+prowgen:
+  expose: true
+resources:
+  '*':
+    requests:
+      cpu: "1"
+      memory: 4Gi
+tests:
+- as: unchecked-errors
+  commands: |
+    set -euo pipefail
+    # The src image sets GOPATH=/go; keep build and tool caches writable.
+    export HOME="$(mktemp -d)"
+    export GOPATH="${HOME}/go"
+    # Rehearsals set PULL_BASE_SHA for openshift/release, not the src checkout.
+    python3 - <<'PY'
+    import json
+    import os
+    import sys
+    from pathlib import Path
+
+    spec = json.loads(os.environ["JOB_SPEC"])
+    refs = [spec.get("refs") or {}, *(spec.get("extra_refs") or [])]
+    ref = next((ref for ref in refs if (ref.get("org"), ref.get("repo")) ==
+                ("openshift-online", "rosa-boundary")), None)
+    if ref is None:
+        sys.exit("JOB_SPEC has no openshift-online/rosa-boundary ref")
+    if not ref.get("pulls"):
+        summary = "rosa-boundary: no PR diff; skipping unchecked-error analysis."
+        print(summary)
+        if artifacts := os.environ.get("ARTIFACT_DIR"):
+            Path(artifacts).mkdir(parents=True, exist_ok=True)
+            (Path(artifacts) / "unchecked-errors.txt").write_text(summary + "\n")
+        sys.exit(0)
+
+    # The checker validates the SHA and requires it to be an ancestor of HEAD.
+    os.environ["PULL_BASE_SHA"] = ref.get("base_sha") or ""
+    os.execv(sys.executable, [sys.executable, "scripts/errcheck_changed.py", "--prow"])
+    PY
+  container:
+    from: src
+  optional: true
+  run_if_changed: \.go$
+zz_generated_metadata:
+  branch: main
+  org: openshift-online
+  repo: rosa-boundary
+  variant: go-checks

@@ -3,11 +3,12 @@
 set -euo pipefail
 
 # Resolves OCP_RELEASE_STREAM to the latest accepted payload of a release
-# controller stream and writes its pullspec to ${SHARED_DIR}/ocp-image, where
-# rosa-seaplane-e2e picks it up.
+# controller stream and writes its pullspec to ${SHARED_DIR}/ocp-image, which
+# rosa-seaplane-e2e-env publishes to the suites as OCP_IMAGE (consumed by the
+# rosa-cli suite family).
 #
 # OCP_RELEASE_STREAM values (see the ref documentation for details):
-#   ""                    do nothing; the e2e step uses its default image
+#   ""                    do nothing; the suites use their default image
 #   ocp-branch-nightly    newest X.Y.0-0.nightly-multi payload, X.Y at most
 #                         the release-X.Y branch's version
 #   ocp-branch-candidate  newest GA/RC payload from the N-stable-multi streams,

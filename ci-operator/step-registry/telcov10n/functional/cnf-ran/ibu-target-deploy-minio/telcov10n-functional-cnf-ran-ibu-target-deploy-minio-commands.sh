@@ -21,7 +21,10 @@ cd /eco-ci-cd/
 
 # Publish OADP credentials when an IBU target hub is available.
 HUB_KUBECONFIG=""
-if [ -f "${SHARED_DIR}/cluster_name" ]; then
+if [[ "${ARM_IBX:-false}" == "true" ]]; then
+  # ARM IBX uses one hub and skips the target hub inventory step.
+  HUB_KUBECONFIG="/home/telcov10n/project/generated/${CLUSTER_NAME:?ARM IBX hub name is required}/auth/kubeconfig"
+elif [ -f "${SHARED_DIR}/cluster_name" ]; then
   HUB_KUBECONFIG="/home/telcov10n/project/generated/$(cat "${SHARED_DIR}/cluster_name")/auth/kubeconfig"
 fi
 

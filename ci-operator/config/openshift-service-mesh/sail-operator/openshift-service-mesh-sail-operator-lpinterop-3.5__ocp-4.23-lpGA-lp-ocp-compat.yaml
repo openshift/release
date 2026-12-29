@@ -45,7 +45,6 @@ tests:
     cluster_profile: aws-cspi-qe
     env:
       BASE_DOMAIN: cspilp.interop.ccitredhat.com
-      DR__RP__CR_COMP_NAME: lp-ocp-compat--ServiceMesh
       FIREWATCH_CONFIG: |
         {
           "failure_rules":
@@ -67,20 +66,24 @@ tests:
       FIREWATCH_DEFAULT_JIRA_PROJECT: OSSM
       FIREWATCH_FAIL_WITH_TEST_FAILURES: "true"
       GINKGO_FLAGS: -v --keep-going --label-filter=smoke&&!cert-manager&&!ztwim&&!tls-profile
-      ISTIO_SAMPLE_APP_VERSION: v1.31.1
+      ISTIO_SAMPLE_APP_VERSION: v1.31.5
       ISTIO_VERSION: v1.31-latest
       KIALI_VERSION: v2.33
+      LP_QE__CR__TS_NAME__PFX__SERVICEMESH: lp-ocp-compat--ServiceMesh
       MAP_TESTS: "true"
       OCP_VERSION: "4.23"
       OPERATORS: |
         [
             {"name": "servicemeshoperator3", "source": "redhat-operators", "channel": "stable-3.5", "install_namespace": "openshift-operators"},
-            {"name": "kiali-ossm", "source": "redhat-operators", "channel": "stable", "install_namespace": "openshift-operators"},
+            {"name": "kiali-ossm", "source": "redhat-operators", "channel": "stable", "install_namespace": "openshift-operators", "config": {"env": [{"name": "KIALI_CR_ALLOWED_NAMESPACES", "value": "openshift-operators,istio-system"}]}},
             {"name": "opentelemetry-product", "source": "redhat-operators", "channel": "stable", "install_namespace": "openshift-opentelemetry-operator", "target_namespaces": "", "operator_group": "openshift-opentelemetry-operator"},
             {"name": "tempo-product", "source": "redhat-operators", "channel": "stable", "install_namespace": "openshift-tempo-operator", "target_namespaces": "", "operator_group": "openshift-tempo-operator"}
         ]
       USER_TAGS: |
         scenario servicemesh
+    post:
+    - chain: ipi-aws-post
+    - ref: firewatch-report-issues
     test:
     - ref: install-operators
     - ref: servicemesh-sail-operator-e2e-lpinterop
@@ -104,7 +107,6 @@ tests:
     cluster_profile: aws-cspi-qe
     env:
       BASE_DOMAIN: cspilp.interop.ccitredhat.com
-      DR__RP__CR_COMP_NAME: lp-ocp-compat--ServiceMesh
       FIPS_ENABLED: "true"
       FIREWATCH_CONFIG: |
         {
@@ -127,13 +129,14 @@ tests:
       FIREWATCH_DEFAULT_JIRA_PROJECT: OSSM
       FIREWATCH_FAIL_WITH_TEST_FAILURES: "true"
       GINKGO_FLAGS: -v --keep-going --label-filter=smoke&&!cert-manager&&!ztwim&&!tls-profile
-      ISTIO_SAMPLE_APP_VERSION: v1.31.1
+      ISTIO_SAMPLE_APP_VERSION: v1.31.5
       ISTIO_VERSION: v1.31-latest
       KIALI_VERSION: v2.33
+      LP_QE__CR__TS_NAME__PFX__SERVICEMESH: lp-ocp-compat--ServiceMesh
       OPERATORS: |
         [
             {"name": "servicemeshoperator3", "source": "redhat-operators", "channel": "stable-3.5", "install_namespace": "openshift-operators"},
-            {"name": "kiali-ossm", "source": "redhat-operators", "channel": "stable", "install_namespace": "openshift-operators"},
+            {"name": "kiali-ossm", "source": "redhat-operators", "channel": "stable", "install_namespace": "openshift-operators", "config": {"env": [{"name": "KIALI_CR_ALLOWED_NAMESPACES", "value": "openshift-operators,istio-system"}]}},
             {"name": "opentelemetry-product", "source": "redhat-operators", "channel": "stable", "install_namespace": "openshift-opentelemetry-operator", "target_namespaces": "", "operator_group": "openshift-opentelemetry-operator"},
             {"name": "tempo-product", "source": "redhat-operators", "channel": "stable", "install_namespace": "openshift-tempo-operator", "target_namespaces": "", "operator_group": "openshift-tempo-operator"}
         ]

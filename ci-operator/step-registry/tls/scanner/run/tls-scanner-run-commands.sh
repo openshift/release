@@ -128,6 +128,12 @@ run_tls_scan() {
       echo "Limiting scan to ${SCAN_LIMIT_IPS} IPs (smoke testing)."
   fi
 
+  if [[ -n "${STARTTLS_PORTS:-}" ]]; then
+      printf -v starttls_ports_arg '%q' "--starttls-ports=${STARTTLS_PORTS}"
+      SCANNER_ARGS="${SCANNER_ARGS} ${starttls_ports_arg}"
+      echo "Using explicit STARTTLS port mapping: ${STARTTLS_PORTS}"
+  fi
+
   # tls-scanner only accepts Old, Intermediate and Modern for
   # --tls-profile-type: a Custom profile has no predefined cipher list, so the
   # CLI override cannot express it (the scanner exits before scanning). For a

@@ -52,7 +52,13 @@ ref:
     EBS-backed volume) and SHARED_DIR/oc-mirror-bin-path with the path to
     the staged oc-mirror binary (/var/tmp/oc-mirror/oc-mirror).
 
-    By default, downloads oc-mirror from CGW, preserving existing periodic behavior.
+    By default, downloads the latest oc-mirror client from CGW, selecting the
+    rhel8 or rhel9 build that matches the container's glibc so the binary can
+    run both in the step container and on the bastion where the from-disk
+    step executes it: the rhel9 build requires GLIBC_2.34+ and cannot start
+    in RHEL 8 based step containers (e.g. the upi-installer image of 4.14/4.15
+    payloads), while the rhel8 build only requires GLIBC_2.28+ and also runs
+    on RHEL 9+ hosts.
     Set USE_OC_MIRROR_IMAGE=true and override steps.dependencies.OC_MIRROR_IMAGE
     to extract /usr/bin/oc-mirror from the desired image instead.
 

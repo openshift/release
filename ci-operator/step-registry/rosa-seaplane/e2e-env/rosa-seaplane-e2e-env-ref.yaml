@@ -34,16 +34,20 @@ ref:
       int/stage environments, which supply neither rosa-seaplane-source.env
       nor rosa-seaplane-sha in SHARED_DIR). When set for standing
       environments it must be a full 40-char commit SHA and pins resolution
-      to that exact commit; when unset, the ROSA_SEAPLANE_GIT_REF branch
-      HEAD is resolved instead.
+      to that exact commit, overriding the environment's own git.revision
+      pin; when unset, that pin is used, falling back to the
+      ROSA_SEAPLANE_GIT_REF branch HEAD.
   - name: ROSA_SEAPLANE_GIT_REF
     default: "main"
     documentation: |-
-      Branch of openshift-online/rosa-seaplane whose HEAD is resolved for
-      pin resolution on standing environments when no full-SHA
-      ROSA_REGIONAL_PLATFORM_REF is set. The resolved SHA is written to
-      SHARED_DIR/rosa-seaplane-sha so the runner clones the platform hooks
-      at the same commit.
+      Branch of openshift-online/rosa-seaplane whose HEAD is resolved on
+      standing environments when no full-SHA ROSA_REGIONAL_PLATFORM_REF is
+      set. The environment's own pin (config key git.revision, read from
+      deploy/<E2E_ENVIRONMENT>/<E2E_REGION>/_merged_config.yaml at that
+      HEAD) takes precedence when it is a commit SHA rather than a branch:
+      a pinned environment such as stage runs that commit, not the branch
+      tip. The resolved SHA is written to SHARED_DIR/rosa-seaplane-sha so
+      the runner clones the platform hooks at the same commit.
   - name: E2E_ENVIRONMENT
     default: ""
     documentation: |-

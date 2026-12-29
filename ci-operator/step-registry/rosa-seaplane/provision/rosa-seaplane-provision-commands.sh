@@ -83,8 +83,15 @@ if [[ -n "${ROSA_REGIONAL_COMPONENTS:-}" ]]; then
   done
 fi
 
+CONFIG_ARGS=()
+if [[ -n "${ROSA_SEAPLANE_CONFIG:-}" ]]; then
+  echo "Using ephemeral environment profile ${ROSA_SEAPLANE_CONFIG}"
+  CONFIG_ARGS=(--config "${ROSA_SEAPLANE_CONFIG}")
+fi
+
 echo "Starting ephemeral provisioning..."
 uv run --no-cache ci/ephemeral-provider/main.py \
   --save-regional-state "${SHARED_DIR}/regional-terraform-outputs.json" \
   --save-management-state "${SHARED_DIR}/management-terraform-outputs.json" \
+  "${CONFIG_ARGS[@]}" \
   "${OVERRIDE_ARGS[@]}"

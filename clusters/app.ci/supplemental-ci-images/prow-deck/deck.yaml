@@ -22,6 +22,10 @@ spec:
       name: deck:history-bucket
   source:
     type: Dockerfile
+    configMaps:
+    - configMap:
+        name: deck-public-list-patch
+      destinationDir: patches
     dockerfile: |
       FROM registry.ci.openshift.org/ci/deck:upstream AS upstream
       FROM registry.ci.openshift.org/openshift/release:rhel-9-release-golang-1.26-openshift-5.0 AS build
@@ -31,6 +35,7 @@ spec:
           GOFLAGS="-p=2 -trimpath" \
           GOTOOLCHAIN=auto
       COPY --from=upstream /ko-app/deck /tmp/upstream-deck
+      COPY patches/public-list.patch /tmp/public-list.patch
       WORKDIR /src/prow
       ARG PATCH_COMMIT=d1d5cbef5ed31a1b6ef80c9faf7bfbc1b7c155ef
       RUN upstream_commit="$(go version -m /tmp/upstream-deck | sed -n 's/^[[:space:]]*build[[:space:]]*vcs.revision=//p')" \
@@ -48,14 +53,20 @@ spec:
               git -c user.name='OpenShift CI' -c user.email=ci@openshift.org \
                   cherry-pick --no-gpg-sign "${PATCH_COMMIT}"; \
             fi
-      RUN go test ./cmd/deck
-      RUN version="$(date -u +v%Y%m%d)-$(cat /tmp/upstream-sha)-history-${PATCH_COMMIT}" \
+      RUN if git apply --reverse --check /tmp/public-list.patch 2>/dev/null; then \
+            echo "Public list patch is already applied"; \
+          else \
+            git apply /tmp/public-list.patch; \
+          fi
+      RUN go test ./cmd/deck ./pkg/deck/jobs
+      RUN version="$(date -u +v%Y%m%d)-$(cat /tmp/upstream-sha)-history-${PATCH_COMMIT}-public-list-$(sha256sum /tmp/public-list.patch | cut -c1-12)" \
+          && echo "Building Deck ${version}" \
           && go build \
               -ldflags="-s -w -X sigs.k8s.io/prow/pkg/version.Name=deck -X sigs.k8s.io/prow/pkg/version.Version=${version}" \
               -o /out/deck ./cmd/deck
 
       # Reuse this same upstream image's frontend assets, templates, lenses,
-      # git and Kubernetes authentication helpers. The patch only changes Go.
+      # git and Kubernetes authentication helpers. The patches only change Go.
       FROM upstream
       COPY --from=build /out/deck /ko-app/deck
       ENTRYPOINT ["/ko-app/deck"]

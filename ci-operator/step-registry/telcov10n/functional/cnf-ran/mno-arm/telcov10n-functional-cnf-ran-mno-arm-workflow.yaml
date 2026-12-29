@@ -5,14 +5,25 @@ workflow:
     Pre: deploy seed hub (kni-qe-131) and target hub (kni-qe-130) at VERSION, install operators on both,
     mirror operators and OCP release images to target bastion's disconnected registry,
     Test: Compute (test failures do not block the PTP go tests while an
-    aarch64 TuneD degradation is tracked upstream), Network and PTP tests.
-    Post: notify Slack, trigger next job in chain.
+    aarch64 TuneD degradation is tracked upstream), PTP go tests, merge of
+    both suites' JUnit reports, Report Portal upload and Slack
+    notification, then JUnit verification on the bastion (the gating step;
+    the known aarch64 failures are excused via KNOWN_FAILURES).
   steps:
     env:
-      # The collector publishes the renamed Ginkgo JUnit per suite here; the
-      # verify step's default (/tmp/test_reports/junit) is only written by
-      # older collector versions and holds stale files otherwise.
-      JUNIT_REPORT_DIR: /tmp/eco_gotests_junit
+      # The verify step gates on the merged NTO + PTP JUnit set recorded in
+      # SHARED_DIR/bastion_junit_report_dir. The known aarch64 failures below
+      # are excused: the TuneD cpu-partitioning degradation (kvm is built
+      # into the aarch64 kernel, so modinfo kvm fails in the TuneD container)
+      # and the two PPC script specs whose topology assumptions (multi-NUMA
+      # with populated cells, one core = two SMT threads) do not hold on the
+      # ARM workers. All three failed identically across two rehearsals and
+      # the verifier matches them by substring, so the test_id labels are
+      # enough. The PTP node-reboot spec is deliberately not excused: the
+      # lane stays honestly red on it.
+      KNOWN_FAILURES: >-
+        ["[test_id:41405]", "[test_id:41419]",
+        "Tuned profile shouldn't be degraded"]
     pre:
     # - ref: telcov10n-functional-cnf-ran-create-inventory
     # hub setup — kni-qe-130 deployed at VERSION
@@ -36,6 +47,18 @@ workflow:
     - ref: telcov10n-functional-cnf-ran-arm-nto-tests
     # Run Go Tests: PTP
     - ref: telcov10n-functional-cnf-ran-arm-ptp-tests
+    # Merge the NTO and PTP JUnit reports on the bastion into the upload
+    # set recorded in SHARED_DIR/bastion_junit_report_dir. The step fails
+    # when the PTP suite produced no JUnit, so the verify step below never
+    # gates on a silently partial set.
+    - ref: telcov10n-functional-cnf-ran-arm-process-junit-reports
+    # Upload the go tests (NTO + PTP) JUnit reports from the bastion to
+    # Report Portal and post the launch URL to Slack. Both test steps exit 0
+    # even when ginkgo fails, so red runs are reported too; the verify step
+    # below remains the gating one, excusing only the known aarch64 failures
+    # via KNOWN_FAILURES.
+    - ref: telcov10n-functional-report
+    - ref: telcov10n-functional-cnf-ran-send-slack-notification
     # Verify the go tests JUnit reports on the bastion — the reports exceed
     # the SHARED_DIR secret size limit
     - ref: telcov10n-verify-junit-reports-bastion

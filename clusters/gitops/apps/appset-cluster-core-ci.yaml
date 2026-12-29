@@ -20,6 +20,13 @@ spec:
       destination:
         name: core-ci
       project: core-ci
+      ignoreDifferences:
+      - group: machine.openshift.io
+        kind: MachineSet
+        namespace: openshift-machine-api
+        jqPathExpressions:
+        - .spec.template.spec.providerSpec.value.ami
+        - .spec.template.spec.providerSpec.value.disks[]? | select(.boot == true) | .image
       source:
         directory:
           exclude: '{OWNERS,*.md}'
@@ -38,3 +45,4 @@ spec:
         - CreateNamespace=true
         - PruneLast=true
         - ServerSideApply=true
+        - RespectIgnoreDifferences=true

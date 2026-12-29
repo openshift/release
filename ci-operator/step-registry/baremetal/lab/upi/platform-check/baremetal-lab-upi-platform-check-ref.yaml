@@ -1,0 +1,33 @@
+ref:
+  as: baremetal-lab-upi-platform-check
+  from_image:
+    namespace: ci
+    name: "baremetal-qe-base"
+    tag: latest
+  commands: baremetal-lab-upi-platform-check-commands.sh
+  resources:
+    requests:
+      cpu: 500m
+      memory: 16Mi
+  env:
+    - name: AGENT_PLATFORM_TYPE
+      default: none
+      documentation: |-
+        Platform this job installed. "none" or "" expects Infrastructure type None.
+        "external" expects External, platformName from AGENT_PLATFORM_NAME, and
+        cloudControllerManager None.
+    - name: AGENT_PLATFORM_NAME
+      default: lab
+      documentation: |-
+        platform.external.platformName expected when AGENT_PLATFORM_TYPE is external.
+        The lab install patch uses the same default.
+    - name: SCALE_UPI
+      default: "false"
+      documentation: |-
+        When true, also require the Provisioning CR, a deployed metal3 stack, and
+        the day-2 BareMetalHosts to still be provisioned. When false, the baremetal
+        ClusterOperator must be waiting for that CR and must not be Disabled.
+  documentation: |-
+    Checks the platform and, when the job scaled a day-2 worker, the metal
+    provisioning stack. Used after a platform none or external UPI install and
+    after an upgrade of that cluster.

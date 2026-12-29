@@ -2,6 +2,10 @@
 set -euo pipefail
 umask 077
 
+if [[ -f ${SHARED_DIR}/nrop-param-overrides.sh ]]; then
+    source ${SHARED_DIR}/nrop-param-overrides.sh
+fi
+
 if [[ "${UPGRADE_TYPE}" != "canary" ]]; then
     exit 0
 fi

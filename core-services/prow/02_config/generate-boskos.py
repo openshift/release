@@ -5,6 +5,10 @@ import json
 import yaml
 
 CONFIG = {
+    # MGMT-25680: only seal53 is routed from Prow during the initial POC.
+    'assisted-qe-host': {
+        'seal53': 1,
+    },
     'ibmcloud-perfscale-jp-quota-slice': {
         'jp-osa': 10,
     },
@@ -483,10 +487,6 @@ CONFIG = {
     },
     'openstack-vh-mecha-central-quota-slice': {
         'default': 3,
-    },
-    'openstack-vh-bm-rhos-quota-slice': {
-        'openstack-vh-mecha-central': 3,
-        'openstack-hwoffload': 3,
     },
     'openstack-ppc64le-quota-slice': {},
     'openstack-rackspace-quota-slice': {

@@ -117,7 +117,7 @@ Routes to the proxy's port, and point `gcs_browser_prefixes` and
 `gcs_browser_prefixes_by_bucket` at an OAuth-protected GCSWeb. Commits
 `12ef6bc1065` and `9cf5436919e` are the worked example. Move the Deck and
 GCSWeb health monitors in `core-services/ship-status/component-monitor-config.yaml`
-and `clusters/app.ci/openshift-user-workload-monitoring/blackbox_probe.yaml` to
+and `clusters/core-ci/ci-monitoring/blackbox_probe.yaml` to
 `/oauth/healthz` for as long as the gate is up, or they will page.
 
 Verify that an anonymous request to `https://prow.ci.openshift.org/` receives

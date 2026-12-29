@@ -7,8 +7,7 @@ base_images:
     name: cli-operator-sdk
     namespace: ocp
     tag: v1.39.2
-binary_build_commands: unset GOFLAGS && make manager && make targetallocator && make
-  operator-opamp-bridge
+binary_build_commands: unset GOFLAGS && make manager && make targetallocator
 build_root:
   image_stream_tag:
     name: builder
@@ -38,45 +37,9 @@ images:
   - context_dir: .
     dockerfile_path: ./tests/e2e-openshift/Dockerfile
     to: obs-tests-runner
-  - context_dir: ./tests/test-e2e-apps/bridge-server
-    dockerfile_path: Dockerfile
-    to: opamp-bridge-server
   - context_dir: ./tests/test-e2e-apps/otlp-sink
     dockerfile_path: Dockerfile
     to: otlp-sink
-  - context_dir: ./cmd/operator-opamp-bridge/
-    dockerfile_path: Dockerfile
-    from: src
-    inputs:
-      bin:
-        paths:
-        - destination_dir: ./bin
-          source_path: /go/src/github.com/open-telemetry/opentelemetry-operator/cmd/operator-opamp-bridge/bin/opampbridge_amd64
-    to: opentelemetry-opampbridge
-  - build_args:
-    - name: version
-      value: 2.32.0
-    context_dir: ./autoinstrumentation/java
-    dockerfile_path: Dockerfile
-    to: opentelemetry-instrumentation-java
-  - context_dir: ./autoinstrumentation/nodejs
-    dockerfile_path: Dockerfile
-    to: opentelemetry-instrumentation-nodejs
-  - context_dir: ./autoinstrumentation/python
-    dockerfile_path: Dockerfile
-    to: opentelemetry-instrumentation-python
-  - build_args:
-    - name: version
-      value: 1.17.0
-    context_dir: ./autoinstrumentation/dotnet
-    dockerfile_path: Dockerfile
-    to: opentelemetry-instrumentation-dotnet
-  - build_args:
-    - name: version
-      value: 1.0.4
-    context_dir: ./autoinstrumentation/apache-httpd
-    dockerfile_path: Dockerfile
-    to: opentelemetry-instrumentation-apache-httpd
 operator:
   bundles:
   - as: opentelemetry-bundle

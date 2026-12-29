@@ -56,6 +56,13 @@ images:
         as:
         - registry.ci.openshift.org/stolostron/builder:go1.26-linux
     to: grafana-dashboard-loader
+  - dockerfile_path: metrics-inspector/Containerfile.operator
+    from: base
+    inputs:
+      stolostron_builder_go1.26-linux:
+        as:
+        - registry.ci.openshift.org/stolostron/builder:go1.26-linux
+    to: metrics-inspector
 promotion:
   to:
   - disabled: true
@@ -93,6 +100,7 @@ tests:
         echo "ENDPOINT_MONITORING_OPERATOR_IMAGE_REF=$ENDPOINT_MONITORING_OPERATOR_IMAGE_REF"
         echo "GRAFANA_DASHBOARD_LOADER_IMAGE_REF=$GRAFANA_DASHBOARD_LOADER_IMAGE_REF"
         echo "METRICS_COLLECTOR_IMAGE_REF=$METRICS_COLLECTOR_IMAGE_REF"
+        echo "METRICS_INSPECTOR_IMAGE_REF=$METRICS_INSPECTOR_IMAGE_REF"
         echo "RBAC_QUERY_PROXY_IMAGE_REF=$RBAC_QUERY_PROXY_IMAGE_REF"
         export SELF="make"
         set -o pipefail
@@ -107,6 +115,8 @@ tests:
         name: grafana-dashboard-loader
       - env: METRICS_COLLECTOR_IMAGE_REF
         name: metrics-collector
+      - env: METRICS_INSPECTOR_IMAGE_REF
+        name: metrics-inspector
       - env: RBAC_QUERY_PROXY_IMAGE_REF
         name: rbac-query-proxy
       from: src
@@ -162,6 +172,7 @@ tests:
         echo "ENDPOINT_MONITORING_OPERATOR_IMAGE_REF=$ENDPOINT_MONITORING_OPERATOR_IMAGE_REF"
         echo "GRAFANA_DASHBOARD_LOADER_IMAGE_REF=$GRAFANA_DASHBOARD_LOADER_IMAGE_REF"
         echo "METRICS_COLLECTOR_IMAGE_REF=$METRICS_COLLECTOR_IMAGE_REF"
+        echo "METRICS_INSPECTOR_IMAGE_REF=$METRICS_INSPECTOR_IMAGE_REF"
         echo "RBAC_QUERY_PROXY_IMAGE_REF=$RBAC_QUERY_PROXY_IMAGE_REF"
         export SELF="make"
         set -o pipefail
@@ -174,6 +185,8 @@ tests:
         name: grafana-dashboard-loader
       - env: METRICS_COLLECTOR_IMAGE_REF
         name: metrics-collector
+      - env: METRICS_INSPECTOR_IMAGE_REF
+        name: metrics-inspector
       - env: RBAC_QUERY_PROXY_IMAGE_REF
         name: rbac-query-proxy
       from: src
@@ -325,6 +338,32 @@ tests:
       commands: |-
         export SELF="make"
         export OSCI_COMPONENT_NAME="grafana-dashboard-loader"
+        export OSCI_PUBLISH_DELAY="0"
+        make osci/publish
+      credentials:
+      - collection: ocm-secrets
+        group: acm-cicd-github
+        mount_path: /etc/github
+      from: src
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
+    workflow: ocm-ci-image-mirror
+- as: publish-metrics-inspector
+  postsubmit: true
+  run_if_changed: ^(metrics-inspector/.*|REMEDIATE.md)$
+  steps:
+    dependencies:
+      SOURCE_IMAGE_REF: metrics-inspector
+    env:
+      IMAGE_REPO: metrics-inspector
+      REGISTRY_ORG: stolostron
+    test:
+    - as: publish
+      commands: |-
+        export SELF="make"
+        export OSCI_COMPONENT_NAME="metrics-inspector"
         export OSCI_PUBLISH_DELAY="0"
         make osci/publish
       credentials:

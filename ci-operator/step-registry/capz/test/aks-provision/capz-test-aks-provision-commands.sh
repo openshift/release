@@ -3,7 +3,7 @@ set -euo pipefail
 
 source "${SHARED_DIR}/capz-test-env.sh"
 
-AZURE_LOCATION="${LOCATION}"
+AZURE_LOCATION="${REGION}"
 
 { set +o xtrace; } 2>/dev/null
 az login --service-principal \

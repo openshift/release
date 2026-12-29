@@ -16,9 +16,45 @@ ref:
   - name: TRIAGE_VIEW
     default: ""
     documentation: |-
-      Component Readiness view to triage (e.g. "5.0-main"). When empty,
-      the latest OCP version is auto-detected from Sippy and "<version>-main"
-      is used.
+      Component Readiness view to triage (e.g. "5.0-main"). When empty and
+      TRIAGE_RELEASE_ROLE is empty, the latest OCP version is auto-detected
+      from Sippy and "<version>-main" is used. Must be empty when
+      TRIAGE_RELEASE_ROLE is set.
+  - name: TRIAGE_RELEASE_ROLE
+    default: ""
+    documentation: |-
+      Release role of a devel run. The view is chosen when the job runs (after
+      any wait in its Prow job queue), so the job configuration does not change
+      from one release to the next.
+      "dev": the release the config brancher targets on main, i.e. the
+      --current-release argument of periodic-prow-auto-config-brancher in
+      ci-operator/jobs/infra-periodics.yaml, read from openshift/release main
+      at a commit the run records.
+      "stabilization": the previous_release that Sippy lists for that release,
+      while it has no GA date on or before today (UTC). From its GA day on the
+      run exits successfully without triaging (reason already_ga) and the GA
+      job (TRIAGE_POLICY=ga, TRIAGE_VIEWS=auto, same GA rule) covers it.
+      The selected "<version>-main" view must exist, have regression tracking
+      enabled and sample that release. Any missing, invalid or inconsistent
+      input fails the run before credentials are loaded or anything is
+      written; this includes a current release that already has a GA date.
+      There is no fallback. Pre-GA releases further down the active chain
+      (the current release and its previous_release links, down to the newest
+      GA release) are flagged with a failing junit case and in views.json, and
+      the selected view is still triaged; releases off that chain are not
+      checked. Every resolution outcome, including a role/variable conflict,
+      writes views.json with the keys of the GA job's views.json (source
+      "role", views; previous_run, previous_views, added and removed are null)
+      plus role, analysis, status (selected, skipped or error), reason, detail,
+      release, resolved_at, today_utc, source_revision (the openshift/release
+      commit and the value read), sippy (API and last_updated), active_chain,
+      excess_pre_ga and warnings. A skip whose -main view is not
+      regression-tracked (so the GA job does not take it over) adds a warning.
+      An invalid TRIAGE_POLICY, TRIAGE_ANALYSIS or TRIAGE_WRITES fails
+      earlier, without views.json.
+      Requires TRIAGE_POLICY=devel and TRIAGE_ANALYSIS=full, and TRIAGE_VIEW
+      and TRIAGE_VIEWS (and their Gangway overrides) must be empty. Empty
+      (default): no role, TRIAGE_VIEW applies.
   - name: MULTISTAGE_PARAM_OVERRIDE_TRIAGE_VIEW
     default: ""
     documentation: |-
@@ -40,7 +76,10 @@ ref:
       in /api/releases with Component Readiness and a GA date on or before
       today whose <version>-main view has regression tracking enabled.
       The resolved list, and the views added or removed since the previous
-      run, are written to views.json; a failed lookup fails the run.
+      run, are written to views.json with the same keys as the release
+      roles (role "ga", or "tripwire" for TRIAGE_ANALYSIS=quick; status,
+      reason, resolved_at, Sippy's last_updated); a failed lookup fails the
+      run and writes views.json with status "error".
   - name: MULTISTAGE_PARAM_OVERRIDE_TRIAGE_VIEWS
     default: ""
     documentation: |-
@@ -185,7 +224,9 @@ ref:
   grace_period: 1m0s
   documentation: |-
     Runs the ai-helpers bulk-triage-regressions skill for a Component
-    Readiness view: lists untriaged regressions, clusters them into
+    Readiness view (or, with TRIAGE_RELEASE_ROLE, for the dev or
+    stabilization release resolved at run time; see that variable): lists
+    untriaged regressions, clusters them into
     root-cause buckets, deep-dives artifacts, creates/updates Sippy triage
     records (linking regressions to existing JIRA bugs) using the DPCR
     service-account token, and writes a markdown duty report to the
