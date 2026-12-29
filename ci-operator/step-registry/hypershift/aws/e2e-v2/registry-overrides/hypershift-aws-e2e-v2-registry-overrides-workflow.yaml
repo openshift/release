@@ -13,9 +13,10 @@ workflow:
       additional trust bundle, so its kubelets can pull the overridden control plane images, and in its
       image.config.openshift.io/cluster spec.additionalTrustedCA, so the HyperShift operator and the control plane
       operators trust the mirror.
+    - hypershift-resolve-nodepool-releases runs before the mirror step, which needs the previous release.
     - hypershift-mirror-registry-setup deploys the mirror with a serving certificate signed by that CA, mirrors the
-      tested release, and writes the overrides to SHARED_DIR (hypershift_operator_registry_overrides and
-      registry-overrides.env).
+      tested release (and the previous one for the upgrade lane, with HYPERSHIFT_MIRROR_PREVIOUS_RELEASE), and writes
+      the overrides to SHARED_DIR (hypershift_operator_registry_overrides and registry-overrides.env).
     - hypershift-install passes --registry-overrides from that file.
     - hypershift-aws-create-guests sources registry-overrides.env: the registry-overrides variant requires
       E2E_REGISTRY_OVERRIDES and makes the guests trust the same CA.
@@ -39,9 +40,9 @@ workflow:
     - ref: ipi-install-rbac
     - ref: hypershift-mirror-registry-ca-generate
     - chain: hypershift-setup-nested-management-cluster
+    - ref: hypershift-resolve-nodepool-releases
     - ref: hypershift-mirror-registry-setup
     - ref: hypershift-install
-    - ref: hypershift-resolve-nodepool-releases
     - ref: hypershift-write-test-plan
     - chain: hypershift-aws-create-guests
     test:
