@@ -261,6 +261,9 @@ export es_metadata_index=${ES_METADATA_INDEX} es_benchmark_index=${ES_BENCHMARK_
 if [[ -n $pull_number ]]; then
     export pull_number=${pull_number}
 fi
+if [[ -n "${UUID:-}" ]]; then
+    EXTRA_FLAGS+=" --uuid ${UUID}"
+fi
 orion --config ${ORION_CONFIG} ${EXTRA_FLAGS} --viz | tee ${ARTIFACT_DIR}/orion-output.txt
 orion_exit_status=$?
 set -e
@@ -327,6 +330,11 @@ process_change_point() {
 
     OWNERS_JSON=$(jq -R -s -c 'split("\n") | map(select(length > 0))' "$OWNERS_FILE") || return
 
+    if [[ "$(echo "$OWNERS_JSON" | jq 'length')" -eq 0 ]]; then
+        echo "No OWNERS loaded — skipping commit filtering to preserve original output"
+        return
+    fi
+
     echo "Owners loaded as JSON array: $OWNERS_JSON"
 
     for f in output*.json; do
@@ -358,7 +366,7 @@ process_change_point() {
         echo "Updated $f"
     done
 }
-process_change_point
+process_change_point || true
 
 cp *.csv *.xml *.json *.txt *.html "${ARTIFACT_DIR}/" 2>/dev/null || true
 
