@@ -90,7 +90,8 @@ class LauncherContractTests(unittest.TestCase):
         stage_fields = {'stage_sso_username', 'stage_sso_password'}
         for phase in PHASES:
             fields = {cred['field'] for cred in definition(phase)['credentials']}
-            self.assertIn('ssh_known_hosts', fields)
+            self.assertIn('ssh_private_key', fields)
+            self.assertNotIn('ssh_known_hosts', fields)
             self.assertNotIn('ui_lab_config', fields)
             expected = stage_fields if phase == 'ui' else set()
             self.assertEqual(fields & stage_fields, expected)

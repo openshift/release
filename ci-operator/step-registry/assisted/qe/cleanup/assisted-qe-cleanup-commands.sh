@@ -20,8 +20,6 @@ umask 077
 key=$(mktemp)
 trap 'rm -f "$key"' EXIT
 cp /var/run/assisted-qe/ssh-privatekey "$key"
-known_hosts=/var/run/assisted-qe-known-hosts/known_hosts
-[[ -s "$known_hosts" ]] || { echo "Trusted host keys are missing" >&2; exit 1; }
 host=$(cat "${SHARED_DIR}/qe-host")
 ssh_user=$(cat "${SHARED_DIR}/qe-user")
 work=$(cat "${SHARED_DIR}/qe-workspace")
@@ -30,7 +28,7 @@ ref=$(cat "${SHARED_DIR}/qe-ref")
 [[ "$work" =~ ^/var/tmp/assisted-qe/run\.[[:alnum:]]+$ && "$ref" =~ ^[0-9a-f]{40}$ ]]
 qe_ssh() {
     ssh -i "$key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
-        -o "UserKnownHostsFile=$known_hosts" -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=30 \
+        -o ConnectTimeout=30 \
         -o ServerAliveInterval=30 -o ServerAliveCountMax=4 "${ssh_user}@${host}" "$@"
 }
 qe_check_pin() {

@@ -26,8 +26,9 @@ leased host and reruns the same release logic used in post. Recovery uses the
 saved Terraform state and the stage OCM token to clean up the old run. Failed
 recovery keeps the workspace so the next attempt can retry it.
 
-The current lease needs a host mapping and an SSH public host key or host CA in
-the `ssh_known_hosts` field of the Assisted Installer QE collection. The UI
+The current lease uses its host mapping and the existing `ssh_private_key`
+from the Assisted Installer QE collection. OpenSSH checks the host against
+the runner's configured host trust. The UI
 also needs `stage_sso_username`, `stage_sso_password`, and the OCM offline
 token for the stage browser account. The pinned test-infra revision provisions
 the VM and network and provides DNS to the Cypress container.
