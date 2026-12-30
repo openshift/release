@@ -1,7 +1,7 @@
 ref:
   from: dev-scripts
   commands: assisted-qe-cleanup-commands.sh
-  timeout: 15m
+  timeout: 30m
   grace_period: 1m
   resources:
     requests:
@@ -23,6 +23,11 @@ ref:
     field: ssh_known_hosts
     as: known_hosts
     mount_path: /var/run/assisted-qe-known-hosts
+  - collection: edge-group
+    group: assisted-installer-ci-qe
+    field: ocm_offline_token
+    as: ocm-offline-token
+    mount_path: /var/run/assisted-qe-vault/ocm-offline-token
   as: assisted-qe-cleanup
   env:
   - name: QE_SSH_USER
@@ -32,7 +37,7 @@ ref:
     default: https://gitlab.cee.redhat.com/dasulin/kni-assisted-installer-auto.git
     documentation: Repository carrying the host logic and wizard.
   - name: ASSISTED_QE_CI_REF
-    default: 9a99aa1413afbcef6a132d7df876d98b238e700b
+    default: 6c022e1500dfcb6900f8ac80a7b4845e28f889ba
     documentation: Full, reachable KNI commit fetched and verified on the leased host.
-  documentation: Resolve the leased host, verify its SSH key, fetch the pinned KNI commit,
-    and check the host before preparing the requested workload.
+  documentation: Verify the leased host, fetch the pinned KNI commit, and recover
+    unfinished runs before preparing the requested workload.

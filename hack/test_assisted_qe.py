@@ -77,6 +77,8 @@ class LauncherContractTests(unittest.TestCase):
         cleanup = launcher('cleanup').read_text()
         self.assertIn('StrictHostKeyChecking=yes', cleanup)
         self.assertIn('rev-parse HEAD', cleanup)
+        self.assertIn('ci.cleanup.cleanup', cleanup)
+        self.assertIn('--stage-token-stdin', cleanup)
         for phase in PHASES[1:]:
             with self.subTest(phase=phase):
                 source = launcher(phase).read_text()

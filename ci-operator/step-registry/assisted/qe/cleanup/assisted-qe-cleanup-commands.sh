@@ -58,5 +58,7 @@ cd "$work/ci-tools"
 git fetch --quiet --depth=1 "$repo" "$pin"
 git checkout --quiet --detach FETCH_HEAD
 [[ "$(git rev-parse HEAD)" == "$pin" ]]
-python3 -m ci.cleanup.cleanup "$work"
 REMOTE
+qe_check_pin
+qe_ssh "cd '$ci_dir' && python3 -m ci.cleanup.cleanup '$work' --stage-token-stdin" \
+    < /var/run/assisted-qe-vault/ocm-offline-token/ocm-offline-token

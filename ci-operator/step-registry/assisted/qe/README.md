@@ -21,6 +21,11 @@ and verifies its HEAD. Later steps validate the same commit before their first
 host operation. Change the full SHA in the cleanup ref after the KNI commit is
 reachable in GitLab.
 
+Before each job, the cleanup step checks for previous run workspaces on the
+leased host and reruns the same release logic used in post. Recovery uses the
+saved Terraform state and the stage OCM token to clean up the old run. Failed
+recovery keeps the workspace so the next attempt can retry it.
+
 The current lease needs a host mapping and an SSH public host key or host CA in
 the `ssh_known_hosts` field of the Assisted Installer QE collection. The UI
 also needs `stage_sso_username`, `stage_sso_password`, and the OCM offline
