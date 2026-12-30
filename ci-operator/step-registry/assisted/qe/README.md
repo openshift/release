@@ -13,7 +13,7 @@ reachable in GitLab.
 
 The current lease needs a host mapping and an SSH public host key or host CA in
 the `ssh_known_hosts` field of the Assisted Installer QE collection. The UI
-also needs `stage_sso_password`, `ui_lab_config`, and the OCM offline token
+also needs `stage_sso_username`, `stage_sso_password`, `ui_lab_config`, and the OCM offline token
 for the stage browser account. The lab field carries the libvirt network,
 reserved MAC and IP, base domain, and HTTPS discovery image hostname. It can
 supply a fixed, dedicated cluster name if exact DNS entries are used.
