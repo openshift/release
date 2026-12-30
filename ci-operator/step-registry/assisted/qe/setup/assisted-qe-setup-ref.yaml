@@ -1,7 +1,7 @@
 ref:
   from: dev-scripts
   commands: assisted-qe-setup-commands.sh
-  timeout: 15m
+  timeout: 110m
   grace_period: 2m
   resources:
     requests:
@@ -15,11 +15,6 @@ ref:
     mount_path: /var/run/assisted-qe
   - collection: edge-group
     group: assisted-installer-ci-qe
-    field: seal53
-    as: seal53
-    mount_path: /var/run/assisted-qe-host-mappings/seal53
-  - collection: edge-group
-    group: assisted-installer-ci-qe
     field: ocm_offline_token
     as: ocm-offline-token
     mount_path: /var/run/assisted-qe-vault/ocm-offline-token
@@ -28,26 +23,22 @@ ref:
     field: second_ocm_offline_token
     as: second-ocm-offline-token
     mount_path: /var/run/assisted-qe-vault/second-ocm-offline-token
+  - collection: edge-group
+    group: assisted-installer-ci-qe
+    field: ssh_known_hosts
+    as: known_hosts
+    mount_path: /var/run/assisted-qe-known-hosts
   as: assisted-qe-setup
   env:
   - name: QE_OCP_VERSION
     default: '5.0'
     documentation: OpenShift major.minor exported as OPENSHIFT_VERSION for the tests.
-  - name: QE_SSH_USER
-    default: kni
-    documentation: SSH login with /home/<user>, noninteractive sudo and host prerequisites.
+  - name: QE_FLOW
+    default: api
+    documentation: Assisted QE host profile, api or ui-sno.
   - name: QE_PREPARE_TIMEOUT
     default: 95m
     documentation: Deadline for the image build on the host.
-  - name: ASSISTED_QE_CI_REPO
-    default: https://gitlab.cee.redhat.com/dasulin/kni-assisted-installer-auto.git
-    documentation: Repository carrying the ci/ host logic (playbooks and scripts).
-  - name: ASSISTED_QE_CI_BRANCH
-    default: ci-playbooks
-    documentation: Branch cloned on the host. Must be advanced together with ASSISTED_QE_CI_REF.
-  - name: ASSISTED_QE_CI_REF
-    default: 5ed459d58b9a038396558e78edfbdb8e83603d0e
-    documentation: Full SHA the host verifies after cloning; mismatch fails the step.
   - name: ASSISTED_TEST_INFRA_MARKER
     default: sanity
     documentation: Pytest marker selecting the API test group (e.g. regression0, sanity). Passed to -m.
@@ -84,7 +75,4 @@ ref:
   - name: WORKER_VCPUS
     default: '8'
     documentation: Worker vCPUs.
-  documentation: Resolve the Boskos lease ID through the Prow host mapping secret, allocate a private
-    workspace on that host (/var/tmp/assisted-qe/run.<id>, traversable by QEMU), transfer the workload
-    credentials, and provision via the pinned ci/ playbooks (cloned and verified on the host).
-    Any pool alias with a matching host mapping secret is accepted; unknown or unmapped leases fail fast.
+  documentation: Transfer API credentials and invoke the KNI prepare playbook.

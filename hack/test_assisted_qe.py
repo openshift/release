@@ -1,85 +1,95 @@
 #!/usr/bin/env python3
-"""Static contract checks for the assisted QE step registry.
-
-The host-side behavior (timeouts, stopping, JUnit sanitizing, credentials)
-lives in the KNI repo under ci/ and has its own unit tests there. These
-checks only pin the launcher contract: shell syntax, step order, and that
-every launcher talks to the host through the verified-pin ci tools.
-"""
+"""Offline checks for the Assisted QE launcher contract."""
 from pathlib import Path
+import re
 import subprocess
 import unittest
 
 import yaml
 
-ROOT = Path(__file__).resolve().parents[1] / "ci-operator/step-registry/assisted/qe"
-PHASES = ("cleanup", "setup", "regression", "gather", "release")
-PINNED_REF = "5ed459d58b9a038396558e78edfbdb8e83603d0e"
+REPO = Path(__file__).resolve().parents[1]
+ROOT = REPO / 'ci-operator/step-registry/assisted/qe'
+CONFIG = (REPO / 'ci-operator/config/openshift/assisted-test-infra'
+          / 'openshift-assisted-test-infra-master__qe.yaml')
+PHASES = ('cleanup', 'setup', 'regression', 'ui', 'gather', 'release')
 
 
-def commands(phase):
-    name = phase.replace("/", "-")
-    return (ROOT / phase / f"assisted-qe-{name}-commands.sh").read_text()
+def definition(phase):
+    return yaml.safe_load((ROOT / phase / f'assisted-qe-{phase}-ref.yaml').read_text())['ref']
 
 
-def ref(phase):
-    name = phase.replace("/", "-")
-    return yaml.safe_load((ROOT / phase / f"assisted-qe-{name}-ref.yaml").read_text())
+def launcher(phase):
+    return ROOT / phase / definition(phase)['commands']
 
 
 class LauncherContractTests(unittest.TestCase):
     def test_shell_syntax(self):
         for phase in PHASES:
-            path = ROOT / phase / f"assisted-qe-{phase.replace('/', '-')}-commands.sh"
-            result = subprocess.run(["bash", "-n", str(path)], capture_output=True, text=True, check=False)
-            self.assertEqual(result.returncode, 0, f"{path}: {result.stderr}")
+            with self.subTest(phase=phase):
+                subprocess.run(['bash', '-n', str(launcher(phase))], check=True)
 
-    def test_workflow_step_order(self):
-        workflow = yaml.safe_load((ROOT / "regression" / "assisted-qe-regression-workflow.yaml").read_text())
-        steps = workflow["workflow"]["steps"]
-        self.assertEqual([s["ref"] for s in steps["pre"]],
-                         ["assisted-qe-cleanup", "assisted-qe-setup", "assisted-qe-regression"])
-        self.assertEqual([s["ref"] for s in steps["post"]],
-                         ["assisted-qe-gather", "assisted-qe-release"])
+    def test_workflow_step_order_and_ui_override(self):
+        workflow = ROOT / 'regression/assisted-qe-regression-workflow.yaml'
+        shared = yaml.safe_load(workflow.read_text())['workflow']
+        self.assertEqual(shared['steps'], {
+            'pre': [{'ref': 'assisted-qe-cleanup'}, {'ref': 'assisted-qe-setup'}],
+            'test': [{'ref': 'assisted-qe-regression'}],
+            'post': [{'ref': 'assisted-qe-gather'}, {'ref': 'assisted-qe-release'}],
+        })
+        jobs = {job['as']: job for job in yaml.safe_load(CONFIG.read_text())['tests']}
+        api = jobs['saas-api-sanity']
+        ui = jobs['saas-ui-sno-e2e']
+        for job in (api, ui):
+            self.assertEqual(job['steps']['workflow'], shared['as'])
+            self.assertEqual(job['steps']['leases'], api['steps']['leases'])
+            self.assertEqual(job['max_concurrency'], 1)
+        self.assertEqual(ui['steps']['test'], [{'ref': 'assisted-qe-ui'}])
+        self.assertEqual(ui['steps']['env'], {'QE_FLOW': 'ui-sno'})
 
-    def test_every_step_ref_exists_and_is_a_ref(self):
+    def test_generated_periodics_match_profiles(self):
+        jobs_file = (REPO / 'ci-operator/jobs/openshift/assisted-test-infra'
+                     / 'openshift-assisted-test-infra-master-periodics.yaml')
+        jobs = {job['name']: job for job in yaml.safe_load(jobs_file.read_text())['periodics']}
+        for profile in ('saas-api-sanity', 'saas-ui-sno-e2e'):
+            with self.subTest(profile=profile):
+                job = jobs[f'periodic-ci-openshift-assisted-test-infra-master-qe-{profile}']
+                self.assertEqual(job['job_queue_name'], 'assisted-qe')
+                self.assertEqual(job['max_concurrency'], 1)
+                self.assertIn(f'--target={profile}', job['spec']['containers'][0]['args'])
+
+    def test_host_checkout_is_pinned_once_and_verified_for_each_phase(self):
+        pins = [setting['default'] for phase in PHASES for setting in definition(phase).get('env', [])
+                if setting['name'] == 'ASSISTED_QE_CI_REF']
+        self.assertEqual(len(pins), 1)
+        self.assertRegex(pins[0], re.compile(r'^[a-f0-9]{40}$'))
+        cleanup = launcher('cleanup').read_text()
+        self.assertIn('StrictHostKeyChecking=yes', cleanup)
+        self.assertIn('rev-parse HEAD', cleanup)
+        for phase in PHASES[1:]:
+            with self.subTest(phase=phase):
+                source = launcher(phase).read_text()
+                self.assertIn('source "${SHARED_DIR}/qe-ssh.sh"', source)
+                self.assertIn('qe_check_pin', source)
+                self.assertNotIn('git clone', source)
+
+    def test_stage_credentials_are_available_only_to_ui(self):
+        stage_fields = {'stage_sso_password', 'ui_lab_config'}
         for phase in PHASES:
-            self.assertEqual(ref(phase)["ref"]["from"], "dev-scripts")
+            fields = {cred['field'] for cred in definition(phase)['credentials']}
+            self.assertIn('ssh_known_hosts', fields)
+            expected = stage_fields if phase == 'ui' else set()
+            self.assertEqual(fields & stage_fields, expected)
 
-    def test_launchers_use_pinned_ci_tools(self):
-        # Cleanup and setup clone and verify the pinned ci tools themselves.
-        for phase in ("cleanup", "setup"):
-            text = commands(phase)
-            self.assertIn(PINNED_REF, text)
-            self.assertIn("rev-parse HEAD", text)
-        # Regression, gather and release use the helper exported by setup.
-        for phase in ("regression", "gather", "release"):
-            text = commands(phase)
-            self.assertIn("source \"${SHARED_DIR}/qe-ssh.sh\"", text)
-            self.assertIn("qe_ci_dir", text)
-
-    def test_public_output_has_no_internal_url(self):
+    def test_result_publish_and_release_use_host_entry_points(self):
+        gather = launcher('gather').read_text()
+        self.assertIn('ci/junit.py', gather)
+        self.assertIn('status=1', gather)
+        self.assertIn('results-status.txt', gather)
+        self.assertIn('ci/gather/datahub.py', gather)
+        self.assertIn('python3 -m ci.release.release', launcher('release').read_text())
         for phase in PHASES:
-            self.assertNotIn("datahub.html", commands(phase))
-            self.assertNotIn("datahub-url.txt", commands(phase))
-
-    def test_gather_is_fail_closed_on_publish(self):
-        text = commands("gather")
-        self.assertIn("$ci_dir/ci/lib/junit.py", text)
-        self.assertIn("status=1", text)
-        self.assertIn("results-status.txt", text)
-
-    def test_release_and_gather_run_on_host(self):
-        expected = {
-            "gather": ("$ci_dir/ci/lib/junit.py",
-                       "$ci_dir/ci/steps/gather/datahub.py"),
-            "release": ("$ci_dir/ci/steps/release/release.py",),
-        }
-        for phase, paths in expected.items():
-            text = commands(phase)
-            for path in paths:
-                self.assertIn(path, text)
+            self.assertNotIn('datahub-url.txt', launcher(phase).read_text())
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     unittest.main()
