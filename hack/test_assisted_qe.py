@@ -14,7 +14,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1] / "ci-operator/step-registry/assisted/qe"
 PHASES = ("cleanup", "setup", "regression", "gather", "release")
-PINNED_REF = "88fdcdc314607dd480fcdea80e6eaf030b830178"
+PINNED_REF = "7e33bf87d4b4c22bb8025327d353041d608069ee"
 
 
 def commands(phase):
