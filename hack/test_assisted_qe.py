@@ -14,7 +14,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1] / "ci-operator/step-registry/assisted/qe"
 PHASES = ("cleanup", "setup", "regression", "gather", "release")
-PINNED_REF = "7e33bf87d4b4c22bb8025327d353041d608069ee"
+PINNED_REF = "5ed459d58b9a038396558e78edfbdb8e83603d0e"
 
 
 def commands(phase):
@@ -63,15 +63,15 @@ class LauncherContractTests(unittest.TestCase):
             self.assertNotIn("datahub.html", commands(phase))
             self.assertNotIn("datahub-url.txt", commands(phase))
 
-    def test_gather_is_fail_closed_on_stop(self):
+    def test_gather_is_fail_closed_on_publish(self):
         text = commands("gather")
-        self.assertIn("stop_run.py", text)
+        self.assertIn("$ci_dir/ci/lib/junit.py", text)
         self.assertIn("status=1", text)
         self.assertIn("results-status.txt", text)
 
     def test_release_and_gather_run_on_host(self):
         expected = {
-            "gather": ("$ci_dir/ci/lib/stop_run.py", "$ci_dir/ci/lib/junit.py",
+            "gather": ("$ci_dir/ci/lib/junit.py",
                        "$ci_dir/ci/steps/gather/datahub.py"),
             "release": ("$ci_dir/ci/steps/release/release.py",),
         }

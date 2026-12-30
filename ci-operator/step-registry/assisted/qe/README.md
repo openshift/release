@@ -21,7 +21,7 @@ ci-operator/step-registry/assisted/qe/
   cleanup/                                     # launcher -> ci/steps/cleanup/cleanup.yaml
   setup/                                       # launcher -> ci/steps/provision/provision.yaml
   regression/                                   # launcher -> ci/steps/regression/regression.py
-  gather/                                      # launcher -> ci/lib/junit.py, ci/steps/gather/datahub.py, ci/lib/stop_run.py
+  gather/                                      # launcher -> ci/lib/junit.py, ci/steps/gather/datahub.py
   release/                                     # launcher -> ci/steps/release/release.py
 hack/test_assisted_qe.py                       # offline launcher-contract checks
 ```
@@ -40,7 +40,7 @@ so a ref mismatch or unreachable repo stops the job early.
 | --- | --- | --- |
 | `ASSISTED_QE_CI_REPO` | `https://gitlab.cee.redhat.com/dasulin/kni-assisted-installer-auto.git` | Repo carrying the `ci/` host logic |
 | `ASSISTED_QE_CI_BRANCH` | `ci-playbooks` | Branch cloned on the host |
-| `ASSISTED_QE_CI_REF` | `7e33bf87d4b4c22bb8025327d353041d608069ee` | Full SHA verified after clone |
+| `ASSISTED_QE_CI_REF` | `5ed459d58b9a038396558e78edfbdb8e83603d0e` | Full SHA verified after clone |
 
 `regression`, `gather` and `release` reuse the verified checkout via the
 `qe_ci_dir` helper in `${SHARED_DIR}/qe-ssh.sh` that setup exports.
@@ -65,16 +65,13 @@ branch and ref moving together.
 - `ci/steps/regression/regression.py` — runs `make test_parallel` for the `api_tests` marker
   with its own process-group supervision and a host-side deadline
   (`QE_TEST_TIMEOUT`, default `710m`): TERM the tree, then KILL.
-- `ci/lib/stop_run.py` — stops the test phase from gather/release; matches by
-  process group and by command line, never signals processes outside the
-  run workspace.
 - `ci/lib/junit.py` — validates raw JUnit and publishes a sanitized, status-only
   copy (no private test names, messages or output). Never reports the run
   greener than the raw suite does.
 - `ci/steps/gather/datahub.py` — best-effort upload of a private per-run snapshot to the
   internal Datahub store; writes `datahub-status.txt`; the internal URL is
   never written to public artifacts.
-- `ci/steps/release/release.py` — self-stops, archives a private snapshot to
+- `ci/steps/release/release.py` — archives a private snapshot to
   `$HOME/prow-assisted-qe/artifacts/<run>/`, deletes the workspace and
   always removes credentials.
 
