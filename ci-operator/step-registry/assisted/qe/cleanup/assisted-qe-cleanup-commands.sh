@@ -27,7 +27,8 @@ ci_dir="$work/ci-tools"
 ref=$(cat "${SHARED_DIR}/qe-ref")
 [[ "$work" =~ ^/var/tmp/assisted-qe/run\.[[:alnum:]]+$ && "$ref" =~ ^[0-9a-f]{40}$ ]]
 qe_ssh() {
-    ssh -i "$key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+    ssh -i "$key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
+        -o UserKnownHostsFile=/dev/null \
         -o ConnectTimeout=30 \
         -o ServerAliveInterval=30 -o ServerAliveCountMax=4 "${ssh_user}@${host}" "$@"
 }
