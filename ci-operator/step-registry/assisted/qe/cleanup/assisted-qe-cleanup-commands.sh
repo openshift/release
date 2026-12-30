@@ -9,7 +9,6 @@ host_file="/var/run/assisted-qe-host-mappings/$host_alias/$host_alias"
 host=$(cat "$host_file")
 [[ "$host" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]+$ && "$QE_SSH_USER" =~ ^[a-z_][a-z0-9_-]*$ ]]
 [[ "$ASSISTED_QE_CI_REF" =~ ^[0-9a-f]{40}$ ]]
-[[ "$QE_FLOW" == api || "$QE_FLOW" == ui-sno ]]
 work="/var/tmp/assisted-qe/run.${BUILD_ID:?}$RANDOM$RANDOM"
 [[ "$work" =~ ^/var/tmp/assisted-qe/run\.[[:alnum:]]+$ ]]
 printf '%s\n' "$work" > "${SHARED_DIR}/qe-workspace"
@@ -45,10 +44,10 @@ qe_put_secret() {
 }
 HELPER
 source "${SHARED_DIR}/qe-ssh.sh"
-printf -v bootstrap 'bash -s -- %q %q %q %q' "$work" "$ASSISTED_QE_CI_REPO" "$ref" "$QE_FLOW"
+printf -v bootstrap 'bash -s -- %q %q %q' "$work" "$ASSISTED_QE_CI_REPO" "$ref"
 qe_ssh "$bootstrap" <<'REMOTE'
 set -euo pipefail
-work=$1 repo=$2 pin=$3 flow=$4
+work=$1 repo=$2 pin=$3
 umask 077
 sudo -n install -d -m 0755 /var/tmp/assisted-qe
 sudo -n mkdir -m 0755 -- "$work"
@@ -59,5 +58,5 @@ cd "$work/ci-tools"
 git fetch --quiet --depth=1 "$repo" "$pin"
 git checkout --quiet --detach FETCH_HEAD
 [[ "$(git rev-parse HEAD)" == "$pin" ]]
-python3 -m ci.cleanup.cleanup "$work" "$flow"
+python3 -m ci.cleanup.cleanup "$work"
 REMOTE

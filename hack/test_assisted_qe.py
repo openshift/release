@@ -44,7 +44,9 @@ class LauncherContractTests(unittest.TestCase):
             self.assertEqual(job['steps']['leases'], api['steps']['leases'])
             self.assertEqual(job['max_concurrency'], 1)
         self.assertEqual(ui['steps']['test'], [{'ref': 'assisted-qe-ui'}])
-        self.assertEqual(ui['steps']['env'], {'QE_FLOW': 'ui-sno'})
+        ui_env = ui['steps']['env']
+        self.assertEqual(ui_env['QE_FLOW'], 'ui-sno')
+        self.assertRegex(ui_env['ASSISTED_TEST_INFRA_REF'], r'^[a-f0-9]{40}$')
 
     def test_generated_periodics_match_profiles(self):
         jobs_file = (REPO / 'ci-operator/jobs/openshift/assisted-test-infra'
@@ -73,10 +75,11 @@ class LauncherContractTests(unittest.TestCase):
                 self.assertNotIn('git clone', source)
 
     def test_stage_credentials_are_available_only_to_ui(self):
-        stage_fields = {'stage_sso_username', 'stage_sso_password', 'ui_lab_config'}
+        stage_fields = {'stage_sso_username', 'stage_sso_password'}
         for phase in PHASES:
             fields = {cred['field'] for cred in definition(phase)['credentials']}
             self.assertIn('ssh_known_hosts', fields)
+            self.assertNotIn('ui_lab_config', fields)
             expected = stage_fields if phase == 'ui' else set()
             self.assertEqual(fields & stage_fields, expected)
 
