@@ -7,6 +7,15 @@ and manages the VM, network, discovery media, and teardown for UI. KNI runs
 Cypress and handles post-job reporting. These registry refs resolve the lease,
 ship input files over verified SSH, and call the host entry points.
 
+Set workload parameters in the periodic job's `steps.env`. Use the uppercase
+form of the Jenkins profile parameter, such as `ASSISTED_TEST_INFRA_MARKER`
+or `ASSISTED_MINIMAL_ISO`. CI Operator fills omitted values from
+`assisted-qe-setup-ref.yaml`. The setup step saves the resolved parameters on
+the host. The API runner maps them to test-infra variables, such as
+`DEPLOY_MASTER_COUNT` to `NUM_MASTERS` and `ASSISTED_TEST_INFRA_MARKER` to
+`TEST_MARKER`. The UI runner maps them to Cypress and test-infra provisioning
+settings. The UI POC uses a single control-plane VM and zero workers.
+
 The cleanup ref fetches the sole `ASSISTED_QE_CI_REF` into a per-run checkout
 and verifies its HEAD. Later steps validate the same commit before their first
 host operation. Change the full SHA in the cleanup ref after the KNI commit is

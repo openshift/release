@@ -48,6 +48,16 @@ class LauncherContractTests(unittest.TestCase):
         self.assertEqual(ui_env['QE_FLOW'], 'ui-sno')
         self.assertRegex(ui_env['ASSISTED_TEST_INFRA_REF'], r'^[a-f0-9]{40}$')
 
+    def test_workload_parameters_are_declared_by_the_setup_step(self):
+        settings = {param['name']: param['default'] for param in definition('setup')['env']}
+        jobs = {job['as']: job['steps']['env'] for job in yaml.safe_load(CONFIG.read_text())['tests']}
+        for params in jobs.values():
+            self.assertLessEqual(params.keys(), settings.keys())
+            self.assertEqual((params['OCP_MAJOR_VERSION'], params['OCP_MINOR_VERSION']), ('5', '0'))
+        self.assertEqual(jobs['saas-api-sanity']['ASSISTED_TEST_INFRA_MARKER'], 'sanity')
+        self.assertEqual(jobs['saas-ui-sno-e2e']['ASSISTED_MINIMAL_ISO'], 'true')
+        self.assertEqual(settings['ASSISTED_MINIMAL_ISO'], 'false')
+
     def test_generated_periodics_match_profiles(self):
         jobs_file = (REPO / 'ci-operator/jobs/openshift/assisted-test-infra'
                      / 'openshift-assisted-test-infra-master-periodics.yaml')
