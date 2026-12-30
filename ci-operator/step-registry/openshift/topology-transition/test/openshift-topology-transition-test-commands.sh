@@ -149,9 +149,10 @@ monitor_collectors=(
 printf -v monitor_names '%s,' "${monitor_collectors[@]}"
 monitor_names=${monitor_names%,}
 
-if [[ "${suite}" == openshift/topology-transitions ]]; then
-  # A final snapshot would only show True. Save the condition while the suite
-  # runs so False and True can be matched by request generation.
+if [[ "${suite}" == openshift/topology-transitions || "${suite}" == openshift/topology-transitions/recovery ]]; then
+  # Both suites commit a transition. A final snapshot would only show True. Save
+  # the condition while the suite runs so False and True can be matched by
+  # request generation.
   timeout --kill-after=5s "${suite_timeout}" bash -c '
     set -o pipefail
     printf "observedGeneration\tstatus\tlastTransitionTime\n"

@@ -61,7 +61,9 @@ warn() {
   printf 'Gather warning: %s\n' "$1" >&2
 }
 
-export PATH="${PWD}/bin:${PATH}"
+# The install step links bin/oc only after a successful install. Fall back to the
+# client dev-scripts extracts to /usr/local/bin, which sudo's secure_path omits.
+export PATH="${PWD}/bin:${PATH}:/usr/local/bin"
 export KUBECONFIG="${PWD}/install/auth/kubeconfig"
 
 collect_operator_logs() {
@@ -128,7 +130,27 @@ NODE_LOGS
   done <<< "${nodes}"
 }
 
+# A failed install leaves a kubeconfig behind with no API serving. Probe first so
+# every request below does not wait out its own timeout, retrying so a brief API
+# blip does not drop the cluster diagnostics (at most about 3 minutes).
+cluster_api=false
 if [[ -s "${KUBECONFIG}" ]]; then
+  for attempt in 1 2 3 4; do
+    if timeout 45s oc --request-timeout=30s get --raw=/version > /dev/null 2>&1; then
+      cluster_api=true
+      break
+    fi
+    printf 'Cluster API probe: attempt %s of 4 failed\n' "${attempt}"
+    (( attempt == 4 )) || sleep 15
+  done
+fi
+if [[ "${cluster_api}" != true ]]; then
+  # Tells the CI side to collect node logs over SSH instead.
+  touch results/host/cluster-api-unavailable
+  [[ -s "${KUBECONFIG}" ]] && warn 'the cluster API is not answering; skipping cluster collection'
+fi
+
+if [[ "${cluster_api}" == true ]]; then
   echo 'Collecting operator logs and cluster events'
   collect_node_operator_logs
   collect_operator_logs openshift-config-operator openshift-config-operator
@@ -146,6 +168,11 @@ network=$(jq -er '.network // "transitionbm"' state.json 2>/dev/null) || network
 virsh net-dumpxml "${network}" > results/host/network.xml 2>/dev/null || warn 'could not collect VM network state'
 journalctl --no-pager -u libvirtd -u virtqemud -u virtnetworkd -u haproxy > results/host/services.log 2>/dev/null || warn 'could not collect host service logs'
 cp /var/log/libvirt/qemu/*.log results/host/ 2>/dev/null || warn 'VM logs are unavailable'
+# Node addresses and names, used by the CI-side node log collection below.
+cp install/hosts results/host/node-hosts.txt 2>/dev/null || warn 'the dev-scripts node list is unavailable'
+# Dev-scripts runs the API and ingress load balancer as a podman container.
+podman ps -a --filter name=extlb- > results/host/load-balancer.txt 2>&1 || warn 'could not collect load balancer state'
+{ uptime; free -m; df -h; } > results/host/resources.txt 2>&1 || warn 'could not collect host resource usage'
 
 echo 'Collecting a filtered dev-scripts error summary'
 # Dev-scripts logs include shell tracing and credential/config dumps. Extract
@@ -276,10 +303,23 @@ if [[ -s install/.openshift_install.log ]]; then
 else
   echo 'Installer log is not available yet'
 fi
-if [[ -s "${KUBECONFIG}" ]]; then
+if [[ "${cluster_api}" == true ]]; then
   echo 'Collecting cluster state (up to 2 minutes per request)'
   timeout 2m oc get nodes,clusteroperators -o yaml > results/cluster/status.yaml 2>&1 || warn 'could not collect node and operator state'
   timeout 2m oc get infrastructure cluster -o yaml > results/cluster/infrastructure.yaml 2>&1 || warn 'could not collect infrastructure state'
+  # Quick triage views of node roles and scheduling, rollouts, and the replica
+  # counts that follow the infrastructure topology.
+  timeout 2m oc get nodes -o wide > results/cluster/nodes.txt 2>&1 || warn 'could not collect the node summary'
+  timeout 2m oc get clusteroperators > results/cluster/clusteroperators.txt 2>&1 || warn 'could not collect the operator summary'
+  timeout 2m oc get machineconfigpools -o yaml > results/cluster/machineconfigpools.yaml 2>&1 || warn 'could not collect machine config pools'
+  timeout 2m oc -n openshift-ingress-operator get ingresscontroller default -o yaml \
+    > results/cluster/ingresscontroller.yaml 2>&1 || warn 'could not collect the default IngressController'
+  {
+    timeout 1m oc -n openshift-ingress get deployment router-default -o wide
+    timeout 1m oc -n openshift-console get deployment console -o wide
+    timeout 1m oc -n openshift-monitoring get statefulset prometheus-k8s alertmanager-main -o wide
+    timeout 1m oc get pods -A -o wide --field-selector=status.phase!=Running,status.phase!=Succeeded
+  } > results/cluster/workloads.txt 2>&1 || warn 'could not collect the workload replica summary'
   echo 'Starting must-gather (20 minute limit)'
   started=${SECONDS}
   deadline=$((started + 1200))
@@ -327,7 +367,7 @@ if [[ -s "${KUBECONFIG}" ]]; then
     warn 'must-gather did not complete successfully'
   fi
 else
-  echo 'Skipping cluster collection: no kubeconfig is available'
+  echo 'Skipping cluster collection: no cluster API is available'
 fi
 printf 'Host and cluster collection finished with %s warnings\n' "${warnings}"
 
@@ -363,3 +403,46 @@ if ! timeout --kill-after=10s 5m tar -xzf "${transfer_archive}" -C "${ARTIFACT_D
   exit 1
 fi
 echo 'Gathered files unpacked successfully'
+
+# Without a cluster handoff or a reachable API, must-gather cannot explain the
+# failure. The nodes trust the cluster profile key, which only this pod holds,
+# so reach them through the EC2 host. Collect control-plane container logs and
+# node journals.
+if [[ ( ! -s "${SHARED_DIR}/kubeconfig" || -e "${ARTIFACT_DIR}/host/cluster-api-unavailable" ) &&
+  -s "${ARTIFACT_DIR}/host/node-hosts.txt" ]]; then
+  echo 'No reachable cluster API; collecting node logs through the EC2 host (up to 4 minutes per node)'
+  printf -v proxy_command 'ssh %s-W %%h:%%p %q' "$(printf '%q ' "${SSHOPTS[@]}")" "${remote}"
+  while read -r ip name _ || [[ -n "${ip:-}" ]]; do
+    if [[ ! "${ip}" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ || ! "${name}" =~ ^[a-z0-9-]+$ ]]; then
+      echo 'Gather warning: skipping a malformed node list entry' >&2
+      continue
+    fi
+    node_dir="${ARTIFACT_DIR}/nodes/${name}"
+    mkdir -p "${node_dir}"
+    printf 'Collecting node logs from %s\n' "${name}"
+    if ! timeout --kill-after=10s 2m ssh "${SSHOPTS[@]}" -o ProxyCommand="${proxy_command}" "core@${ip}" \
+      sudo bash -s > "${node_dir}/status.log" 2>&1 <<'NODE'
+uptime
+free -m
+df -h /var
+printf '\n--- containers\n'
+crictl ps -a
+for name in etcd kube-apiserver kube-controller-manager; do
+  for id in $(crictl ps -a --name "^${name}\$" -q 2>/dev/null | head -3); do
+    printf '\n--- %s container %s (last 400 lines)\n' "${name}" "${id}"
+    crictl logs --tail 400 "${id}" 2>&1
+  done
+done
+printf '\n--- kernel warnings\n'
+journalctl -b -k --no-pager | grep -iE 'blocked for more than|hung_task|i/o error|out of memory|oom-kill|watchdog' | tail -50
+NODE
+    then
+      echo 'Gather warning: could not collect node status' >&2
+    fi
+    if ! timeout --kill-after=10s 2m ssh -n "${SSHOPTS[@]}" -o ProxyCommand="${proxy_command}" "core@${ip}" \
+      "sudo journalctl -b --no-pager -o short-iso -u kubelet -u crio -u bootkube -u release-image -u agent -u assisted-service | tail -c 4194304" \
+      > "${node_dir}/journal.log" 2>&1; then
+      echo 'Gather warning: could not collect the node journal' >&2
+    fi
+  done < "${ARTIFACT_DIR}/host/node-hosts.txt"
+fi

@@ -1,0 +1,34 @@
+workflow:
+  as: openshift-topology-transition-infra-sr-to-ha
+  steps:
+    allow_best_effort_post_steps: true
+    env:
+      EC2_INSTANCE_TYPE: c5n.metal
+      EC2_REGION: us-west-2
+      TARGET_CONTROL_PLANE_TOPOLOGY: HighlyAvailable
+      TARGET_INFRASTRUCTURE_TOPOLOGY: HighlyAvailable
+      TARGET_CONTROL_PLANE_NODES: '3'
+      TARGET_COMPUTE_NODES: '2'
+      TARGET_ARBITER_NODES: '0'
+      TARGET_CONTROL_PLANE_NODES_SCHEDULABLE: '0'
+    pre:
+    - ref: ipi-install-rbac
+    - chain: openshift-image-based-infra-aws-ec2
+    - ref: openshift-topology-transition-install-ha
+    - ref: openshift-topology-transition-infra-fixture
+    test:
+    - ref: openshift-topology-transition-test-preflight
+    - ref: openshift-topology-transition-test
+    post:
+    - ref: openshift-topology-transition-gather
+      best_effort: true
+    - ref: openshift-image-based-infra-aws-deprovision
+  documentation: |-
+    Install a platform None cluster with three dedicated control-plane nodes and two
+    workers on one EC2 metal host with the dev-scripts agent flow, with
+    MutableTopology enabled. Prepare a fresh controlPlaneTopology=HighlyAvailable,
+    infrastructureTopology=SingleReplica fixture, then run the origin preflight and
+    standalone infrastructure SingleReplica to HighlyAvailable transition suites.
+    Worker recovery runs in openshift-topology-transition-infra-sr-to-ha-recovery on
+    its own fixture, because both suites commit a transition. Always collect
+    diagnostics and deprovision the EC2 stack.
