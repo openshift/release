@@ -117,27 +117,43 @@ ossm_ensure_bookinfo_podmonitor_script() {
     chmod a+x "${script}"
 }
 
-mcpchecker_ensure_bookinfo_ci_deps() {
-    if command -v envsubst >/dev/null 2>&1; then
+mcpchecker_bookinfo_has_envsubst() {
+    command -v envsubst >/dev/null 2>&1
+}
+
+# Eval pods use `from: src` under the restricted SCC (non-root): rpm/microdnf installs
+# do not work. Pin a static envsubst binary (same approach as sandboxed-containers sanity).
+mcpchecker_install_verified_binary() {
+    local url="$1"
+    local dest="$2"
+    local sha256="$3"
+    echo "Installing $(basename "${dest}") from ${url}" >&2
+    curl -fsSL --connect-timeout 10 --max-time 120 "${url}" -o "${dest}"
+    echo "${sha256}  ${dest}" | sha256sum -c -
+    chmod +x "${dest}"
+}
+
+mcpchecker_ensure_envsubst() {
+    if mcpchecker_bookinfo_has_envsubst; then
         return 0
     fi
-    echo "envsubst not found; installing gettext for Kiali bookinfo traffic generator"
-    if command -v microdnf >/dev/null 2>&1; then
-        microdnf install -y gettext gettext-envsubst 2>/dev/null \
-            || microdnf install -y gettext 2>/dev/null || true
-    elif command -v dnf >/dev/null 2>&1; then
-        dnf install -y gettext 2>/dev/null || true
+    local bindir
+    bindir="$(pwd)/_output/tools/bin"
+    mkdir -p "${bindir}"
+    if ! mcpchecker_install_verified_binary \
+        "https://github.com/a8m/envsubst/releases/download/v1.4.2/envsubst-Linux-x86_64" \
+        "${bindir}/envsubst" \
+        "a216fad03fb21a5459f57b3e8e02598679229d52e4b24d0c6ed0c46d90d5af3b"; then
+        return 1
     fi
-    if ! command -v envsubst >/dev/null 2>&1; then
-        echo "WARNING: envsubst still missing; bookinfo -tg may fail" >&2
-    fi
+    command -v envsubst >/dev/null 2>&1
 }
 
 ossm_prepare_bookinfo_namespace() {
     local ns="$1"
     local rev="$2"
     if ! oc get namespace "${ns}" >/dev/null 2>&1; then
-        oc create namespace "${ns}"
+        oc new-project "${ns}" --display-name=bookinfo 2>/dev/null || oc create namespace "${ns}"
     fi
     oc label namespace "${ns}" istio-injection- 2>/dev/null || true
     oc label namespace "${ns}" istio-discovery=enabled "istio.io/rev=${rev}" --overwrite
@@ -172,12 +188,18 @@ ossm_validate_bookinfo_kiali_health() {
     local elapsed=0
     local kiali_host token api_path status response last_response last_api_url
 
-    echo "==> Waiting for Bookinfo pods Ready in ${ns} (after mesh labels/restart)"
-    if ! oc wait --for=condition=Ready pods --all -n "${ns}" --timeout="${max_wait}s"; then
-        echo "ERROR: Bookinfo pods not Ready in ${ns}" >&2
-        oc get pods -n "${ns}" -o wide >&2 || true
-        return 1
-    fi
+    echo "==> Waiting for Bookinfo workload pods Ready in ${ns} (after mesh labels/restart)"
+    local deploy
+    for deploy in productpage-v1 ratings-v1 details-v1 reviews-v1 reviews-v2 reviews-v3; do
+        if ! oc get deployment "${deploy}" -n "${ns}" >/dev/null 2>&1; then
+            continue
+        fi
+        if ! oc rollout status "deployment/${deploy}" -n "${ns}" --timeout="${max_wait}s"; then
+            echo "ERROR: deployment/${deploy} not Ready in ${ns}" >&2
+            oc get pods -n "${ns}" -o wide >&2 || true
+            return 1
+        fi
+    done
 
     echo "==> Kiali health check: waiting for ${ns}/${wl} to be Healthy (cluster=${cluster_name})"
     kiali_host="$(oc -n "${cp_ns}" get route kiali -o jsonpath='{.spec.host}' 2>/dev/null || true)"
@@ -232,14 +254,22 @@ mcpchecker_install_bookinfo_for_eval() {
     local cp_ns="$1"
     local ns="$2"
     local rev="$3"
-    mcpchecker_ensure_bookinfo_ci_deps
+    local bookinfo_extra="-tg"
+    # Kiali bookinfo -tg renders the traffic-generator manifest with envsubst.
+    if ! mcpchecker_ensure_envsubst; then
+        echo "WARNING: could not put envsubst on PATH; installing Bookinfo without -tg (no traffic generator)" >&2
+        bookinfo_extra=""
+    fi
     make fetch-bookinfo-hack
     ossm_ensure_bookinfo_podmonitor_script
     ossm_prepare_bookinfo_namespace "${ns}" "${rev}"
     make install-bookinfo-openshift KUBERNETES_CLI=oc \
         BOOKINFO_CP_NAMESPACE="${cp_ns}" \
         BOOKINFO_NAMESPACE="${ns}" \
-        BOOKINFO_ISTIO_REVISION="${rev}"
+        BOOKINFO_ISTIO_REVISION="${rev}" \
+        BOOKINFO_SCRIPT_EXTRA="${bookinfo_extra}"
+    oc delete deployment,replicaset,pod -n "${ns}" -l kiali-test=traffic-generator \
+        --ignore-not-found=true --wait=false 2>/dev/null || true
     ossm_validate_bookinfo_kiali_health "${cp_ns}" "${ns}"
 }
 
