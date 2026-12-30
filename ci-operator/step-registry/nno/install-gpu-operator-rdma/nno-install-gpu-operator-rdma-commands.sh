@@ -1,8 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 
-if [[ -f "${SHARED_DIR}/skip-work-steps" ]]; then
-  echo "Skipping work step: skip-work-steps marker is present."
+if [[ -f "${SHARED_DIR}/skip-work-steps" ||
+      ( "${NNO_USE_PREPARED_OFED:-false}" == "true" && -f "${SHARED_DIR}/skip-nno-precompiled" ) ]]; then
+  echo "Skipping GPU setup: skip marker is present."
   exit 0
 fi
 export TEST_FEATURES=nvidiagpu
