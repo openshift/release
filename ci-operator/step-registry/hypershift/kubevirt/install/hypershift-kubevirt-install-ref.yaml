@@ -3,34 +3,89 @@ ref:
   from: upi-installer
   cli: latest
   grace_period: 10m
-  # Covers the waits of this step: pull secret rollout (20m), CSV (30m),
-  # HyperConverged (15m) and MGMT_CONVERGENCE_TIMEOUT (45m). Without it the step
-  # can be cut short before wait_for_management_nodes prints its diagnostics.
+  # Covers the waits of this step: catalog selection (10m), pull secret rollout
+  # (20m), CSV (30m), HyperConverged (45m) and MGMT_CONVERGENCE_TIMEOUT (60m).
+  # The first two are all but exclusive - the probe runs only for a lane that
+  # asked for the cluster's own catalog, the rollout only when this step creates
+  # one - so only the fallback path pays for both. Without this the step can be
+  # cut short before wait_for_management_nodes prints its diagnostics.
   timeout: 2h30m0s
   env:
   - name: CNV_SUBSCRIPTION_SOURCE
     default: "cnv-prerelease-catalog-source"
     documentation: |
-      subscription source for kubevirt, pre release catalog source by default that 
-      can be changed to redhat-operators to install stable version, other values
-      are not accepted.
+      Which CNV to install. No other values are accepted.
+      "cnv-prerelease-catalog-source", the default, builds the pre-release
+      catalog and installs from it, or fails.
+      "redhat-operators" installs the released operator, after asking the cluster
+      whether that catalog really carries kubevirt-hyperconverged; a version that
+      reaches CI before CNV is released for it falls back to the pre-release
+      catalog. See CNV_ALLOW_PRERELEASE_FALLBACK.
+      "auto" is the other way round: it prefers the pre-release build for this
+      OpenShift version, and when none is published it takes the newest CNV the
+      cluster's own catalog carries, which is the previous version. "auto" names
+      no version itself, so a lane set to it keeps working across a branch cut
+      and returns to this version's build on its own once that is published.
+      In every mode the channel is taken from the catalog's PackageManifest
+      rather than composed from the OpenShift version, so a catalog that no
+      longer offers the expected channel installs from its default channel
+      instead of leaving OLM with an unresolvable subscription.
+  - name: CNV_ALLOW_PRERELEASE_FALLBACK
+    default: "true"
+    documentation: |
+      Whether a lane that asked for redhat-operators may install the pre-release
+      catalog when redhat-operators does not carry kubevirt-hyperconverged. The
+      alternative is not a generally available CNV, it is no CNV at all, so this
+      defaults to "true" and the step warns loudly when it takes the fallback.
+      Set it to "false" for a lane that must only ever exercise the released
+      operator and should fail outright otherwise. Only "true" or "false".
+  - name: CNV_DEFAULT_CATALOG_PROBE_TIMEOUT
+    default: "600"
+    documentation: |
+      Seconds to spend deciding whether the catalog named by CNV_SUBSCRIPTION_SOURCE
+      carries kubevirt-hyperconverged. Spent in full only when that CatalogSource
+      never reports READY; a catalog that is READY is answered after
+      CNV_DEFAULT_CATALOG_SETTLE, and one that already serves the package is
+      answered immediately. Ignored when the lane forces the pre-release catalog.
+  - name: CNV_DEFAULT_CATALOG_SETTLE
+    default: "120"
+    documentation: |
+      Seconds a READY CatalogSource may go on serving no kubevirt-hyperconverged
+      PackageManifest before the step treats the package as absent. OLM publishes
+      PackageManifests slightly after the catalog starts answering, so a single
+      query right after the install would read as absent and send every lane down
+      the pre-release path. Must be smaller than CNV_DEFAULT_CATALOG_PROBE_TIMEOUT.
   - name: BREW_IMAGE_REGISTRY_USERNAME
     default: '|7820aea2-0d75-11e7-9259-28d244ea5a6d.hhav.f63e13'
   - name: BREW_IMAGE_REGISTRY_TOKEN_PATH
     default: /var/run/cnv-ci-brew-pull-secret/token
   - name: MGMT_CONVERGENCE_TIMEOUT
-    default: "2700"
+    default: "3600"
     documentation: |
       Seconds to wait for the management cluster's nodes to finish the MachineConfig
       rollout that CNV's virt-platform-autopilot triggers (kernel arguments and swap).
       The step fails with MachineConfigPool, node and MachineConfig diagnostics if
       they do not settle in time, rather than handing a rebooting cluster to the tests.
+      Every node of every pool reboots once, serially, so budget for the whole
+      cluster: a six node AWS cluster has been measured at roughly 17 minutes per
+      pool, and MGMT_CONVERGENCE_QUIET_PERIOD is spent on top of that.
   - name: MGMT_CONVERGENCE_QUIET_PERIOD
     default: "300"
     documentation: |
       Seconds the management nodes must stay settled before the step accepts them,
       so that a rollout starting slightly later is still caught. Must be smaller
       than MGMT_CONVERGENCE_TIMEOUT.
+  - name: MGMT_CONVERGENCE_NODE_NOTREADY_GRACE
+    default: "900"
+    documentation: |
+      Seconds a single management node may stay NotReady during the rollout before
+      the step gives up on it, rather than waiting out MGMT_CONVERGENCE_TIMEOUT. A
+      node that does not come back leaves its pool Updating with Degraded=False, so
+      no condition the barrier checks ever reports it. On that exit the step also
+      prints the node description and its machine-config-daemon log, which is what
+      tells a node that failed to reboot apart from one that is merely slow. Must
+      comfortably exceed a normal reboot, which is a few minutes; 0 disables the
+      check and restores waiting for the full timeout.
   - name: MGMT_AUTOPILOT_MC_SELECTOR
     default: "platform.kubevirt.io/managed-by=virt-platform-autopilot"
     documentation: |

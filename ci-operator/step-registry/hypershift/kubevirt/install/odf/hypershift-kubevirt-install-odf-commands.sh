@@ -28,19 +28,48 @@ ODF_CATALOG_SOURCE="${ODF_SUBSCRIPTION_SOURCE}"
 # taken below, so create the temporary directory and its cleanup trap up front.
 ODF_TMP_DIR=$(mktemp -d)
 trap 'rm -rf "${ODF_TMP_DIR}"' EXIT
-if [[ "${ODF_USE_PRERELEASE}" != "true" ]] && oc get packagemanifest -l "catalog=${ODF_SUBSCRIPTION_SOURCE}" -n openshift-marketplace -o name 2>/dev/null | grep 'packagemanifest.packages.operators.coreos.com/odf-operator$' >/dev/null; then
+ODF_VERSION="${ODF_CATALOG_VERSION:-$(ocp_version)}"
+ODF_CATALOG_IMAGE="quay.io/rhceph-dev/ocs-registry:latest-stable-${ODF_VERSION}"
+
+# "auto" prefers the pre-release build for this OpenShift version and otherwise
+# takes what the cluster's own catalog still carries. That index is built for
+# this version but keeps the channels of the ones before it, so the channel
+# selection below lands on the newest ODF released before this version - the
+# previous one. The pre-release catalogs are tagged per OpenShift minor and
+# appear some way into a minor's development, so settle this before anything is
+# created, rather than waiting out a CatalogSource whose image was never built.
+ODF_PRERELEASE="${ODF_USE_PRERELEASE}"
+if [[ "${ODF_PRERELEASE}" == "auto" ]]; then
+  if oc image info --filter-by-os=linux/amd64 "${ODF_CATALOG_IMAGE}" >/dev/null 2>&1; then
+    echo "ODF_USE_PRERELEASE=auto: ${ODF_CATALOG_IMAGE} is published, using the pre-release catalog"
+    ODF_PRERELEASE=true
+  else
+    echo "ODF_USE_PRERELEASE=auto: nothing published at ${ODF_CATALOG_IMAGE}, using the ${ODF_SUBSCRIPTION_SOURCE} catalog this cluster ships"
+    ODF_PRERELEASE=false
+  fi
+elif [[ "${ODF_PRERELEASE}" != "true" && "${ODF_PRERELEASE}" != "false" ]]; then
+  echo "ERROR: ODF_USE_PRERELEASE must be 'true', 'false' or 'auto', not '${ODF_USE_PRERELEASE}'"
+  exit 1
+fi
+
+if [[ "${ODF_PRERELEASE}" != "true" ]] && oc get packagemanifest -l "catalog=${ODF_SUBSCRIPTION_SOURCE}" -n openshift-marketplace -o name 2>/dev/null | grep 'packagemanifest.packages.operators.coreos.com/odf-operator$' >/dev/null; then
   echo "odf-operator package found in ${ODF_SUBSCRIPTION_SOURCE} catalog"
   ODF_OPERATOR_CHANNEL=$(oc get packagemanifest -l "catalog=${ODF_SUBSCRIPTION_SOURCE}" -n openshift-marketplace \
     -o jsonpath='{.items[?(@.metadata.name=="odf-operator")].status.channels[*].name}' | tr ' ' '\n' | sort -V | tail -1)
+elif [[ "${ODF_PRERELEASE}" != "true" && "${ODF_USE_PRERELEASE}" == "auto" ]]; then
+  # auto already established there is no pre-release catalog to create, and the
+  # catalog the cluster ships has no odf-operator either. Say so here; the
+  # subscription would otherwise sit unresolvable until the CSV wait gives up.
+  echo "ERROR: nothing published at ${ODF_CATALOG_IMAGE} and no odf-operator in the ${ODF_SUBSCRIPTION_SOURCE} catalog"
+  oc get catalogsource -n openshift-marketplace || true
+  oc get packagemanifest -n openshift-marketplace -l "catalog=${ODF_SUBSCRIPTION_SOURCE}" || true
+  exit 1
 else
-  ODF_VERSION="${ODF_CATALOG_VERSION:-$(ocp_version)}"
-  if [[ "${ODF_USE_PRERELEASE}" == "true" ]]; then
-    echo "ODF_USE_PRERELEASE=true, creating ODF ${ODF_VERSION} catalog source with IDMS"
+  if [[ "${ODF_PRERELEASE}" == "true" ]]; then
+    echo "Creating ODF ${ODF_VERSION} catalog source with IDMS"
   else
     echo "odf-operator package not found in ${ODF_SUBSCRIPTION_SOURCE} catalog, creating ODF ${ODF_VERSION} catalog source with IDMS"
   fi
-
-  ODF_CATALOG_IMAGE="quay.io/rhceph-dev/ocs-registry:latest-stable-${ODF_VERSION}"
 
   # Use the catalog's mappings so new repositories (such as odf5) are mirrored too.
   echo "Extracting IDMS from ${ODF_CATALOG_IMAGE}"
