@@ -89,8 +89,25 @@ echo "Run eco-gotests via ssh tunnel"
 ssh -o ServerAliveInterval=60 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${BASTION_USER}@${BASTION_IP}" -i /tmp/temp_ssh_key "cd /tmp/eco_gotests;./eco-gotests-run.sh || true"
 
 echo "Gather artifacts from bastion"
+SSH_OPTS=(-o ServerAliveInterval=60 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null)
+mkdir -p "${ARTIFACT_DIR}/junit_eco_gotests"
+
+# JUnit XMLs (existing path used by reporter / verify-junit)
 # shellcheck disable=SC2154
-scp -r -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i /tmp/temp_ssh_key "${BASTION_USER}@${BASTION_IP}":/tmp/eco_gotests/report/*.xml "${ARTIFACT_DIR}/junit_eco_gotests/"
+scp -r "${SSH_OPTS[@]}" -i /tmp/temp_ssh_key \
+  "${BASTION_USER}@${BASTION_IP}":/tmp/eco_gotests/report/*.xml \
+  "${ARTIFACT_DIR}/junit_eco_gotests/"
+
+# Failure dumps: k8sreporter YAML, switch logs, and feature must-gather tars under failed_*/
+# Same idea as RAN eco-gotests-ptp: zip non-XML on the bastion, then SCP the zip.
+ssh "${SSH_OPTS[@]}" "${BASTION_USER}@${BASTION_IP}" -i /tmp/temp_ssh_key \
+  "cd /tmp/eco_gotests/report && find . -mindepth 1 ! -name '*.xml' -type f \
+   | zip /tmp/eco_gotests_failed_dumps.zip -@ 2>/dev/null || true"
+scp "${SSH_OPTS[@]}" -i /tmp/temp_ssh_key \
+  "${BASTION_USER}@${BASTION_IP}:/tmp/eco_gotests_failed_dumps.zip" \
+  "${ARTIFACT_DIR}/junit_eco_gotests/" \
+  2>/dev/null || echo "No failed-test dumps (must-gather/k8sreporter) on bastion — skipping"
+
 rm -rf "${PROJECT_DIR}/temp_ssh_key"
 
 echo "Store polarion report for reporter step"
