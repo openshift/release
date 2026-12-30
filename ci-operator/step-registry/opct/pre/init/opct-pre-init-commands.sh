@@ -63,11 +63,28 @@ function extract_opct() {
 
 function dump_opct_namespace() {
   rc=\$?
-  if [[ \$rc -ne 0 ]]; then
-    show_msg "Dumping namespace"
-    oc adm inspect ns/opct --dest-dir=${WORKDIR}/opct-inspect || true
-    tar cfz \${ARTIFACT_DIR}/oc-inspect-opct.tar.gz ${WORKDIR}/opct-inspect || true
+  # Dump only on failure by default. Workflows that need the dump on
+  # success as well (disconnected runs: sonobuoy deletes the plugin pods
+  # before the post-step must-gather, so the pod logs are lost otherwise)
+  # export OPCT_DUMP_ALWAYS=1.
+  if [[ \${OPCT_DUMP_ALWAYS:-0} != "1" && \$rc -eq 0 ]]; then
+    show_msg "Skipping namespace dump (success; set OPCT_DUMP_ALWAYS=1 to always dump)"
+    show_msg "Done with code=\$rc"
+    exit \$rc
   fi
+  show_msg "Dumping namespace (bounded)"
+  mkdir -p \${ARTIFACT_DIR}/opct-namespace-logs
+  timeout 300 oc adm inspect ns/opct --dest-dir=\${WORKDIR}/opct-inspect || true
+  tar cfz \${ARTIFACT_DIR}/oc-inspect-opct.tar.gz \${WORKDIR}/opct-inspect || true
+  # Capture per-container logs before sonobuoy removes the pods: the
+  # aggregator archive holds the plugin results, not the raw container
+  # output needed to debug pods that die before reporting. Every request
+  # is bounded so a stalled API server cannot stall the step shutdown.
+  for p in \$(timeout 60 oc get pods -n opct -o name 2>/dev/null); do
+    for c in \$(timeout 60 oc get -n opct "\$p" -o jsonpath='{.spec.containers[*].name}' 2>/dev/null); do
+      timeout 60 oc logs -n opct "\$p" -c "\$c" --tail=2000 > "\${ARTIFACT_DIR}/opct-namespace-logs/\${p##*/}-\${c}.log" 2>/dev/null || true
+    done
+  done
   show_msg "Done with code=\$rc"
   exit \$rc
 }

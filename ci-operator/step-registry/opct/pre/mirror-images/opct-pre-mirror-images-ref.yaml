@@ -1,0 +1,22 @@
+ref:
+  as: opct-pre-mirror-images
+  from: cli
+  credentials:
+  - collection: openshift-qe
+    group: mirror-registry
+    mount_path: /var/run/vault/mirror-registry
+  commands: opct-pre-mirror-images-commands.sh
+  timeout: 30m0s
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  env:
+  - name: OPCT_CLI_IMAGE
+    default: "quay.io/opct/opct:latest"
+    documentation: OPCT CLI image to mirror to the bastion registry.
+  documentation: >-
+    This step mirrors the OPCT images to the bastion mirror registry
+    (the same repository holding the e2e test images) so pods inside the
+    disconnected cluster can pull them, and persists the merged pull
+    secret for the test steps' preflight checks.
