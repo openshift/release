@@ -33,6 +33,7 @@ printf -v remote_env '%q ' \
   DPUSIMAAS_REPO="${DPUSIMAAS_REPO}" DPUSIMAAS_REF="${DPUSIMAAS_REF}" \
   DPUSIM_REPO="${DPUSIM_REPO}" DPUSIM_REF="${DPUSIM_REF}" \
   X86_PRIVATE_IP="${X86_PRIVATE_IP:-}" VPC_CIDR="${VPC_CIDR}" PRIVATE_LAN_CIDR="${PRIVATE_LAN_CIDR}" \
+  OFCIR_SNO_API_IP="${OFCIR_SNO_API_IP:-}" \
   DPF_SIM_STRICT_BFB_REGISTRY="${DPF_SIM_STRICT_BFB_REGISTRY:-false}" \
   DPF_SIM_DPU_MEMORY_MIB="${DPF_SIM_DPU_MEMORY_MIB:-}" \
   DPF_SIM_DPU_COUNT="${DPF_SIM_DPU_COUNT:-1}" \
@@ -87,6 +88,22 @@ if [[ -n $X86_PRIVATE_IP ]]; then
 fi
 echo '== make private-lan'
 make_dpusimaas private-lan
+if [[ -n $OFCIR_SNO_API_IP ]]; then
+  # The x86 member sits on both the simulator LAN and the SNO VM network.
+  # Route only the API VM's /32; leave the hosts' underlay routes unchanged.
+  [[ -n $X86_PRIVATE_IP && $OFCIR_SNO_API_IP =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]
+  lan_base=${PRIVATE_LAN_CIDR%.0/24}
+  [[ $lan_base != "$PRIVATE_LAN_CIDR" ]]
+  printf -v api_probe '%q ' timeout 8 bash -c 'exec 3<>"/dev/tcp/$1/6443"' -- "$OFCIR_SNO_API_IP"
+  ssh -o BatchMode=yes -o ConnectTimeout=8 "root@$X86_PRIVATE_IP" "$api_probe" ||
+    { echo 'OFCIR SNO: x86 host cannot reach its management VM API.' >&2; exit 1; }
+  ssh -o BatchMode=yes -o ConnectTimeout=8 "root@$X86_PRIVATE_IP" 'test "$(sysctl -n net.ipv4.ip_forward)" = 1' ||
+    { echo 'OFCIR SNO: IPv4 forwarding is disabled on the x86 host.' >&2; exit 1; }
+  ip route replace "$OFCIR_SNO_API_IP/32" via "$lan_base.2" dev mgmt-br src "$lan_base.1"
+  timeout 8 bash -c 'exec 3<>"/dev/tcp/$1/6443"' -- "$OFCIR_SNO_API_IP" ||
+    { echo 'OFCIR SNO: simulator gateway cannot reach the management VM API via the x86 overlay member.' >&2; exit 1; }
+  echo 'OFCIR SNO: simulator gateway reached the management VM API via the x86 overlay member.'
+fi
 if [[ -n $X86_PRIVATE_IP ]]; then
   # Keep lease IPs visible to cluster nodes, but SNAT namespace-to-libvirt SSH on AWS.
   nft insert rule ip dpusimaas postrouting ip saddr "$PRIVATE_LAN_CIDR" ip daddr "$X86_PRIVATE_IP" tcp dport 22 counter masquerade

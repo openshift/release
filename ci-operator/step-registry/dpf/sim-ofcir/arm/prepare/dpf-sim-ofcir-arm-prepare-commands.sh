@@ -33,15 +33,11 @@ export KUBECONFIG="${SHARED_DIR}/kubeconfig"
 node=$(oc --request-timeout=15s get nodes -o json | jq -er '.items|select(length==1)|.[0].metadata.name')
 oc --request-timeout=15s label node "$node" dpf-sim/storage=true --overwrite
 node_ip=$(oc --request-timeout=15s get node "$node" -o json | jq -er '.status.addresses[]|select(.type=="InternalIP" and (.address|test("^[0-9.]+$"))).address')
-# Fail clearly rather than claim a routed simulator LAN from the mere fact of
-# receiving leases. This check never forwards credentials.
-printf -v probe '%q ' timeout 8 bash -c 'exec 3<>"/dev/tcp/$1/6443"' -- "$node_ip"
-ssh "${opts[@]}" "root@$arm_ip" "$probe" || { echo 'Arm lease cannot reach the management VM API over direct TCP.' >&2; exit 1; }
-# Only reachability, not authentication or datapath, is asserted above. The
-# DPF installer and traffic step must still verify those with the stock tests.
+# The API is in the x86 host's VM network. The deploy step must establish and
+# probe the route over the simulator LAN before deploying any simulators.
 {
   printf 'ARM_PUBLIC_IP=%q\nX86_PUBLIC_IP=%q\nX86_PRIVATE_IP=%q\n' "$arm_ip" "$x86_ip" "$x86_ip"
   printf 'PRIVATE_LAN_CIDR=192.168.200.0/24\nVTEP_CIDR=10.250.120.0/22\n'
-  printf 'VPC_CIDR=%q\n' "$node_ip/32"
+  printf 'VPC_CIDR=%q\nOFCIR_SNO_API_IP=%q\n' "$node_ip/32" "$node_ip"
 } > "${SHARED_DIR}/dpf-sim-hypervisors.env"
-echo 'OFCIR x86 and Arm leases are active; the Arm host reached the OpenShift API port.'
+echo 'OFCIR x86 and Arm SSH/KVM checks passed; simulator API route must pass before deployment.'
