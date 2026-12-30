@@ -33,7 +33,8 @@ count=${DPF_SIM_HOST_COUNT:-1}
 printf -v remote_env '%q ' DPF_SIM_HOST_COUNT="$count" \
   DPUSIMAAS_REPO="${DPUSIMAAS_REPO}" DPUSIMAAS_REF="${DPUSIMAAS_REF}" \
   DPUSIM_REPO="${DPUSIM_REPO}" DPUSIM_REF="${DPUSIM_REF}" \
-  X86_PRIVATE_IP="${X86_PRIVATE_IP}" VPC_CIDR="${VPC_CIDR}" PRIVATE_LAN_CIDR="${PRIVATE_LAN_CIDR}"
+  X86_PRIVATE_IP="${X86_PRIVATE_IP}" VPC_CIDR="${VPC_CIDR}" PRIVATE_LAN_CIDR="${PRIVATE_LAN_CIDR}" \
+  OFCIR_SNO_API_IP="${OFCIR_SNO_API_IP:-}"
 
 # Nested SSH and make must not read from the script's stdin.
 payload=$(mktemp)
@@ -69,17 +70,33 @@ printf '%s\n' \
   "PRIVATE_LAN_CIDR=$PRIVATE_LAN_CIDR" \
   "PRIVATE_LAN_NO_NAT=$VPC_CIDR" \
   "URL=http://127.0.0.1" \
-  "BUILD_QEMU=1" > /root/dpusimaas.env
+  "BUILD_QEMU=$([[ -n $OFCIR_SNO_API_IP ]] && echo 0 || echo 1)" > /root/dpusimaas.env
 cat /root/dpusimaas.env
 
 cd /root/src/dpusimaas
 make_dpusimaas() { make CONFIG=/root/dpusimaas.env DPUSIM_SRC=/root/src/dpusim-src/sim/dpusim "$@"; }
 echo "== make prepare-arm"
 make_dpusimaas prepare-arm
-echo "== make prepare-x86 (builds the patched QEMU)"
+echo '== make prepare-x86'
 make_dpusimaas prepare-x86
-echo "== make private-lan"
+echo '== make private-lan'
 make_dpusimaas private-lan
+if [[ -n $OFCIR_SNO_API_IP ]]; then
+  [[ -n $X86_PRIVATE_IP && $OFCIR_SNO_API_IP =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]
+  lan_base=${PRIVATE_LAN_CIDR%.0/24}
+  [[ $lan_base != "$PRIVATE_LAN_CIDR" ]]
+  printf -v api_probe '%q ' timeout 8 bash -c 'exec 3<>"/dev/tcp/$1/6443"' -- "$OFCIR_SNO_API_IP"
+  ssh -o BatchMode=yes -o ConnectTimeout=8 "root@$X86_PRIVATE_IP" "$api_probe" ||
+    { echo 'OFCIR SNO: x86 host cannot reach its management VM API.' >&2; exit 1; }
+  ssh -o BatchMode=yes -o ConnectTimeout=8 "root@$X86_PRIVATE_IP" 'test "$(sysctl -n net.ipv4.ip_forward)" = 1' ||
+    { echo 'OFCIR SNO: IPv4 forwarding is disabled on the x86 host.' >&2; exit 1; }
+  ip route replace "$OFCIR_SNO_API_IP/32" via "$lan_base.2" dev mgmt-br src "$lan_base.1"
+  timeout 8 bash -c 'exec 3<>"/dev/tcp/$1/6443"' -- "$OFCIR_SNO_API_IP" ||
+    { echo 'OFCIR SNO: simulator gateway cannot reach the management VM API via the x86 overlay member.' >&2; exit 1; }
+  echo 'OFCIR SNO: simulator gateway reached the management VM API via the x86 overlay member.'
+  echo '== make qemu (required patched x86 emulator)'
+  make_dpusimaas qemu "X86_HV=root@$X86_PRIVATE_IP"
+fi
 # Keep lease IPs visible to cluster nodes, but SNAT namespace-to-libvirt SSH on AWS.
 nft insert rule ip dpusimaas postrouting ip saddr "$PRIVATE_LAN_CIDR" ip daddr "$X86_PRIVATE_IP" tcp dport 22 counter masquerade
 echo "== make deploy"
