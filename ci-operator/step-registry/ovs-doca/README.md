@@ -11,8 +11,8 @@ custom DOCA image or personal Quay repository is required.
 
 ## Pipeline
 
-1. Resolve the stock release from the `ocp-arm64/5.0` integration stream and
-   the RHCOS build input from `ocp-arm64/5.0:rhel-coreos-10`.
+1. Resolve the fixed published OCP 5.0 ARM64 nightly described below. Reject
+   a different payload or different RHCOS/CLI/test-tool component digests.
 2. Build `pipeline:ovs-doca-rhcos` natively on ARM64. The build checks the
    architecture, exact DOCA RPM and absence of stock OVS before committing.
 3. Pass the built image through an explicit image dependency into
@@ -32,6 +32,58 @@ The stock release payload is not rebuilt, `include_built_images` is not
 enabled, and control-plane nodes are not selected by the DOCA MachineConfig.
 No MachineOSConfig, on-cluster layering or automatic cached-flow workaround
 is used.
+
+## Matched stock-versus-DOCA comparison
+
+The two tests in the same variant form a fresh A/B pair:
+
+- `e2e-aws-arm-doca-day0`: native CI-built DOCA image on workers only, the
+  existing DOCA worker checks, then parallel conformance.
+- `e2e-aws-arm-stock-conformance`: stock OVS and the unmodified stock worker
+  OS image, then the same parallel conformance suite. No DOCA MachineConfig
+  is applied to this cluster. Shared CI image-build targets may still build
+  the comparison image; the stock cluster never consumes it.
+
+Both request three control-plane nodes and two workers, all ARM64
+`m6g.xlarge`, in `us-east-2`, with one availability zone and explicit RHEL 10
+OS-stream selection. Actual zones are recorded in node artifacts; identical
+instance types do not imply identical physical hardware placement.
+
+Fixed inputs:
+
+- Published release: `5.0.0-0.nightly-arm64-2026-12-29-095637`.
+- Payload digest: `sha256:1b82e015728103cee1cb79ad64f06d3c9e533a1a74164447261caa29d3f1cc40`.
+- RHCOS 10 base: `sha256:0a964c0c7a06f226b1312b6048973632cade31b7e2dec16d4debfb9e87f9520a`.
+- RHCOS build: `10.2.20261228-1`; kernel:
+  `6.12.0-211.86.1.el10_2.aarch64`; kubelet: `v1.36.7`.
+- Conformance tools: `sha256:9427c7e2a06882426f73a6b2a235d31a28438d4b420ab833745ca655306b895b`.
+- CLI: `sha256:c9e74f444eea5417855b2a3345a195507bf853001d8941525d71b352b7f023f4`.
+
+The release-controller API supports version ranges, not a direct named-nightly
+field in this configuration. A two-second range selects exactly the already
+published release above. A mandatory pre-install step then checks its name,
+payload digest and component digests, with no fallback to a newer release.
+The image recipe uses the fixed RHCOS digest directly instead of a moving
+ImageStreamTag or a `FROM` alias that CI could substitute.
+
+These RHCOS, CLI and test-tool digests match the December 29 conformance run.
+The earlier run used a CI-assembled payload snapshot; its `docker-builder`
+component differed from this published nightly. This is therefore a new
+controlled comparison, not a claim of bit-for-bit replay of the old payload.
+
+Before conformance, both jobs check the five-node topology, architecture,
+instance types, region, OS/kernel/kubelet versions, readiness and MCD state.
+Host checks verify the actual booted image digest, package identity, active
+OVS services, and that the running executable matches the installed one.
+Stock workers and both control planes must be free of DOCA. DOCA workers
+must boot that job's CI-built image. Only an eligible cohort writes
+`ab-cohort-valid.json`; a mismatch stops the run before conformance.
+
+Compare primary test failures/skips and the separate monitor reports,
+especially OVS long-poll intervals, sandbox/CNI errors, pod startup events
+and alerts. The previous job was green despite failed monitor records, so
+job color alone must not be used as an all-clear. One A/B pair is evidence,
+not proof that every observed difference is caused by DOCA.
 
 ## Image contents and limitations
 
@@ -82,6 +134,12 @@ worker validation and finally conformance:
 
 ```text
 /pj-rehearse pull-ci-rh-ecosystem-edge-nvidia-ci-main-5.0-arm-ovs-doca-e2e-aws-arm-doca-day0
+```
+
+For the matched pair, request both exact job names in a single command:
+
+```text
+/pj-rehearse pull-ci-rh-ecosystem-edge-nvidia-ci-main-5.0-arm-ovs-doca-e2e-aws-arm-doca-day0 pull-ci-rh-ecosystem-edge-nvidia-ci-main-5.0-arm-ovs-doca-e2e-aws-arm-stock-conformance
 ```
 
 The first successful run on December 28, 2026 covered native building,
