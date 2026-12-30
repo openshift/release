@@ -150,6 +150,14 @@ workflow:
             echo "Skipping precompiled preparation: skip-work-steps is present."
             exit 0
           fi
+          if [[ -n "${NVIDIA_CI_REHEARSAL_COMMIT:-}" ]]; then
+            pr_checkout="$(mktemp -d)"
+            git -C "${pr_checkout}" init --quiet
+            git -C "${pr_checkout}" fetch --depth=1 https://github.com/rh-ecosystem-edge/nvidia-ci.git refs/pull/881/head
+            git -C "${pr_checkout}" checkout --quiet --detach "${NVIDIA_CI_REHEARSAL_COMMIT}"
+            cd "${pr_checkout}"
+            printf 'Rehearsing nvidia-ci #881 at %s\n' "$(git rev-parse HEAD)"
+          fi
           profile="${CLUSTER_PROFILE_DIR}/nno-e2e-env"
           [[ -f "${profile}" ]] || { echo "Missing nno-e2e-env" >&2; exit 1; }
           requested_channel="${NNO_SUBSCRIPTION_CHANNEL:-}"
@@ -196,6 +204,8 @@ workflow:
             ARTIFACT_DIR="${ARTIFACT_DIR}/driver-cleanup" \
             make cleanup-nno-drivers
         env:
+        - name: NVIDIA_CI_REHEARSAL_COMMIT
+          default: ""
         - name: DUMP_FAILED_TESTS
         - name: NNO_SUBSCRIPTION_CHANNEL
         - name: NVIDIANETWORK_NNO_FALLBACK_CATALOGSOURCE_INDEX_IMAGE
@@ -215,8 +225,22 @@ workflow:
         from: nvidia-ci
         commands: |
           set -euo pipefail
+          if [[ -f "${SHARED_DIR}/skip-work-steps" || -f "${SHARED_DIR}/skip-nno-precompiled" ]]; then
+            echo "Skipping signed tests: skip marker is present."
+            exit 0
+          fi
+          if [[ -n "${NVIDIA_CI_REHEARSAL_COMMIT:-}" ]]; then
+            pr_checkout="$(mktemp -d)"
+            git -C "${pr_checkout}" init --quiet
+            git -C "${pr_checkout}" fetch --depth=1 https://github.com/rh-ecosystem-edge/nvidia-ci.git refs/pull/881/head
+            git -C "${pr_checkout}" checkout --quiet --detach "${NVIDIA_CI_REHEARSAL_COMMIT}"
+            cd "${pr_checkout}"
+            printf 'Rehearsing nvidia-ci #881 at %s\n' "$(git rev-parse HEAD)"
+          fi
           exec bash scripts/nno/run-signed-nno.sh deploy
         env:
+          - name: NVIDIA_CI_REHEARSAL_COMMIT
+            default: ""
           - name: DUMP_FAILED_TESTS
           - name: NNO_SUBSCRIPTION_CHANNEL
           - name: NNO_USE_PREPARED_OFED
@@ -234,8 +258,22 @@ workflow:
         from: nvidia-ci
         commands: |
           set -euo pipefail
+          if [[ -f "${SHARED_DIR}/skip-work-steps" || -f "${SHARED_DIR}/skip-nno-precompiled" ]]; then
+            echo "Skipping signed tests: skip marker is present."
+            exit 0
+          fi
+          if [[ -n "${NVIDIA_CI_REHEARSAL_COMMIT:-}" ]]; then
+            pr_checkout="$(mktemp -d)"
+            git -C "${pr_checkout}" init --quiet
+            git -C "${pr_checkout}" fetch --depth=1 https://github.com/rh-ecosystem-edge/nvidia-ci.git refs/pull/881/head
+            git -C "${pr_checkout}" checkout --quiet --detach "${NVIDIA_CI_REHEARSAL_COMMIT}"
+            cd "${pr_checkout}"
+            printf 'Rehearsing nvidia-ci #881 at %s\n' "$(git rev-parse HEAD)"
+          fi
           exec bash scripts/nno/run-signed-nno.sh gpudirect
         env:
+          - name: NVIDIA_CI_REHEARSAL_COMMIT
+            default: ""
           - name: DUMP_FAILED_TESTS
           - name: NNO_SUBSCRIPTION_CHANNEL
           - name: NNO_USE_PREPARED_OFED
