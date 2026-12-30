@@ -24,7 +24,7 @@ done
 
 ci_repo=${ASSISTED_QE_CI_REPO:-https://gitlab.cee.redhat.com/dasulin/kni-assisted-installer-auto.git}
 ci_branch=${ASSISTED_QE_CI_BRANCH:-ci-playbooks}
-ci_ref=${ASSISTED_QE_CI_REF:-f5d1ccda33c66ce450e0b6af4c3fd85e6b55d94b}
+ci_ref=${ASSISTED_QE_CI_REF:-88fdcdc314607dd480fcdea80e6eaf030b830178}
 [[ "$ci_ref" =~ ^[0-9a-f]{40}$ ]] || { echo "ASSISTED_QE_CI_REF must be a full SHA" >&2; exit 1; }
 
 cat > "${SHARED_DIR}/qe-ssh.sh" <<'HELPER'
@@ -105,6 +105,6 @@ set -a
 . "$env_file"
 set +a
 cd "$ci_dir"
-ansible-playbook -i localhost, -c local ci/provision.yaml
+ansible-playbook -i localhost, -c local ci/steps/provision/provision.yaml
 REMOTE
 echo "setup: provisioning complete (workspace $work)"

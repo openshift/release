@@ -13,7 +13,7 @@ host=$(cat "$host_file")
 
 ci_repo=${ASSISTED_QE_CI_REPO:-https://gitlab.cee.redhat.com/dasulin/kni-assisted-installer-auto.git}
 ci_branch=${ASSISTED_QE_CI_BRANCH:-ci-playbooks}
-ci_ref=${ASSISTED_QE_CI_REF:-f5d1ccda33c66ce450e0b6af4c3fd85e6b55d94b}
+ci_ref=${ASSISTED_QE_CI_REF:-88fdcdc314607dd480fcdea80e6eaf030b830178}
 [[ "$ci_ref" =~ ^[0-9a-f]{40}$ ]] || { echo "ASSISTED_QE_CI_REF must be a full SHA" >&2; exit 1; }
 
 key=$(mktemp)
@@ -36,5 +36,5 @@ git clone --quiet --depth 1 --branch "$ci_branch" "$ci_repo" "$ci_dir"
 resolved=$(git -C "$ci_dir" rev-parse HEAD)
 [[ "$resolved" == "$ci_ref" ]] || { echo "cleanup: ci tools ref mismatch: cloned $resolved, expected $ci_ref" >&2; exit 1; }
 cd "$ci_dir"
-ansible-playbook -i localhost, -c local ci/cleanup.yaml
+ansible-playbook -i localhost, -c local ci/steps/cleanup/cleanup.yaml
 REMOTE

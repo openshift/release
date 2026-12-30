@@ -18,11 +18,11 @@ everything else runs on the host from the pinned ci tools.
 ci-operator/config/openshift/assisted-test-infra/
   openshift-assisted-test-infra-master__qe.yaml   # saas-api-sanity job
 ci-operator/step-registry/assisted/qe/
-  cleanup/                                     # launcher -> ci/cleanup.yaml
-  setup/                                       # launcher -> ci/provision.yaml
-  regression/                                   # launcher -> ci/run_tests.py
-  gather/                                      # launcher -> ci/junit.py, ci/datahub.py, ci/stop_run.py
-  release/                                     # launcher -> ci/release.py
+  cleanup/                                     # launcher -> ci/steps/cleanup/cleanup.yaml
+  setup/                                       # launcher -> ci/steps/provision/provision.yaml
+  regression/                                   # launcher -> ci/steps/test/run_tests.py
+  gather/                                      # launcher -> ci/lib/junit.py, ci/steps/gather/datahub.py, ci/lib/stop_run.py
+  release/                                     # launcher -> ci/steps/release/release.py
 hack/test_assisted_qe.py                       # offline launcher-contract checks
 ```
 
@@ -40,7 +40,7 @@ so a ref mismatch or unreachable repo stops the job early.
 | --- | --- | --- |
 | `ASSISTED_QE_CI_REPO` | `https://gitlab.cee.redhat.com/dasulin/kni-assisted-installer-auto.git` | Repo carrying the `ci/` host logic |
 | `ASSISTED_QE_CI_BRANCH` | `ci-playbooks` | Branch cloned on the host |
-| `ASSISTED_QE_CI_REF` | `f5d1ccda33c66ce450e0b6af4c3fd85e6b55d94b` | Full SHA verified after clone |
+| `ASSISTED_QE_CI_REF` | `88fdcdc314607dd480fcdea80e6eaf030b830178` | Full SHA verified after clone |
 
 `regression`, `gather` and `release` reuse the verified checkout via the
 `qe_ci_dir` helper in `${SHARED_DIR}/qe-ssh.sh` that setup exports.
@@ -52,29 +52,29 @@ branch and ref moving together.
 
 ## What the host does (kni `ci/`)
 
-- `ci/cleanup.yaml` — brute-force host reset (same sweep as before: non-default
+- `ci/steps/cleanup/cleanup.yaml` — brute-force host reset (same sweep as before: non-default
   libvirt networks/VMs, orphan volumes/pools, tfstate, /tmp and /var/tmp
   user- and root-owned entries, both podman caches keeping the sidecar
   images, `$HOME` debris, dnsmasq/iptables handling, daemon restarts).
   Best-effort per item; fails only when the lease cannot be resolved or
   SSH fails. Runs under `sudo` via `ansible-playbook -i localhost, -c local`.
-- `ci/provision.yaml` — creates the workspace, derives the user pull secret
+- `ci/steps/provision/provision.yaml` — creates the workspace, derives the user pull secret
   from the OCM offline token, clones `assisted-test-infra` and
   `kni-assisted-installer-auto`, builds the skipper image
   (`make image_build`) and fails the job if the image build fails.
-- `ci/run_tests.py` — runs `make test_parallel` for the `api_tests` marker
+- `ci/steps/test/run_tests.py` — runs `make test_parallel` for the `api_tests` marker
   with its own process-group supervision and a host-side deadline
   (`QE_TEST_TIMEOUT`, default `710m`): TERM the tree, then KILL.
-- `ci/stop_run.py` — stops the test phase from gather/release; matches by
+- `ci/lib/stop_run.py` — stops the test phase from gather/release; matches by
   process group and by command line, never signals processes outside the
   run workspace.
-- `ci/junit.py` — validates raw JUnit and publishes a sanitized, status-only
+- `ci/lib/junit.py` — validates raw JUnit and publishes a sanitized, status-only
   copy (no private test names, messages or output). Never reports the run
   greener than the raw suite does.
-- `ci/datahub.py` — best-effort upload of a private per-run snapshot to the
+- `ci/steps/gather/datahub.py` — best-effort upload of a private per-run snapshot to the
   internal Datahub store; writes `datahub-status.txt`; the internal URL is
   never written to public artifacts.
-- `ci/release.py` — self-stops, archives a private snapshot to
+- `ci/steps/release/release.py` — self-stops, archives a private snapshot to
   `$HOME/prow-assisted-qe/artifacts/<run>/`, deletes the workspace and
   always removes credentials.
 

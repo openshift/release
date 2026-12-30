@@ -14,7 +14,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1] / "ci-operator/step-registry/assisted/qe"
 PHASES = ("cleanup", "setup", "regression", "gather", "release")
-PINNED_REF = "f5d1ccda33c66ce450e0b6af4c3fd85e6b55d94b"
+PINNED_REF = "88fdcdc314607dd480fcdea80e6eaf030b830178"
 
 
 def commands(phase):
@@ -70,11 +70,15 @@ class LauncherContractTests(unittest.TestCase):
         self.assertIn("results-status.txt", text)
 
     def test_release_and_gather_run_on_host(self):
-        for phase in ("gather", "release"):
+        expected = {
+            "gather": ("$ci_dir/ci/lib/stop_run.py", "$ci_dir/ci/lib/junit.py",
+                       "$ci_dir/ci/steps/gather/datahub.py"),
+            "release": ("$ci_dir/ci/steps/release/release.py",),
+        }
+        for phase, paths in expected.items():
             text = commands(phase)
-            for script in ("stop_run.py", "junit.py", "release.py", "datahub.py"):
-                if script in text:
-                    self.assertIn(f"$ci_dir/ci/{script}", text)
+            for path in paths:
+                self.assertIn(path, text)
 
 
 if __name__ == "__main__":

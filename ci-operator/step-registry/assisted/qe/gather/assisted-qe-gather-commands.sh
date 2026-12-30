@@ -1,7 +1,7 @@
 #!/bin/bash
 # Thin launcher: sanitized public artifacts are produced on the host by
-# ci/junit.py (status only); the Datahub upload is best effort via
-# ci/datahub.py (internal-only). The internal URL is never written to public
+# ci/lib/junit.py (status only); the Datahub upload is best effort via
+# ci/steps/gather/datahub.py (internal-only). The internal URL is never written to public
 # output; only sanitized JUnit and status files are published.
 set -euo pipefail
 status=0
@@ -13,11 +13,11 @@ if [[ -n "$work" ]]; then
     qe_ssh "[[ -d '$ci_dir/ci' ]]" || { echo 'ci tools checkout missing on the host; setup must run first' >&2; exit 1; }
 
     # A failed stop means a phase may still be writing logs; publish stays fail-closed.
-    if ! qe_ssh "python3 '$ci_dir/ci/stop_run.py' '$work'"; then
+    if ! qe_ssh "python3 '$ci_dir/ci/lib/stop_run.py' '$work'"; then
         status=1
     else
         publish_rc=0
-        if ! qe_ssh "python3 '$ci_dir/ci/junit.py' publish '$work'"; then
+        if ! qe_ssh "python3 '$ci_dir/ci/lib/junit.py' publish '$work'"; then
             publish_rc=1
         fi
         mkdir -p "${ARTIFACT_DIR}"
@@ -43,7 +43,7 @@ if [[ -n "$work" ]]; then
         done
         datahub_status=0
         printf -v datahub_cmd 'JOB_NAME=%q BUILD_NUMBER=%q python3 %q %q' \
-            "${JOB_NAME:-local}" "${BUILD_ID:-0}" "$ci_dir/ci/datahub.py" "$work"
+            "${JOB_NAME:-local}" "${BUILD_ID:-0}" "$ci_dir/ci/steps/gather/datahub.py" "$work"
         qe_ssh "$datahub_cmd" || datahub_status=$?
         if qe_ssh "[[ -f '$work/datahub-status.txt' ]]"; then
             qe_ssh "cat '$work/datahub-status.txt'" > "${ARTIFACT_DIR}/datahub-status.txt" || status=1

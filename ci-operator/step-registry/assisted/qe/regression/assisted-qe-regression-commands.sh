@@ -1,6 +1,6 @@
 #!/bin/bash
 # Thin launcher: the pod-side validation stays here; the test phase runs through
-# ci/run_tests.py on the host (pinned KNI ci tools, verified by setup).
+# ci/steps/test/run_tests.py on the host (pinned KNI ci tools, verified by setup).
 set -euo pipefail
 source "${SHARED_DIR}/qe-ssh.sh"
 [[ "$ASSISTED_TEST_INFRA_MARKER" =~ ^[a-z0-9_]+$ ]] || { echo "Unsafe marker" >&2; exit 1; }
@@ -19,7 +19,7 @@ case "${QE_TEST_TIMEOUT:-710m}" in
     *) echo "Unsupported QE_TEST_TIMEOUT: ${QE_TEST_TIMEOUT} (use 710m / 12000s / 11h)" >&2; exit 1 ;;
 esac
 
-printf -v remote_cmd 'python3 %q %q --timeout-seconds %q' "$ci_dir/ci/run_tests.py" "$work" "$timeout_seconds"
+printf -v remote_cmd 'python3 %q %q --timeout-seconds %q' "$ci_dir/ci/steps/test/run_tests.py" "$work" "$timeout_seconds"
 # shellcheck disable=SC2029
 qe_ssh "$remote_cmd"
 echo "test: host-side phase finished; logs remain on the host"
