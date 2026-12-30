@@ -22,11 +22,39 @@ raw_steps:
         http://base-5-1-rhel-10-server-ironic.ocp.svc
     from: ocp_5.1_base-rhel10
     to: ironic-base-rhel10
+- project_directory_image_build_step:
+    dockerfile_literal: |
+      FROM pipeline:ironic-rhel10
+      COPY tests/smoke/ /opt/ironic-smoke/
+      WORKDIR /opt/ironic-smoke
+      RUN chmod 1777 /shared
+      USER ironic
+    from: ironic-rhel10
+    optional: true
+    to: ironic-smoke-rhel10
 resources:
   '*':
     requests:
       cpu: 100m
       memory: 200Mi
+  startup-smoke:
+    limits:
+      memory: 1Gi
+    requests:
+      cpu: 200m
+      memory: 512Mi
+tests:
+- always_run: true
+  as: startup-smoke
+  commands: |
+    set -euo pipefail
+    timeout --signal=TERM --kill-after=15s 180s \
+      bash /opt/ironic-smoke/run.sh --artifacts "${ARTIFACT_DIR}" --timeout 120 --stability 5
+  container:
+    clone: false
+    from: ironic-smoke-rhel10
+  optional: true
+  timeout: 1h0m0s
 zz_generated_metadata:
   branch: main
   org: openshift
