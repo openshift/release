@@ -1,0 +1,44 @@
+ref:
+  from: dev-scripts
+  commands: assisted-qe-setup-commands.sh
+  timeout: 15m
+  grace_period: 2m
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  credentials:
+  - collection: edge-group
+    group: assisted-installer-ci-qe
+    field: ssh_private_key
+    as: ssh-privatekey
+    mount_path: /var/run/assisted-qe
+  - collection: edge-group
+    group: assisted-installer-ci-qe
+    field: seal53
+    as: seal53
+    mount_path: /var/run/assisted-qe-host-mappings/seal53
+  as: assisted-qe-setup
+  env:
+  - name: QE_OCP_VERSION
+    default: '5.0'
+    documentation: OpenShift major.minor exported as OPENSHIFT_VERSION for the tests.
+  - name: QE_SSH_USER
+    default: kni
+    documentation: SSH login with /home/<user>, noninteractive sudo and host prerequisites.
+  - name: QE_PREPARE_TIMEOUT
+    default: 95m
+    documentation: Deadline for the image build on the host.
+  - name: ASSISTED_QE_CI_REPO
+    default: https://gitlab.cee.redhat.com/dasulin/kni-assisted-installer-auto.git
+    documentation: Repository carrying the ci/ host logic (playbooks and scripts).
+  - name: ASSISTED_QE_CI_BRANCH
+    default: ci-playbooks
+    documentation: Branch cloned on the host. Must be advanced together with ASSISTED_QE_CI_REF.
+  - name: ASSISTED_QE_CI_REF
+    default: 3d2fc18e56f3dee82e37c1364fbe57ce5220ecdc
+    documentation: Full SHA the host verifies after cloning; mismatch fails the step.
+  documentation: Resolve the Boskos lease ID through the Prow host mapping secret, allocate a private
+    workspace on that host (/var/tmp/assisted-qe/run.<id>, traversable by QEMU), transfer the workload
+    credentials, and provision via the pinned ci/ playbooks (cloned and verified on the host).
+    Any pool alias with a matching host mapping secret is accepted; unknown or unmapped leases fail fast.
