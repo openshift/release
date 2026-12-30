@@ -94,7 +94,7 @@ check_broker() {
 }
 
 acquire_lease() {
-    local role=$1 lease_type=$2 token id poll ip port
+    local role=$1 lease_type=$2 token id poll ip port status
     local requester=$JOB_NAME/$BUILD_ID file_prefix=''
     local state_prefix=$SHARED_DIR/ofcir-$role
     if [[ $role == arm ]]; then
@@ -112,8 +112,15 @@ acquire_lease() {
     fi
     echo "Attempting to acquire a Host type $lease_type from OFCIR"
     # Do not replay the allocation request if its response is lost.
-    if ! curl "${broker_options[@]}" --max-time 65 --fail-with-body -X POST \
-        -H "X-OFCIRTOKEN: $token" "$broker_url?name=$requester&type=$lease_type" -o "$cir"; then
+    if ! status=$(curl "${broker_options[@]}" --max-time 65 --fail-with-body --write-out '%{http_code}' -X POST \
+        -H "X-OFCIRTOKEN: $token" "$broker_url?name=$requester&type=$lease_type" -o "$cir"); then
+        if [[ $status == 404 && -s $cir ]]; then
+            # Emit only known broker messages, never arbitrary response contents.
+            case $(<"$cir") in
+                "No available pool found of type [$lease_type]") echo "OFCIR $role: no matching pool available to this job" >&2 ;;
+                "No available resource found of type [$lease_type]") echo "OFCIR $role: matching pool has no available resource" >&2 ;;
+            esac
+        fi
         echo "OFCIR $role: acquisition not confirmed; reconcile by requester" >&2
         return 1
     fi
