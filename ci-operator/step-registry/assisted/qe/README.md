@@ -40,7 +40,7 @@ so a ref mismatch or unreachable repo stops the job early.
 | --- | --- | --- |
 | `ASSISTED_QE_CI_REPO` | `https://gitlab.cee.redhat.com/dasulin/kni-assisted-installer-auto.git` | Repo carrying the `ci/` host logic |
 | `ASSISTED_QE_CI_BRANCH` | `ci-playbooks` | Branch cloned on the host |
-| `ASSISTED_QE_CI_REF` | `e8ca261846734847da098dbd57a34f32c56f4da1` | Full SHA verified after clone |
+| `ASSISTED_QE_CI_REF` | `6aaf7884a7bc5d35bce629538cf840cfe42823e2` | Full SHA verified after clone |
 
 `regression`, `gather` and `release` reuse the verified checkout via the
 `qe_ci_dir` helper in `${SHARED_DIR}/qe-ssh.sh` that setup exports.
