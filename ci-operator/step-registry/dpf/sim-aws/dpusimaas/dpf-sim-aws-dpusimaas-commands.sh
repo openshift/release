@@ -75,7 +75,7 @@ printf '%s\n' \
   "PRIVATE_LAN_CIDR=$PRIVATE_LAN_CIDR" \
   "PRIVATE_LAN_NO_NAT=$VPC_CIDR" \
   "URL=http://127.0.0.1" \
-  "BUILD_QEMU=1" > /root/dpusimaas.env
+  "BUILD_QEMU=$([[ -n $OFCIR_SNO_API_IP ]] && echo 0 || echo 1)" > /root/dpusimaas.env
 cat /root/dpusimaas.env
 
 cd /root/src/dpusimaas
@@ -83,7 +83,7 @@ make_dpusimaas() { make CONFIG=/root/dpusimaas.env DPUSIM_SRC=/root/src/dpusim-s
 echo "== make prepare-arm"
 make_dpusimaas prepare-arm
 if [[ -n $X86_PRIVATE_IP ]]; then
-  echo '== make prepare-x86 (builds the patched QEMU)'
+  echo '== make prepare-x86'
   make_dpusimaas prepare-x86
 fi
 echo '== make private-lan'
@@ -103,6 +103,10 @@ if [[ -n $OFCIR_SNO_API_IP ]]; then
   timeout 8 bash -c 'exec 3<>"/dev/tcp/$1/6443"' -- "$OFCIR_SNO_API_IP" ||
     { echo 'OFCIR SNO: simulator gateway cannot reach the management VM API via the x86 overlay member.' >&2; exit 1; }
   echo 'OFCIR SNO: simulator gateway reached the management VM API via the x86 overlay member.'
+  # Still require the patched emulator before deploy; on stock SNO, check
+  # the independent network prerequisite before starting the long build.
+  echo '== make qemu (required patched x86 emulator)'
+  make_dpusimaas qemu "X86_HV=root@$X86_PRIVATE_IP"
 fi
 if [[ -n $X86_PRIVATE_IP ]]; then
   # Keep lease IPs visible to cluster nodes, but SNAT namespace-to-libvirt SSH on AWS.
