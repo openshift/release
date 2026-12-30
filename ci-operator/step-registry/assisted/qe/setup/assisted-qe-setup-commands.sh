@@ -24,7 +24,7 @@ done
 
 ci_repo=${ASSISTED_QE_CI_REPO:-https://gitlab.cee.redhat.com/dasulin/kni-assisted-installer-auto.git}
 ci_branch=${ASSISTED_QE_CI_BRANCH:-ci-playbooks}
-ci_ref=${ASSISTED_QE_CI_REF:-3d2fc18e56f3dee82e37c1364fbe57ce5220ecdc}
+ci_ref=${ASSISTED_QE_CI_REF:-7dc439dd6e0a015beb5f7778216eb15115d5de0a}
 [[ "$ci_ref" =~ ^[0-9a-f]{40}$ ]] || { echo "ASSISTED_QE_CI_REF must be a full SHA" >&2; exit 1; }
 
 cat > "${SHARED_DIR}/qe-ssh.sh" <<'HELPER'
