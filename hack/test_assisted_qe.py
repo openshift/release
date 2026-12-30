@@ -87,7 +87,7 @@ class LauncherContractTests(unittest.TestCase):
                 self.assertNotIn('git clone', source)
 
     def test_stage_credentials_are_available_only_to_ui(self):
-        stage_fields = {'stage_sso_username', 'stage_sso_password'}
+        stage_fields = {'ocm_username', 'ocm_password'}
         for phase in PHASES:
             fields = {cred['field'] for cred in definition(phase)['credentials']}
             self.assertIn('ssh_private_key', fields)

@@ -29,7 +29,7 @@ recovery keeps the workspace so the next attempt can retry it.
 The current lease uses its host mapping and the existing `ssh_private_key`
 from the Assisted Installer QE collection. OpenSSH checks the host against
 the runner's configured host trust. The UI
-also needs `stage_sso_username`, `stage_sso_password`, and the OCM offline
+also needs `ocm_username`, `ocm_password`, and the OCM offline
 token for the stage browser account. The pinned test-infra revision provisions
 the VM and network and provides DNS to the Cypress container.
 
