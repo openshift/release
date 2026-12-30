@@ -13,7 +13,7 @@ host=$(cat "$host_file")
 
 ci_repo=${ASSISTED_QE_CI_REPO:-https://gitlab.cee.redhat.com/dasulin/kni-assisted-installer-auto.git}
 ci_branch=${ASSISTED_QE_CI_BRANCH:-ci-playbooks}
-ci_ref=${ASSISTED_QE_CI_REF:-7dc439dd6e0a015beb5f7778216eb15115d5de0a}
+ci_ref=${ASSISTED_QE_CI_REF:-e8ca261846734847da098dbd57a34f32c56f4da1}
 [[ "$ci_ref" =~ ^[0-9a-f]{40}$ ]] || { echo "ASSISTED_QE_CI_REF must be a full SHA" >&2; exit 1; }
 
 key=$(mktemp)

@@ -24,7 +24,7 @@ done
 
 ci_repo=${ASSISTED_QE_CI_REPO:-https://gitlab.cee.redhat.com/dasulin/kni-assisted-installer-auto.git}
 ci_branch=${ASSISTED_QE_CI_BRANCH:-ci-playbooks}
-ci_ref=${ASSISTED_QE_CI_REF:-7dc439dd6e0a015beb5f7778216eb15115d5de0a}
+ci_ref=${ASSISTED_QE_CI_REF:-e8ca261846734847da098dbd57a34f32c56f4da1}
 [[ "$ci_ref" =~ ^[0-9a-f]{40}$ ]] || { echo "ASSISTED_QE_CI_REF must be a full SHA" >&2; exit 1; }
 
 cat > "${SHARED_DIR}/qe-ssh.sh" <<'HELPER'
@@ -54,8 +54,8 @@ work=/var/tmp/assisted-qe/run.${BUILD_ID:?}$RANDOM$RANDOM
 [[ "$work" =~ ^/var/tmp/assisted-qe/run\.[[:alnum:]]+$ ]]
 cmd=$(cat <<REMOTE_CMD
 set -e
-sudo -n mkdir -p /var/tmp/assisted-qe '$work/secrets' '$work/results' '$work/public' '$work/assisted-test-infra/storage_pool'
-sudo -n chmod 755 /var/tmp/assisted-qe '$work' '$work/results' '$work/public' '$work/assisted-test-infra' '$work/assisted-test-infra/storage_pool'
+sudo -n mkdir -p /var/tmp/assisted-qe '$work/secrets' '$work/results' '$work/public'
+sudo -n chmod 755 /var/tmp/assisted-qe '$work' '$work/results' '$work/public'
 sudo -n chmod 700 '$work/secrets'
 sudo -n chown -R '$QE_SSH_USER':'$QE_SSH_USER' '$work'
 REMOTE_CMD
