@@ -16,7 +16,14 @@ else
 fi
 
 DUMP_GUEST_CLUSTER=${DUMP_GUEST_CLUSTER:-"true"}
-HOSTED_CLUSTER_NS=$(oc get hostedcluster -A -ojsonpath='{.items[0].metadata.namespace}')
+# When provisioning fails before the HostedCluster is created there is nothing to dump.
+# Without this the jsonpath errors out and this step fails the post phase, masking the
+# real failure from the create step.
+HOSTED_CLUSTER_NS=$(oc get hostedcluster -A -ojsonpath='{.items[0].metadata.namespace}' 2>/dev/null || true)
+if [[ -z "${HOSTED_CLUSTER_NS}" ]]; then
+  echo "no HostedCluster found on the management cluster, nothing to dump"
+  exit 0
+fi
 EXTRA_ARGS=""
 PLATFORM_TYPE=$(oc get hostedclusters -n ${HOSTED_CLUSTER_NS} ${CLUSTER_NAME} -ojsonpath="{.spec.platform.type}")
 if [[ "${PLATFORM_TYPE}" == "Agent" ]]; then
