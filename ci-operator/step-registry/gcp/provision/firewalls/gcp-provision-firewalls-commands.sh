@@ -45,6 +45,12 @@ function create_firewall_rules()
   CMD="gcloud compute firewall-rules create ${infra_id}-bootstrap-in-ssh --network=${cluster_network} --allow=tcp:22 --source-ranges=${allowed_external_cidr} --target-tags=${control_plane_nodes_tags}"
   run_command "${CMD}"
 
+  # Konnectivity agents on the control plane reach the proxy server running on
+  # the bootstrap node, which shares the control plane network tag. Only needed
+  # until the bootstrap node is destroyed.
+  CMD="gcloud compute firewall-rules create ${infra_id}-bootstrap-in-konnectivity --network=${cluster_network} --allow=tcp:8091 --source-tags=${control_plane_nodes_tags} --target-tags=${control_plane_nodes_tags}"
+  run_command "${CMD}"
+
   CMD="gcloud compute firewall-rules create ${infra_id}-api --network=${cluster_network} --allow=tcp:6443 --source-ranges=${allowed_external_cidr} --target-tags=${control_plane_nodes_tags}"
   run_command "${CMD}"
 
@@ -73,7 +79,7 @@ function create_firewall_rules()
 
   # for deprovision
   cat > "${deprovision_commands_file}" << EOF
-gcloud compute firewall-rules delete -q ${infra_id}-bootstrap-in-ssh ${infra_id}-api ${infra_id}-health-checks ${infra_id}-etcd ${infra_id}-control-plane ${infra_id}-internal-network ${infra_id}-internal-cluster
+gcloud compute firewall-rules delete -q ${infra_id}-bootstrap-in-ssh ${infra_id}-bootstrap-in-konnectivity ${infra_id}-api ${infra_id}-health-checks ${infra_id}-etcd ${infra_id}-control-plane ${infra_id}-internal-network ${infra_id}-internal-cluster
 EOF
   if "${create_ingress_k8s_fw}"; then
     cat >> "${deprovision_commands_file}" << EOF

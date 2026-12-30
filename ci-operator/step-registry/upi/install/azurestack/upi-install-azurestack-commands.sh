@@ -226,6 +226,7 @@ if [ "$ret" -ne 0 ]; then
 fi
 
 az network nsg rule delete -g "$RESOURCE_GROUP" --nsg-name "${INFRA_ID}"-nsg --name bootstrap_ssh_in
+az network nsg rule delete -g "$RESOURCE_GROUP" --nsg-name "${INFRA_ID}"-nsg --name bootstrap_konnectivity_in
 az vm stop -g "$RESOURCE_GROUP" --name "${INFRA_ID}"-bootstrap
 az vm deallocate -g "$RESOURCE_GROUP" --name "${INFRA_ID}"-bootstrap
 az vm delete -g "$RESOURCE_GROUP" --name "${INFRA_ID}"-bootstrap --yes
