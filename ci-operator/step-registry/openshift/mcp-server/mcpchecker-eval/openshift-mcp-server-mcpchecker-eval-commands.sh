@@ -159,23 +159,20 @@ ossm_prepare_bookinfo_namespace() {
     oc label namespace "${ns}" istio-discovery=enabled "istio.io/rev=${rev}" --overwrite
 }
 
-ossm_kiali_api_token() {
+ossm_kiali_workloads_api_raw_path() {
     local cp_ns="$1"
-    local token=""
-    token="$(oc whoami -t 2>/dev/null || true)"
-    if [[ -n "${token}" ]]; then
-        printf '%s' "${token}"
-        return 0
-    fi
-    local sa="mcpchecker-kiali-api"
-    echo "oc whoami -t unavailable; minting SA token ${cp_ns}/${sa}" >&2
-    oc get sa "${sa}" -n "${cp_ns}" >/dev/null 2>&1 || oc create sa "${sa}" -n "${cp_ns}"
-    if ! oc get clusterrolebinding "${sa}" >/dev/null 2>&1; then
-        oc create clusterrolebinding "${sa}" \
-            --clusterrole=cluster-admin \
-            --serviceaccount="${cp_ns}:${sa}"
-    fi
-    oc create token "${sa}" -n "${cp_ns}" --duration=2h
+    local ns="$2"
+    local cluster_name="$3"
+    local kiali_port="${KIALI_SERVICE_PORT:-20001}"
+    # Use the API server service proxy (kubeconfig client cert / token). External
+    # Kiali Routes often reject scripted Bearer auth with 400 from the ingress layer.
+    printf '/api/v1/namespaces/%s/services/kiali:%s/proxy/kiali/api/clusters/workloads?health=true&istioResources=true&namespaces=%s&clusterName=%s' \
+        "${cp_ns}" "${kiali_port}" "${ns}" "${cluster_name}"
+}
+
+ossm_fetch_kiali_workloads_json() {
+    local raw_path="$1"
+    oc get --raw "${raw_path}" 2>/dev/null || true
 }
 
 ossm_validate_bookinfo_kiali_health() {
@@ -202,41 +199,30 @@ ossm_validate_bookinfo_kiali_health() {
     done
 
     echo "==> Kiali health check: waiting for ${ns}/${wl} to be Healthy (cluster=${cluster_name})"
-    kiali_host="$(oc -n "${cp_ns}" get route kiali -o jsonpath='{.spec.host}' 2>/dev/null || true)"
-    if [[ -z "${kiali_host}" ]]; then
-        echo "ERROR: Kiali route not found in namespace ${cp_ns}" >&2
+    if ! oc -n "${cp_ns}" get svc kiali >/dev/null 2>&1; then
+        echo "ERROR: Kiali service not found in namespace ${cp_ns}" >&2
         return 1
     fi
-    token="$(ossm_kiali_api_token "${cp_ns}")"
-    if [[ -z "${token}" ]]; then
-        echo "ERROR: could not obtain a bearer token for Kiali API auth" >&2
-        return 1
-    fi
-
-    api_path="/api/clusters/workloads?health=true&istioResources=true&namespaces=${ns}&clusterName=${cluster_name}"
+    raw_path="$(ossm_kiali_workloads_api_raw_path "${cp_ns}" "${ns}" "${cluster_name}")"
+    echo "==> Kiali API (service proxy): oc get --raw '${raw_path}'" >&2
     last_response=""
-    last_api_url=""
     while true; do
         status=""
-        for api_url in "https://${kiali_host}/kiali${api_path}" "https://${kiali_host}${api_path}"; do
-            response="$(curl -ksS --max-time 20 -H "Authorization: Bearer ${token}" "${api_url}" 2>/dev/null || true)"
-            last_response="${response}"
-            last_api_url="${api_url}"
-            if command -v jq >/dev/null 2>&1; then
-                status="$(printf '%s' "${response}" | jq -r --arg ns "${ns}" --arg wl "${wl}" \
-                    '.workloads[]? | select(.namespace == $ns and .name == $wl) | .health.status.status' 2>/dev/null | head -n1 || true)"
-            elif echo "${response}" | tr -d '\n\r' | grep -Eq "\"name\":\"${wl}\".*\"namespace\":\"${ns}\".*\"status\":\{\"status\":\"Healthy\""; then
-                status="Healthy"
-            fi
-            [[ "${status}" == "Healthy" ]] && break
-        done
+        response="$(ossm_fetch_kiali_workloads_json "${raw_path}")"
+        last_response="${response}"
+        if command -v jq >/dev/null 2>&1; then
+            status="$(printf '%s' "${response}" | jq -r --arg ns "${ns}" --arg wl "${wl}" \
+                '.workloads[]? | select(.namespace == $ns and .name == $wl) | .health.status.status' 2>/dev/null | head -n1 || true)"
+        elif echo "${response}" | tr -d '\n\r' | grep -Eq "\"name\":\"${wl}\".*\"namespace\":\"${ns}\".*\"status\":\{\"status\":\"Healthy\""; then
+            status="Healthy"
+        fi
         if [[ "${status}" == "Healthy" ]]; then
             echo "==> Kiali health check OK: ${ns}/${wl} is Healthy"
             return 0
         fi
         if (( elapsed >= max_wait )); then
             echo "ERROR: timed out after ${max_wait}s waiting for ${ns}/${wl} Healthy via Kiali API (last=${status:-missing})" >&2
-            echo "ERROR: last Kiali API URL: ${last_api_url}" >&2
+            echo "ERROR: last Kiali API path: ${raw_path}" >&2
             if [[ -n "${last_response}" ]]; then
                 echo "ERROR: last response (first 500 bytes):" >&2
                 printf '%s' "${last_response}" | head -c 500 >&2

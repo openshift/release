@@ -73,7 +73,8 @@ The `kiali` suite installs OSSM/Sail operators, patches the Kiali operator
 It port-forwards the Kiali console to `localhost:20001` for the MCP toolset
 config and runs `make clean-kiali-openshift` on exit. Use `TOOLSETS=core,config,ossm`
 (the server registers the Kiali tools under the `ossm` toolset name on release-1.0).
-CI-only Kiali/OSSM helpers (subscription patch, token-safe Kiali health check, pinned
+CI-only Kiali/OSSM helpers (subscription patch, Kiali health via `oc get --raw` service
+proxy, pinned
 `envsubst` binary for Bookinfo `-tg` in non-root `src` pods) live in the eval `*-commands.sh`.
 
 ## Usage
