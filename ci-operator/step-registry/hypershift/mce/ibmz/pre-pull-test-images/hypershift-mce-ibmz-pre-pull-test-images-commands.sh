@@ -11,11 +11,22 @@ fi
 
 MAX_RETRIES="${MAX_RETRIES:-5}"
 RETRY_DELAY="${RETRY_DELAY:-60}"
+PRE_PULL_DEADLINE_SECONDS="${PRE_PULL_DEADLINE_SECONDS:-2700}"
+START_TIME=$(date +%s)
+DEADLINE=$((START_TIME + PRE_PULL_DEADLINE_SECONDS))
+
+remaining_budget() {
+    local now
+    now=$(date +%s)
+    echo $((DEADLINE - now))
+}
 
 # --- Step 1: Dynamically discover all images the test suite needs ---
 echo "Discovering test images via 'openshift-tests images'..."
 
 # openshift-tests images outputs "source_image" lines (one per image).
+# Pass a placeholder --to-repository because newer origin revisions reject an
+# empty destination; only column 1 (source image) is read.
 # Filter for external registries only — internal/CI images don't
 # need pre-pulling.
 EXTERNAL_IMAGES=()
@@ -27,10 +38,13 @@ while IFS= read -r line; do
             EXTERNAL_IMAGES+=("$src_image")
             ;;
     esac
-done < <(openshift-tests images 2>/dev/null || true)
+done < <(openshift-tests images --to-repository example.com/mirror/images || echo "WARNING: openshift-tests images failed; dynamic discovery is unavailable" >&2)
 
 # Deduplicate (same image may appear multiple times with different tags)
-mapfile -t UNIQUE_IMAGES < <(printf '%s\n' "${EXTERNAL_IMAGES[@]}" | sort -u)
+UNIQUE_IMAGES=()
+if [ ${#EXTERNAL_IMAGES[@]} -gt 0 ]; then
+    mapfile -t UNIQUE_IMAGES < <(printf '%s\n' "${EXTERNAL_IMAGES[@]}" | grep -v '^$' | sort -u)
+fi
 
 echo "Found ${#UNIQUE_IMAGES[@]} unique external images to pre-pull"
 
@@ -46,42 +60,104 @@ if [ ${#UNIQUE_IMAGES[@]} -eq 0 ]; then
     echo "Falling back to ${#UNIQUE_IMAGES[@]} known images"
 fi
 
-# --- Step 2: Pre-pull each image with retries ---
-oc create namespace pre-pull-images --dry-run=client -o yaml \
-    | oc apply -f - 2>/dev/null || true
+# --- Step 2: Pre-pull each image onto all hosted cluster nodes via crictl ---
+# Pre-pulling directly into CRI-O on each worker node ensures digest-pinned and
+# IfNotPresent test pods use the local node cache without hitting external registries.
+mapfile -t NODES < <(oc get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null | grep -v '^$' || true)
 
-TOTAL=${#UNIQUE_IMAGES[@]}
+if [ ${#NODES[@]} -eq 0 ]; then
+    echo "WARNING: No nodes found in hosted cluster; skipping pre-pull."
+    exit 0
+fi
+
+echo "Pre-pulling ${#UNIQUE_IMAGES[@]} images across ${#NODES[@]} node(s): ${NODES[*]}"
+
+TOTAL=$((${#UNIQUE_IMAGES[@]} * ${#NODES[@]}))
 SUCCESS=0
 FAILED=0
-FAILED_IMAGES=()
+FAILED_PULLS=()
+BUDGET_EXPIRED=false
 
-for img in "${UNIQUE_IMAGES[@]}"; do
-    # Derive a safe imagestream name
-    is_name=$(echo "$img" | sed 's|.*/||; s|@.*||; s|:.*||')
+for node in "${NODES[@]}"; do
+    rem=$(remaining_budget)
+    if [ "${rem}" -le 0 ]; then
+        echo "WARNING: Pre-pull time budget (${PRE_PULL_DEADLINE_SECONDS}s) expired; stopping early."
+        BUDGET_EXPIRED=true
+        break
+    fi
+
     echo ""
-    echo "--- [$((SUCCESS + FAILED + 1))/${TOTAL}] Importing: ${img}"
-    imported=false
-    for attempt in $(seq 1 "${MAX_RETRIES}"); do
-        if oc import-image "${is_name}" \
-             --from="${img}" \
-             --confirm \
-             --reference-policy=local \
-             -n pre-pull-images 2>&1; then
-            echo "    ✓ Imported on attempt ${attempt}"
-            imported=true
-            SUCCESS=$((SUCCESS + 1))
-            break
-        fi
-        if [ "${attempt}" -lt "${MAX_RETRIES}" ]; then
-            echo "    ✗ Attempt ${attempt} failed, retrying in ${RETRY_DELAY}s..."
-            sleep "${RETRY_DELAY}"
-        fi
-    done
+    echo "=== Node: ${node} (remaining budget: ${rem}s) ==="
+    result_file=$(mktemp)
+    if ! timeout "${rem}" oc debug "node/${node}" --to-namespace=default -- chroot /host bash -s -- \
+            "${MAX_RETRIES}" "${RETRY_DELAY}" "${DEADLINE}" "${UNIQUE_IMAGES[@]}" <<'EOF' | tee "${result_file}"; then
+        max_retries="$1"
+        retry_delay="$2"
+        deadline="$3"
+        shift 3
+        images=("$@")
+        total=${#images[@]}
+        idx=0
+        for img in "${images[@]}"; do
+            idx=$((idx + 1))
+            now=$(date +%s)
+            rem=$((deadline - now))
+            if [ "${rem}" -le 0 ]; then
+                echo "PREPULL_BUDGET_EXPIRED"
+                break
+            fi
+            echo "--- [${idx}/${total}] Pulling: ${img}"
+            pulled=false
+            for attempt in $(seq 1 "${max_retries}"); do
+                now=$(date +%s)
+                rem=$((deadline - now))
+                if [ "${rem}" -le 0 ]; then
+                    echo "PREPULL_BUDGET_EXPIRED"
+                    break 2
+                fi
+                cmd_timeout=$((rem < 300 ? rem : 300))
+                if timeout "${cmd_timeout}" crictl pull "${img}" 2>&1; then
+                    echo "    ✓ Pulled on attempt ${attempt}"
+                    echo "PREPULL_OK ${img}"
+                    pulled=true
+                    break
+                fi
+                now=$(date +%s)
+                rem=$((deadline - now))
+                if [ "${attempt}" -lt "${max_retries}" ] && [ "${rem}" -gt 0 ]; then
+                    sleep_time=$((retry_delay < rem ? retry_delay : rem))
+                    echo "    ✗ Attempt ${attempt} failed, retrying in ${sleep_time}s..."
+                    sleep "${sleep_time}"
+                fi
+            done
+            if [ "${pulled}" = false ]; then
+                echo "    ✗ FAILED after ${max_retries} attempts"
+                echo "PREPULL_FAIL ${img}"
+            fi
+        done
+EOF
+        echo "WARNING: oc debug on node ${node} exited non-zero or timed out."
+    fi
 
-    if [ "${imported}" = false ]; then
-        echo "    ✗ FAILED after ${MAX_RETRIES} attempts"
-        FAILED=$((FAILED + 1))
-        FAILED_IMAGES+=("$img")
+    while IFS= read -r line; do
+        case "${line}" in
+            PREPULL_OK\ *)
+                SUCCESS=$((SUCCESS + 1))
+                ;;
+            PREPULL_FAIL\ *)
+                FAILED=$((FAILED + 1))
+                FAILED_PULLS+=("${node}: ${line#PREPULL_FAIL }")
+                ;;
+            PREPULL_BUDGET_EXPIRED)
+                BUDGET_EXPIRED=true
+                ;;
+        esac
+    done < "${result_file}"
+    rm -f "${result_file}"
+
+    if [ "${BUDGET_EXPIRED}" = true ]; then
+        echo "WARNING: Pre-pull time budget (${PRE_PULL_DEADLINE_SECONDS}s) expired; stopping early."
+        break
     fi
 done
 
@@ -89,9 +165,12 @@ echo ""
 echo "=== Pre-pull summary ==="
 echo "  Succeeded: ${SUCCESS}/${TOTAL}"
 echo "  Failed:    ${FAILED}/${TOTAL}"
-if [ ${#FAILED_IMAGES[@]} -gt 0 ]; then
-    echo "  Failed images:"
-    printf '    - %s\n' "${FAILED_IMAGES[@]}"
+if [ "${BUDGET_EXPIRED}" = true ]; then
+    echo "  Status:    Stopped early due to ${PRE_PULL_DEADLINE_SECONDS}s time budget"
+fi
+if [ ${#FAILED_PULLS[@]} -gt 0 ]; then
+    echo "  Failed image pulls:"
+    printf '    - %s\n' "${FAILED_PULLS[@]}"
     echo ""
     echo "WARNING: Tests depending on these images may fail."
 fi
