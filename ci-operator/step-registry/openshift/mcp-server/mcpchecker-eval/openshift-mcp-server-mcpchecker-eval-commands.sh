@@ -159,20 +159,88 @@ ossm_prepare_bookinfo_namespace() {
     oc label namespace "${ns}" istio-discovery=enabled "istio.io/rev=${rev}" --overwrite
 }
 
-ossm_kiali_workloads_api_raw_path() {
+ossm_kiali_bearer_token() {
     local cp_ns="$1"
-    local ns="$2"
-    local cluster_name="$3"
-    local kiali_port="${KIALI_SERVICE_PORT:-20001}"
-    # Use the API server service proxy (kubeconfig client cert / token). External
-    # Kiali Routes often reject scripted Bearer auth with 400 from the ingress layer.
-    printf '/api/v1/namespaces/%s/services/kiali:%s/proxy/kiali/api/clusters/workloads?health=true&istioResources=true&namespaces=%s&clusterName=%s' \
-        "${cp_ns}" "${kiali_port}" "${ns}" "${cluster_name}"
+    local token=""
+    token="$(oc whoami -t 2>/dev/null || true)"
+    if [[ -n "${token}" ]]; then
+        printf '%s' "${token}"
+        return 0
+    fi
+    local sa="mcpchecker-kiali-api"
+    echo "oc whoami -t unavailable; minting SA token ${cp_ns}/${sa} for Kiali API" >&2
+    oc get sa "${sa}" -n "${cp_ns}" >/dev/null 2>&1 || oc create sa "${sa}" -n "${cp_ns}"
+    if ! oc get clusterrolebinding "${sa}" >/dev/null 2>&1; then
+        oc create clusterrolebinding "${sa}" \
+            --clusterrole=cluster-admin \
+            --serviceaccount="${cp_ns}:${sa}"
+    fi
+    oc create token "${sa}" -n "${cp_ns}" --duration=2h
+}
+
+ossm_kiali_workloads_query_path() {
+    local ns="$1"
+    local cluster_name="$2"
+    printf '/api/clusters/workloads?health=true&istioResources=true&namespaces=%s&clusterName=%s' \
+        "${ns}" "${cluster_name}"
 }
 
 ossm_fetch_kiali_workloads_json() {
-    local raw_path="$1"
-    oc get --raw "${raw_path}" 2>/dev/null || true
+    local cp_ns="$1"
+    local query_path="$2"
+    local token="$3"
+    local pf_pid
+    local local_port
+    local response
+    local_port="${KIALI_HEALTH_PF_PORT:-20001}"
+    if [[ -n "${MCPCHECKER_KIALI_PF_PID:-}" ]] && kill -0 "${MCPCHECKER_KIALI_PF_PID}" 2>/dev/null; then
+        response="$(curl -ksS --max-time 25 -H "Authorization: Bearer ${token}" \
+            "http://127.0.0.1:${local_port}/kiali${query_path}" 2>/dev/null || true)"
+        if [[ -n "${response}" ]] && command -v jq >/dev/null 2>&1 && printf '%s' "${response}" | jq -e '.workloads' >/dev/null 2>&1; then
+            printf '%s' "${response}"
+            return 0
+        fi
+        response="$(curl -ksS --max-time 25 -H "Authorization: Bearer ${token}" \
+            "http://127.0.0.1:${local_port}${query_path}" 2>/dev/null || true)"
+        printf '%s' "${response}"
+        return 0
+    fi
+    oc -n "${cp_ns}" port-forward "svc/kiali" "${local_port}:20001" >/dev/null 2>&1 &
+    pf_pid=$!
+    for _ in $(seq 1 30); do
+        if curl -ksS --max-time 2 "http://127.0.0.1:${local_port}/kiali/" >/dev/null 2>&1 \
+            || curl -ksS --max-time 2 "http://127.0.0.1:${local_port}/" >/dev/null 2>&1; then
+            break
+        fi
+        if ! kill -0 "${pf_pid}" 2>/dev/null; then
+            echo "ERROR: Kiali port-forward for health check exited early" >&2
+            return 1
+        fi
+        sleep 2
+    done
+    response="$(curl -ksS --max-time 25 -H "Authorization: Bearer ${token}" \
+        "http://127.0.0.1:${local_port}/kiali${query_path}" 2>/dev/null || true)"
+    if [[ -z "${response}" ]] || ! command -v jq >/dev/null 2>&1 || ! printf '%s' "${response}" | jq -e '.workloads' >/dev/null 2>&1; then
+        response="$(curl -ksS --max-time 25 -H "Authorization: Bearer ${token}" \
+            "http://127.0.0.1:${local_port}${query_path}" 2>/dev/null || true)"
+    fi
+    kill "${pf_pid}" 2>/dev/null || true
+    wait "${pf_pid}" 2>/dev/null || true
+    printf '%s' "${response}"
+}
+
+ossm_workload_health_from_kiali_json() {
+    local response="$1"
+    local ns="$2"
+    local wl="$3"
+    if ! command -v jq >/dev/null 2>&1; then
+        if echo "${response}" | tr -d '\n\r' | grep -Eq "\"name\":\"${wl}\".*\"namespace\":\"${ns}\".*\"status\":\{\"status\":\"Healthy\""; then
+            echo "Healthy"
+        fi
+        return 0
+    fi
+    printf '%s' "${response}" | jq -r --arg ns "${ns}" --arg wl "${wl}" \
+        '.workloads[]? | select(.namespace == $ns and .name == $wl) | .health.status.status' 2>/dev/null | head -n1
 }
 
 ossm_validate_bookinfo_kiali_health() {
@@ -203,26 +271,31 @@ ossm_validate_bookinfo_kiali_health() {
         echo "ERROR: Kiali service not found in namespace ${cp_ns}" >&2
         return 1
     fi
-    raw_path="$(ossm_kiali_workloads_api_raw_path "${cp_ns}" "${ns}" "${cluster_name}")"
-    echo "==> Kiali API (service proxy): oc get --raw '${raw_path}'" >&2
+    if oc get pod -n "${ns}" -l kiali-test=traffic-generator -o name 2>/dev/null | grep -q .; then
+        echo "==> Waiting for traffic-generator pod Ready in ${ns}" >&2
+        oc wait --for=condition=Ready pod -n "${ns}" -l kiali-test=traffic-generator --timeout=180s 2>/dev/null \
+            || echo "WARNING: traffic-generator not Ready yet; continuing health poll" >&2
+    fi
+    token="$(ossm_kiali_bearer_token "${cp_ns}")"
+    if [[ -z "${token}" ]]; then
+        echo "ERROR: could not obtain a bearer token for Kiali API auth" >&2
+        return 1
+    fi
+    query_path="$(ossm_kiali_workloads_query_path "${ns}" "${cluster_name}")"
+    echo "==> Kiali API via port-forward + Bearer token (path=${query_path})" >&2
     last_response=""
     while true; do
         status=""
-        response="$(ossm_fetch_kiali_workloads_json "${raw_path}")"
+        response="$(ossm_fetch_kiali_workloads_json "${cp_ns}" "${query_path}" "${token}")"
         last_response="${response}"
-        if command -v jq >/dev/null 2>&1; then
-            status="$(printf '%s' "${response}" | jq -r --arg ns "${ns}" --arg wl "${wl}" \
-                '.workloads[]? | select(.namespace == $ns and .name == $wl) | .health.status.status' 2>/dev/null | head -n1 || true)"
-        elif echo "${response}" | tr -d '\n\r' | grep -Eq "\"name\":\"${wl}\".*\"namespace\":\"${ns}\".*\"status\":\{\"status\":\"Healthy\""; then
-            status="Healthy"
-        fi
+        status="$(ossm_workload_health_from_kiali_json "${response}" "${ns}" "${wl}")"
         if [[ "${status}" == "Healthy" ]]; then
             echo "==> Kiali health check OK: ${ns}/${wl} is Healthy"
             return 0
         fi
         if (( elapsed >= max_wait )); then
             echo "ERROR: timed out after ${max_wait}s waiting for ${ns}/${wl} Healthy via Kiali API (last=${status:-missing})" >&2
-            echo "ERROR: last Kiali API path: ${raw_path}" >&2
+            echo "ERROR: last Kiali API query: ${query_path}" >&2
             if [[ -n "${last_response}" ]]; then
                 echo "ERROR: last response (first 500 bytes):" >&2
                 printf '%s' "${last_response}" | head -c 500 >&2
@@ -254,8 +327,6 @@ mcpchecker_install_bookinfo_for_eval() {
         BOOKINFO_NAMESPACE="${ns}" \
         BOOKINFO_ISTIO_REVISION="${rev}" \
         BOOKINFO_SCRIPT_EXTRA="${bookinfo_extra}"
-    oc delete deployment,replicaset,pod -n "${ns}" -l kiali-test=traffic-generator \
-        --ignore-not-found=true --wait=false 2>/dev/null || true
     ossm_validate_bookinfo_kiali_health "${cp_ns}" "${ns}"
 }
 
