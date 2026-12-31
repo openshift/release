@@ -41,8 +41,10 @@ read -r _ _ local_addr _ <<< "$SSH_CONNECTION"
 [[ $local_addr =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-timeout -s INT 12 tcpdump -i any -Q in -nn -q -l -s 64 \
-  "dst host $local_addr and tcp dst port $1 and tcp[tcpflags] & (tcp-syn|tcp-ack) = tcp-syn" >"$work/count" 2>"$work/status" &
+port=$1
+endpoint="${local_addr}.${port}"
+timeout -s INT 12 tcpdump -i any -nn -q -l -s 64 \
+  "tcp and ((dst host $local_addr and dst port $port and tcp[tcpflags] & (tcp-syn|tcp-ack) = tcp-syn) or (src host $local_addr and src port $port and tcp[tcpflags] & (tcp-syn|tcp-ack) = (tcp-syn|tcp-ack)))" >"$work/count" 2>"$work/status" &
 observer=$!
 for ((i=0; i<30; i++)); do
   if grep -q 'listening on ' "$work/status"; then echo READY; break; fi
@@ -52,7 +54,15 @@ done
 rc=0
 wait "$observer" || rc=$?
 [[ $rc == 0 || $rc == 124 ]]
-printf 'SYN %s\n' "$(wc -l < "$work/count")"
+awk -v endpoint="$endpoint" '
+    { for (i=2; i<NF; i++) if ($i==">") {
+        if ($(i+1)==endpoint ":") syn++;
+        else if ($(i-1)==endpoint) synack++;
+        else unexpected++;
+      }
+    }
+    END { if (!unexpected && NR==syn+synack) printf "HANDSHAKE %d %d\n", syn, synack }
+' "$work/count"
 CAPTURE
     observer=$!
     ready=false
@@ -64,8 +74,13 @@ CAPTURE
     [[ $ready != true ]] || connect || true
     wait "$observer" || true
     if [[ $ready == true ]]; then
-      count=$(awk '/^SYN [0-9]+$/{v=$2} END{print v=="" ? "unavailable" : v}' "$result")
-      printf 'SNO proxy: inbound SYN packets observed during probe: %s\n' "$count" >&2
+      counts=$(awk '/^HANDSHAKE [0-9]+ [0-9]+$/{syn=$2; synack=$3} END{if(syn!="") print syn, synack}' "$result")
+      if [[ -n $counts ]]; then
+        read -r syn synack <<< "$counts"
+        printf 'SNO proxy: packets during probe: inbound SYN=%s outbound SYN-ACK=%s\n' "$syn" "$synack" >&2
+      else
+        echo 'SNO proxy: listener packet counts unavailable.' >&2
+      fi
     else
       echo 'SNO proxy: inbound SYN observation unavailable.' >&2
     fi
