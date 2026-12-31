@@ -475,14 +475,6 @@ tests:
     - ref: hypershift-mce-multi-version-test-info
     - chain: hypershift-conformance
     workflow: hypershift-mce-agent-metal3-conformance
-- as: e2e-ibmz-s390x-mgmt-ovn-conformance
-  cluster: build01
-  cron: 0 23 * * *
-  steps:
-    env:
-      CLUSTER_VERSION: "5.1"
-      MCE_VERSION: "5.1"
-    workflow: hypershift-mce-ibmz-conformance-s390xmgmt
 - as: e2e-ibmz-s390x-mgmt-ovn-conformance-virt-z-z
   capabilities:
   - intranet
@@ -572,6 +564,32 @@ tests:
       USE_EXTERNAL_DNS: "true"
       USE_RAMFS: "true"
     workflow: hypershift-mce-ibmz-conformance-hcpmulti-kubevirt
+  timeout: 5h30m0s
+- as: e2e-ibmz-s390x-mgmt-ovn-conformance-hcpagent-z-z
+  capabilities:
+  - intranet
+  cluster: build12
+  cron: 30 2 * * 0,3
+  reporter_config:
+    channel: '#ibmz-prowci-notifier'
+    job_states_to_report:
+    - success
+    - failure
+    - error
+    report_template: '{{if eq .Status.State "success"}} :slack-green: Job *{{.Spec.Job}}*
+      ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs> {{else}} :failed:
+      Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs>
+      {{end}}'
+  steps:
+    cluster_profile: libvirt-s390x-vpn-hcp
+    dependencies:
+      OPENSHIFT_INSTALL_TARGET: release:initial
+    env:
+      BRANCH: 5.1-hcpci
+      LVM_OPERATOR_SUB_CHANNEL: stable-5.1
+      LVM_OPERATOR_SUB_SOURCE: lvm-catalogsource
+      MCE_VERSION: "5.1"
+    workflow: hypershift-mce-ibmz-conformance-s390xmgmt-phase2-oz
   timeout: 5h30m0s
 zz_generated_metadata:
   branch: release-5.1

@@ -296,47 +296,17 @@ hcp create cluster agent \
 
 echo "$(date) Rendered HCP agent manifests to ${HC_MANIFEST}"
 
-# --- Pre-patch spec.services[APIServer] → NodePort before applying ---
+# --- Pre-patch spec.services before applying ---
 # CPO reads this from the HostedCluster and creates the kube-apiserver Service
 # as NodePort:FIXED_NODEPORT from the start — no post-apply race with the reconciler.
-echo "$(date) Pre-patching HostedCluster spec.services[APIServer] → NodePort ${MGMT_HOST_IP}:${FIXED_NODEPORT}"
-python3 - "${HC_MANIFEST}" "${MGMT_HOST_IP}" "${FIXED_NODEPORT}" <<'PYEOF'
-import sys, re
-manifest_path  = sys.argv[1]
-mgmt_host_ip   = sys.argv[2]
-fixed_nodeport = int(sys.argv[3])
-
-with open(manifest_path) as f:
-    raw = f.read()
-
-docs = re.split(r'\n---[ \t]*\n', '\n' + raw)
-patched = []
-for doc in docs:
-    if not doc.strip() or doc.strip() == 'null':
-        continue
-    is_hc = (bool(re.search(r'^\s*kind:\s*HostedCluster\s*$', doc, re.MULTILINE)) and
-             bool(re.search(r'^\s*name:\s*\S+', doc, re.MULTILINE)))
-    if is_hc:
-        replacement = (
-            f'- service: APIServer\n'
-            f'    servicePublishingStrategy:\n'
-            f'      type: NodePort\n'
-            f'      nodePort:\n'
-            f'        address: {mgmt_host_ip}\n'
-            f'        port: {fixed_nodeport}'
-        )
-        doc = re.sub(
-            r'-\s*service:\s*APIServer\s*\n\s*servicePublishingStrategy:\s*\n\s*type:\s*\S+',
-            replacement,
-            doc,
-        )
-        print(f"  [patch] HostedCluster spec.services[APIServer] → NodePort {mgmt_host_ip}:{fixed_nodeport}",
-              file=sys.stderr)
-    patched.append(doc.strip('\n'))
-
-with open(manifest_path, 'w') as f:
-    f.write('\n---\n'.join(patched) + '\n')
-PYEOF
+# Newer hcp CLIs render nodePort.address as "" for every NodePort service (no
+# --api-server-address), which the HostedCluster CRD rejects (address must be non-empty).
+# So: fill every NodePort service with the management node IP, then point APIServer
+# at the LPAR host IP and fixed port.
+echo "$(date) Pre-patching HostedCluster spec.services: NodePort address ${NODE_IP}, APIServer → ${MGMT_HOST_IP}:${FIXED_NODEPORT}"
+export NODE_IP MGMT_HOST_IP FIXED_NODEPORT
+/tmp/bin/yq -i '(select(.kind == "HostedCluster") | .spec.services[] | select(.servicePublishingStrategy.type == "NodePort") | .servicePublishingStrategy.nodePort.address) = strenv(NODE_IP)' "${HC_MANIFEST}"
+/tmp/bin/yq -i '(select(.kind == "HostedCluster") | .spec.services[] | select(.service == "APIServer") | .servicePublishingStrategy) = {"type": "NodePort", "nodePort": {"address": strenv(MGMT_HOST_IP), "port": env(FIXED_NODEPORT)}}' "${HC_MANIFEST}"
 
 echo "$(date) HostedCluster spec.services after patch:"
 python3 -c "
