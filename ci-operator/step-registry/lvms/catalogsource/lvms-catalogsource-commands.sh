@@ -17,7 +17,24 @@ if [[ -f "${SHARED_DIR}/proxy-conf.sh" ]]; then
 	source "${SHARED_DIR}/proxy-conf.sh"
 fi
 
-CLUSTER_VERSION=$(oc get clusterversion version -o jsonpath='{.status.desired.version}' | cut -d. -f1-2)
+api_wait=${LVMS_API_DISCOVERY_WAIT_SECONDS:-0}
+[[ $api_wait =~ ^(0|[1-9][0-9]{0,2})$ ]]
+if (( api_wait == 0 )); then
+  CLUSTER_VERSION=$(oc get clusterversion version -o jsonpath='{.status.desired.version}' | cut -d. -f1-2)
+else
+  # Retry the read-only discovery, not CatalogSource mutations or readiness checks.
+  deadline=$((SECONDS + api_wait))
+  until version=$(oc --request-timeout=10s get clusterversion version -o jsonpath='{.status.desired.version}') &&
+      [[ $version =~ ^[0-9]+\.[0-9]+\. ]]; do
+    if (( SECONDS >= deadline )); then
+      echo 'LVMS: API discovery did not recover within the retry window.' >&2
+      exit 1
+    fi
+    echo 'LVMS: waiting for usable ClusterVersion discovery.' >&2
+    sleep 5
+  done
+  CLUSTER_VERSION=$(cut -d. -f1-2 <<< "$version")
+fi
 IFS=. read -r CLUSTER_VERSION_MAJOR CLUSTER_VERSION_MINOR <<< "${CLUSTER_VERSION}"
 
 echo "Detected OpenShift version: ${CLUSTER_VERSION}"
