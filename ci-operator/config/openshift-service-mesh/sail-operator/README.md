@@ -49,7 +49,7 @@ Quick reference for CI jobs across all OSSM repositories.
 | `scorecard` | presubmit (`always_run: false`) | yes | only when `bundle/` changes |
 | `istio-pr-perfscale` | presubmit (`always_run: false`) | yes | ~4h runtime |
 | `e2e-ocp-arm` | postsubmit | yes (arm64) | use `e2e-ocp-arm-retest` to rerun |
-| `e2e-next-ocp` | postsubmit | yes (amd64) | main/ocp-4.23 only; use `e2e-next-ocp-retest` to rerun |
+| `e2e-next-ocp` | postsubmit | yes (amd64) | main/ocp-5.1 only; use `e2e-next-ocp-retest` to rerun |
 | `sync-upstream` | periodic | no | per release branch |
 | `istio-periodic-perfscale` | periodic | yes | 1st and 15th of month |
 | `cr-servicemesh-aws` / `servicemesh-aws-fips` | periodic | yes | lp-interop |
@@ -75,7 +75,7 @@ Postsubmit jobs cannot be triggered via `/test`. Use the dedicated retest presub
 | Postsubmit | Trigger via |
 |-----------|-------------|
 | `e2e-ocp-arm` | `/test ocp-4.22-e2e-ocp-arm-retest` |
-| `e2e-next-ocp` | `/test ocp-4.23-e2e-next-ocp-retest` |
+| `e2e-next-ocp` | `/test ocp-5.1-e2e-next-ocp-retest` |
 
 ### Slack notifications
 
