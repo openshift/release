@@ -137,7 +137,7 @@ PYTHON
 release_arm_host() {
   [[ "${TARGET_SPOKE_CLUSTER}" == helix95 && "${TARGET_CLUSTER_NAME}" == kni-qe-133 ]]
   [[ "${ZTP_TARGET_CLUSTERS_PATH}" == "${VERSION}/arm-ibx-target/clusterinstance" ]]
-  [[ "$(<"${SHARED_DIR}/ibi-deploymenttypes-exit-code")" =~ ^[01]$ ]]
+  [[ "$(<"${SHARED_DIR}/ibi-deploymenttypes-exit-code")" == 0 ]]
   ssh -i "${ANSIBLE_PRIVATE_KEY_FILE}" -o BatchMode=yes -o StrictHostKeyChecking=no \
     "${BASTION_USER}@${BASTION_IP}" bash -s -- "${VERSION}" <<'REMOTE'
 set -euo pipefail

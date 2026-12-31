@@ -42,6 +42,7 @@ ansible-playbook playbooks/deploy-run-eco-gotests.yaml \
 echo /tmp/eco_gotests_seedgeneration/report > "${SHARED_DIR}/ibi-rp-seedgen-dir"
 ansible-playbook playbooks/ran/ibu-run-seedgeneration.yml \
   -i inventories/cnf/switch-config.yaml \
+  -e 'ibu_seedgeneration_require_test_success=true' \
   -e "spoke_cluster=${SEED_SPOKE_CLUSTER}" \
   -e 'eco_gotest_dir=/tmp/eco_gotests_seedgeneration'
 

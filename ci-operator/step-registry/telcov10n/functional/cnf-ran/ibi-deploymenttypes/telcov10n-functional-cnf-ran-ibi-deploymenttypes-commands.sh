@@ -72,7 +72,13 @@ run_deploymenttypes() {
     cat "${REPORT_DIR}/runner.log"
   fi
   (( playbook_rc == 0 )) || return "${playbook_rc}"
-  [[ "$(<"${RESULT_FILE}")" =~ ^[01]$ ]]
+  local test_rc
+  test_rc=$(<"${RESULT_FILE}")
+  [[ "${test_rc}" =~ ^[01]$ ]]
+  if [[ "${ARM_IBX:-false}" == true && "${test_rc}" == 1 ]]; then
+    echo "Deployment Types failed. Stopping ARM IBX before replacement preinstall." >&2
+    return 1
+  fi
 }
 
 main() {

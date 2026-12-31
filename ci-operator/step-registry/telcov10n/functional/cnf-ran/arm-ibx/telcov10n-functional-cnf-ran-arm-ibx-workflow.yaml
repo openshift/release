@@ -8,9 +8,12 @@ workflow:
     hub for IBI, then preinstall the ARM seed using the target site config.
     Deploy the preinstalled spoke through the IBI ClusterInstance overlay,
     run deploymenttypes, preinstall the same host again and test Image-Based
-    Break/Fix. Publish the consolidated results even when a test fails.
+    Break/Fix. Only IBU upgrade and IBBF test failures are deferred until
+    final verification. Publish available results in the post phase.
   steps:
     env:
+      # The IBU seed and target reuse the same host and cluster name.
+      ECO_GOTESTS_LABELS: "!no-container && !ValidateSeedReferences"
       IBI_REPLACEMENT_PREINSTALL_ENABLED: "true"
       IBI_IBBF_ENABLED: "true"
       REPORTPORTAL_FILES: .reportportal_url_arm_ibx
