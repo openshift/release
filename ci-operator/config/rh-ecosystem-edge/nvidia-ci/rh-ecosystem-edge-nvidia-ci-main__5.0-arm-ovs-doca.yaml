@@ -183,6 +183,7 @@ tests:
             oc debug -n default -q "node/${node}" -- chroot /host bash -ec '
               echo OSTREE_BEGIN
               rpm-ostree status --json
+              printf '\n'
               echo OSTREE_END
               if [[ "$1:$2" == doca:worker ]]; then
                 test "$(rpm -q doca-openvswitch --qf "%{VERSION}-%{RELEASE}.%{ARCH}")" = 3.5.0052-1.el10.aarch64
@@ -200,7 +201,7 @@ tests:
               ovs-appctl -t ovs-vswitchd version
             ' -- "${AB_VARIANT}" "${role}" > "${ARTIFACT_DIR}/${label}-host.txt"
             awk '/^OSTREE_BEGIN$/{emit=1;next}/^OSTREE_END$/{emit=0}emit' "${ARTIFACT_DIR}/${label}-host.txt" > "${ARTIFACT_DIR}/${label}-ostree.json"
-            jq -e --arg expected "${expected_digest}" 'any(.deployments[]; .booted == true and .["container-image-reference-digest"] == $expected)' "${ARTIFACT_DIR}/${label}-ostree.json" >/dev/null
+            jq -e --arg expected "${expected_digest}" 'any(.deployments[]; .booted == true and (((.["container-image-reference-digest"] // "") == $expected) or ((.["container-image-reference"] // "") | endswith($expected))))' "${ARTIFACT_DIR}/${label}-ostree.json" >/dev/null
             echo "PASS: ${AB_VARIANT} ${label} booted image and live OVS identity"
           done
         done
@@ -333,6 +334,7 @@ tests:
             oc debug -n default -q "node/${node}" -- chroot /host bash -ec '
               echo OSTREE_BEGIN
               rpm-ostree status --json
+              printf '\n'
               echo OSTREE_END
               if [[ "$1:$2" == doca:worker ]]; then
                 test "$(rpm -q doca-openvswitch --qf "%{VERSION}-%{RELEASE}.%{ARCH}")" = 3.5.0052-1.el10.aarch64
@@ -350,7 +352,7 @@ tests:
               ovs-appctl -t ovs-vswitchd version
             ' -- "${AB_VARIANT}" "${role}" > "${ARTIFACT_DIR}/${label}-host.txt"
             awk '/^OSTREE_BEGIN$/{emit=1;next}/^OSTREE_END$/{emit=0}emit' "${ARTIFACT_DIR}/${label}-host.txt" > "${ARTIFACT_DIR}/${label}-ostree.json"
-            jq -e --arg expected "${expected_digest}" 'any(.deployments[]; .booted == true and .["container-image-reference-digest"] == $expected)' "${ARTIFACT_DIR}/${label}-ostree.json" >/dev/null
+            jq -e --arg expected "${expected_digest}" 'any(.deployments[]; .booted == true and (((.["container-image-reference-digest"] // "") == $expected) or ((.["container-image-reference"] // "") | endswith($expected))))' "${ARTIFACT_DIR}/${label}-ostree.json" >/dev/null
             echo "PASS: ${AB_VARIANT} ${label} booted image and live OVS identity"
           done
         done
