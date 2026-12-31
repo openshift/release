@@ -200,14 +200,36 @@ tests:
       commands: |
         set -euo pipefail
         export KUBECONFIG="${SHARED_DIR}/kubeconfig"
-        oc get infrastructure cluster -o json | jq -e '
+        # A successful proxy /readyz is a point-in-time check. Retry only transient,
+        # read-only API calls; do not retry failed assertions or the debug pod.
+        get_sno_json() {
+          local work attempt rc
+          work=$(mktemp -d)
+          for attempt in 1 2 3 4 5 6; do
+            if oc --request-timeout=15s get "$@" -o json >"$work/json" 2>"$work/error"; then
+              cat "$work/json"
+              rm -rf -- "$work"
+              return 0
+            else
+              rc=$?
+            fi
+            if [[ $attempt == 6 ]] || ! grep -Eqi 'Service Unavailable|proxyconnect tcp.*i/o timeout' "$work/error"; then
+              printf 'Stock SNO API read failed: %s (attempt %s).\n' "$*" "$attempt" >&2
+              rm -rf -- "$work"
+              return "$rc"
+            fi
+            printf 'Stock SNO API temporarily unavailable reading %s (attempt %s/6).\n' "$*" "$attempt" >&2
+            sleep 10
+          done
+        }
+        get_sno_json infrastructure cluster | jq -e '
           .status.controlPlaneTopology == "SingleReplica" and
           (.status.platformStatus.type == "None" or .status.platformStatus.type == "BareMetal")
         ' >/dev/null
-        oc get clusterversion version -o json | jq -e '
+        get_sno_json clusterversion version | jq -e '
           .status.history[0].version == "4.22.12" and .status.history[0].state == "Completed"
         ' >/dev/null
-        node=$(oc get nodes -o json | jq -er '
+        node=$(get_sno_json nodes | jq -er '
           .items | select(length == 1) | .[0] |
           select(.spec.unschedulable != true and any(.status.conditions[]?; .type == "Ready" and .status == "True")) |
           .metadata.name
