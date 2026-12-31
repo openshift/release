@@ -27,7 +27,50 @@ rule="rule family=ipv4 source address=$peer/32 port port=$port protocol=tcp acce
 firewall-cmd --zone="$zone" --add-rich-rule="$rule" --timeout=6h >/dev/null
 printf '%s\n' 'SNO proxy: added a temporary rule limited to this CI step’s observed IPv4 egress.'
 REMOTE
-  connect || { echo 'SNO proxy: CI still cannot reach the stock listener after scoped host firewall check.' >&2; exit 1; }
+  if ! connect; then
+    echo 'SNO proxy: CI still cannot reach the stock listener after scoped host firewall check.' >&2
+    # Distinguish packets missing at the host from packets arriving but not
+    # completing TCP. Never print headers, source addresses, or payloads.
+    result=$(mktemp)
+    trap 'rm -f -- "$result"' EXIT
+    printf -v remote '%q ' bash -s -- "$PROXYPORT"
+    timeout 50 ssh "${SSHOPTS[@]}" "root@$IP" "$remote" >"$result" 2>/dev/null <<'CAPTURE' &
+set -euo pipefail
+command -v tcpdump >/dev/null || timeout 30 dnf -q -y install tcpdump >/dev/null 2>&1 || exit 1
+read -r _ _ local_addr _ <<< "$SSH_CONNECTION"
+[[ $local_addr =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+timeout -s INT 12 tcpdump -i any -Q in -nn -q -l -s 64 \
+  "dst host $local_addr and tcp dst port $1 and tcp[tcpflags] & (tcp-syn|tcp-ack) = tcp-syn" >"$work/count" 2>"$work/status" &
+observer=$!
+for ((i=0; i<30; i++)); do
+  if grep -q 'listening on ' "$work/status"; then echo READY; break; fi
+  kill -0 "$observer" 2>/dev/null || exit 1
+  sleep 0.1
+done
+rc=0
+wait "$observer" || rc=$?
+[[ $rc == 0 || $rc == 124 ]]
+printf 'SYN %s\n' "$(wc -l < "$work/count")"
+CAPTURE
+    observer=$!
+    ready=false
+    for ((i=0; i<38; i++)); do
+      if ! kill -0 "$observer" 2>/dev/null; then break; fi
+      if grep -qx READY "$result"; then ready=true; break; fi
+      sleep 1
+    done
+    [[ $ready != true ]] || connect || true
+    wait "$observer" || true
+    if [[ $ready == true ]]; then
+      count=$(awk '/^SYN [0-9]+$/{v=$2} END{print v=="" ? "unavailable" : v}' "$result")
+      printf 'SNO proxy: inbound SYN packets observed during probe: %s\n' "$count" >&2
+    else
+      echo 'SNO proxy: inbound SYN observation unavailable.' >&2
+    fi
+    exit 1
+  fi
 fi
 oc --request-timeout=15s get --raw=/readyz >/dev/null
 printf '%s\n' 'SNO proxy: stock kubeconfig reached a ready API.'
