@@ -1,0 +1,90 @@
+ref:
+  as: openshift-qe-mnp
+  from_image:
+    namespace: ci
+    name: ocp-qe-perfscale-ci
+    tag: latest
+  cli: latest
+  env:
+  - name: E2E_VERSION
+    default: "master"
+    documentation: |-
+      Upstream cloud-bulldozer/e2e-benchmarking branch or tag. The selected revision
+      must contain the multi-network-policy wrapper alias; merge the upstream MNP
+      wrapper PR before Prow execution. Use "default" to select the latest upstream
+      tag, which may not yet include MNP support.
+  - name: KUBE_BURNER_VERSION
+    default: "default"
+    documentation: |-
+      Override the kube-burner-ocp release version without the leading v.
+      The value "default" uses the version configured by the e2e wrapper.
+  - name: KUBE_BURNER_URL
+    default: ""
+    documentation: |-
+      Optional archive URL passed through to the upstream wrapper. The archive
+      must contain kube-burner-ocp; this takes precedence over KUBE_BURNER_VERSION.
+  - name: OVERRIDE_ITERATIONS
+    default: "80"
+    documentation: |-
+      Number of workload iterations (namespaces). Must not exceed
+      VLANS multiplied by NAMESPACES_PER_VLAN.
+  - name: VLANS
+    default: "8"
+    documentation: |-
+      Number of localnet VLANs created on br-ex by the kube-burner MNP workload.
+      Must be between 1 and 255 because pod subnets use 10.10.<vlan>.0/24.
+  - name: NAMESPACES_PER_VLAN
+    default: "10"
+    documentation: |-
+      Number of namespaces sharing each VLAN. Together with VLANS, this must
+      accommodate all OVERRIDE_ITERATIONS namespaces.
+  - name: PODS_PER_NAMESPACE
+    default: "8"
+    documentation: |-
+      Number of pods created per namespace. Defaults create 640 pods in total.
+  - name: NETPOL_PER_NAMESPACE
+    default: "10"
+    documentation: |-
+      Number of ingress MNPs and egress MNPs created per namespace, in addition
+      to one default-deny MNP. Defaults create 1680 MNPs in total.
+  - name: QPS
+    default: "20"
+    documentation: |-
+      kube-burner client queries per second.
+  - name: BURST
+    default: "20"
+    documentation: |-
+      kube-burner client burst limit.
+  - name: EXTRA_FLAGS
+    default: "--timeout=1h"
+    documentation: |-
+      Additional kube-burner flags. Defaults to a one-hour workload timeout.
+      Local indexing, sizing and policy-shape flags are appended by this step.
+  - name: PROFILE_TYPE
+    default: "both"
+    documentation: |-
+      kube-burner metrics profile type (reporting, regular or both).
+  - name: ES_SECRETS_PATH
+    default: "/secret"
+    documentation: |-
+      Directory containing Elasticsearch username and password files, and an
+      optional host file. Defaults to the mounted perfscale secret.
+  commands: openshift-qe-mnp-commands.sh
+  timeout: 2h
+  grace_period: 1m
+  credentials:
+  - collection: ocp-perfscale-cpt
+    group: ocp-qe-perfscale-es-creds
+    mount_path: /secret
+  resources:
+    requests:
+      cpu: 100m
+      memory: 100Mi
+  documentation: >-
+    Runs the kube-burner MultiNetworkPolicy scale workload on a cluster prepared
+    with MNP and NMState support. Defaults create 80 namespaces, 8 VLANs,
+    640 pods and 1680 MNPs. Uses the upstream
+    multi-network-policy wrapper alias with local and Elasticsearch indexing;
+    archives UUID-scoped metrics and the default log on success or failure.
+    Garbage collection is handled by the kube-burner-ocp workload. Does not test
+    traffic enforcement or collect pprof data.

@@ -1,0 +1,22 @@
+ref:
+  as: openshift-qe-mnp-setup
+  from_image:
+    namespace: ci
+    name: ocp-qe-perfscale-ci
+    tag: latest
+  cli: latest
+  commands: openshift-qe-mnp-setup-commands.sh
+  timeout: 1h
+  grace_period: 1m
+  resources:
+    requests:
+      cpu: 100m
+      memory: 100Mi
+  documentation: |-
+    Prepare an OVNKubernetes cluster for the kube-burner MultiNetworkPolicy workload.
+    Run openshift-qe-installer-bm-day2-nmstate first. This step extends NMState
+    handler coverage to all Linux nodes because the workload's NNCPs have no node
+    selector, waits for handlers and the webhook, and checks that br-ex is up.
+    It enables spec.useMultiNetworkPolicy, waits for the MultiNetworkPolicy CRD
+    and policy DaemonSet, and verifies network operator readiness. Physical VLAN
+    trunking and the workload's VLAN/IP ranges must be suitable for the test lab.
