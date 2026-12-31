@@ -3,6 +3,14 @@ base_images:
     name: "5.2"
     namespace: ocp
     tag: base
+  base-rhel10:
+    name: "5.2"
+    namespace: ocp
+    tag: base-rhel10
+  builder-rhel10:
+    name: builder
+    namespace: ocp
+    tag: rhel-10-golang-1.27-openshift-5.2
   dev-scripts:
     name: test
     namespace: ocp-kni
@@ -22,6 +30,14 @@ images:
   items:
   - dockerfile_path: images/cli/Dockerfile.rhel
     to: cli
+  - dockerfile_path: images/cli/Dockerfile.rhel
+    from: base-rhel10
+    inputs:
+      builder-rhel10:
+        as:
+        - builder
+        - registry.ci.openshift.org/ocp/builder:rhel-9-golang-1.26-openshift-5.1
+    to: cli-rhel10
   - dockerfile_path: images/tools/Dockerfile
     to: tools
   - dockerfile_path: images/cli/Dockerfile.rhel
