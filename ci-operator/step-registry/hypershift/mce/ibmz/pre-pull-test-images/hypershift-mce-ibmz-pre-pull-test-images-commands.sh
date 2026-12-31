@@ -89,7 +89,7 @@ for node in "${NODES[@]}"; do
     echo ""
     echo "=== Node: ${node} (remaining budget: ${rem}s) ==="
     result_file=$(mktemp)
-    if ! timeout "${rem}" oc debug "node/${node}" --to-namespace=default -- chroot /host bash -s -- \
+    if ! timeout "${rem}" oc debug -T "node/${node}" --to-namespace=default -- chroot /host bash -s -- \
             "${MAX_RETRIES}" "${RETRY_DELAY}" "${DEADLINE}" "${UNIQUE_IMAGES[@]}" <<'EOF' | tee "${result_file}"; then
         max_retries="$1"
         retry_delay="$2"
