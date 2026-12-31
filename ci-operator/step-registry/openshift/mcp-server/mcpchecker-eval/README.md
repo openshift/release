@@ -69,13 +69,13 @@ StorageClass to run successfully.
 
 The `kiali` suite installs OSSM/Sail operators, patches the Kiali operator
 `Subscription` so `KIALI_CR_ALLOWED_NAMESPACES=**` (the Kiali CR lives in
-`istio-system`), then runs `ossm-install-istio`, Bookinfo, and health checks.
-It port-forwards the Kiali console to `localhost:20001` for the MCP toolset
+`istio-system`), then runs `ossm-install-istio`, Bookinfo, and a short readiness
+warmup (deployments + traffic generator + `BOOKINFO_METRICS_WARMUP_SECONDS`, default
+120s). It port-forwards the Kiali console to `localhost:20001` for the MCP toolset
 config and runs `make clean-kiali-openshift` on exit. Use `TOOLSETS=core,config,ossm`
 (the server registers the Kiali tools under the `ossm` toolset name on release-1.0).
-CI-only Kiali/OSSM helpers (subscription patch, Kiali health via port-forward + Bearer
-token, pinned
-`envsubst` binary for Bookinfo `-tg` in non-root `src` pods) live in the eval `*-commands.sh`.
+CI-only Kiali/OSSM helpers (subscription patch, pinned `envsubst` for Bookinfo `-tg`
+in non-root `src` pods) live in the eval `*-commands.sh`.
 
 ## Usage
 
