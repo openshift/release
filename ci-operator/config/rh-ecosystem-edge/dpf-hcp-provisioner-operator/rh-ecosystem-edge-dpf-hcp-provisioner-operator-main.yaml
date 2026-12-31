@@ -175,9 +175,6 @@ tests:
         VM_EXTRADISKS=true
         VM_EXTRADISKS_LIST=vda
         VM_EXTRADISKS_SIZE=100G
-      DPF_DEBUG_NOT_AFTER: "1798739731"
-      DPF_DEBUG_RECEIPT_PUB: LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQ0lqQU5CZ2txaGtpRzl3MEJBUUVGQUFPQ0FnOEFNSUlDQ2dLQ0FnRUFxWk5LOVhubERoWlF4N3dzS1FXaAptcW5nL2hGeFpROXdlVStYRldZKzYzZmtKNlF6eFNPR3B5aEhiOTBKbmtacy9iOG5QaTNEMlc4eG50M1ZNMi8wCm83aWw2aGd1bGEyVlg3c0FsS05MdXdPZ0xxSE1rbWJvUWRxM0ZaQVJXZytuQ3FEM241VjBXa1dSRnBOYkJwQmgKdW8rclQ0YXJJNVhFL0J2aGxFdFQ4U0hDTU52YldDOUczdG9Ra3J0aDVXVVA3ekpzaEpwb1ZhZDVUZ1NmeDAwYwpWL2JPYmtqckJrNjluY2F5eTFKdzZicFU3bVlQODBWZGc1VVQ2cDJkcGhvUUxxRktpUHl4Y1RRWENFaXNxdm9RCmZrVmZkQXVsZlBWSDZHdjFQQzlTWnFkWm5kVlQ1S0QxdTh0QWdOVjB4VWJGYTY1MC9XODkzdUdpVENZTStVUXoKZndpTExXN1djMjVWR0JzTzlqT1JZMXUxdDRDdDk1THNvVDhvUWJiQy9yOGxIUFhmdXB5c3hCS2wxdkJnVkZSdApqeThZY2RubS9TUUcwaTBEZ3puUjBXcU5zSnpkS2tLSjZ1THV4ZmRQZHVjTWo2elhaUk4zZ0pzZkJqNHF5Q2d6CnE0VHB3bHpUUThzZ2RqWEJSa3RpS2E3K3ZBUGxhUFZHS1lTTVlIMytTRkVVQkp1VktBNWx3MFBucDgwYmU3Wk0KbDdjUG1PTkQ1cW9peVNicGVaMXdwUGxkaEVhVC9uUjFJdk9CUVo1WjFVTndxQll1djNsdTZxZUhXbkdPQjhLcQpCK2lFV0tMeGl1Z29XZkJnTTk5Q3hWdkVmbHBsTllhbmZ6NjIzZDRIcTlhZ2h6aFhOVWR6bVRTazlRQWFFVWdoCisvZVFoaC9MRjZOYjhPQXdxUml5Y2ljQ0F3RUFBUT09Ci0tLS0tRU5EIFBVQkxJQyBLRVktLS0tLQo=
-      DPF_DEBUG_SSH_PUB: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAkf6d4CklIkO0kIc+4ZL7LkoR1UGg2LG1os7Da3uG/d
       DPF_INSTALLER_REF: simulated-dpus-baremetalds-sno-v1
       DPF_SIM_HOST_COUNT: "2"
       DPUSIMAAS_REF: ci-ofcir-vxlan-inner-counters-v1
@@ -191,35 +188,10 @@ tests:
       OPERATORS: |
         [{"name":"nfd","source":"redhat-operators","channel":"stable","install_namespace":"openshift-nfd","target_namespaces":"openshift-nfd","operator_group":"openshift-nfd"}]
     post:
-    - as: revoke-interactive-ssh
-      commands: |
-        set -euo pipefail
-        if [[ -f ${SHARED_DIR}/interactive-hosts.sh ]]; then
-          bash "${SHARED_DIR}/interactive-hosts.sh" remove
-        fi
-      from: dev-scripts
-      resources:
-        requests:
-          cpu: 100m
-          memory: 200Mi
-      timeout: 3m0s
     - chain: baremetalds-ofcir-post
     pre:
     - chain: baremetalds-ofcir-pre
     test:
-    - ref: dpf-sim-ofcir-sno-debug
-    - as: hold-for-interactive-ssh
-      commands: |
-        echo 'Interactive debug only: the leased hosts are held for 20 minutes.'
-        sleep 1200
-        echo 'Interactive debug window ended; this run cannot count as a presubmit pass.'
-        exit 1
-      from: dev-scripts
-      resources:
-        requests:
-          cpu: 100m
-          memory: 200Mi
-      timeout: 22m0s
     - ref: dpf-sim-ofcir-sno-proxy
     - as: check-dpf-sno-prereqs
       commands: |
