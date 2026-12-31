@@ -180,26 +180,60 @@ ossm_kiali_bearer_token() {
 
 mcpchecker_kiali_health_pf_pid=""
 
+ossm_kiali_service_port() {
+    local cp_ns="$1"
+    local port=""
+    port="$(oc get svc kiali -n "${cp_ns}" -o jsonpath='{.spec.ports[?(@.port==20001)].port}' 2>/dev/null || true)"
+    if [[ -z "${port}" ]]; then
+        port="$(oc get svc kiali -n "${cp_ns}" -o jsonpath='{.spec.ports[?(@.name=="http")].port}' 2>/dev/null || true)"
+    fi
+    if [[ -z "${port}" ]]; then
+        port="$(oc get svc kiali -n "${cp_ns}" -o jsonpath='{.spec.ports[0].port}' 2>/dev/null || true)"
+    fi
+    printf '%s' "${port:-20001}"
+}
+
 ossm_kiali_health_pf_start() {
     local cp_ns="$1"
     local local_port="${KIALI_HEALTH_PF_PORT:-20001}"
+    local svc_port attempt pf_log
     if [[ -n "${mcpchecker_kiali_health_pf_pid}" ]] && kill -0 "${mcpchecker_kiali_health_pf_pid}" 2>/dev/null; then
         return 0
     fi
-    oc -n "${cp_ns}" port-forward "svc/kiali" "127.0.0.1:${local_port}:20001" >/dev/null 2>&1 &
-    mcpchecker_kiali_health_pf_pid=$!
-    for _ in $(seq 1 45); do
-        if curl -ksS --max-time 2 -o /dev/null "http://127.0.0.1:${local_port}/kiali/" 2>/dev/null; then
-            return 0
-        fi
-        if ! kill -0 "${mcpchecker_kiali_health_pf_pid}" 2>/dev/null; then
-            echo "ERROR: Kiali port-forward for health check exited early" >&2
+    if ( : > /dev/tcp/127.0.0.1/"${local_port}" ) 2>/dev/null \
+        && curl -ksS --max-time 2 -o /dev/null "http://127.0.0.1:${local_port}/kiali/" 2>/dev/null; then
+        return 0
+    fi
+    svc_port="$(ossm_kiali_service_port "${cp_ns}")"
+    pf_log="${ARTIFACT_DIR:-/tmp}/kiali-health-port-forward.log"
+    for attempt in 1 2 3; do
+        : >"${pf_log}"
+        # Same mapping as run-server (avoid 127.0.0.1:LOCAL:REMOTE — oc exits immediately on some builds).
+        oc -n "${cp_ns}" port-forward "svc/kiali" "${local_port}:${svc_port}" >>"${pf_log}" 2>&1 &
+        mcpchecker_kiali_health_pf_pid=$!
+        for _ in $(seq 1 45); do
+            if ( : > /dev/tcp/127.0.0.1/"${local_port}" ) 2>/dev/null \
+                && curl -ksS --max-time 2 -o /dev/null "http://127.0.0.1:${local_port}/kiali/" 2>/dev/null; then
+                return 0
+            fi
+            if ! kill -0 "${mcpchecker_kiali_health_pf_pid}" 2>/dev/null; then
+                echo "WARNING: Kiali port-forward attempt ${attempt}/3 exited early (svc port ${svc_port})" >&2
+                tail -20 "${pf_log}" >&2 || true
+                mcpchecker_kiali_health_pf_pid=""
+                break
+            fi
+            sleep 2
+        done
+        if [[ -n "${mcpchecker_kiali_health_pf_pid}" ]]; then
+            kill "${mcpchecker_kiali_health_pf_pid}" 2>/dev/null || true
+            wait "${mcpchecker_kiali_health_pf_pid}" 2>/dev/null || true
             mcpchecker_kiali_health_pf_pid=""
-            return 1
         fi
-        sleep 2
+        sleep 3
     done
-    echo "ERROR: Kiali port-forward did not become ready on 127.0.0.1:${local_port}" >&2
+    echo "ERROR: Kiali port-forward did not become ready on 127.0.0.1:${local_port} (svc/kiali:${svc_port})" >&2
+    oc get svc,endpoints kiali -n "${cp_ns}" >&2 || true
+    tail -40 "${pf_log}" >&2 || true
     return 1
 }
 
@@ -209,6 +243,20 @@ ossm_kiali_health_pf_stop() {
         wait "${mcpchecker_kiali_health_pf_pid}" 2>/dev/null || true
         mcpchecker_kiali_health_pf_pid=""
     fi
+}
+
+# Leave port-forward running for run-server when health check succeeds.
+ossm_kiali_health_pf_handoff() {
+    local local_port="${KIALI_HEALTH_PF_PORT:-20001}"
+    if [[ -z "${mcpchecker_kiali_health_pf_pid}" ]]; then
+        return 0
+    fi
+    if [[ "${local_port}" != "20001" ]]; then
+        return 0
+    fi
+    echo "${mcpchecker_kiali_health_pf_pid}" > .kiali-pf.pid
+    kiali_port_forward=true
+    mcpchecker_kiali_health_pf_pid=""
 }
 
 ossm_kiali_curl_api() {
@@ -299,6 +347,7 @@ ossm_validate_bookinfo_kiali_health() {
             status=""
         done
         if [[ "${status}" == "Healthy" ]]; then
+            ossm_kiali_health_pf_handoff
             ossm_kiali_health_pf_stop
             echo "==> Kiali health check OK: ${ns}/${wl} is Healthy (cluster=${cluster_used})"
             return 0
