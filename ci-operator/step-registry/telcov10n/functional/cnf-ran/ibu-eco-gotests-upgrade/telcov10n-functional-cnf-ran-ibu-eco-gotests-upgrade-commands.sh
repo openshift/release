@@ -132,7 +132,7 @@ ansible-playbook playbooks/deploy-run-eco-gotests.yaml \
   -i "${CNF_INVENTORY_PATH}/switch-config.yaml" \
   --extra-vars "kubeconfig=${TARGET_SPOKE_KUBECONFIG}" \
   --extra-vars "features=${ECO_GOTESTS_FEATURES}" \
-  --extra-vars '{"labels": "\"!no-container\""}' \
+  --extra-vars "labels=\"'${ECO_GOTESTS_LABELS}'\"" \
   --extra-vars 'eco_worker_label=""' \
   --extra-vars 'eco_cnf_core_net_switch_user=""' \
   --extra-vars 'eco_cnf_core_net_switch_pass=""' \
@@ -164,7 +164,8 @@ ssh -o ServerAliveInterval=60 -o ServerAliveCountMax=3 \
 if [[ "${ARM_IBX:-false}" == true ]]; then
   printf '%s\n' "$upgrade_rc" > "${SHARED_DIR}/arm-ibx-upgrade-exit-code"
   # Defer suite failures until the consolidated report, as in the IBU lane.
-  if (( upgrade_rc >= 125 )); then exit "$upgrade_rc"; fi
+  # Like IBBF, defer only the test runner's failure status.
+  if (( upgrade_rc > 1 )); then exit "$upgrade_rc"; fi
 elif (( upgrade_rc != 0 )); then
   exit "$upgrade_rc"
 fi
