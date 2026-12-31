@@ -213,7 +213,7 @@ echo "All children terminated."
 for bmhost in $(yq e -o=j -I=0 '.[]' "${SHARED_DIR}/hosts.yaml"); do
   # shellcheck disable=SC1090
   . <(echo "$bmhost" | yq e 'to_entries | .[] | (.key + "=\"" + .value + "\"")')
-  if [ "${ipxe_via_vmedia}" == "true" ]; then
+  if [ "${ipxe_via_vmedia}" == "true" ] || [[ "${JOB_NAME}" == *-pxe-* ]]; then
     echo "The host #${host} requires an ipxe image to boot via vmedia in order to perform the pxe boot. The umount is ignored..."
     continue
   fi

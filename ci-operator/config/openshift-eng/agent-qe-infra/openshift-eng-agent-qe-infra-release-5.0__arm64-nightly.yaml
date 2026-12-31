@@ -32,30 +32,6 @@ resources:
       cpu: "1"
       memory: 1Gi
 tests:
-- as: baremetal-compact-agent-ipv4-dynamic-connected-f7
-  capabilities:
-  - intranet
-  cron: 9 18 1,8,17,24 * *
-  reporter_config:
-    channel: '#team-qe-agent-prow'
-    job_states_to_report:
-    - failure
-    - error
-    report_template: Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View
-      logs> <!subteam^S07UT7GM17W> Please check
-  steps:
-    cluster_profile: equinix-ocp-metal-qe
-    env:
-      AUX_HOST: openshift-qe-metal-ci.ocp.eng.rdu2.dc.redhat.com
-      RESERVE_BOOTSTRAP: "false"
-      architecture: arm64
-      ipv4_enabled: "true"
-      ipv6_enabled: "false"
-      masters: "3"
-      workers: "0"
-    test:
-    - chain: cucushift-installer-check-cluster-health
-    workflow: baremetal-lab-agent-install-network-dynamic
 - as: baremetal-compact-agent-ipv6-dynamic-f7
   capabilities:
   - intranet
@@ -73,13 +49,14 @@ tests:
       AUX_HOST: openshift-qe-metal-ci.ocp.eng.rdu2.dc.redhat.com
       DISCONNECTED: "false"
       RESERVE_BOOTSTRAP: "false"
+      VENDOR: hpe
       architecture: arm64
       masters: "3"
       workers: "0"
     test:
     - chain: cucushift-installer-check-cluster-health
     workflow: baremetal-lab-agent-install-network-dynamic-ipv6
-- as: baremetal-compact-agent-ipv4-static-connected-f7
+- as: baremetal-pxe-compact-agent-ipv4-static-connected-f7
   capabilities:
   - intranet
   cron: 19 11 6,13,22,29 * *
@@ -102,7 +79,7 @@ tests:
       workers: "0"
     test:
     - chain: cucushift-installer-check-cluster-health
-    workflow: baremetal-lab-agent-install-network-static
+    workflow: baremetal-lab-agent-install-pxe
 - as: baremetal-compact-agent-ipv4-static-disc-proxy-umn-f7
   capabilities:
   - intranet
@@ -120,6 +97,7 @@ tests:
       AUX_HOST: openshift-qe-metal-ci.ocp.eng.rdu2.dc.redhat.com
       LOAD_BALANCER_TYPE: user-managed
       RESERVE_BOOTSTRAP: "false"
+      VENDOR: hpe
       architecture: arm64
       ipv4_enabled: "true"
       ipv6_enabled: "false"
@@ -153,31 +131,6 @@ tests:
     test:
     - chain: cucushift-installer-check-cluster-health
     workflow: baremetal-lab-agent-install-pxe
-- as: baremetal-sno-agent-ipv4-static-connected-f7
-  capabilities:
-  - intranet
-  cron: 49 6 4,11,18,25 * *
-  reporter_config:
-    channel: '#team-qe-agent-prow'
-    job_states_to_report:
-    - failure
-    - error
-    report_template: Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View
-      logs> <!subteam^S07UT7GM17W> Please check
-  steps:
-    cluster_profile: equinix-ocp-metal-qe
-    env:
-      AGENT_PLATFORM_TYPE: none
-      AUX_HOST: openshift-qe-metal-ci.ocp.eng.rdu2.dc.redhat.com
-      RESERVE_BOOTSTRAP: "false"
-      architecture: arm64
-      ipv4_enabled: "true"
-      ipv6_enabled: "false"
-      masters: "1"
-      workers: "0"
-    test:
-    - chain: cucushift-installer-check-cluster-health
-    workflow: baremetal-lab-agent-install-network-static
 - as: baremetal-compact-agent-ipv4-static-fips-day2-f7
   capabilities:
   - intranet
