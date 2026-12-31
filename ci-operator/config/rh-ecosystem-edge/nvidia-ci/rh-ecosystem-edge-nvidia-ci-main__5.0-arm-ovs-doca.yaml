@@ -77,15 +77,13 @@ tests:
       CONTROL_PLANE_REPLICAS: "3"
       EXTENSION_BINARY_OVERRIDE_EXCLUDE_TAGS: vsphere-csi-driver-operator
       OCP_ARCH: arm64
-      OS_IMAGE_STREAM: rhel-10
-      OSSTREAM: rhel-10
       OVS_DOCA_EXPECTED_BANNER: DOCA 3.5
       OVS_DOCA_EXPECTED_RPM_VERSION: 3.5.0052-1.el10
       OVS_DOCA_EXPECTED_SELINUX_POLICY: doca-openvswitch-selinux-policy-3.5.0052-1.el10.noarch
       OVS_DOCA_VALIDATE_NODE_ROLES: worker
       TEST_SUITE: openshift/conformance/parallel
       TEST_TYPE: suite
-      ZONES_COUNT: "1"
+      ZONES_COUNT: "3"
     node_architecture_overrides:
       openshift-e2e-test: arm64
     post:
@@ -95,6 +93,10 @@ tests:
       commands: |
         set -euo pipefail
         umask 077
+        if [[ -n "${OSSTREAM:-}" || -n "${OS_IMAGE_STREAM:-}" ]]; then
+          echo "FAIL: OSSTREAM and OS_IMAGE_STREAM must stay unset: osImageStream on MachineConfigPools conflicts with the DOCA worker osImageURL MachineConfig and aborts the bootstrap machine-config-controller"
+          exit 1
+        fi
         auth=$(mktemp)
         trap 'rm -f "${auth}"' EXIT
         cp "${CLUSTER_PROFILE_DIR}/pull-secret" "${auth}"
@@ -148,6 +150,7 @@ tests:
         oc get co -o json > "${ARTIFACT_DIR}/ab-operators.json"
         jq -e '.status.desired.version == "5.0.0-0.nightly-arm64-2026-12-29-095637"' "${ARTIFACT_DIR}/ab-clusterversion.json" >/dev/null
         jq -e '.status.platformStatus.aws.region == "us-east-2"' "${ARTIFACT_DIR}/ab-infrastructure.json" >/dev/null
+        jq -e 'all(.items[]; (.spec.osImageStream // null) == null)' "${ARTIFACT_DIR}/ab-pools.json" >/dev/null
         jq -e '
           (.items | length) == 5 and
           ([.items[] | select(.metadata.labels | has("node-role.kubernetes.io/master"))] | length) == 3 and
@@ -183,7 +186,7 @@ tests:
             oc debug -n default -q "node/${node}" -- chroot /host bash -ec '
               echo OSTREE_BEGIN
               rpm-ostree status --json
-              printf '\n'
+              echo
               echo OSTREE_END
               if [[ "$1:$2" == doca:worker ]]; then
                 test "$(rpm -q doca-openvswitch --qf "%{VERSION}-%{RELEASE}.%{ARCH}")" = 3.5.0052-1.el10.aarch64
@@ -245,11 +248,9 @@ tests:
       CONTROL_PLANE_REPLICAS: "3"
       EXTENSION_BINARY_OVERRIDE_EXCLUDE_TAGS: vsphere-csi-driver-operator
       OCP_ARCH: arm64
-      OS_IMAGE_STREAM: rhel-10
-      OSSTREAM: rhel-10
       TEST_SUITE: openshift/conformance/parallel
       TEST_TYPE: suite
-      ZONES_COUNT: "1"
+      ZONES_COUNT: "3"
     node_architecture_overrides:
       openshift-e2e-test: arm64
     post:
@@ -259,6 +260,10 @@ tests:
       commands: |
         set -euo pipefail
         umask 077
+        if [[ -n "${OSSTREAM:-}" || -n "${OS_IMAGE_STREAM:-}" ]]; then
+          echo "FAIL: OSSTREAM and OS_IMAGE_STREAM must stay unset: osImageStream on MachineConfigPools conflicts with the DOCA worker osImageURL MachineConfig and aborts the bootstrap machine-config-controller"
+          exit 1
+        fi
         auth=$(mktemp)
         trap 'rm -f "${auth}"' EXIT
         cp "${CLUSTER_PROFILE_DIR}/pull-secret" "${auth}"
@@ -299,6 +304,7 @@ tests:
         oc get co -o json > "${ARTIFACT_DIR}/ab-operators.json"
         jq -e '.status.desired.version == "5.0.0-0.nightly-arm64-2026-12-29-095637"' "${ARTIFACT_DIR}/ab-clusterversion.json" >/dev/null
         jq -e '.status.platformStatus.aws.region == "us-east-2"' "${ARTIFACT_DIR}/ab-infrastructure.json" >/dev/null
+        jq -e 'all(.items[]; (.spec.osImageStream // null) == null)' "${ARTIFACT_DIR}/ab-pools.json" >/dev/null
         jq -e '
           (.items | length) == 5 and
           ([.items[] | select(.metadata.labels | has("node-role.kubernetes.io/master"))] | length) == 3 and
@@ -334,7 +340,7 @@ tests:
             oc debug -n default -q "node/${node}" -- chroot /host bash -ec '
               echo OSTREE_BEGIN
               rpm-ostree status --json
-              printf '\n'
+              echo
               echo OSTREE_END
               if [[ "$1:$2" == doca:worker ]]; then
                 test "$(rpm -q doca-openvswitch --qf "%{VERSION}-%{RELEASE}.%{ARCH}")" = 3.5.0052-1.el10.aarch64

@@ -85,6 +85,28 @@ and alerts. The previous job was green despite failed monitor records, so
 job color alone must not be used as an all-clear. One A/B pair is evidence,
 not proof that every observed difference is caused by DOCA.
 
+## Known pitfalls (found in A/B attempts 1 and 2)
+
+- Do not set `OSSTREAM` or `OS_IMAGE_STREAM` on these jobs. The shared
+  `rhcos-conf-osstream` step in `ipi-aws-pre` patches
+  `spec.osImageStream` onto both MachineConfigPools, and the bootstrap
+  machine-config-controller then fatals (exit 255) with
+  `cannot override MachineConfig osImageURL and set MachineConfigPool
+  spec.osImageStream.name simultaneously` when the DOCA worker
+  MachineConfig sets `spec.osImageURL`. This killed both DOCA-arm
+  installs deterministically. A pre-install guard now fails the job if
+  either variable is set, and the cohort check verifies no pool carries
+  `osImageStream`.
+- Single quotes cannot nest: inside the `oc debug ... -- chroot /host
+  bash -ec '...'` script, `printf '\n'` is re-parsed by the step shell
+  into `printf n`, which emits `n` with no newline and corrupts the
+  JSON/marker extraction (`}nOSTREE_END`). Use a bare `echo` inside the
+  chroot script instead.
+- `ipi-conf-aws` shuffles zones (`sort -R`) before applying
+  `ZONES_COUNT`, so `ZONES_COUNT: "1"` gives each arm a random, possibly
+  different zone. Both arms use `ZONES_COUNT: "3"` so zone exposure is
+  identical and does not confound the comparison.
+
 ## Image contents and limitations
 
 The public-source lab recipe installs DOCA 3.5.0 for RHEL 10 / ARM64, removes
