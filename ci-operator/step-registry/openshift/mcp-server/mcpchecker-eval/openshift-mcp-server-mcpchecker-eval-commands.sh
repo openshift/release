@@ -178,69 +178,60 @@ ossm_kiali_bearer_token() {
     oc create token "${sa}" -n "${cp_ns}" --duration=2h
 }
 
-ossm_kiali_workloads_query_path() {
-    local ns="$1"
-    local cluster_name="$2"
-    printf '/api/clusters/workloads?health=true&istioResources=true&namespaces=%s&clusterName=%s' \
-        "${ns}" "${cluster_name}"
-}
+mcpchecker_kiali_health_pf_pid=""
 
-ossm_fetch_kiali_workloads_json() {
+ossm_kiali_health_pf_start() {
     local cp_ns="$1"
-    local query_path="$2"
-    local token="$3"
-    local pf_pid
-    local local_port
-    local response
-    local_port="${KIALI_HEALTH_PF_PORT:-20001}"
-    if [[ -n "${MCPCHECKER_KIALI_PF_PID:-}" ]] && kill -0 "${MCPCHECKER_KIALI_PF_PID}" 2>/dev/null; then
-        response="$(curl -ksS --max-time 25 -H "Authorization: Bearer ${token}" \
-            "http://127.0.0.1:${local_port}/kiali${query_path}" 2>/dev/null || true)"
-        if [[ -n "${response}" ]] && command -v jq >/dev/null 2>&1 && printf '%s' "${response}" | jq -e '.workloads' >/dev/null 2>&1; then
-            printf '%s' "${response}"
-            return 0
-        fi
-        response="$(curl -ksS --max-time 25 -H "Authorization: Bearer ${token}" \
-            "http://127.0.0.1:${local_port}${query_path}" 2>/dev/null || true)"
-        printf '%s' "${response}"
+    local local_port="${KIALI_HEALTH_PF_PORT:-20001}"
+    if [[ -n "${mcpchecker_kiali_health_pf_pid}" ]] && kill -0 "${mcpchecker_kiali_health_pf_pid}" 2>/dev/null; then
         return 0
     fi
-    oc -n "${cp_ns}" port-forward "svc/kiali" "${local_port}:20001" >/dev/null 2>&1 &
-    pf_pid=$!
-    for _ in $(seq 1 30); do
-        if curl -ksS --max-time 2 "http://127.0.0.1:${local_port}/kiali/" >/dev/null 2>&1 \
-            || curl -ksS --max-time 2 "http://127.0.0.1:${local_port}/" >/dev/null 2>&1; then
-            break
+    oc -n "${cp_ns}" port-forward "svc/kiali" "127.0.0.1:${local_port}:20001" >/dev/null 2>&1 &
+    mcpchecker_kiali_health_pf_pid=$!
+    for _ in $(seq 1 45); do
+        if curl -ksS --max-time 2 -o /dev/null "http://127.0.0.1:${local_port}/kiali/" 2>/dev/null; then
+            return 0
         fi
-        if ! kill -0 "${pf_pid}" 2>/dev/null; then
+        if ! kill -0 "${mcpchecker_kiali_health_pf_pid}" 2>/dev/null; then
             echo "ERROR: Kiali port-forward for health check exited early" >&2
+            mcpchecker_kiali_health_pf_pid=""
             return 1
         fi
         sleep 2
     done
-    response="$(curl -ksS --max-time 25 -H "Authorization: Bearer ${token}" \
-        "http://127.0.0.1:${local_port}/kiali${query_path}" 2>/dev/null || true)"
-    if [[ -z "${response}" ]] || ! command -v jq >/dev/null 2>&1 || ! printf '%s' "${response}" | jq -e '.workloads' >/dev/null 2>&1; then
-        response="$(curl -ksS --max-time 25 -H "Authorization: Bearer ${token}" \
-            "http://127.0.0.1:${local_port}${query_path}" 2>/dev/null || true)"
-    fi
-    kill "${pf_pid}" 2>/dev/null || true
-    wait "${pf_pid}" 2>/dev/null || true
-    printf '%s' "${response}"
+    echo "ERROR: Kiali port-forward did not become ready on 127.0.0.1:${local_port}" >&2
+    return 1
 }
 
-ossm_workload_health_from_kiali_json() {
+ossm_kiali_health_pf_stop() {
+    if [[ -n "${mcpchecker_kiali_health_pf_pid}" ]]; then
+        kill "${mcpchecker_kiali_health_pf_pid}" 2>/dev/null || true
+        wait "${mcpchecker_kiali_health_pf_pid}" 2>/dev/null || true
+        mcpchecker_kiali_health_pf_pid=""
+    fi
+}
+
+ossm_kiali_curl_api() {
+    local api_path="$1"
+    local token="$2"
+    local local_port="${KIALI_HEALTH_PF_PORT:-20001}"
+    local base="http://127.0.0.1:${local_port}/kiali${api_path}"
+    local response extra_headers=()
+    [[ -n "${token}" ]] && extra_headers=(-H "Authorization: Bearer ${token}")
+    response="$(curl -ksS --max-time 25 -H "Accept: application/json" \
+        "${extra_headers[@]}" "${base}" 2>/dev/null || true)"
+    if [[ -n "${response}" ]]; then
+        printf '%s' "${response}"
+    fi
+}
+
+ossm_kiali_workload_health() {
     local response="$1"
     local ns="$2"
     local wl="$3"
-    if ! command -v jq >/dev/null 2>&1; then
-        if echo "${response}" | tr -d '\n\r' | grep -Eq "\"name\":\"${wl}\".*\"namespace\":\"${ns}\".*\"status\":\{\"status\":\"Healthy\""; then
-            echo "Healthy"
-        fi
-        return 0
-    fi
     printf '%s' "${response}" | jq -r --arg ns "${ns}" --arg wl "${wl}" \
-        '.workloads[]? | select(.namespace == $ns and .name == $wl) | .health.status.status' 2>/dev/null | head -n1
+        '.workloads[]? | select(.namespace == $ns and .name == $wl) | (.health.status.status // .health.status // empty)' \
+        2>/dev/null | head -n1
 }
 
 ossm_validate_bookinfo_kiali_health() {
@@ -248,10 +239,11 @@ ossm_validate_bookinfo_kiali_health() {
     local ns="$2"
     local wl="${BOOKINFO_HEALTH_WORKLOAD:-productpage-v1}"
     local cluster_name="${BOOKINFO_KIALI_CLUSTER_NAME:-Kubernetes}"
-    local max_wait="${BOOKINFO_HEALTH_WAIT_SECONDS:-300}"
+    local max_wait="${BOOKINFO_HEALTH_WAIT_SECONDS:-600}"
     local retry="${BOOKINFO_HEALTH_RETRY_SECONDS:-5}"
-    local elapsed=0
-    local kiali_host token api_path status response last_response last_api_url
+    local warmup="${BOOKINFO_HEALTH_METRICS_WARMUP_SECONDS:-120}"
+    local elapsed=0 token status response last_response query_path
+    local -a cluster_tries=()
 
     echo "==> Waiting for Bookinfo workload pods Ready in ${ns} (after mesh labels/restart)"
     local deploy
@@ -281,26 +273,52 @@ ossm_validate_bookinfo_kiali_health() {
         echo "ERROR: could not obtain a bearer token for Kiali API auth" >&2
         return 1
     fi
-    query_path="$(ossm_kiali_workloads_query_path "${ns}" "${cluster_name}")"
-    echo "==> Kiali API via port-forward + Bearer token (path=${query_path})" >&2
+    if ! ossm_kiali_health_pf_start "${cp_ns}"; then
+        return 1
+    fi
+    cluster_tries=("${cluster_name}")
+    while IFS= read -r name; do
+        [[ -n "${name}" && "${name}" != "${cluster_name}" ]] && cluster_tries+=("${name}")
+    done < <(ossm_kiali_curl_api "/api/clusters" "${token}" | jq -r '.[]? | .name? // empty' 2>/dev/null)
+    if (( warmup > 0 )); then
+        echo "==> Kiali health: warming up ${warmup}s for mesh metrics/traffic" >&2
+        sleep "${warmup}"
+    fi
+    local cluster_used="${cluster_name}"
+    echo "==> Kiali API via port-forward (clusters: ${cluster_tries[*]})" >&2
     last_response=""
+    query_path=""
     while true; do
         status=""
-        response="$(ossm_fetch_kiali_workloads_json "${cp_ns}" "${query_path}" "${token}")"
-        last_response="${response}"
-        status="$(ossm_workload_health_from_kiali_json "${response}" "${ns}" "${wl}")"
+        for cluster_used in "${cluster_tries[@]}"; do
+            query_path="/api/clusters/workloads?health=true&istioResources=true&namespaces=${ns}&clusterName=${cluster_used}"
+            response="$(ossm_kiali_curl_api "${query_path}" "${token}")"
+            last_response="${response}"
+            status="$(ossm_kiali_workload_health "${response}" "${ns}" "${wl}")"
+            [[ -n "${status}" && "${status}" != "null" ]] && break
+            status=""
+        done
         if [[ "${status}" == "Healthy" ]]; then
-            echo "==> Kiali health check OK: ${ns}/${wl} is Healthy"
+            ossm_kiali_health_pf_stop
+            echo "==> Kiali health check OK: ${ns}/${wl} is Healthy (cluster=${cluster_used})"
             return 0
         fi
         if (( elapsed >= max_wait )); then
             echo "ERROR: timed out after ${max_wait}s waiting for ${ns}/${wl} Healthy via Kiali API (last=${status:-missing})" >&2
-            echo "ERROR: last Kiali API query: ${query_path}" >&2
+            echo "ERROR: last Kiali API query: ${query_path:-unknown}" >&2
             if [[ -n "${last_response}" ]]; then
-                echo "ERROR: last response (first 500 bytes):" >&2
-                printf '%s' "${last_response}" | head -c 500 >&2
+                echo "ERROR: last response (first 800 bytes):" >&2
+                printf '%s' "${last_response}" | head -c 800 >&2
                 echo "" >&2
+                if command -v jq >/dev/null 2>&1; then
+                    echo "ERROR: workloads health snapshot:" >&2
+                    printf '%s' "${last_response}" | jq -r \
+                        '.workloads[]? | "\(.namespace)/\(.name): \(.health.status.status // .health.status // "unknown")"' 2>/dev/null | head -20 >&2 || true
+                fi
+            else
+                echo "ERROR: empty Kiali API response (check port-forward and auth)" >&2
             fi
+            ossm_kiali_health_pf_stop
             return 1
         fi
         echo -n "."
