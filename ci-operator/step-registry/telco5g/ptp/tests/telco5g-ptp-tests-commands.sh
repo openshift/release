@@ -428,7 +428,7 @@ RELAY
   # with a stack trace instead of being killed by ci-operator.
   export GINKGO_TIMEOUT="${GINKGO_TIMEOUT:-2h30m}"
   {
-    for var in T5CI_VERSION T5CI_JOB_TYPE T5CI_DEPLOY_UPSTREAM E2E_TESTS_CONFIG L2_DISCOVERY_IMAGE PTP_OPERATOR_IMAGE LINUXPTP_DAEMON_IMAGE KUBE_RBAC_PROXY_IMAGE SIDECAR_EVENT_IMAGE TEST_REPO TEST_BRANCH PTP_REPO PTP_UNDER_TEST_BRANCH DAEMON_REPO DAEMON_BRANCH CEP_REPO CEP_BRANCH SKIP_INTERFACES COLLECT_POD_LOGS PTP_LOG_LEVEL PTP_TEST_MODES PTP_TEST_KIND GINKGO_TIMEOUT NAMESPACE JOB_NAME JOB_SPEC BUILD_ID PROW_JOB_ID; do
+    for var in T5CI_VERSION T5CI_JOB_TYPE T5CI_DEPLOY_UPSTREAM E2E_TESTS_CONFIG L2_DISCOVERY_IMAGE PTP_OPERATOR_IMAGE LINUXPTP_DAEMON_IMAGE KUBE_RBAC_PROXY_IMAGE SIDECAR_EVENT_IMAGE ENABLE_EVENT_AUTH CONSUMER_IMG TEST_REPO TEST_BRANCH PTP_REPO PTP_UNDER_TEST_BRANCH DAEMON_REPO DAEMON_BRANCH CEP_REPO CEP_BRANCH SKIP_INTERFACES COLLECT_POD_LOGS PTP_LOG_LEVEL PTP_TEST_MODES PTP_TEST_KIND GINKGO_TIMEOUT NAMESPACE JOB_NAME JOB_SPEC BUILD_ID PROW_JOB_ID; do
       if [[ -n "${!var:-}" ]]; then
         printf 'export %s=%q\n' "$var" "${!var}"
       fi
@@ -504,6 +504,13 @@ fi
 export DAEMON_BRANCH="${DAEMON_BRANCH:-${PTP_UNDER_TEST_BRANCH}}"
 export CEP_BRANCH="${CEP_BRANCH:-${PTP_UNDER_TEST_BRANCH}}"
 
+# --- Secured event auth ---
+# Normalise ENABLE_EVENT_AUTH to true/false.
+export ENABLE_EVENT_AUTH="${ENABLE_EVENT_AUTH:-false}"
+case "${ENABLE_EVENT_AUTH}" in
+  true|TRUE|True|1|yes|YES) ENABLE_EVENT_AUTH=true ;;
+  *) ENABLE_EVENT_AUTH=false ;;
+esac
 # --- Test settings ---
 export PTP_LOG_LEVEL="${PTP_LOG_LEVEL:-debug}"
 export SKIP_INTERFACES="${SKIP_INTERFACES:-eno12399,eno12409,eno8303,eno8303np0,eno8403,eno8403np1,eno8503np2,eno8603np3,ens3f0,ens3f1,ens5f0,ens5f1,ens5f2,ens5f3,ens6f0,ens6f1,ens7f3}"
@@ -968,7 +975,7 @@ echo "***************************************************"
 # ---------------------------------------------------------------------------
 step_marker "Build and deploy PTP operator"
 echo "[INFO] T5CI_VERSION=${T5CI_VERSION} PTP_REPO=${PTP_REPO} PTP_UNDER_TEST_BRANCH=${PTP_UNDER_TEST_BRANCH}"
-echo "[INFO] DEPLOY_UPSTREAM=${T5CI_DEPLOY_UPSTREAM:-false} EVENT_API=${EVENT_API_VERSION} TEST_MODES=${TEST_MODES[*]}"
+echo "[INFO] DEPLOY_UPSTREAM=${T5CI_DEPLOY_UPSTREAM:-false} EVENT_API=${EVENT_API_VERSION} ENABLE_EVENT_AUTH=${ENABLE_EVENT_AUTH} TEST_MODES=${TEST_MODES[*]}"
 
 if [[ "$T5CI_VERSION" =~ 4.1[2-5]+ ]]; then
   source "$HOME"/golang-1.20
@@ -1024,6 +1031,20 @@ git clone "${PTP_REPO}" -b "${PTP_UNDER_TEST_BRANCH}" ptp-operator-under-test
 
 cd ptp-operator-under-test
 
+# Verify that the operator under test supports ENABLE_EVENT_AUTH when requested.
+# This check runs before the consumer image build so an unsupported branch
+# (e.g. release-5.1) fails fast without wasting time on the builder pod.
+if [[ "${ENABLE_EVENT_AUTH}" == "true" ]]; then
+  if ! grep -q 'name: ENABLE_EVENT_AUTH' config/manager/env.yaml 2>/dev/null; then
+    echo "[ERROR] ENABLE_EVENT_AUTH=true was requested but the operator at"
+    echo "[ERROR]   ${PTP_REPO} branch ${PTP_UNDER_TEST_BRANCH}"
+    echo "[ERROR] does not support it (config/manager/env.yaml has no ENABLE_EVENT_AUTH entry)."
+    echo "[ERROR] Release branches older than release-5.2 do not support secured events."
+    exit 1
+  fi
+  echo "[INFO] Operator at ${PTP_REPO}@${PTP_UNDER_TEST_BRANCH} supports ENABLE_EVENT_AUTH"
+fi
+
 # `make deploy` installs kustomize through hack/install_kustomize.sh on current
 # branches, which resolves the release via the unauthenticated GitHub API.
 # Shared CI egress IPs can exhaust that quota and fail the phase with "Github
@@ -1050,11 +1071,17 @@ fi
 grep -r "imagePullPolicy: IfNotPresent" --files-with-matches | awk '{print  "sed -i -e \"s@imagePullPolicy: IfNotPresent@imagePullPolicy: Always@g\" " $1 }' | bash
 
 # deploy ptp-operator
+# Pass ENABLE_EVENT_AUTH=true to `make deploy` when requested; never pass
+# SECURED (upstream rejects it after the rename to ENABLE_EVENT_AUTH).
 if [[ "${T5CI_DEPLOY_UPSTREAM:-false}" == "true" ]]; then
-  make deploy NAMESPACE=openshift-ptp \
-    IMG=${IMG} \
-    LINUXPTP_DAEMON_IMAGE=${DAEMON_IMG} \
-    SIDECAR_EVENT_IMAGE=${SIDECAR_IMG}
+  deploy_args=(
+    "NAMESPACE=openshift-ptp"
+    "IMG=${IMG}"
+    "LINUXPTP_DAEMON_IMAGE=${DAEMON_IMG}"
+    "SIDECAR_EVENT_IMAGE=${SIDECAR_IMG}"
+  )
+  [[ "${ENABLE_EVENT_AUTH}" == "true" ]] && deploy_args+=("ENABLE_EVENT_AUTH=true")
+  make deploy "${deploy_args[@]}"
 else
   # Downstream: forward any image overrides provided by the job config. Each
   # override replaces the operator's packaged quay.io/openshift origin default
@@ -1064,12 +1091,42 @@ else
   [[ -n "${LINUXPTP_DAEMON_IMAGE:-}" ]] && deploy_args+=("LINUXPTP_DAEMON_IMAGE=${LINUXPTP_DAEMON_IMAGE}")
   [[ -n "${KUBE_RBAC_PROXY_IMAGE:-}" ]] && deploy_args+=("KUBE_RBAC_PROXY_IMAGE=${KUBE_RBAC_PROXY_IMAGE}")
   [[ -n "${SIDECAR_EVENT_IMAGE:-}" ]] && deploy_args+=("SIDECAR_EVENT_IMAGE=${SIDECAR_EVENT_IMAGE}")
+  [[ "${ENABLE_EVENT_AUTH}" == "true" ]] && deploy_args+=("ENABLE_EVENT_AUTH=true")
   make deploy NAMESPACE=openshift-ptp "${deploy_args[@]}"
 fi
 
 step_marker "Wait for the linuxptp-daemon rollout"
 # wait until the linuxptp-daemon pods are ready
 retry_with_timeout 400 5 kubectl rollout status daemonset linuxptp-daemon -nopenshift-ptp --timeout=300s
+
+# When ENABLE_EVENT_AUTH=true, verify that the operator's reconciliation
+# updated the DaemonSet with the event-auth pod label before proceeding.
+# Without this check, kubectl rollout status may pass against the stale
+# (pre-event-auth) template, and the operator's later reconciliation
+# triggers an un-waited second rollout that races with cert provisioning.
+if [[ "${ENABLE_EVENT_AUTH}" == "true" ]]; then
+  step_marker "Wait for event-auth label on linuxptp-daemon DaemonSet"
+  event_auth_deadline=$((SECONDS + 300))
+  while true; do
+    label_val=$(kubectl get ds linuxptp-daemon -n openshift-ptp \
+      -o 'jsonpath={.spec.template.metadata.labels.ptp\.openshift\.io/event-auth}' 2>/dev/null || true)
+    if [[ "${label_val}" == "true" ]]; then
+      echo "[INFO] DaemonSet linuxptp-daemon has ptp.openshift.io/event-auth=true"
+      break
+    fi
+    if (( SECONDS > event_auth_deadline )); then
+      echo "[ERROR] DaemonSet linuxptp-daemon did not receive the"
+      echo "[ERROR] ptp.openshift.io/event-auth=true label within 300s."
+      echo "[ERROR] The operator may not have reconciled the ENABLE_EVENT_AUTH flag."
+      kubectl get ds linuxptp-daemon -n openshift-ptp -o yaml || true
+      exit 1
+    fi
+    echo "Waiting for ptp.openshift.io/event-auth=true label on the DaemonSet template..."
+    sleep 10
+  done
+  # The label update implies a new DaemonSet template; wait for the rollout.
+  retry_with_timeout 400 5 kubectl rollout status daemonset linuxptp-daemon -nopenshift-ptp --timeout=300s
+fi
 
 # ---------------------------------------------------------------------------
 # Enable PTP events on the cluster
