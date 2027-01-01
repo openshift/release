@@ -128,8 +128,9 @@ accept Gangway environment overrides.
 2. In Prow, `github-app-auth`, `init-model`, and `init` prepare authentication,
    select the agent harness, and fetch issue context.
 3. `jira-solver` runs the target repository's setup, combines the common solve
-   process with repository guidance, and invokes the agent. No separate
-   planning workflow is defined in this registry.
+   process with repository guidance, and invokes the agent. `jira-planner`
+   uses the separate planning subtask to create a plan PR and writes its PR
+   number for the same responder.
 4. The agent leaves a local commit. Pipeline code validates the branch and
    worktree, pushes the configured fork branch, and creates the upstream PR.
 5. While that CI job is still running, Chai can discover the PR, notify the
@@ -159,6 +160,45 @@ revalidates those boundaries before updating the configured fork ref. A
 history-rewriting rebase is published only with a force-with-lease tied to the
 previously observed head. When the bounded job ends, Chai resumes PR tracking;
 once a PR exists, Chai completes tracking when that PR is merged or closed.
+
+### Planning review preparation
+
+For a standalone planning follow-up, supply the implementation issue as
+`JIRA_ISSUE_KEY`, its subtask as `PLANNING_ISSUE_KEY`, and preferably the exact
+`PR_NUMBER`. Gangway accepts the corresponding `MULTISTAGE_PARAM_OVERRIDE_`
+variables. A supplied PR number is authoritative and must match the open plan
+PR, the planner's GitHub App identity, and the configured fork. Without a
+number, discovery searches open PR titles for the planning key and verifies
+candidates in the order GitHub returns them. It skips definitively ineligible
+candidates and selects the first verified match. If an earlier lookup or its
+metadata leaves eligibility unknown, the selection stops. A search without a
+verified match stops without searching the implementation key. The selected
+PR still has to pass the document preflight before checkout.
+
+Init verifies the Jira relationship using anonymous reads and prepares separate
+planning and implementation contexts. Both entry points derive the document
+from the full Git diff against the PR merge base, using the verified upstream
+and fork refs. The responder records the path in `SHARED_DIR` and checks that
+later preflights in the same job preserve it even if the summary changes.
+
+The shared responder runs the normal review gate and calls
+`address-review-pr --ci --plan-document <path>` with the verified repository,
+PR number and round head, plus the two labeled Jira contexts. The general
+CI-remediation worker is skipped for planning rounds. The review worker runs
+applicable repository documentation checks and keeps the ordinary authorized
+reply behavior, including replies without a commit. It leaves any change as a
+local commit. The existing CI push override and runtime controls still apply.
+
+Before pushing, the job requires a clean worktree and one new commit that only
+modifies the pinned Markdown document and preserves its file mode. It checks
+the changed text and whitespace and rechecks the open PR head. A reply-only
+round needs no push. A planning edit uses the existing pipeline fast-forward
+push to the verified fork.
+
+`agentic-dev` must contain the reviewed `address-review-pr --plan-document`
+skill and its review helpers. The responder checks the skill checksum before
+launching the planning worker. An incompatible image stops review with an
+error. A planner may already have created its initial PR when this happens.
 
 ## Execution and authentication boundaries
 
