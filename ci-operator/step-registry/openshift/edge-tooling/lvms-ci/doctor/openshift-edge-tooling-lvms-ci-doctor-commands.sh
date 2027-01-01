@@ -207,7 +207,12 @@ trap atexit_handler EXIT TERM INT
 load_secrets
 configure_harness
 
-# Use the edge-tooling source pre-installed in the image
+ORG=redhat-chai-bot
+REPO=openshift-eng_edge-tooling
+BRANCH=ci-doctor-microshift-hidden-periodics
+EDGE_TOOLING_DIR="/tmp/edge-tooling"
+git clone "https://github.com/${ORG}/${REPO}.git" -b "${BRANCH}" "${EDGE_TOOLING_DIR}"
+
 SRC_DIR="${EDGE_TOOLING_DIR}"
 
 PLUGIN_DIR="${SRC_DIR}/plugins/lvms-ci"
