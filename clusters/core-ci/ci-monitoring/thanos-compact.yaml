@@ -1,0 +1,72 @@
+# Compact and expire Thanos blocks in S3. Receive ships raw 30m blocks; without
+# Compact, Store must index tens of thousands of them for any multi-day window.
+# Keep 15d so SHIP Status Tide (7d) and Boskos/Grafana week views stay queryable.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
+  name: thanos-compact-nonroot
+subjects:
+- kind: ServiceAccount
+  name: thanos-compact-ci-metrics
+  namespace: ci-monitoring
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:openshift:scc:nonroot-v2
+---
+apiVersion: monitoring.thanos.io/v1alpha1
+kind: ThanosCompact
+metadata:
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
+  name: ci-metrics
+  namespace: ci-monitoring
+spec:
+  objectStorageConfig:
+    name: thanos-object-storage
+    key: thanos.yaml
+  storage:
+    size: 200Gi
+  retentionConfig:
+    raw: 15d
+    fiveMinutes: 15d
+    oneHour: 15d
+  affinity:
+    nodeAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 90
+        preference:
+          matchExpressions:
+          - key: kubernetes.io/arch
+            operator: In
+            values:
+            - arm64
+  resourceRequirements:
+    requests:
+      cpu: "2"
+      memory: 8Gi
+    limits:
+      cpu: "4"
+      memory: 16Gi
+  additionalEnv:
+  - name: AWS_ROLE_ARN
+    valueFrom:
+      secretKeyRef:
+        name: thanos-aws-credentials
+        key: role-arn
+  - name: AWS_WEB_IDENTITY_TOKEN_FILE
+    value: "/var/run/secrets/aws/token"
+  additionalVolumes:
+  - name: aws-token
+    projected:
+      sources:
+      - serviceAccountToken:
+          audience: sts.amazonaws.com
+          expirationSeconds: 3600
+          path: token
+  additionalVolumeMounts:
+  - name: aws-token
+    mountPath: /var/run/secrets/aws
+    readOnly: true

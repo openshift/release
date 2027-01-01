@@ -49,3 +49,9 @@ spec:
   - replica
   # Prometheus HA scrapers and Thanos Receive ingesters use distinct replica labels.
   - prometheus_replica
+  # Store answering over tens of thousands of uncompacted receive blocks can
+  # exceed the default 5m unhealthy timeout and get dropped from discovery,
+  # which silently limits history to Receive (~4h). Keep it longer until Compact
+  # shrinks the bucket.
+  additionalArgs:
+  - --store.unhealthy-timeout=30m
