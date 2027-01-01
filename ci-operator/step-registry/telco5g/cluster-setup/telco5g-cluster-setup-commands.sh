@@ -79,7 +79,9 @@ else
 fi
 
 if [[ "$JOB_NAME" != *"telcov10n-"* ]]; then
-    ADDITIONAL_ARG=" $ADDITIONAL_ARG --exclude-env computeqe "
+    ADDITIONAL_ARG=" $ADDITIONAL_ARG --exclude-env computeqe --exclude-env amd "
+elif [[ "$JOB_NAME" != *"openperouter"* ]]; then
+    ADDITIONAL_ARG=" $ADDITIONAL_ARG --exclude-env openperouter "
 fi
 
 # Choose topology for different job types:
@@ -107,6 +109,13 @@ if [[ "$JOB_NAME" == *"telcov10n-functional-cnf-compute-llc-"* ]]; then
     INTERNAL=true
     INTERNAL_ONLY=true
     ADDITIONAL_ARG=" -e amd"
+fi
+
+if [[ "$T5CI_JOB_TYPE"  == *"openperouter"* ]]; then
+    # For OpenPErouter networking jobs
+    INTERNAL=true
+    INTERNAL_ONLY=true
+    ADDITIONAL_ARG=" -e openperouter"
 fi
 
 cat << EOF > $SHARED_DIR/get-cluster-name.yml
