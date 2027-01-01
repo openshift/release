@@ -1,0 +1,29 @@
+chain:
+  as: kueue-operator-test-e2e-downstream-art-olmv1
+  steps:
+  - ref: cert-manager-install-operator
+  - ref: merge-stage-registry-credentials
+  - ref: kueue-operator-enable-clustercatalog-art
+  - ref: kueue-operator-olmv1-install
+  - chain: jobset-install
+  - chain: leader-worker-set-install
+  - as: e2e-kueue
+    cli: latest
+    env:
+    - name: CONTAINER_IMAGE
+      default: ""
+    commands: |
+      if test -f "${SHARED_DIR}/env"; then source "${SHARED_DIR}/env"; fi
+      echo "Running tests with CONTAINER_IMAGE=${CONTAINER_IMAGE:-}"
+      make e2e-ci-test
+    from: kueue-operator-src
+    resources:
+      requests:
+        cpu: "4"
+        memory: 4Gi
+  - ref: kueue-operator-olmv1-uninstall
+  documentation: |-
+    Runs downstream Kueue e2e tests using ART builds installed via OLMv1 ClusterExtension.
+    This is the OLMv1 equivalent of kueue-operator-test-e2e-downstream-art: the operator
+    is installed by OLMv1 from an ART-built FBC ClusterCatalog with pre-release digests
+    mirrored from registry.stage.redhat.io, instead of the OLMv0 CatalogSource path.
