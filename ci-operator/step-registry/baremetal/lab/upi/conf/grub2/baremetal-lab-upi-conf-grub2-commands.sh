@@ -46,7 +46,7 @@ for bmhost in $(yq e -o=j -I=0 '.[]' "${SHARED_DIR}/hosts.yaml"); do
   mac_postfix=${mac//:/-}
   kargs="$(join_by_semicolon "$ipi_disabled_ifaces" "ip=" ":off")"
   kargs="$kargs$(join_by_semicolon "$console_kargs" "console=" "")"
-  
+
   if [[ "$USE_CONSOLE_HOOK" == "true" ]]; then
     if [[ "$BOOTSTRAP_IN_PLACE" == "true" ]]; then
       kargs="${kargs} ignition.config.url=http://${INTERNAL_NET_IP}/${CLUSTER_NAME}/bootstrap.ign"
@@ -90,3 +90,5 @@ done
 
 echo "Uploading the GRUB2 config to the auxiliary host..."
 scp "${SSHOPTS[@]}" "${GRUB_DIR}"/grub.cfg-01-* "root@${AUX_HOST}:/opt/dnsmasq/tftpboot"
+
+cp "${GRUB_DIR}"/* "${ARTIFACT_DIR}/"
