@@ -54,6 +54,16 @@ tests:
   container:
     from: src
 - always_run: false
+  as: agentic-qe-aws
+  optional: true
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      HYPERSHIFT_GUEST_INFRA_OCP_ACCOUNT: "true"
+      INSTALL_FROM_LATEST: "true"
+      TECH_PREVIEW_NO_UPGRADE: "true"
+    workflow: hypershift-agentic-qe-aws
+- always_run: false
   as: e2e-hypershift
   pipeline_skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|OWNERS_ALIASES|PROJECT|LICENSE)$
   steps:
@@ -174,6 +184,15 @@ tests:
   pipeline_skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|OWNERS_ALIASES|PROJECT|LICENSE)$
   steps:
     cluster_profile: openshift-org-aws
+    workflow: openshift-upgrade-aws
+- always_run: false
+  as: e2e-aws-ovn-upgrade-gateway-api-unmanaged
+  optional: true
+  steps:
+    cluster_profile: openshift-org-aws
+    test:
+    - ref: openshift-e2e-test-gateway-api-unmanaged-upgrade-setup
+    - ref: openshift-e2e-test
     workflow: openshift-upgrade-aws
 - always_run: false
   as: e2e-aws-ovn-serial
@@ -382,6 +401,16 @@ tests:
       ENABLE_HYPERSHIFT_CERT_ROTATION_SCALE: "true"
       HYPERSHIFT_AZURE_LOCATION: uksouth
     workflow: hypershift-azure-aks-e2e
+- always_run: false
+  as: e2e-aws-netedge-disruptive
+  optional: true
+  pipeline_skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|OWNERS_ALIASES|PROJECT|LICENSE)$
+  steps:
+    cluster_profile: openshift-org-aws
+    env:
+      TEST_SUITE: openshift/network/edge-disruptive
+      TEST_TYPE: suite-conformance
+    workflow: openshift-e2e-aws
 - as: verify-deps
   steps:
     env:
