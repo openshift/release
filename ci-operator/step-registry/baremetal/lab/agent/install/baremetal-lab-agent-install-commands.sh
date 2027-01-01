@@ -172,9 +172,10 @@ case "${BOOT_MODE}" in
       # on a single-arch payload migrated to a multi-arch cluster)
       continue
     fi
-    if [ "${transfer_protocol_type}" == "cifs" ]; then
-      IP_ADDRESS="$(dig +short "${AUX_HOST}")"
-      iso_path="${IP_ADDRESS}/isos/${CLUSTER_NAME}.${arch}.iso"
+    if [ "${transfer_protocol_type}" == "NFS" ]; then
+      IP_ADDRESS="192.168.70.1"
+      timeout -s 9 10m ssh "${SSHOPTS[@]}" "root@${AUX_HOST}" "mv ${DATA_STORAGE}/html/${CLUSTER_NAME}.${gnu_arch}.iso /var/opt/nfs/"
+      iso_path="nfs://${IP_ADDRESS}/var/opt/nfs/${CLUSTER_NAME}.${arch}.iso"
     else
       # Assuming HTTP or HTTPS
       iso_path="${transfer_protocol_type:-http}://${AUX_HOST}/${CLUSTER_NAME}.${arch}.iso"
