@@ -18,6 +18,11 @@ ref:
   env:
   - name: UPSTREAM_REPO
   - name: FORK_REPO
+  - name: TRT_PLANNING_REVIEW
+    default: "false"
+    documentation: |-
+      Require the planning handoff. Set by the planner workflow so a missing
+      shared planning marker cannot route that PR to the implementation worker.
   - name: SETUP_SCRIPT
     default: "hack/agentic_setup.sh"
   - name: ALLOWED_TOOLS
@@ -66,6 +71,11 @@ ref:
     has-review-work skill. COMMENT_WORK=yes invokes address-review-pr;
     failing required CI invokes address-ci-failures once per PR HEAD and set
     of failing runs. Review comments are evaluated independently.
+    Planning rounds require the reviewed --plan-document skill in agentic-dev,
+    use the pinned Markdown document and both public Jira contexts, and
+    bypass the general CI worker. Raw planning model output and session
+    transcripts are excluded from artifacts. The pipeline checks the scoped commit
+    and verified PR head before publication.
     A needs-rebase label reaches the CI worker as a rebase entry; the worker
     rebases and the pipeline publishes it with the lease push below.
     When the CI worker classifies a failing Prow check as flake or
