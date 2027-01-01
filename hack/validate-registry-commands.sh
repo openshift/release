@@ -107,3 +107,17 @@ fi
 
 shellcheck -S warning "${downstream_sync_test}"
 "${downstream_sync_test}"
+
+# The rosa-cluster-provision version-selection diagnostic is covered by offline fixture tests, which live
+# outside the step registry for the same reason as the block above: registry validation only accepts
+# registered step files. The tests need no network, no cloud credentials and no cluster; they source the
+# step's helper block and run it against fixture strings. This job's sparse checkout already includes
+# ./hack, so the file is on disk whenever the job runs.
+version_selection_test="${base_dir}/hack/tests/rosa-cluster-provision-version-selection_test.sh"
+if [[ ! -f "${version_selection_test}" ]]; then
+  echo "ERROR: ${version_selection_test} is missing" >&2
+  exit 1
+fi
+
+shellcheck -S warning "${version_selection_test}"
+"${version_selection_test}"

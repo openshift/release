@@ -443,6 +443,14 @@ fi
 # fi
 log "Choosing openshift version ${OPENSHIFT_VERSION}"
 
+# When the catalog lookup that produced the selection above was made. Recorded
+# here, immediately after the selection settles, so that a later create
+# rejection can be read against the catalog view this step actually acted on.
+# No lookup is repeated or added to obtain it. Best effort like the rest of the
+# diagnostic: an unusable clock leaves the field null rather than failing the
+# provision this step is here to do.
+PROVISION_VERSION_LOOKUP_TIME_UTC="$(date -u '+%Y-%m-%dT%H:%M:%SZ' || true)"
+
 # Record the OCP payload this run is testing (ROSAENG-76164).
 # For release:latest nightlies this is the nightly payload tag; for pinned
 # versions it is the resolved cluster version. Written before provisioning
@@ -907,6 +915,225 @@ if [[ -n "${POD_CIDR}" ]]; then
   echo "  Pod CIDR: ${POD_CIDR}"
 fi
 
+# >>> version-selection-diagnostic helpers
+# ---------------------------------------------------------------------------
+# provision-version-selection-v1 (diagnostics only).
+#
+# Emitted when a version WAS selected above but `rosa create cluster` rejected
+# it. The opposite case -- no version could be selected at all -- is a
+# different failure with a different shape and is deliberately out of scope
+# here.
+#
+# The artifact answers one question: which version, from which channel group,
+# resolved at which time, did this client ask the service to create, and what
+# did the service answer. It adds no lookup, no catalog query and no preflight
+# of its own: every value is either already held by this step or read out of
+# the create output the step has already captured. It never retries, never
+# alters the request, and never changes the step's exit status.
+#
+# Only closed-set tokens, pattern-validated versions and small integers are
+# written. Free text, raw request or response bodies, endpoints, credentials
+# and every identifier (account, cluster, operation, subscription) are
+# excluded. The helpers below are allowlists rather than redactors, so a value
+# that is not recognised is reported as null instead of being copied through.
+# ---------------------------------------------------------------------------
+PROVISION_VERSION_SELECTION_NAME="provision-version-selection.json"
+PROVISION_VERSION_SELECTION_SCHEMA="provision-version-selection-v1"
+# Longest input any helper below will inspect. Bounds both the work done on,
+# and the value that can be copied from, anything the CLI printed.
+PROVISION_VERSION_SELECTION_MAX_INPUT=4096
+
+# Echo the argument when it is one of the OCM channel groups, else nothing.
+pvs_channel_token() {
+  case "${1:-}" in
+    stable|candidate|nightly|fast|eus) printf '%s' "$1" ;;
+  esac
+}
+
+# Echo the argument when it is a version reference this step could have
+# selected: an X.Y[.Z] release, an engineering/release candidate, or a nightly
+# payload tag. Anything else echoes nothing and is reported as null. Every
+# accepted form is bounded and cannot contain a quote, backslash or newline.
+pvs_version_token() {
+  local candidate="${1:-}"
+  if (( ${#candidate} > PROVISION_VERSION_SELECTION_MAX_INPUT )); then
+    return 0
+  fi
+  if [[ "${candidate}" =~ ^[0-9]{1,2}\.[0-9]{1,3}(\.[0-9]{1,3})?(-(ec|rc|fc)\.[0-9]{1,3})?$ ]]; then
+    printf '%s' "${candidate}"
+  elif [[ "${candidate}" =~ ^[0-9]{1,2}\.[0-9]{1,3}\.[0-9]{1,3}-0\.nightly(-[a-z0-9]{1,8}){0,2}-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}$ ]]; then
+    printf '%s' "${candidate}"
+  fi
+}
+
+# Echo the argument only when it has exactly the UTC timestamp shape this step
+# writes itself, so a tampered or unset value becomes null.
+pvs_timestamp_token() {
+  if [[ "${1:-}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+    printf '%s' "$1"
+  fi
+}
+
+# Echo the ROSA CLI version printed by `rosa version --client`. The whole line
+# must be the version, give or take the reporter's one-letter marker, so that a
+# notice that merely mentions a version cannot be mined for one. No build,
+# commit or download location is recorded.
+pvs_cli_version_token() {
+  local line="${1:-}"
+  if (( ${#line} > PROVISION_VERSION_SELECTION_MAX_INPUT )); then
+    return 0
+  fi
+  if [[ "${line}" =~ ^([A-Z]:[[:space:]]+)?([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})[[:space:]]*$ ]]; then
+    printf '%s' "${BASH_REMATCH[2]}"
+  fi
+}
+
+# Echo the tail of the create transcript, bounded to the input limit. The CLI
+# prints its error last, so the tail is the part worth reading; bounding from
+# the end rather than the start keeps the failure in view however much progress
+# output preceded it.
+pvs_tail_window() {
+  local output="${1:-}"
+  if (( ${#output} > PROVISION_VERSION_SELECTION_MAX_INPUT )); then
+    printf '%s' "${output: -PROVISION_VERSION_SELECTION_MAX_INPUT}"
+  else
+    printf '%s' "${output}"
+  fi
+}
+
+# Echo the HTTP status the service returned, when the CLI reported one. The
+# ROSA CLI renders a service error as
+#   status is <code>, identifier is '<id>', code is '<CODE>': <reason>
+# so only that form is recognised, and only the three-digit status is kept --
+# never the identifier and never the reason. The last match wins, because a
+# retried request can print an earlier, transient status that is not the
+# outcome of the create that finally failed. A status is never inferred from
+# the error code, and the create response is never used to infer anything about
+# the version lookup.
+pvs_create_http_status() {
+  local line status=""
+  while IFS= read -r line; do
+    if [[ "${line}" =~ (^|[^A-Za-z])[Ss]tatus\ is\ ([1-5][0-9]{2})([^0-9]|$) ]]; then
+      status="${BASH_REMATCH[2]}"
+    fi
+  done <<< "$(pvs_tail_window "${1:-}")"
+  printf '%s' "${status}"
+}
+
+# Echo the service's error code, normalised to upper case, when the CLI
+# reported one in the same rendering, and again preferring the last match.
+# Accepted codes have the OCM shape: a bounded number of short alphanumeric
+# segments ending in a three-digit status, such as CLUSTERS-MGMT-400. Requiring
+# that trailing status, bounding each segment, and demanding a word boundary
+# before "code is" keep a reason sentence, an identifier, or a word merely
+# ending in "code" from being read as an error code.
+pvs_create_error_code() {
+  local line code=""
+  while IFS= read -r line; do
+    if [[ "${line}" =~ (^|[^A-Za-z])[Cc]ode\ is\ \'([A-Za-z][A-Za-z0-9]{0,15}(-[A-Za-z0-9]{1,15}){0,2}-[0-9]{3})\' ]]; then
+      code="${BASH_REMATCH[2]^^}"
+    fi
+  done <<< "$(pvs_tail_window "${1:-}")"
+  printf '%s' "${code}"
+}
+
+# Render an already-validated token as a JSON string, or null when the value
+# was absent or its validator rejected it. Everything reaching here matched a
+# pattern with no quote, backslash or control character, so no escaping is
+# needed and no unvalidated text can be rendered.
+pvs_json_string() {
+  if [[ -z "${1:-}" ]]; then printf 'null'; else printf '"%s"' "$1"; fi
+}
+
+# Render an already-validated integer, or null when it was absent.
+pvs_json_number() {
+  if [[ -z "${1:-}" ]]; then printf 'null'; else printf '%s' "$1"; fi
+}
+
+# Write the artifact under ARTIFACT_DIR. Validation happens here, at the point
+# the artifact is produced, so no caller can place an unchecked value in it.
+# Best effort by design: an unset, missing, unwritable or non-regular
+# (including symlinked) destination is skipped with a log line and never fails
+# the step.
+write_provision_version_selection() {
+  local raw_channel="${1:-}" raw_version="${2:-}" raw_lookup_time="${3:-}"
+  local raw_cli_version="${4:-}" create_output="${5:-}"
+  local artifact_dir="${ARTIFACT_DIR:-}"
+
+  if [[ -z "${artifact_dir}" ]]; then
+    log "Skipping ${PROVISION_VERSION_SELECTION_NAME}: ARTIFACT_DIR is not set"
+    return 0
+  fi
+  if [[ ! -d "${artifact_dir}" || ! -w "${artifact_dir}" ]]; then
+    log "Skipping ${PROVISION_VERSION_SELECTION_NAME}: ARTIFACT_DIR is not a writable directory"
+    return 0
+  fi
+
+  local evidence_path="${artifact_dir}/${PROVISION_VERSION_SELECTION_NAME}"
+  # Refuse to write through a symlink or over anything that is not a plain file.
+  if [[ -L "${evidence_path}" || ( -e "${evidence_path}" && ! -f "${evidence_path}" ) ]]; then
+    log "Skipping ${PROVISION_VERSION_SELECTION_NAME}: destination is not a regular file"
+    return 0
+  fi
+
+  # lookup_eligible_channels is reported as null rather than as a list, on
+  # purpose. `rosa list versions -o json` describes each version with a single
+  # channel_group, and that value only echoes the --channel-group the query
+  # already filtered on; the CLI surfaces no set of channel groups a version is
+  # eligible for. Reporting the queried channel as an "eligible" set would
+  # restate this step's own request as though it were a service answer, and the
+  # create response must never be used to infer it either. null therefore means
+  # "the CLI did not surface this", which a reader can tell apart from [],
+  # "the CLI surfaced none".
+  local evidence_json
+  printf -v evidence_json '{
+  "schema": "%s",
+  "requested_channel": %s,
+  "selected_version": %s,
+  "lookup_time_utc": %s,
+  "lookup_eligible_channels": null,
+  "cli_version": %s,
+  "create_http_status": %s,
+  "create_error_code": %s
+}
+' \
+    "${PROVISION_VERSION_SELECTION_SCHEMA}" \
+    "$(pvs_json_string "$(pvs_channel_token "${raw_channel}")")" \
+    "$(pvs_json_string "$(pvs_version_token "${raw_version}")")" \
+    "$(pvs_json_string "$(pvs_timestamp_token "${raw_lookup_time}")")" \
+    "$(pvs_json_string "$(pvs_cli_version_token "${raw_cli_version}")")" \
+    "$(pvs_json_number "$(pvs_create_http_status "${create_output}")")" \
+    "$(pvs_json_string "$(pvs_create_error_code "${create_output}")")"
+
+  # Stage beside the destination and rename, so a partial write can never
+  # surface as a malformed artifact and the symlink check cannot be raced. The
+  # staged file holds the rendered artifact only -- no raw CLI output is ever
+  # written under ARTIFACT_DIR -- and it is removed on every failure path.
+  local staged=""
+  staged=$(mktemp "${artifact_dir}/.${PROVISION_VERSION_SELECTION_NAME}.XXXXXX" 2>/dev/null) || staged=""
+  if [[ -z "${staged}" ]]; then
+    log "Skipping ${PROVISION_VERSION_SELECTION_NAME}: could not stage the artifact in ARTIFACT_DIR"
+    return 0
+  fi
+  if ! printf '%s' "${evidence_json}" > "${staged}" 2>/dev/null; then
+    rm -f "${staged}"
+    log "Skipping ${PROVISION_VERSION_SELECTION_NAME}: could not write the artifact"
+    return 0
+  fi
+  # mktemp stages the file 0600; the artifact carries no secrets and is
+  # collected by the job's artifact uploader, so give it the usual mode.
+  chmod 0644 "${staged}" 2>/dev/null || true
+  # -T so that a destination that became a directory after the check above is
+  # a plain failure rather than a move of the staged file into it.
+  if ! mv -fT "${staged}" "${evidence_path}" 2>/dev/null; then
+    rm -f "${staged}"
+    log "Skipping ${PROVISION_VERSION_SELECTION_NAME}: could not place the artifact"
+    return 0
+  fi
+  return 0
+}
+# <<< version-selection-diagnostic helpers
+
 # Record installation start time
 record_cluster "timers" "global_start" "$(date +'%s')"
 
@@ -964,6 +1191,7 @@ echo "$cmdout"
 CLUSTER_INFO_WITHOUT_MASK="$(mktemp)"
 
 # Retry logic for command execution
+# >>> create-retry loop
 retry_count=0
 max_retries=3
 exit_code=1
@@ -1005,9 +1233,31 @@ while [ $retry_count -lt $max_retries ]; do
     break
   fi
 done
+# <<< create-retry loop
 
 # Used by gather steps to generate JUnit
 echo $exit_code > "${SHARED_DIR}/install-status.txt"
+
+# >>> version-selection-diagnostic emit
+# A version was selected earlier but create rejected it: leave a small record
+# of what was asked for and what came back, because the step is about to fail
+# before it writes anything else about this attempt. Deliberately placed after
+# install-status.txt and guarded with `|| true`, so it cannot affect the
+# recorded result, the request, the retry decision or the exit status.
+if [[ ${exit_code} -ne 0 && -n "${OPENSHIFT_VERSION}" ]]; then
+  # Local version print only: --client skips the CLI's remote update check, so
+  # this adds no service call, and the timeout keeps a wedged CLI from holding
+  # up a step that has already failed. Best effort -- a CLI without the flag
+  # simply yields no version and the field is reported as null.
+  rosa_cli_version_line=$(timeout 30 rosa version --client 2>/dev/null | head -n 1 || true)
+  write_provision_version_selection \
+    "${CHANNEL_GROUP}" \
+    "${OPENSHIFT_VERSION}" \
+    "${PROVISION_VERSION_LOOKUP_TIME_UTC:-}" \
+    "${rosa_cli_version_line}" \
+    "${cmd_output:-}" || true
+fi
+# <<< version-selection-diagnostic emit
 
 # Store the cluster ID for the post steps and the cluster deprovision
 CLUSTER_INFO="${ARTIFACT_DIR}/cluster.txt"
