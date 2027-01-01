@@ -67,18 +67,10 @@ base_images:
     name: nested-environment-builder
     namespace: ci
     tag: latest
-  ocm-cli:
-    name: ocm-cli
-    namespace: ci
-    tag: latest
   recert:
     name: recert
     namespace: edge-infrastructure
     tag: release-4.19
-  rosa-aws-cli:
-    name: rosa-aws-cli
-    namespace: ci
-    tag: latest
   tests-private:
     name: tests-private
     namespace: ci
@@ -1779,52 +1771,6 @@ tests:
       enable:
       - observers-resource-watch
     workflow: baremetalds-e2e-upgrade-ovn-ipv6-runc
-- as: e2e-rosa-sts-ovn
-  cron: 30 1 * * *
-  reporter_config:
-    channel: '#rosa-prow-info'
-    job_states_to_report:
-    - success
-    - failure
-    - error
-    report_template: '{{- if eq .Status.State "success"}} :green_jenkins_circle: Job
-      *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs>
-      {{- else}} :red_jenkins_circle: Job *{{.Spec.Job}}* ended with *{{.Status.State}}*.
-      <{{.Status.URL}}|View logs> <@U0AKNPBBVT7> {{- end}}'
-  steps:
-    cluster_profile: rosa-e2e-02
-    observers:
-      enable:
-      - observers-resource-watch
-    workflow: rosa-aws-sts-conformance
-- as: e2e-rosa-hcp-ovn
-  cron: 10 1 * * *
-  reporter_config:
-    channel: '#rosa-prow-info'
-    job_states_to_report:
-    - success
-    - failure
-    - error
-    report_template: '{{- if eq .Status.State "success"}} :green_jenkins_circle: Job
-      *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs>
-      {{- else}} :red_jenkins_circle: Job *{{.Spec.Job}}* ended with *{{.Status.State}}*.
-      <{{.Status.URL}}|View logs> <@U0AKNPBBVT7> {{- end}}'
-  steps:
-    cluster_profile: rosa-e2e-01
-    env:
-      CLUSTER_SECTOR: rosa-e2e
-      ENABLE_BILLING_ACCOUNT: "yes"
-      REGION: us-west-2
-    observers:
-      enable:
-      - observers-resource-watch
-    workflow: rosa-aws-hcp-conformance
-- as: e2e-osd-ccs-gcp
-  cluster: build10
-  cron: '@daily'
-  steps:
-    cluster_profile: gcp-qe
-    workflow: osd-ccs-gcp-conformance
 - as: e2e-aws-ovn-upgrade-ipsec
   cron: 15 6 * * 5
   steps:
