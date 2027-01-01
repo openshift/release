@@ -43,6 +43,8 @@ images:
       RUN cd frontend && \
           yarn install --immutable && \
           yarn playwright install chromium
+      # make the yarn global cache writable by arbitrary CI test pod UIDs (GID 0)
+      RUN chgrp -R 0 /opt/app-root/src/.yarn && chmod -R g=u /opt/app-root/src/.yarn
     from: ocp_builder_rhel-9-base-nodejs-openshift-5.0
     inputs:
       src:

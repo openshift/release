@@ -15,7 +15,6 @@ build_root:
       RUN mkdir -p /go/src && chmod -R 777 /go
       ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
       RUN npm install -g corepack@0.36.0 && corepack enable
-      USER 1001
 canonical_go_repository: github.com/openshift/console
 images:
   items:
@@ -46,6 +45,8 @@ images:
       RUN cd frontend && \
           yarn install --immutable && \
           yarn playwright install chromium
+      # make the yarn global cache writable by arbitrary CI test pod UIDs (GID 0)
+      RUN chgrp -R 0 /opt/app-root/src/.yarn && chmod -R g=u /opt/app-root/src/.yarn
       RUN dnf install -y python3 git jq && dnf clean all
       RUN npm install -g @anthropic-ai/claude-code@2.1.273 && claude --version
     from: ocp_builder_rhel-9-base-nodejs-openshift-5.1

@@ -1,4 +1,8 @@
 base_images:
+  commitchecker:
+    name: commitchecker
+    namespace: ci
+    tag: latest
   dev-scripts:
     name: test
     namespace: ocp-kni
@@ -63,6 +67,11 @@ tests:
   container:
     from: bin
   optional: true
+- as: verify-commits
+  commands: |
+    commitchecker --start ${PULL_BASE_SHA:-main}
+  container:
+    from: commitchecker
 - always_run: false
   as: e2e-aws-ovn
   steps:
@@ -74,6 +83,30 @@ tests:
   steps:
     cluster_profile: openshift-org-aws
     workflow: openshift-e2e-aws-serial
+- always_run: false
+  as: e2e-aws-ovn-etcd-scaling
+  optional: true
+  steps:
+    cluster_profile: openshift-org-aws
+    workflow: openshift-e2e-aws-etcd-scaling
+- always_run: false
+  as: e2e-gcp-ovn-etcd-scaling
+  optional: true
+  steps:
+    cluster_profile: openshift-org-gcp
+    workflow: openshift-e2e-gcp-etcd-scaling
+- always_run: false
+  as: e2e-azure-ovn-etcd-scaling
+  optional: true
+  steps:
+    cluster_profile: openshift-org-azure
+    workflow: openshift-e2e-azure-etcd-scaling
+- always_run: false
+  as: e2e-vsphere-ovn-etcd-scaling
+  optional: true
+  steps:
+    cluster_profile: vsphere-elastic
+    workflow: openshift-e2e-vsphere-etcd-scaling
 - always_run: false
   as: e2e-aws-ovn-upgrade
   steps:
