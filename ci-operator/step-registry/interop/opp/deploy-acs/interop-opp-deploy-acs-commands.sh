@@ -1059,16 +1059,21 @@ _og_names() {
 # spec: {} drops a targetNamespaces the other writer set), which breaks the
 # adoption contract - an object this step did not create is never written.
 _og_create() {
-  # CIOP-1: marshal with jq --arg. Shell interpolation into YAML breaks on a
-  # quote or colon in the value and no parser gets to check the result.
+  # Marshal as an oc-create heredoc with YAML single-quote escaping: the
+  # cli image carries no jq, so jq --arg marshalling failed with 'jq:
+  # command not found' (rehearsal 2123113557540212736). The namespace is
+  # validated upstream (DNS-1123 label), so the escape is belt-and-braces.
   typeset _og_create_err="" _og_create_rc=0
   _og_create_err=$(mktemp)
-  jq -cn --arg ns "${ACS_NAMESPACE}" \
-    '{apiVersion:"operators.coreos.com/v1",
-      kind:"OperatorGroup",
-      metadata:{name:"rhacs-operator-group",namespace:$ns},
-      spec:{}}' |
-  ( set +x; oc create -f - 2>"${_og_create_err}" ) || _og_create_rc=$?
+  typeset _og_ns_esc=${ACS_NAMESPACE//\'/\'\'}
+  ( set +x; oc create -f - 2>"${_og_create_err}" ) <<EOF || _og_create_rc=$?
+apiVersion: operators.coreos.com/v1
+kind: OperatorGroup
+metadata:
+  name: rhacs-operator-group
+  namespace: '${_og_ns_esc}'
+spec: {}
+EOF
   if (( _og_create_rc != 0 )); then
     if [[ -s "${_og_create_err}" ]]; then
       printf '  (operatorgroup create failed: %s)\n' "$(_api_err_class "$(cat "${_og_create_err}")")" >&2
@@ -1221,26 +1226,29 @@ if oc get subscription.operators.coreos.com rhacs-operator -n "${ACS_NAMESPACE}"
 else
   # oc create (not apply): if a second writer (a live OperatorPolicy) wins
   # the race, create fails AlreadyExists and we adopt, never overwrite.
-  # CIOP-1: jq --arg marshalling (see _og_create): the channel string is a
+  # Marshal as an oc-create heredoc with YAML single-quote escaping (see
+  # _og_create): the cli image carries no jq, and the channel string is a
   # variable, so it never reaches the manifest as raw text.
   typeset _sub_create_err="" _sub_create_rc=0
   _sub_create_err=$(mktemp)
-  # PRRT_kwDOBHvUUM65TpMp: bare pipeline under set -e with pipefail exits before rc capture; disable errexit/pipefail around it
-  set +e
-  set +o pipefail
-  jq -cn --arg ns "${ACS_NAMESPACE}" --arg ch "${ACS_CHANNEL}" \
-      '{apiVersion:"operators.coreos.com/v1alpha1",
-        kind:"Subscription",
-        metadata:{name:"rhacs-operator",namespace:$ns},
-        spec:{channel:$ch,
-              installPlanApproval:"Automatic",
-              name:"rhacs-operator",
-              source:"redhat-operators",
-              sourceNamespace:"openshift-marketplace"}}' |
-      ( set +x; oc create -f - 2>"${_sub_create_err}" )
-  _sub_create_rc=${PIPESTATUS[1]:-${PIPESTATUS[0]}}
-  set -o pipefail
-  set -e
+  typeset _sub_ns_esc=${ACS_NAMESPACE//\'/\'\'}
+  typeset _sub_ch_esc=${ACS_CHANNEL//\'/\'\'}
+  # PRRT_kwDOBHvUUM65TpMp: a failed create must not exit the script before
+  # rc capture; with no pipeline the || capture is errexit-safe, so the
+  # former set +e / pipefail scaffolding around a jq pipe is gone.
+  ( set +x; oc create -f - 2>"${_sub_create_err}" ) <<EOF || _sub_create_rc=$?
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: rhacs-operator
+  namespace: '${_sub_ns_esc}'
+spec:
+  channel: '${_sub_ch_esc}'
+  installPlanApproval: Automatic
+  name: rhacs-operator
+  source: redhat-operators
+  sourceNamespace: openshift-marketplace
+EOF
   if (( _sub_create_rc != 0 )); then
     _api_quiet
     typeset _sub_create_err_text=""
