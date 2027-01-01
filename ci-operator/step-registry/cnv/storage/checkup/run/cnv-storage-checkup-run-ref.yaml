@@ -168,10 +168,20 @@ ref:
           spec:
             serviceAccountName: storage-checkup-sa
             restartPolicy: Never
+            securityContext:
+              runAsNonRoot: true
+              seccompProfile:
+                type: RuntimeDefault
             containers:
             - name: storage-checkup
               image: "__CHECKUP_IMAGE__"
               imagePullPolicy: Always
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop:
+                  - ALL
               resources:
                 requests:
                   cpu: 100m

@@ -1,0 +1,98 @@
+prowgen:
+  enable_secrets_store_csi_driver: true
+releases:
+  latest:
+    candidate:
+      product: ocp
+      stream: nightly
+      version: "5.2"
+resources:
+  '*':
+    requests:
+      cpu: 100m
+      memory: 200Mi
+tests:
+- as: hyperdisk-balanced-skip-snapshot
+  cron: 0 9 * * 1
+  steps:
+    cluster_profile: openshift-org-gcp
+    env:
+      CHECKUP_CONFIGMAP_MANIFEST: |-
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: storage-checkup-config
+          namespace: __NAMESPACE__
+        data:
+          spec.timeout: "__CHECKUP_TIMEOUT__"
+          spec.param.storageClass: "__STORAGE_CLASS__"
+          spec.param.vmiTimeout: "__CHECKUP_VMI_TIMEOUT__"
+          spec.param.numOfVMs: "__CHECKUP_NUM_VMS__"
+          spec.param.skipTeardown: "__CHECKUP_SKIP_TEARDOWN__"
+          spec.param.skipChecks: "vmSnapshot,vmRestore"
+      CHECKUP_EXPECTED_GOLDEN_IMAGE_SNAPSHOT_CLASS: csi-gce-pd-vsc-images
+      CHECKUP_EXPECTED_PROVISIONER: pd.csi.storage.gke.io
+      CHECKUP_EXPECTED_RESULTS: |-
+        {
+          "pvcBound": "^PVC \"checkup-pvc\" bound$",
+          "vmBootFromGoldenImage": "^VMI \"[^\"]+\" successfully booted$",
+          "vmVolumeClone": "^DV cloneType: snapshot$",
+          "vmHotplugVolume": "^VMI \"[^\"]+\" hotplug volume ready\\nVMI \"[^\"]+\" hotplug volume removed$",
+          "vmSnapshot": "^Skipped - listed in spec[.]param[.]skipChecks$",
+          "vmRestore": "^Skipped - listed in spec[.]param[.]skipChecks$",
+          "concurrentVMBoot": "^Boot completed on all VMs on time$"
+        }
+      CHECKUP_JOB_TIMEOUT_SECONDS: "900"
+      CHECKUP_NUM_VMS: "10"
+      CHECKUP_POST_GATHER_HOLD_SECONDS: "7200"
+      CHECKUP_REQUIRE_LIVE_MIGRATION: "true"
+      CHECKUP_SKIP_TEARDOWN: always
+      CHECKUP_STORAGE_CLASS: hyperdisk-balanced
+      CHECKUP_TIMEOUT: 10m
+      CHECKUP_VMI_TIMEOUT: 3m
+      CNV_CATALOG_IMAGE: quay.io/redhat-user-workloads/cnv-fbc-tenant/v52-cnv-fbc@sha256:83fee5bde6346029b0a085ea0f681204d38c827b4f48e73e5e42c69958bbb2ee
+      CNV_CATALOG_SOURCE: cnv-iib-catalog
+      CNV_FAIL_FAST: "true"
+      CNV_OPERATOR_CHANNEL: nightly
+      CNV_VERSION: "5.2"
+      COMPUTE_DISK_TYPE: hyperdisk-balanced
+      COMPUTE_NODE_REPLICAS: "3"
+      COMPUTE_NODE_TYPE: c3-standard-8
+      CONTROL_PLANE_DISK_TYPE: hyperdisk-balanced
+      CONTROL_PLANE_NODE_TYPE: c3-standard-4
+    pre:
+    - ref: ipi-conf-cpu-manager
+    - chain: ipi-conf-gcp
+    - ref: ipi-conf-gcp-osdisk-disktype
+    - as: colocate-gcp-workers
+      commands: |
+        set -euo pipefail
+        config="${SHARED_DIR}/install-config.yaml"
+        # ipi-conf-gcp-zones already selected zones that support the worker type.
+        # Both hosts must be in the disk's zone during a live migration.
+        zone=$(yq-v4 eval -e '.compute[0].platform.gcp.zones[0]' "${config}")
+        WORKER_ZONE="${zone}" yq-v4 eval -i '.compute[0].platform.gcp.zones = [strenv(WORKER_ZONE)]' "${config}"
+        echo "Selected ${zone} for the Hyperdisk workers"
+      from_image:
+        name: "4.18"
+        namespace: ocp
+        tag: upi-installer
+      resources:
+        requests:
+          cpu: 10m
+          memory: 100Mi
+    - ref: storage-conf-storageclass-pre-set-default-gcp-hyperdisk
+    - ref: rhcos-conf-osstream
+    - chain: ipi-install
+    - ref: cnv-storage-checkup-pull-secret
+    - ref: cnv-storage-checkup-configure-storage
+    - ref: cnv-deploy-cnv
+    - ref: cnv-storage-checkup-prepare
+    - ref: cnv-storage-checkup-snapshot-sources
+    workflow: cnv-storage-checkup-gcp
+  timeout: 5h0m0s
+zz_generated_metadata:
+  branch: main
+  org: openshift
+  repo: release
+  variant: gcp-cnv-storage-checkup
