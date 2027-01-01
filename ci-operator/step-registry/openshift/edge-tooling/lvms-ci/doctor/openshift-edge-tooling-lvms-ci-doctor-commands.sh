@@ -86,10 +86,9 @@ load_secrets() {
 atexit_handler() {
     if [[ -d "${WORKDIR:-}" ]]; then
         echo "Copying report files to the artifact directory..."
-        # Sync report files: skip project/artifact/sos dirs, enter first-level subdirs only,
-        # copy html/json/txt/log files, ignore everything else, prune empty dirs
+        # Publish reports and logs from the first level; keep working data out of artifacts.
         rsync -am --no-perms \
-            --exclude='lvm-operator/' --exclude='artifacts/' --exclude='sos*/' \
+            --exclude='lvm-operator/' --exclude='artifacts/' --exclude='sos*/' --exclude='/flakes/' \
             --include='/*/' --exclude='*/' \
             --include='*.html' --include='*.json' --include='*.txt' --include='*.log' \
             --exclude='*' \
@@ -221,5 +220,7 @@ python3 "${PLUGIN_DIR}/scripts/run-doctor.py" \
     --harness "${CI_DOCTOR_HARNESS}" \
     --model "${CI_DOCTOR_MODEL}" \
     --parallel "${CI_DOCTOR_PARALLELISM}" \
-    --pull-requests
+    --pull-requests \
+    --presubmit-flakes \
+    --presubmit-flakes-days 28
 echo "CI doctor pipeline completed"
