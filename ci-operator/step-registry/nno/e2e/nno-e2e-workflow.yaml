@@ -144,11 +144,21 @@ workflow:
       - as: nno-prepare-precompiled
         from: nvidia-ci
         cli: latest
+        run_as_script: true
         commands: |-
+          #!/bin/bash
           set -euo pipefail
           if [[ -f "${SHARED_DIR}/skip-work-steps" ]]; then
             echo "Skipping precompiled preparation: skip-work-steps is present."
             exit 0
+          fi
+          if [[ -n "${NVIDIA_CI_REHEARSAL_COMMIT:-}" ]]; then
+            pr_checkout="$(mktemp -d)"
+            git -C "${pr_checkout}" init --quiet
+            git -C "${pr_checkout}" fetch --depth=1 https://github.com/rh-ecosystem-edge/nvidia-ci.git refs/pull/881/head
+            git -C "${pr_checkout}" checkout --quiet --detach "${NVIDIA_CI_REHEARSAL_COMMIT}"
+            cd "${pr_checkout}"
+            printf 'Rehearsing nvidia-ci #881 at %s\n' "$(git rev-parse HEAD)"
           fi
           profile="${CLUSTER_PROFILE_DIR}/nno-e2e-env"
           [[ -f "${profile}" ]] || { echo "Missing nno-e2e-env" >&2; exit 1; }
@@ -180,7 +190,7 @@ workflow:
           export KUBECONFIG="${SHARED_DIR}/kubeconfig"
           NNO_STEP_ATTEMPT="${BUILD_ID:-local}-$(date +%s)-$$"
           export NNO_STEP_ATTEMPT
-          rm -f "${handoff}" "${SHARED_DIR}/skip-nno-precompiled"
+          rm -f "${handoff}" "${SHARED_DIR}/skip-nno-precompiled" "${SHARED_DIR}/nno-precompiled-attempt"
           export TEST_LABELS=deploy
           export NVIDIANETWORK_PREPARE_PRECOMPILED_ONLY=true
           export NNO_STEP_NAME=network-operator-e2e-precompiled-prepare
@@ -190,10 +200,14 @@ workflow:
             exit 0
           fi
           [[ -s "${handoff}" ]] || { echo "Preparation did not publish a selected image" >&2; exit 1; }
+          printf '%s\n' "${NNO_STEP_ATTEMPT}" > "${SHARED_DIR}/nno-precompiled-attempt"
           NVIDIANETWORK_PREPARE_PRECOMPILED_ONLY=false \
+            NVIDIANETWORK_DELETE_GPU_CLUSTER_POLICY=true \
             ARTIFACT_DIR="${ARTIFACT_DIR}/driver-cleanup" \
             make cleanup-nno-drivers
         env:
+        - name: NVIDIA_CI_REHEARSAL_COMMIT
+          default: ""
         - name: DUMP_FAILED_TESTS
         - name: NNO_SUBSCRIPTION_CHANNEL
         - name: NVIDIANETWORK_NNO_FALLBACK_CATALOGSOURCE_INDEX_IMAGE
@@ -209,60 +223,66 @@ workflow:
       - ref: nno-capture-workers
       - ref: dpf-hypervisor-secure-boot-enable
       - ref: nno-wait-for-workers
-      - as: network-operator-e2e-precompiled
-        commands: |-
+      - as: network-operator-e2e-precompiled-deploy
+        from: nvidia-ci
+        commands: |
           set -euo pipefail
           if [[ -f "${SHARED_DIR}/skip-work-steps" || -f "${SHARED_DIR}/skip-nno-precompiled" ]]; then
-            echo "Skipping precompiled tests."
+            echo "Skipping signed tests: skip marker is present."
             exit 0
           fi
-          profile="${CLUSTER_PROFILE_DIR}/nno-e2e-env"
-          [[ -f "${profile}" ]] || { echo "Missing nno-e2e-env" >&2; exit 1; }
-          requested_channel="${NNO_SUBSCRIPTION_CHANNEL:-}"
-          requested_fallback="${NVIDIANETWORK_NNO_FALLBACK_CATALOGSOURCE_INDEX_IMAGE:-}"
-          set -a
-          # shellcheck disable=SC1090
-          source "${profile}"
-          set +a
-          if [[ -n "${requested_fallback}" ]]; then
-            export NVIDIANETWORK_NNO_FALLBACK_CATALOGSOURCE_INDEX_IMAGE="${requested_fallback}"
+          if [[ -n "${NVIDIA_CI_REHEARSAL_COMMIT:-}" ]]; then
+            pr_checkout="$(mktemp -d)"
+            git -C "${pr_checkout}" init --quiet
+            git -C "${pr_checkout}" fetch --depth=1 https://github.com/rh-ecosystem-edge/nvidia-ci.git refs/pull/881/head
+            git -C "${pr_checkout}" checkout --quiet --detach "${NVIDIA_CI_REHEARSAL_COMMIT}"
+            cd "${pr_checkout}"
+            printf 'Rehearsing nvidia-ci #881 at %s\n' "$(git rev-parse HEAD)"
           fi
-          if [[ -n "${requested_channel}" ]]; then
-            export NVIDIANETWORK_SUBSCRIPTION_CHANNEL="${requested_channel}"
-            export NVIDIANETWORK_DEPLOY_FROM_BUNDLE=false
-          fi
-          # The mixed lane discovers against the same installed NNO release as before.
-          # Profile image pins must not override the selected lane or the phase handoff.
-          unset NVIDIANETWORK_OFED_DRIVER_VERSION NVIDIANETWORK_OFED_REPOSITORY NVIDIANETWORK_OFED_DRIVER_PULLSPEC
-          export TEST_FEATURES=nvidianetwork
-          export NVIDIANETWORK_CLEANUP=false
-          export NVIDIANETWORK_USE_PRECOMPILED_OFED=true
-          export NVIDIANETWORK_REUSE_NNO=true
-          export NVIDIANETWORK_RDMA_LINK_TYPE=ethernet
-          export NVIDIANETWORK_RDMA_NETWORK_TYPE=shared-device
-          export NVIDIANETWORK_RDMA_WORKLOAD_NAMESPACE=default
-          export NVIDIANETWORK_RDMA_GPUDIRECT=false
-          handoff="${SHARED_DIR}/nno-precompiled-pullspec"
-          export KUBECONFIG="${SHARED_DIR}/kubeconfig"
-          NNO_STEP_ATTEMPT="${BUILD_ID:-local}-$(date +%s)-$$"
-          export NNO_STEP_ATTEMPT
-          export NVIDIANETWORK_PREPARE_PRECOMPILED_ONLY=false
-          [[ -s "${handoff}" ]] || { echo "Missing selected precompiled image handoff" >&2; exit 1; }
-          NVIDIANETWORK_OFED_DRIVER_PULLSPEC="$(tr -d '\n' < "${handoff}")"
-          [[ -n "${NVIDIANETWORK_OFED_DRIVER_PULLSPEC}" ]] || { echo "Empty precompiled image handoff" >&2; exit 1; }
-          export NVIDIANETWORK_OFED_DRIVER_PULLSPEC
-          export TEST_LABELS='deploy || rdma-shared-dev'
-          export NNO_STEP_NAME=network-operator-e2e-precompiled
-          make run-tests
-          python3 scripts/nno/verify-precompiled-step-result.py
+          exec bash scripts/nno/run-signed-nno.sh deploy
         env:
+          - name: NVIDIA_CI_REHEARSAL_COMMIT
+            default: ""
           - name: DUMP_FAILED_TESTS
           - name: NNO_SUBSCRIPTION_CHANNEL
+          - name: NNO_USE_PREPARED_OFED
           - name: NVIDIANETWORK_NNO_FALLBACK_CATALOGSOURCE_INDEX_IMAGE
             default: ""
           - name: TEST_TRACE
           - name: VERBOSE_LEVEL
+        resources:
+          requests:
+            cpu: 2000m
+            memory: 2Gi
+        timeout: 2h0m0s
+      - ref: nno-install-gpu-operator-rdma
+      - as: network-operator-e2e-precompiled-gpudirect
         from: nvidia-ci
+        commands: |
+          set -euo pipefail
+          if [[ -f "${SHARED_DIR}/skip-work-steps" || -f "${SHARED_DIR}/skip-nno-precompiled" ]]; then
+            echo "Skipping signed tests: skip marker is present."
+            exit 0
+          fi
+          if [[ -n "${NVIDIA_CI_REHEARSAL_COMMIT:-}" ]]; then
+            pr_checkout="$(mktemp -d)"
+            git -C "${pr_checkout}" init --quiet
+            git -C "${pr_checkout}" fetch --depth=1 https://github.com/rh-ecosystem-edge/nvidia-ci.git refs/pull/881/head
+            git -C "${pr_checkout}" checkout --quiet --detach "${NVIDIA_CI_REHEARSAL_COMMIT}"
+            cd "${pr_checkout}"
+            printf 'Rehearsing nvidia-ci #881 at %s\n' "$(git rev-parse HEAD)"
+          fi
+          exec bash scripts/nno/run-signed-nno.sh gpudirect
+        env:
+          - name: NVIDIA_CI_REHEARSAL_COMMIT
+            default: ""
+          - name: DUMP_FAILED_TESTS
+          - name: NNO_SUBSCRIPTION_CHANNEL
+          - name: NNO_USE_PREPARED_OFED
+          - name: NVIDIANETWORK_NNO_FALLBACK_CATALOGSOURCE_INDEX_IMAGE
+            default: ""
+          - name: TEST_TRACE
+          - name: VERBOSE_LEVEL
         resources:
           requests:
             cpu: 2000m
@@ -277,6 +297,7 @@ workflow:
       REDFISH_INSECURE: "true"
       DPF_OPENSHIFT_VERSION: "4.22"
       NNO_SUBSCRIPTION_CHANNEL: ""
+      NNO_USE_PREPARED_OFED: "true"
       DUMP_FAILED_TESTS: "true"
       TEST_TRACE: "true"
       TIMEOUT: 120m
@@ -292,11 +313,11 @@ workflow:
     existing cluster health check runs after day-2 setup. After
     standard tests, preparation selects
     a compatible signed image, then calls nvidia-ci's cleanup-nno-drivers target
-    to stop the earlier driver workloads. The workflow
-    enables Secure Boot and waits for workers to be Ready before signed
-    deployment and shared-device RDMA tests.
-    GPUDirect is disabled for the signed phase. No matching image skips the
-    entire transition and signed phase before hardware changes.
+    to stop the earlier driver workloads and remove the GPU ClusterPolicy.
+    After enabling Secure Boot and waiting for workers, deploy the selected
+    OFED image, recreate the GPU ClusterPolicy, and run GPUDirect RDMA.
+    No matching image skips the transition and signed phase before hardware
+    changes.
     The cluster profile stays on the consuming test so the nightly and the
     manual presubmit share this workflow. A consuming test can set
     NNO_SUBSCRIPTION_CHANNEL (for example v26.7) to pin the NVIDIA Network
