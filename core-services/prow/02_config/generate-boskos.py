@@ -693,7 +693,7 @@ CONFIG = {
         'westus2': 10,
         'centralus': 10
     },
-    'aws-ecoeng-nvidia-quota-slice': {
+    'aws-ecoeng-nvidia-ci-quota-slice': {
         'us-east-1': 5,
         'us-east-2': 5,
         'us-west-1': 5,
