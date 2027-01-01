@@ -46,6 +46,120 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# >>> hcp correlation helpers
+# Pure helpers: they read stdin and the environment and write stdout only, so
+# hack/tests/rosa-gather-hcp-cr-status-commands_test.sh extracts this block and
+# exercises them directly. Keep them free of step state.
+
+# Reads a HostedCluster list on stdin and emits "<status>\t<name>\t<namespace>"
+# for the HostedCluster whose name, spec.infraID or spec.clusterID equals
+# CLUSTER_ID. Status is one of unique, ambiguous or not-found; an ambiguous
+# match still reports the first candidate, which keeps the namespace used by
+# the pre-existing dumps unchanged, while the HostedControlPlane lookup
+# requires a unique one. Exits 2 on unusable input. The cluster ID is passed
+# through the environment so it is never interpolated into the program text.
+read_hostedcluster_match() {
+  CLUSTER_ID="${CLUSTER_ID:-}" python3 -c '
+import json, os, sys
+
+cid = os.environ.get("CLUSTER_ID", "")
+try:
+    data = json.load(sys.stdin)
+except ValueError:
+    sys.exit(2)
+if not isinstance(data, dict):
+    sys.exit(2)
+
+matches = []
+for item in data.get("items") or []:
+    if not isinstance(item, dict):
+        continue
+    meta = item.get("metadata") or {}
+    spec = item.get("spec") or {}
+    if not isinstance(meta, dict) or not isinstance(spec, dict):
+        continue
+    name = meta.get("name") or ""
+    namespace = meta.get("namespace") or ""
+    if not isinstance(name, str) or not isinstance(namespace, str):
+        continue
+    if not name or not namespace:
+        continue
+    identifiers = (name, spec.get("infraID") or "", spec.get("clusterID") or "")
+    if cid and cid in identifiers and (namespace, name) not in matches:
+        matches.append((namespace, name))
+
+if len(matches) == 1:
+    print("unique\t%s\t%s" % (matches[0][1], matches[0][0]))
+elif matches:
+    print("ambiguous\t%s\t%s" % (matches[0][1], matches[0][0]))
+else:
+    print("not-found\t\t")
+'
+}
+
+# Reads a HostedControlPlane JSON object on stdin and prints the total
+# condition count on the first line, followed by one tab-separated row per
+# condition, capped at HCP_CONDITION_LIMIT. Only fixed structured fields are
+# emitted, each restricted to a safe character set and truncated; the
+# free-form condition message is never read. Exits 2 on unusable input.
+sanitize_hcp_conditions() {
+  HCP_CONDITION_LIMIT="${HCP_CONDITION_LIMIT:-64}" python3 -c '
+import json, os, re, sys
+
+try:
+    limit = int(os.environ.get("HCP_CONDITION_LIMIT", "64"))
+except ValueError:
+    limit = 64
+if limit < 0:
+    limit = 0
+
+# metav1.Condition validates reason as ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+# and type as a qualified name, so each field is held to its own alphabet
+# rather than to one permissive class.
+reason_unsafe = re.compile(r"[^A-Za-z0-9_,:]")
+name_unsafe = re.compile(r"[^A-Za-z0-9._/-]")
+stamp_unsafe = re.compile(r"[^A-Za-z0-9.:+-]")
+digit_unsafe = re.compile(r"[^0-9-]")
+
+def clean(value, pattern, maxlen):
+    if value is None or isinstance(value, (dict, list)):
+        return "-"
+    if isinstance(value, bool):
+        value = "true" if value else "false"
+    text = pattern.sub("_", str(value))[:maxlen]
+    return text or "-"
+
+try:
+    obj = json.load(sys.stdin)
+except ValueError:
+    sys.exit(2)
+if not isinstance(obj, dict):
+    sys.exit(2)
+
+status = obj.get("status")
+conditions = status.get("conditions") if isinstance(status, dict) else None
+if not isinstance(conditions, list):
+    conditions = []
+
+rows = []
+for condition in conditions:
+    if not isinstance(condition, dict):
+        continue
+    rows.append("\t".join([
+        clean(condition.get("type"), name_unsafe, 64),
+        clean(condition.get("status"), name_unsafe, 16),
+        clean(condition.get("reason"), reason_unsafe, 64),
+        clean(condition.get("observedGeneration"), digit_unsafe, 20),
+        clean(condition.get("lastTransitionTime"), stamp_unsafe, 32),
+    ]))
+
+print(len(rows))
+for row in rows[:limit]:
+    print(row)
+'
+}
+# <<< hcp correlation helpers
+
 COLLECTION_REASON=""
 DUMP_SUCCESS_COUNT=0
 MC_DUMP_SUCCESS_COUNT=0
@@ -239,35 +353,42 @@ if ! setup_backplane_access; then
   fi
 fi
 
-# ---- discover HC namespace on the management cluster ------------------------
+# ---- discover the HostedCluster on the management cluster -------------------
 
 log "Discovering HostedCluster namespace on the management cluster..."
 HC_NS=""
+HC_NAME=""
+HC_MATCH_STATUS="no-hostedcluster-listing"
+HCP_NS=""
+HCP_NAME=""
 
 hc_json=$(oc get hostedclusters.hypershift.openshift.io -A -o json 2>/dev/null) || true
 if [[ -n "${hc_json}" ]]; then
-  HC_NS=$(echo "${hc_json}" | python3 -c "
-import sys, json
-data = json.load(sys.stdin)
-cid = '${CLUSTER_ID}'
-for item in data.get('items', []):
-    meta = item.get('metadata', {})
-    name = meta.get('name', '')
-    ns = meta.get('namespace', '')
-    spec = item.get('spec', {})
-    infra_id = spec.get('infraID', '')
-    cluster_id = spec.get('clusterID', '')
-    # Match on name, infraID, or clusterID
-    if cid in (name, infra_id, cluster_id):
-        print(ns)
-        break
-" 2>/dev/null) || true
+  if hc_match=$(read_hostedcluster_match <<<"${hc_json}" 2>/dev/null); then
+    IFS=$'\t' read -r HC_MATCH_STATUS HC_NAME HC_NS <<<"${hc_match}"
+  else
+    HC_MATCH_STATUS="unparsable-hostedcluster-listing"
+    HC_NAME=""
+    HC_NS=""
+  fi
 fi
 
 if [[ -n "${HC_NS}" ]]; then
   log "Found HC namespace: ${HC_NS}"
 else
-  log "WARNING: Could not determine HC namespace -- dumping CRs from all namespaces"
+  log "WARNING: Could not determine HC namespace (${HC_MATCH_STATUS}) -- dumping CRs from all namespaces"
+fi
+
+if [[ "${HC_MATCH_STATUS}" == "unique" && -n "${HC_NS}" && -n "${HC_NAME}" ]]; then
+  # HyperShift names the control-plane namespace after the HostedCluster's own
+  # namespace and name, replacing dots in the name with dashes:
+  # https://github.com/openshift/hypershift/blob/main/pkg/manifests/manifests.go
+  # The HostedControlPlane in that namespace carries the HostedCluster's name.
+  HCP_NS="${HC_NS}-${HC_NAME//./-}"
+  HCP_NAME="${HC_NAME}"
+  log "Derived HCP namespace: ${HCP_NS}"
+else
+  log "WARNING: No unique HostedCluster match (${HC_MATCH_STATUS}) -- no HCP target"
 fi
 
 # ---- helper: dump a CR to a file -------------------------------------------
@@ -293,16 +414,111 @@ dump_cr() {
   fi
 }
 
+# ---- helper: summarize the matched HostedControlPlane's conditions ---------
+
+# Bounded, best-effort summary of the matched HostedControlPlane's conditions,
+# written to hostedcontrolplane-conditions.txt. Only the fixed structured
+# fields sanitize_hcp_conditions emits are recorded; free-form condition
+# messages, the spec, any credential-bearing field and operator logs are
+# deliberately excluded. This is additive diagnostics: it reads only the
+# already-targeted HostedControlPlane, never a cluster-wide listing, and does
+# not affect the dump counters that gate the collection status.
+HCP_CONDITIONS_FILE="${CR_DIR}/hostedcontrolplane-conditions.txt"
+# Neither knob is declared in the step's ref, so ci-operator cannot inject
+# them; they are constants. HCP_CONDITION_LIMIT is the default built into
+# sanitize_hcp_conditions as well, so the two stay in step.
+HCP_CONDITION_LIMIT=64
+HCP_LOOKUP_TIMEOUT="30s"
+
+# Writes the fixed header of the summary file, truncating any earlier content.
+# collect_hcp_condition_summary appends the condition table after it.
+write_hcp_summary_header() {
+  local status="$1" reason="$2" total="$3" emitted="$4"
+  {
+    printf 'status: %s\n' "${status}"
+    printf 'reason: %s\n' "${reason}"
+    printf 'namespace: %s\n' "${HCP_NS:--}"
+    printf 'name: %s\n' "${HCP_NAME:--}"
+    printf 'conditions: %s\n' "${total}"
+    printf 'emitted: %s\n' "${emitted}"
+  } > "${HCP_CONDITIONS_FILE}"
+}
+
+collect_hcp_condition_summary() {
+  local hcp_json="" summary="" total="" rows="" emitted=0 rc=0
+
+  if [[ -z "${HCP_NS}" || -z "${HCP_NAME}" ]]; then
+    write_hcp_summary_header "missing-target" "${HC_MATCH_STATUS}" 0 0
+    log "  HCP condition summary: missing target (${HC_MATCH_STATUS})"
+    return 0
+  fi
+
+  log "  Summarizing HostedControlPlane conditions in ${HCP_NS}..."
+  hcp_json=$(oc get hostedcontrolplanes.hypershift.openshift.io "${HCP_NAME}" \
+    -n "${HCP_NS}" --request-timeout="${HCP_LOOKUP_TIMEOUT}" --ignore-not-found -o json 2>/dev/null) || rc=$?
+  if [[ "${rc}" -ne 0 ]]; then
+    # Covers denied access, request timeouts and other API errors. The error
+    # text is not copied into the artifact.
+    write_hcp_summary_header "lookup-failed" "hostedcontrolplane-lookup-failed" 0 0
+    log "  HCP condition summary: lookup failed"
+    return 0
+  fi
+  # --ignore-not-found reports a missing object as empty output with exit 0.
+  if [[ -z "${hcp_json//[[:space:]]/}" ]]; then
+    write_hcp_summary_header "not-found" "no-hostedcontrolplane-in-namespace" 0 0
+    log "  HCP condition summary: no HostedControlPlane ${HCP_NAME} in ${HCP_NS}"
+    return 0
+  fi
+
+  if ! summary=$(sanitize_hcp_conditions <<<"${hcp_json}" 2>/dev/null); then
+    write_hcp_summary_header "lookup-failed" "unparsable-hostedcontrolplane-response" 0 0
+    log "  HCP condition summary: unparsable response"
+    return 0
+  fi
+
+  # The first line is the total condition count; the rest are the rows kept
+  # under HCP_CONDITION_LIMIT. An empty condition list is reported only when
+  # the total is zero, so a truncated-away table is never mistaken for one.
+  total="${summary%%$'\n'*}"
+  rows="$(tail -n +2 <<<"${summary}")"
+  if [[ "${total}" == "0" ]]; then
+    write_hcp_summary_header "empty" "no-conditions-reported" 0 0
+    log "  HCP condition summary: no conditions reported"
+    return 0
+  fi
+
+  emitted=0
+  [[ -z "${rows}" ]] || emitted="$(wc -l <<<"${rows}" | tr -d '[:space:]')"
+  write_hcp_summary_header "ok" "collected" "${total}" "${emitted}"
+  if [[ -n "${rows}" ]]; then
+    {
+      printf 'TYPE\tSTATUS\tREASON\tOBSERVEDGENERATION\tLASTTRANSITIONTIME\n'
+      printf '%s\n' "${rows}"
+    } >> "${HCP_CONDITIONS_FILE}"
+  fi
+  log "  HCP condition summary: ${emitted} of ${total} conditions"
+}
+
 # ---- MC-level HyperShift CRs -----------------------------------------------
 
 log "--- Management Cluster HyperShift CR collection ---"
 
 dump_cr "hostedclusters.hypershift.openshift.io" "hostedclusters.yaml" "${HC_NS}"
+# Deliberately still the HostedCluster namespace. HostedControlPlanes live in
+# the derived control-plane namespace, but retargeting this raw `-o yaml` dump
+# there would start exporting the whole object -- spec, free-form condition
+# messages and secret references -- into a publicly retained artifact. The
+# control plane's state is published through the bounded, sanitized summary in
+# collect_hcp_condition_summary instead. Keeping the target also keeps this
+# long-standing artifact's contents unchanged for anyone reading it.
 dump_cr "hostedcontrolplanes.hypershift.openshift.io" "hostedcontrolplanes.yaml" "${HC_NS}"
 dump_cr "nodepools.hypershift.openshift.io" "nodepools.yaml" "${HC_NS}"
 dump_cr "machines.cluster.x-k8s.io" "machines.yaml" "${HC_NS}"
 dump_cr "machinedeployments.cluster.x-k8s.io" "machinedeployments.yaml" "${HC_NS}"
 dump_cr "machinehealthchecks.cluster.x-k8s.io" "machinehealthchecks.yaml" "${HC_NS}"
+
+log "--- HostedControlPlane condition summary ---"
+collect_hcp_condition_summary
 
 # ---- Backup / Velero CRs ---------------------------------------------------
 
