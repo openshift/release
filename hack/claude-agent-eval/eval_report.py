@@ -69,10 +69,15 @@ def eval_card(entry):
     if entry["artifact_dir"]:
         links.append(artifact_link(entry["artifact_dir"], "All artifacts"))
     failure = (f'<p class="failure">{escape(entry["failure"])}</p>' if entry["failure"] else "")
+    # Summaries written before warnings were recorded have no warnings key.
+    notes = entry.get("warnings") or []
+    warnings = ('<div class="warnings-block" role="note"><p class="warnings-label">Warnings</p>'
+                '<ul class="warnings">' + "".join(f"<li>{escape(note)}</li>" for note in notes)
+                + '</ul></div>' if notes else "")
     run = escape(entry["run_id"] or "Not started")
     return ('<section class="section"><div class="eval-heading">'
             f'<h2>{escape(entry["config"])}</h2>{badge(entry["status"])}</div>'
-            f'<p class="run-id">RUN <code>{run}</code></p>{failure}'
+            f'<p class="run-id">RUN <code>{run}</code></p>{failure}{warnings}'
             + ('<nav class="artifact-links" aria-label="Eval artifacts">' + "".join(links) + '</nav>'
                if links else '<p class="report-note">No artifacts available.</p>') + '</section>')
 
@@ -86,6 +91,9 @@ def render_report(summary, *, link_json=True):
                     f'{label}</span>{escape(str(counts[key]))}</span>'
                     for key, label in (("selected", "Evaluations"), ("passed", "Passed"),
                                        ("failed", "Failed"), ("not_run", "Not run")))
+    if warning_count := sum(len(entry.get("warnings") or []) for entry in summary["evals"]):
+        chips += ('<span class="meta-chip warnings-chip"><span class="meta-label">Warnings</span>'
+                  f'{warning_count}</span>')
     links = [artifact_link("evals-summary.json", "JSON summary")] if link_json else []
     if log := summary["artifacts"].get("harness_install_log"):
         links.append(artifact_link(log, "Harness installation log"))

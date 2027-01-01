@@ -509,7 +509,9 @@ def summary_data(artifacts, entries, errors):
                             "failure": entry["failure"] or None,
                             "artifact_dir": directory.as_posix() + "/"
                             if (artifacts / directory).is_dir() else None,
-                            "artifacts": files})
+                            "artifacts": files,
+                            # Informational only: warnings never change a status.
+                            "warnings": list(entry.get("warnings") or [])})
     install_log = "runner/harness-install.log"
     return {"schema_version": 1, "status": status,
             "counts": {"selected": len(entries), "passed": counts["passed"],
@@ -692,6 +694,10 @@ def preflight_evals(repo, entries, files, artifacts, harness, temporary, env,  #
         result_path = Path(temporary) / f"{record['name']}.json"
         try:
             resolved = read_eval(repo, entry, harness, result_path, eval_artifacts, env, deadline)
+            # Harness config warnings are reported, never treated as failures.
+            record["warnings"] = list(resolved["warnings"])
+            for warning in record["warnings"]:
+                print(f"WARN {entry.config}: {warning}", flush=True)
             cases = select_cases(repo, entry, files, resolved["config_chain"]) or ()
             plans.append(EvalPlan(entry.config, resolved["settings"], resolved["model"],
                                   entry.parallelism, entry.max_turns, entry.setup_script,
@@ -712,7 +718,7 @@ def run_evals(repo, entries, files, artifacts, env, *, deadline=None):  # pylint
     deadline = deadline if deadline is not None else time.monotonic() + STEP_TIMEOUT
     results, errors = [], []
     index = [{"config": entry.config, "name": artifact_name(entry.config),
-              "run_id": "", "status": "not run", "failure": ""} for entry in entries]
+              "run_id": "", "status": "not run", "failure": "", "warnings": []} for entry in entries]
     runs = Path(env.get("AGENT_EVAL_RUNS_DIR") or "eval/runs")
     if not runs.is_absolute():
         runs = repo / runs

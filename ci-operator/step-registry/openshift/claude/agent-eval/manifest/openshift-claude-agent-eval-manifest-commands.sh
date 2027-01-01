@@ -502,6 +502,7 @@ import json
 import re
 import urllib.error
 import urllib.request
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 import sys
@@ -592,6 +593,7 @@ class ResolvedConfig:  # pylint: disable=too-many-instance-attributes
     config_chain: tuple
     skill: Optional[str]
     harness_config: object
+    warnings: tuple = ()
 
     def as_dict(self):
         """Return the versioned bridge contract without dataclass internals."""
@@ -604,6 +606,7 @@ class ResolvedConfig:  # pylint: disable=too-many-instance-attributes
             "dataset_path": self.dataset_path,
             "config_chain": list(self.config_chain),
             "skill": self.skill,
+            "warnings": list(self.warnings),
         }
 
 
@@ -682,6 +685,32 @@ def _resolve_skill(identity, harness_config):
     return skill
 
 
+def _warning_text(warning):
+    """A stable one-line label for a captured warning, safe to encode as UTF-8."""
+    text = f"{warning.category.__name__}: {warning.message}"
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+def _load_harness_config(harness_config_module, config_path):
+    """Run EvalConfig.from_yaml() and return its config and the warnings it emitted.
+
+    Every warning is recorded, such as a DeprecationWarning for a renamed key
+    that the default filters would hide, so the runner can surface it. Each is
+    still written to stderr, which the runner keeps as config-resolution.log,
+    even when from_yaml() raises. Warnings never fail resolution.
+    """
+    captured = []
+    try:
+        with warnings.catch_warnings(record=True) as captured:
+            warnings.simplefilter("always")
+            harness_config = harness_config_module.EvalConfig.from_yaml(config_path)
+    finally:
+        for warning in captured:
+            warnings.showwarning(warning.message, warning.category, warning.filename, warning.lineno,
+                                 file=sys.stderr, line=warning.line)
+    return harness_config, tuple(dict.fromkeys(_warning_text(warning) for warning in captured))
+
+
 def resolve_config(harness, repo, config):
     """Resolve and validate one original config path using the harness APIs."""
     repo = Path(repo).resolve()
@@ -708,7 +737,7 @@ def resolve_config(harness, repo, config):
     # explicit null must not become the no-threshold default.
     validate_thresholds(merged.get("thresholds", {}))
     try:
-        harness_config = harness_config_module.EvalConfig.from_yaml(config_path)
+        harness_config, config_warnings = _load_harness_config(harness_config_module, config_path)
     except Exception as error:  # the harness owns structured eval validation
         raise EvalError(f"{identity}: EvalConfig.from_yaml() failed: {type(error).__name__}: {error}") from error
 
@@ -747,7 +776,7 @@ def resolve_config(harness, repo, config):
             raise EvalError(f"{identity}: harness could not resolve dataset.path: {error}") from error
 
     resolved = ResolvedConfig(identity, model, eval_name, {"thresholds": thresholds},
-                              dataset_path, config_chain, skill, harness_config)
+                              dataset_path, config_chain, skill, harness_config, config_warnings)
     try:
         encoded = json.dumps(resolved.as_dict(), ensure_ascii=False, allow_nan=False)
         if json.loads(encoded) != resolved.as_dict():
@@ -759,9 +788,10 @@ def resolve_config(harness, repo, config):
 
 def validate_resolution_result(document, repo, config, eval_cases_dir=""):
     """Validate the child's result file before it enters an eval plan."""
-    if not isinstance(document, dict) or set(document) != {
-            "schema_version", "config", "model", "eval_name", "settings", "dataset_path", "config_chain",
-            "skill"}:
+    required = {"schema_version", "config", "model", "eval_name", "settings", "dataset_path", "config_chain",
+                "skill"}
+    # warnings is optional: a result without it has no warnings.
+    if not isinstance(document, dict) or set(document) not in (required, required | {"warnings"}):
         raise EvalError("config resolver returned an incompatible result schema")
     version = document["schema_version"]
     if not isinstance(version, int) or isinstance(version, bool) or version != RESULT_SCHEMA_VERSION:
@@ -803,8 +833,12 @@ def validate_resolution_result(document, repo, config, eval_cases_dir=""):
     skill = document["skill"]
     if skill is not None and (not isinstance(skill, str) or not skill.strip()):
         raise EvalError("config resolver returned an invalid skill")
+    config_warnings = document.get("warnings", [])
+    if not isinstance(config_warnings, list) or not all(isinstance(item, str) for item in config_warnings):
+        raise EvalError("config resolver returned invalid warnings")
     return {"model": model, "eval_name": eval_name, "settings": {"thresholds": thresholds},
-            "dataset_path": dataset_path, "config_chain": tuple(chain), "skill": skill}
+            "dataset_path": dataset_path, "config_chain": tuple(chain), "skill": skill,
+            "warnings": list(config_warnings)}
 
 
 def _write_result(destination, document):
@@ -1349,7 +1383,9 @@ def summary_data(artifacts, entries, errors):
                             "failure": entry["failure"] or None,
                             "artifact_dir": directory.as_posix() + "/"
                             if (artifacts / directory).is_dir() else None,
-                            "artifacts": files})
+                            "artifacts": files,
+                            # Informational only: warnings never change a status.
+                            "warnings": list(entry.get("warnings") or [])})
     install_log = "runner/harness-install.log"
     return {"schema_version": 1, "status": status,
             "counts": {"selected": len(entries), "passed": counts["passed"],
@@ -1532,6 +1568,10 @@ def preflight_evals(repo, entries, files, artifacts, harness, temporary, env,  #
         result_path = Path(temporary) / f"{record['name']}.json"
         try:
             resolved = read_eval(repo, entry, harness, result_path, eval_artifacts, env, deadline)
+            # Harness config warnings are reported, never treated as failures.
+            record["warnings"] = list(resolved["warnings"])
+            for warning in record["warnings"]:
+                print(f"WARN {entry.config}: {warning}", flush=True)
             cases = select_cases(repo, entry, files, resolved["config_chain"]) or ()
             plans.append(EvalPlan(entry.config, resolved["settings"], resolved["model"],
                                   entry.parallelism, entry.max_turns, entry.setup_script,
@@ -1552,7 +1592,7 @@ def run_evals(repo, entries, files, artifacts, env, *, deadline=None):  # pylint
     deadline = deadline if deadline is not None else time.monotonic() + STEP_TIMEOUT
     results, errors = [], []
     index = [{"config": entry.config, "name": artifact_name(entry.config),
-              "run_id": "", "status": "not run", "failure": ""} for entry in entries]
+              "run_id": "", "status": "not run", "failure": "", "warnings": []} for entry in entries]
     runs = Path(env.get("AGENT_EVAL_RUNS_DIR") or "eval/runs")
     if not runs.is_absolute():
         runs = repo / runs
@@ -2143,10 +2183,15 @@ def eval_card(entry):
     if entry["artifact_dir"]:
         links.append(artifact_link(entry["artifact_dir"], "All artifacts"))
     failure = (f'<p class="failure">{escape(entry["failure"])}</p>' if entry["failure"] else "")
+    # Summaries written before warnings were recorded have no warnings key.
+    notes = entry.get("warnings") or []
+    warnings = ('<div class="warnings-block" role="note"><p class="warnings-label">Warnings</p>'
+                '<ul class="warnings">' + "".join(f"<li>{escape(note)}</li>" for note in notes)
+                + '</ul></div>' if notes else "")
     run = escape(entry["run_id"] or "Not started")
     return ('<section class="section"><div class="eval-heading">'
             f'<h2>{escape(entry["config"])}</h2>{badge(entry["status"])}</div>'
-            f'<p class="run-id">RUN <code>{run}</code></p>{failure}'
+            f'<p class="run-id">RUN <code>{run}</code></p>{failure}{warnings}'
             + ('<nav class="artifact-links" aria-label="Eval artifacts">' + "".join(links) + '</nav>'
                if links else '<p class="report-note">No artifacts available.</p>') + '</section>')
 
@@ -2160,6 +2205,9 @@ def render_report(summary, *, link_json=True):
                     f'{label}</span>{escape(str(counts[key]))}</span>'
                     for key, label in (("selected", "Evaluations"), ("passed", "Passed"),
                                        ("failed", "Failed"), ("not_run", "Not run")))
+    if warning_count := sum(len(entry.get("warnings") or []) for entry in summary["evals"]):
+        chips += ('<span class="meta-chip warnings-chip"><span class="meta-label">Warnings</span>'
+                  f'{warning_count}</span>')
     links = [artifact_link("evals-summary.json", "JSON summary")] if link_json else []
     if log := summary["artifacts"].get("harness_install_log"):
         links.append(artifact_link(log, "Harness installation log"))
@@ -2344,6 +2392,7 @@ cat > "${runner_dir}/eval-report.css" <<'PYTHON_SOURCE_8'
   --warning: #d97706;
   --warning-soft: #fef3c7;
   --warning-border: #fcd34d;
+  --warning-text: #92400e;
   --neutral-soft: #f1f5f9;
   --neutral-border: #cbd5e1;
   --code-bg: #eef2f7;
@@ -2384,6 +2433,7 @@ cat > "${runner_dir}/eval-report.css" <<'PYTHON_SOURCE_8'
   --warning: #fbbf24;
   --warning-soft: #78350f;
   --warning-border: #92400e;
+  --warning-text: #fde68a;
   --neutral-soft: #1e293b;
   --neutral-border: #334155;
   --code-bg: #1e293b;
@@ -2442,6 +2492,12 @@ a:hover { text-decoration: underline; }
 .failure { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--danger); }
 .runner-errors { border-left-color: var(--danger); }
 .runner-errors li { overflow-wrap: anywhere; }
+.warnings-block { margin: .8em 0 0; padding: .6em .9em; background: var(--warning-soft); border: 1px solid var(--warning-border); border-left: 4px solid var(--warning); border-radius: 6px; }
+.warnings-label { margin: 0 0 .3em; font-size: .78em; font-weight: 700; text-transform: uppercase; letter-spacing: .07em; color: var(--warning-text); }
+.warnings { margin: 0; padding-left: 1.2em; color: var(--text); font-size: .92em; }
+.warnings li { white-space: pre-wrap; overflow-wrap: anywhere; }
+.meta-chip.warnings-chip { background: var(--warning-soft); border-color: var(--warning-border); }
+.meta-chip.warnings-chip .meta-label { color: var(--warning-text); }
 .summary-links { display: flex; gap: 1.3em; flex-wrap: wrap; margin-top: 1em; }
 .report-note { color: var(--text-muted); font-size: .9em; }
 @media (max-width: 600px) { body { padding: 1em; } .section { padding: 1em; } .eval-heading { flex-direction: column; gap: .5em; } }
