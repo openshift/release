@@ -1,12 +1,70 @@
+base_images:
+  tls-scanner-tool:
+    name: "4.22"
+    namespace: ocp
+    tag: tls-scanner-tool
 build_root:
   project_image:
     dockerfile_literal: |
       FROM docker.io/library/rust:1.95-bookworm
       RUN rustup component add rustfmt
+images:
+  items:
+  - dockerfile_literal: |
+      FROM docker.io/library/rust:1.95-bookworm AS builder
+      RUN echo "deb http://deb.debian.org/debian bookworm-backports main" > /etc/apt/sources.list.d/backports.list \
+          && apt-get update && apt-get install -y --no-install-recommends \
+            build-essential clang libclang-dev libz3-dev pkg-config libssl-dev curl \
+          && apt-get install -y --no-install-recommends -t bookworm-backports g++-13 gcc-13 \
+          && rm -rf /var/lib/apt/lists/*
+      # z3 (vendored-z3) needs a C++20 <format> header; bookworm's default g++-12
+      # doesn't have it, so build with g++-13 from bookworm-backports instead.
+      ENV CXX=/usr/bin/g++-13 CC=/usr/bin/gcc-13
+      # z3-sys needs CMake >= 3.26; bookworm's apt package is 3.25.1.
+      RUN curl -fsSL https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-linux-x86_64.tar.gz \
+            | tar -xz -C /opt \
+          && ln -sf /opt/cmake-3.31.6-linux-x86_64/bin/cmake /usr/local/bin/cmake \
+          && ln -sf /opt/cmake-3.31.6-linux-x86_64/bin/ctest /usr/local/bin/ctest
+      WORKDIR /build
+      COPY Cargo.toml Cargo.lock ./
+      COPY .cargo/ .cargo/
+      COPY crates/ crates/
+      COPY proto/ proto/
+      COPY providers/ providers/
+      COPY tests/policy-conformance/ tests/policy-conformance/
+      RUN cargo build --release --package openshell-gateway \
+            --no-default-features --features defaults-without-telemetry,vendored-z3
+
+      FROM gcr.io/distroless/cc-debian13:nonroot
+      COPY --from=builder /build/target/release/openshell-gateway /usr/local/bin/openshell-gateway
+      USER 1000:1000
+      EXPOSE 8080
+      ENTRYPOINT ["/usr/local/bin/openshell-gateway"]
+      CMD ["--bind-address", "0.0.0.0", "--port", "8080"]
+    to: openshell-gateway
+  - dockerfile_literal: |
+      FROM docker.io/library/rust:1.95-bookworm AS builder
+      RUN apt-get update && apt-get install -y --no-install-recommends \
+            build-essential clang libclang-dev libz3-dev cmake pkg-config libssl-dev \
+          && rm -rf /var/lib/apt/lists/*
+      WORKDIR /build
+      COPY Cargo.toml Cargo.lock ./
+      COPY .cargo/ .cargo/
+      COPY crates/ crates/
+      COPY proto/ proto/
+      COPY providers/ providers/
+      COPY tests/policy-conformance/ tests/policy-conformance/
+      RUN cargo build --release --package openshell-supervisor
+
+      FROM gcr.io/distroless/base-nossl-debian13
+      COPY --chmod=0555 --from=builder /build/target/release/openshell-supervisor /openshell-supervisor
+      USER 65534:65534
+      ENTRYPOINT ["/openshell-supervisor"]
+    to: openshell-supervisor
 resources:
   '*':
     limits:
-      memory: 4Gi
+      memory: 8Gi
     requests:
       cpu: 100m
       memory: 200Mi
@@ -15,6 +73,82 @@ tests:
   commands: cargo fmt --all -- --check
   container:
     from: src
+- as: openshell-gateway-tls-scanner
+  cluster_claim:
+    architecture: amd64
+    cloud: aws
+    owner: opendatahub
+    product: ocp
+    timeout: 1h0m0s
+    version: "4.20"
+  steps:
+    allow_best_effort_post_steps: true
+    allow_skip_on_success: true
+    env:
+      PQC_CHECK: "true"
+      SCAN_NAMESPACE: openshell-tls-scan
+      SCANNER_NAMESPACE: openshell-tls-scan
+    pre:
+    - ref: ipi-install-rbac
+    test:
+    - as: install-agent-sandbox
+      cli: latest
+      commands: |
+        set -euo pipefail
+        bash e2e/support/install-agent-sandbox.sh
+      from: src
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
+      timeout: 10m0s
+    - as: deploy-gateway
+      cli: latest
+      commands: |
+        set -euo pipefail
+
+        curl -fsSL -o /tmp/get_helm.sh https://raw.githubusercontent.com/helm/helm/master/scripts/get-helm-3
+        chmod 700 /tmp/get_helm.sh
+        /tmp/get_helm.sh --version v3.17.3
+
+        split_image() {
+          local img="$1" var="$2"
+          local repo_tag="${img#*/}"
+          printf -v "${var}_registry" '%s' "${img%%/*}"
+          printf -v "${var}_repo" '%s' "${repo_tag%:*}"
+          printf -v "${var}_tag" '%s' "${repo_tag##*:}"
+        }
+        split_image "${GATEWAY_IMAGE}" gw
+        split_image "${SUPERVISOR_IMAGE}" sup
+
+        helm install openshell deploy/helm/openshell \
+          --namespace openshell-tls-scan --create-namespace \
+          --values deploy/helm/openshell/ci/values-skaffold.yaml \
+          --values deploy/helm/openshell/ci/values-openshift-scc.yaml \
+          --set server.disableTls=false \
+          --set gateway.image.registry="${gw_registry}" \
+          --set gateway.image.repository="${gw_repo}" \
+          --set gateway.image.tag="${gw_tag}" \
+          --set supervisor.image.registry="${sup_registry}" \
+          --set supervisor.image.repository="${sup_repo}" \
+          --set supervisor.image.tag="${sup_tag}" \
+          --wait --timeout 10m
+
+        oc wait --for=condition=Ready pod -l app.kubernetes.io/name=openshell,app.kubernetes.io/instance=openshell \
+          -n openshell-tls-scan --timeout=120s
+      dependencies:
+      - env: GATEWAY_IMAGE
+        name: openshell-gateway
+      - env: SUPERVISOR_IMAGE
+        name: openshell-supervisor
+      from: src
+      resources:
+        requests:
+          cpu: 200m
+          memory: 500Mi
+      timeout: 15m0s
+    - ref: tls-scanner-run
+    workflow: generic-claim
 zz_generated_metadata:
   branch: main
   org: opendatahub-io
