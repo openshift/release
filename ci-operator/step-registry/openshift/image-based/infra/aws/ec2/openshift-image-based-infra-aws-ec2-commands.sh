@@ -383,6 +383,9 @@ Resources:
 
   RHELInstance:
     Type: AWS::EC2::Instance
+    # The instance has a public address, so the gateway cannot be detached while it exists.
+    # With this, CloudFormation deletes the instance first and one delete-stack call completes.
+    DependsOn: RHELGatewayAttachment
     Properties:
       ImageId: !Ref AmiId
       LaunchTemplate:
@@ -464,6 +467,7 @@ for az in "${ZONE_CANDIDATES[@]}"; do
   aws --region "${REGION}" cloudformation create-stack --stack-name "${stack_name}" \
     --template-body "file://${cf_tpl_file}" \
     --capabilities CAPABILITY_NAMED_IAM \
+    --tags Key=created-by,Value=openshift-image-based-infra-aws-ec2 \
     --parameters \
       ParameterKey=HostInstanceType,ParameterValue="${instance_type}" \
       ParameterKey=Machinename,ParameterValue="${machine_name}" \
