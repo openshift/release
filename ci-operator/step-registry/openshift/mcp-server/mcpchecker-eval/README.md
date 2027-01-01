@@ -62,11 +62,20 @@ Artifacts written to `${ARTIFACT_DIR}`: `mcpchecker-out.json` and `junit_mcpchec
 For toolset periodics, set `EVAL_SUITE` to the suite name as well as the matching
 `EVAL_CONFIG`, `EVAL_LABEL_SELECTOR`, and `TOOLSETS`. The eval step installs
 missing Argo CD CRDs or Tekton Pipelines and runs the NetObserv mock with
-cleanup on exit. OVN-Kubernetes requires running `ovnkube-node` pods. Kiali
-and KubeVirt require team-managed cluster setup and are not scheduled in the
-release-1.0 toolset periodics. The `core` suite retains its previous storage
-setup; its resize-PVC task needs the `csi-hostpath-sc` StorageClass to run
-successfully.
+cleanup on exit. OVN-Kubernetes requires running `ovnkube-node` pods. KubeVirt still needs
+the dedicated vertex-kubevirt chain (CNV deploy). The `core` suite retains
+its previous storage setup; its resize-PVC task needs the `csi-hostpath-sc`
+StorageClass to run successfully.
+
+The `kiali` suite installs OSSM/Sail operators, patches the Kiali operator
+`Subscription` so `KIALI_CR_ALLOWED_NAMESPACES=**` (the Kiali CR lives in
+`istio-system`), then runs `ossm-install-istio`, Bookinfo, and a short readiness
+warmup (deployments + traffic generator + `BOOKINFO_METRICS_WARMUP_SECONDS`, default
+120s). It port-forwards the Kiali console to `localhost:20001` for the MCP toolset
+config and runs `make clean-kiali-openshift` on exit. Use `TOOLSETS=core,config,ossm`
+(the server registers the Kiali tools under the `ossm` toolset name on release-1.0).
+CI-only Kiali/OSSM helpers (subscription patch, pinned `envsubst` for Bookinfo `-tg`
+in non-root `src` pods) live in the eval `*-commands.sh`.
 
 ## Usage
 
