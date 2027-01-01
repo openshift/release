@@ -1,0 +1,48 @@
+ref:
+  as: redhat-lp-chaos-lp-cnv-mcp-worker-wait
+  from_image:
+    namespace: ocp
+    name: cli-jq
+    tag: latest
+  commands: redhat-lp-chaos-lp-cnv-mcp-worker-wait-commands.sh
+  # Covers the largest accepted LPC_LP_CNV__MCP__WAIT_TIMEOUT (60m) plus one
+  # bounded read and the bounded failure diagnostics, so the script reports
+  # before it is killed. The grace period covers an in-flight read on abort.
+  timeout: 1h5m0s
+  grace_period: 2m0s
+  env:
+  - name: LPC_LP_CNV__MCP__WAIT_TIMEOUT
+    default: 45m
+    documentation: >-
+      Maximum time to wait for the worker MachineConfigPool to converge, as
+      <N>s, <N>m or <N>h. Values above 60m are rejected. The 45m default keeps
+      room in a 4h job timeout for the remaining test and post steps; review
+      the job timeout before raising it.
+  - name: LPC_LP_CNV__MCP__POLL_INTERVAL
+    default: 30s
+    documentation: >-
+      Time between worker MachineConfigPool samples, as <N>s, <N>m or <N>h,
+      between 1s and 5m.
+  - name: LPC_LP_CNV__MCP__STABLE_SAMPLES
+    default: "5"
+    documentation: >-
+      Number of consecutive healthy samples, all reporting the same rendered
+      configuration, required before the step passes. Minimum 2.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 100Mi
+  documentation: |-
+    Read-only gate that waits for the worker MachineConfigPool to converge.
+    Each poll reads MachineConfigPool/worker once and evaluates that single
+    object. A sample is healthy only when Updated=True, Updating=False,
+    Degraded=False, status.observedGeneration matches metadata.generation,
+    spec.configuration.name and status.configuration.name are non-empty and
+    equal, machineCount is positive, readyMachineCount and updatedMachineCount
+    equal machineCount, and unavailableMachineCount and degradedMachineCount
+    are zero. The step passes after LPC_LP_CNV__MCP__STABLE_SAMPLES consecutive
+    healthy samples of the same rendered configuration. An unhealthy sample, a
+    failed read or a rendered configuration change resets the count. If the pool
+    does not converge within LPC_LP_CNV__MCP__WAIT_TIMEOUT, the step reports the
+    last counts, conditions and rendered configuration, plus a summary of the
+    worker nodes, and fails. The step only reads cluster state.
