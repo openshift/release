@@ -12,7 +12,7 @@ base_images:
     namespace: edge-infrastructure
     tag: latest
   installer:
-    name: "4.22"
+    name: "5.1"
     namespace: ocp-priv
     tag: installer
 build_root:
@@ -29,6 +29,7 @@ images:
       FROM placeholder
     from: src
     to: image-based-install-operator-code
+  skip_if_only_changed: (^renovate\.json$)
 promotion:
   to:
   - disabled: true
@@ -56,13 +57,13 @@ tests:
   container:
     from: src
   restrict_network_access: false
-  skip_if_only_changed: (^(docs|config)/)|(\.md$)|((^|/)OWNERS$)
+  skip_if_only_changed: (^(docs|config)/)|(\.md$)|((^|/)OWNERS$)|(^renovate\.json$)
 - as: unit-test
   commands: HOME=/tmp make test
   container:
     from: src
   restrict_network_access: false
-  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)
+  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)|(^renovate\.json$)
 - as: integration
   cluster_claim:
     architecture: amd64
@@ -72,7 +73,7 @@ tests:
     timeout: 1h0m0s
     version: "4.17"
   restrict_network_access: false
-  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)
+  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)|(^renovate\.json$)
   steps:
     allow_best_effort_post_steps: true
     test:
@@ -92,7 +93,7 @@ tests:
 - as: e2e-ibio
   capabilities:
   - intranet
-  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)|(^go\.mod$)|(^vendor/modules\.txt$)
+  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)|(^go\.mod$)|(^vendor/modules\.txt$)|(^renovate\.json$)
   steps:
     cluster_profile: packet-assisted
     dependencies:
@@ -103,13 +104,13 @@ tests:
       OPENSHIFT_INSTALL_RELEASE_IMAGE: release:latest
     env:
       CLUSTERTYPE: assisted_medium_el9
-      SEED_IMAGE_TAG: "4.22"
+      SEED_IMAGE_TAG: "5.1"
     workflow: image-based-install-operator-ofcir
 - always_run: false
   as: e2e-ibio-v4v6
   capabilities:
   - intranet
-  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)|(^go\.mod$)|(^vendor/modules\.txt$)
+  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)|(^go\.mod$)|(^vendor/modules\.txt$)|(^renovate\.json$)
   steps:
     cluster_profile: packet-assisted
     dependencies:
@@ -121,14 +122,14 @@ tests:
     env:
       CLUSTERTYPE: assisted_medium_el9
       IP_STACK: v4v6
-      SEED_IMAGE_TAG: 4.22-v4v6
+      SEED_IMAGE_TAG: 5.1-v4v6
     workflow: image-based-install-operator-ofcir
 - always_run: false
   as: e2e-ibio-v6v4
   capabilities:
   - intranet
   optional: true
-  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)|(^go\.mod$)|(^vendor/modules\.txt$)
+  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)|(^go\.mod$)|(^vendor/modules\.txt$)|(^renovate\.json$)
   steps:
     cluster_profile: packet-assisted
     dependencies:
@@ -140,13 +141,13 @@ tests:
     env:
       CLUSTERTYPE: assisted_large_el9
       IP_STACK: v6v4
-      SEED_IMAGE_TAG: 4.22-v6v4
+      SEED_IMAGE_TAG: 5.1-v6v4
     workflow: image-based-install-operator-ofcir
 - as: ibio-reinstall
   capabilities:
   - intranet
   optional: true
-  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)|(^go\.mod$)|(^vendor/modules\.txt$)
+  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)|(^go\.mod$)|(^vendor/modules\.txt$)|(^renovate\.json$)
   steps:
     cluster_profile: packet-assisted
     dependencies:
@@ -157,14 +158,14 @@ tests:
       OPENSHIFT_INSTALL_RELEASE_IMAGE: release:latest
     env:
       CLUSTERTYPE: assisted_medium_el9
-      SEED_IMAGE_TAG: "4.22"
+      SEED_IMAGE_TAG: "5.1"
     workflow: image-based-install-operator-ofcir-reinstall
 - always_run: false
   as: ibio-reinstall-v4v6
   capabilities:
   - intranet
   optional: true
-  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)|(^go\.mod$)|(^vendor/modules\.txt$)
+  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)|(^go\.mod$)|(^vendor/modules\.txt$)|(^renovate\.json$)
   steps:
     cluster_profile: packet-assisted
     dependencies:
@@ -176,14 +177,14 @@ tests:
     env:
       CLUSTERTYPE: assisted_medium_el9
       IP_STACK: v4v6
-      SEED_IMAGE_TAG: 4.22-v4v6
+      SEED_IMAGE_TAG: 5.1-v4v6
     workflow: image-based-install-operator-ofcir-reinstall
 - always_run: false
   as: ibio-reinstall-v6v4
   capabilities:
   - intranet
   optional: true
-  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)|(^go\.mod$)|(^vendor/modules\.txt$)
+  skip_if_only_changed: (^docs/)|(\.md$)|((^|/)OWNERS$)|(^go\.mod$)|(^vendor/modules\.txt$)|(^renovate\.json$)
   steps:
     cluster_profile: packet-assisted
     dependencies:
@@ -195,7 +196,7 @@ tests:
     env:
       CLUSTERTYPE: assisted_large_el9
       IP_STACK: v6v4
-      SEED_IMAGE_TAG: 4.22-v6v4
+      SEED_IMAGE_TAG: 5.1-v6v4
     workflow: image-based-install-operator-ofcir-reinstall
 zz_generated_metadata:
   branch: main
