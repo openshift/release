@@ -25,7 +25,7 @@ images:
     to: func-util
   - dockerfile_literal: |
       FROM src
-      RUN dnf install -y python3.11 python3.11-pip && dnf clean all
+      RUN dnf install -y python3.11 python3.11-pip podman fuse-overlayfs && dnf clean all
       RUN ln -sf /usr/bin/python3.11 /usr/bin/python3 && ln -sf /usr/bin/python3.11 /usr/bin/python
     from: src
     to: func-e2e
@@ -76,6 +76,73 @@ tests:
       - env: FUNC_UTILS_IMG
         name: func-util
       from: func-e2e
+      resources:
+        requests:
+          cpu: 100m
+      timeout: 2h30m0s
+    workflow: generic-claim
+- as: e2e-runtime
+  cluster_claim:
+    architecture: amd64
+    cloud: aws
+    owner: serverless-ci
+    product: ocp
+    timeout: 3h0m0s
+    version: "4.22"
+  skip_if_only_changed: ^docs/|\.md$|^(?:.*/)?(?:\.gitignore|OWNERS|LICENSE)$
+  steps:
+    allow_best_effort_post_steps: true
+    test:
+    - as: test
+      cli: latest
+      commands: |
+        set -euo pipefail
+        unset NAMESPACE
+
+        # Configure rootless podman (subuid/subgid + storage driver)
+        echo "$(id -u):100000:65536" | tee /etc/subuid /etc/subgid > /dev/null
+        mkdir -p "${HOME}/.config/containers"
+        cat > "${HOME}/.config/containers/storage.conf" << 'STORAGEOF'
+        [storage]
+        driver = "vfs"
+        STORAGEOF
+
+        # nested-podman: start podman socket for Docker-compatible API
+        PODMAN_PID=""
+        cleanup() {
+          if [[ -n "${PODMAN_PID}" ]]; then
+            kill "${PODMAN_PID}" 2>/dev/null || true
+            wait "${PODMAN_PID}" 2>/dev/null || true
+          fi
+        }
+        trap cleanup EXIT
+        podman system service --time=0 &
+        PODMAN_PID=$!
+        SOCKET_PATH="$(podman info --format '{{.Host.RemoteSocket.Path}}')"
+        for _ in $(seq 1 30); do
+          [[ -S "${SOCKET_PATH}" ]] && break
+          sleep 1
+        done
+        if [[ ! -S "${SOCKET_PATH}" ]]; then
+          echo "ERROR: Podman socket not found after 30 attempts"
+          exit 1
+        fi
+        export DOCKER_HOST="unix://${SOCKET_PATH}"
+
+        hack/openshift/cluster-prepare.sh
+
+        # Matrix + Podman runtime tests
+        export FUNC_E2E_MATRIX=true
+        export FUNC_E2E_MATRIX_BUILDERS=s2i
+        export FUNC_E2E_PODMAN=true
+        export FUNC_E2E_PODMAN_HOST="unix://${SOCKET_PATH}"
+        hack/openshift/e2e.sh -run '^(TestMatrix_|TestPodman_)'
+      dependencies:
+      - env: FUNC_UTILS_IMG
+        name: func-util
+      from: func-e2e
+      grace_period: 1m0s
+      nested_podman: true
       resources:
         requests:
           cpu: 100m
