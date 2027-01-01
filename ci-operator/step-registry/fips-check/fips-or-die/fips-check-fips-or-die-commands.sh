@@ -181,11 +181,13 @@ fips_enabled=false
 # was still writing the remaining node lines, killing oc with SIGPIPE
 # (exit 141) which - combined with pipefail and set -e - aborted the whole
 # step. Consume all input and only print the first match instead.
+echo "getting master node list"
 node_name=$(retry ${RETRIES} ${RETRY_DELAY} ${OC} get node -l node-role.kubernetes.io/master= --no-headers | awk '$2=="Ready" && !found {print $1; found=1}')
 if [[ -z "$node_name" ]]; then
   echo "ERROR: No Ready master node found"
   exit 1
 fi
+echo "checking FIPS status on a master node"
 fips_flag=$(retry ${RETRIES} ${RETRY_DELAY} ${OC} debug node/$node_name -- chroot /host cat /proc/sys/crypto/fips_enabled 2>&1)
 fips_value=$(echo "$fips_flag" | grep -oE '^[01]$')
 if [[ $fips_value == "1" ]]; then
