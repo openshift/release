@@ -17,10 +17,9 @@ CLAUDE_HOME="/home/claude/.claude"
 atexit_handler() {
     if [[ -d "${WORKDIR:-}" ]]; then
         echo "Copying report files to the artifact directory..."
-        # Sync report files: skip project/artifact/sos dirs, enter first-level subdirs only,
-        # copy html/json/txt/log files, ignore everything else, prune empty dirs
+        # Publish reports and logs from the first level; keep working data out of artifacts.
         rsync -am --no-perms \
-            --exclude='microshift/' --exclude='artifacts/' --exclude='sos*/' \
+            --exclude='microshift/' --exclude='artifacts/' --exclude='sos*/' --exclude='/flakes/' \
             --include='/*/' --exclude='*/' \
             --include='*.html' --include='*.json' --include='*.txt' --include='*.log' \
             --exclude='*' \
@@ -214,8 +213,14 @@ trap atexit_handler EXIT TERM INT
 load_secrets
 configure_harness
 
-# Use the edge-tooling source pre-installed in the image
-SRC_DIR="${EDGE_TOOLING_DIR}"
+# TMP: follow the head branch of openshift-eng/edge-tooling#379 on each run
+# until the PR has merged and the updated edge-tooling-ai-helpers image is published.
+SRC_DIR="$(mktemp -d /tmp/edge-tooling-pr379.XXXXXX)"
+git clone --quiet --depth=1 --single-branch --branch flake-hunter https://github.com/ggiguash/edge-tooling.git "${SRC_DIR}"
+git -C "${SRC_DIR}" rev-parse --short HEAD > "${SRC_DIR}/.commit-sha"
+git -C "${SRC_DIR}" log -1 --format='%s' > "${SRC_DIR}/.commit-subject"
+git -C "${SRC_DIR}" log -1 --format='%aI' > "${SRC_DIR}/.commit-date"
+export EDGE_TOOLING_DIR="${SRC_DIR}"
 
 PLUGIN_DIR="${SRC_DIR}/plugins/microshift-ci"
 cd "${SRC_DIR}"
@@ -240,6 +245,7 @@ python3 "${PLUGIN_DIR}/scripts/run-doctor.py" \
     --model "${CI_DOCTOR_MODEL}" \
     --parallel "${CI_DOCTOR_PARALLELISM}" \
     --pull-requests \
+    --presubmit-flakes \
     --repo openshift/microshift
 echo "CI doctor pipeline completed"
 
