@@ -55,9 +55,43 @@ ref:
   - name: PORT_FORWARD_SVC
     default: ""
     documentation: Optional service to port-forward before running e2e tests. Format is namespace/svc-name:port. When set, kubectl port-forward is started in the background before the test binary runs. The existing trap cleans up the port-forward process on exit.
+  - name: COLLECT_PROMETHEUS_DIAGNOSTICS
+    default: ""
+    documentation: |-
+      Set to "true" for operators whose e2e suite asserts on Prometheus
+      `up` series. The step then also records, in
+      prometheus-scrape-diagnostics.txt, every up series for the operator
+      namespace and the health of its scrape targets (including
+      lastError), read from the openshift-monitoring prometheus-k8s route
+      with a short-lived prometheus-k8s ServiceAccount token.
+
+      That route is reencrypt-terminated by the default router, so its
+      serving chain is verified against the managed ingress CA bundle in
+      openshift-config-managed/default-ingress-cert, which the step reads
+      before it mints the token. When that ConfigMap is missing, empty or
+      unreadable, the Prometheus section records a skip reason and no token
+      is created or sent; there is no insecure fallback. A verification
+      failure against a bundle that was read is reported in the artifact as
+      an http_status with the curl exit code, like any other fetch failure.
+
+      Leave unset for management-cluster workflows such as
+      rosa-operator-mc-e2e: an MC's scrape targets describe hosted control
+      planes that are outside the scope of an operator e2e step. The
+      namespace-local part of the artifact is collected either way.
   documentation: |-
     Runs an operator e2e test binary against an existing ROSA cluster.
     Uses OCM credentials from the cluster profile to get cluster access
     via backplane. For MC/SC-resident operators (AVO, RMO, etc.), target
     the MC or SC directly. The e2e binary must be baked into the
     operator-e2e image at /usr/local/bin/e2e.test.
+
+    Artifacts (under rosa-operator-e2e/artifacts/ in Prow, collected on
+    every run that reaches the operator namespace, pass or fail):
+      - junit-<OPERATOR_NAME>-e2e.xml for the Ginkgo results
+      - <deployment>-logs.txt for each deployment in the operator namespace
+      - operator-namespace-events.txt for namespace events
+      - prometheus-scrape-diagnostics.txt with pod state, per-endpoint
+        readiness and the ServiceMonitors of the operator namespace, plus
+        the namespace's up series and scrape-target health when
+        COLLECT_PROMETHEUS_DIAGNOSTICS is "true", the managed ingress CA
+        bundle is available to verify the route, and Prometheus is reachable
