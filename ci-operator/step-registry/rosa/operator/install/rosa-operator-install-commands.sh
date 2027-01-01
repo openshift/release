@@ -38,11 +38,81 @@ collect_operator_logs() {
     fi
 }
 
-trap 'collect_operator_logs; CHILDREN=$(jobs -p); if test -n "${CHILDREN}"; then kill ${CHILDREN} && wait; fi' TERM EXIT
-
 log(){
     echo -e "\033[1m$(date "+%d-%m-%YT%H:%M:%S") " "${*}\033[0m" >&2
 }
+
+# ──────────────────────────────────────────────────────────────────────
+# Package provenance evidence (diagnostic only).
+# ──────────────────────────────────────────────────────────────────────
+# These helpers only record what this step already observed. They never
+# mutate the cluster, never change an exit status, and never emit image
+# references, hostnames, object bodies, or command output. The artifact is a
+# fixed set of key=value lines, so its size is bounded regardless of cluster
+# state. The values are classifications, not assertions about image origin.
+PACKAGE_EVIDENCE_FILE="rosa-operator-install-package-evidence.txt"
+EVIDENCE_PRODUCTION_CP="not-attempted"
+EVIDENCE_BACKUP_WRITTEN="false"
+EVIDENCE_BACKUP_PROVENANCE="unknown"
+EVIDENCE_COD_LOOKUP_PRODUCTION="not-attempted"
+EVIDENCE_COD_LOOKUP_E2E="not-attempted"
+
+# Classify a ClusterPackage image reference by shape without echoing it.
+# "ci-pipeline" means the reference looks like a CI pipeline image;
+# "not-recognized" means it does not match that shape. Neither value
+# establishes that an image came from a trusted production build.
+classify_package_image() {
+    case "${1:-}" in
+        "")                             echo "unset" ;;
+        *.ci.openshift.org/*|*/ci-op-*) echo "ci-pipeline" ;;
+        *)                              echo "not-recognized" ;;
+    esac
+}
+
+# Classify the image recorded in a ClusterPackage backup file. Reads only the
+# local backup this step just wrote; it contacts no cluster.
+classify_backup_image() {
+    local backup="$1"
+    local image
+    if [[ ! -s "${backup}" ]]; then
+        echo "absent"
+    elif ! image=$(jq -r '.spec.image // ""' "${backup}" 2>/dev/null); then
+        echo "unreadable"
+    else
+        classify_package_image "${image}"
+    fi
+}
+
+# Record how the ClusterObjectDeployment lookup resolved for one package.
+record_cod_lookup_state() {
+    if [[ "$1" == "${OPERATOR_NAME:-}" ]]; then
+        EVIDENCE_COD_LOOKUP_PRODUCTION="$2"
+    else
+        EVIDENCE_COD_LOOKUP_E2E="$2"
+    fi
+}
+
+# Write the evidence artifact without altering the step's exit status. The
+# captured status is restored on return so the helper is safe at any position
+# in a trap. A failed write is reported and ignored so diagnostics never
+# change the step outcome.
+write_package_evidence() {
+    local status=$?
+    if [[ -n "${ARTIFACT_DIR:-}" ]]; then
+        {
+            printf 'step=rosa-operator-install\n'
+            printf 'production_clusterpackage=%s\n' "${EVIDENCE_PRODUCTION_CP}"
+            printf 'production_backup_written=%s\n' "${EVIDENCE_BACKUP_WRITTEN}"
+            printf 'production_backup_image_provenance=%s\n' "${EVIDENCE_BACKUP_PROVENANCE}"
+            printf 'clusterobjectdeployment_lookup_production=%s\n' "${EVIDENCE_COD_LOOKUP_PRODUCTION}"
+            printf 'clusterobjectdeployment_lookup_e2e=%s\n' "${EVIDENCE_COD_LOOKUP_E2E}"
+        } > "${ARTIFACT_DIR}/${PACKAGE_EVIDENCE_FILE}" 2>/dev/null \
+            || log "WARNING: Could not write ${PACKAGE_EVIDENCE_FILE}"
+    fi
+    return "${status}"
+}
+
+trap 'collect_operator_logs; write_package_evidence; CHILDREN=$(jobs -p); if test -n "${CHILDREN}"; then kill ${CHILDREN} && wait; fi' TERM EXIT
 
 # Use shared kubeconfig from provision step if available
 if [[ -n "${SHARED_DIR:-}" && -f "${SHARED_DIR}/kubeconfig" ]]; then
@@ -245,10 +315,17 @@ fi
 # cleanup will restore it so the cluster is not returned to the pool
 # missing its production operator (otherwise Hive resync takes ~2h).
 if ! PRODUCTION_CP_LOOKUP=$(oc get clusterpackage "${OPERATOR_NAME}" --ignore-not-found -o name 2>/dev/null); then
+    EVIDENCE_PRODUCTION_CP="lookup-error"
     log "ERROR: Failed to look up production ClusterPackage ${OPERATOR_NAME}"
     exit 1
 fi
+# The lookup succeeded, so an empty result means there is no baseline to
+# classify. Anything else stays "unknown" until a backup is actually read.
+EVIDENCE_PRODUCTION_CP="absent"
+EVIDENCE_BACKUP_PROVENANCE="absent"
 if [[ -n "${PRODUCTION_CP_LOOKUP}" ]]; then
+    EVIDENCE_PRODUCTION_CP="present"
+    EVIDENCE_BACKUP_PROVENANCE="unknown"
     if [[ "$(oc get clusterpackage "${OPERATOR_NAME}" -o jsonpath='{.spec.paused}' 2>/dev/null || true)" == "true" ]]; then
         log "ERROR: Production ClusterPackage ${OPERATOR_NAME} was already paused"
         exit 1
@@ -272,6 +349,15 @@ if [[ -n "${PRODUCTION_CP_LOOKUP}" ]]; then
         exit 1
     fi
     log "Production ClusterPackage backed up to SHARED_DIR"
+    EVIDENCE_BACKUP_WRITTEN="true"
+    EVIDENCE_BACKUP_PROVENANCE=$(classify_backup_image "${backup_file}")
+    # A baseline whose image has the shape of a CI pipeline image is more
+    # likely to be residue from an earlier run than the cluster's production
+    # package. This is a shape hint only; it does not establish the origin of
+    # either image, and it deliberately changes no behavior here.
+    if [[ "${EVIDENCE_BACKUP_PROVENANCE}" == "ci-pipeline" ]]; then
+        log "WARNING: The ClusterPackage backed up as the production baseline for ${OPERATOR_NAME} points at a CI pipeline image"
+    fi
     echo "true" > "${SHARED_DIR}/had-production-cp"
 fi
 
@@ -289,7 +375,29 @@ if [[ "${CLUSTER_PACKAGE_NAME}" != "${OPERATOR_NAME}" ]]; then
 fi
 for package_name in "${PACKAGES_TO_PAUSE[@]}"; do
     if oc get clusterpackage "${package_name}" &>/dev/null; then
-        objectset_name="${package_name}-$(oc get clusterobjectdeployment "${package_name}" -o jsonpath='{.status.templateHash}')"
+        # This templateHash lookup ends the step when the generated
+        # ClusterObjectDeployment is missing or unreadable. Record the outcome
+        # of this same lookup — not of a separate probe, which could disagree
+        # with it — and exit with the status the lookup itself produced.
+        if cod_template_hash=$(oc get clusterobjectdeployment "${package_name}" -o jsonpath='{.status.templateHash}'); then
+            record_cod_lookup_state "${package_name}" "present"
+        else
+            cod_lookup_status=$?
+            # Only on the failing path, separate a missing object from a
+            # failed lookup. This classifies the failure already reported
+            # above; it does not retry it, and the step still ends with the
+            # original status.
+            if cod_lookup_output=$(oc get clusterobjectdeployment "${package_name}" \
+                --ignore-not-found -o name 2>/dev/null) && [[ -z "${cod_lookup_output}" ]]; then
+                cod_lookup_state="absent"
+            else
+                cod_lookup_state="lookup-error"
+            fi
+            record_cod_lookup_state "${package_name}" "${cod_lookup_state}"
+            log "ERROR: ClusterObjectDeployment ${package_name} lookup is ${cod_lookup_state}; its ClusterObjectSet name cannot be resolved for the pause gate"
+            exit "${cod_lookup_status}"
+        fi
+        objectset_name="${package_name}-${cod_template_hash}"
         log "Pausing ClusterPackage ${package_name} before orphaning CRDs"
         if ! oc patch clusterpackage "${package_name}" --type merge \
             -p '{"spec":{"paused":true}}' >/dev/null \

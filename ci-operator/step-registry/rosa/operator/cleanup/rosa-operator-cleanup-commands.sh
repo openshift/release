@@ -8,6 +8,68 @@ log(){
     echo -e "\033[1m$(date "+%d-%m-%YT%H:%M:%S") " "${*}\033[0m" >&2
 }
 
+# ──────────────────────────────────────────────────────────────────────
+# Package restore evidence (diagnostic only).
+# ──────────────────────────────────────────────────────────────────────
+# These helpers only record what this step already observed. They never
+# mutate the cluster, never change an exit status, and never emit image
+# references, hostnames, object bodies, or command output. The artifact is a
+# fixed set of key=value lines, so its size is bounded regardless of cluster
+# state. The values are classifications, not assertions about image origin.
+PACKAGE_EVIDENCE_FILE="rosa-operator-cleanup-package-evidence.txt"
+EVIDENCE_COD_LOOKUP_E2E="not-attempted"
+EVIDENCE_BACKUP_PRESENT="unknown"
+EVIDENCE_BACKUP_PROVENANCE="unknown"
+EVIDENCE_RESTORE_ATTEMPTED="false"
+EVIDENCE_RESTORE_PRESENT_AFTER_APPLY="not-attempted"
+
+# Classify a ClusterPackage image reference by shape without echoing it.
+# "ci-pipeline" means the reference looks like a CI pipeline image;
+# "not-recognized" means it does not match that shape. Neither value
+# establishes that an image came from a trusted production build.
+classify_package_image() {
+    case "${1:-}" in
+        "")                             echo "unset" ;;
+        *.ci.openshift.org/*|*/ci-op-*) echo "ci-pipeline" ;;
+        *)                              echo "not-recognized" ;;
+    esac
+}
+
+# Classify the image recorded in a ClusterPackage backup file. Reads only the
+# local backup written by the install step; it contacts no cluster.
+classify_backup_image() {
+    local backup="$1"
+    local image
+    if [[ ! -s "${backup}" ]]; then
+        echo "absent"
+    elif ! image=$(jq -r '.spec.image // ""' "${backup}" 2>/dev/null); then
+        echo "unreadable"
+    else
+        classify_package_image "${image}"
+    fi
+}
+
+# Write the evidence artifact without altering the step's exit status. The
+# captured status is restored on return so the helper is safe at any position
+# in a trap. A failed write is reported and ignored so diagnostics never
+# change the step outcome.
+write_package_evidence() {
+    local status=$?
+    if [[ -n "${ARTIFACT_DIR:-}" ]]; then
+        {
+            printf 'step=rosa-operator-cleanup\n'
+            printf 'clusterobjectdeployment_lookup_e2e=%s\n' "${EVIDENCE_COD_LOOKUP_E2E}"
+            printf 'production_backup_present=%s\n' "${EVIDENCE_BACKUP_PRESENT}"
+            printf 'production_backup_image_provenance=%s\n' "${EVIDENCE_BACKUP_PROVENANCE}"
+            printf 'production_restore_attempted=%s\n' "${EVIDENCE_RESTORE_ATTEMPTED}"
+            printf 'production_restore_present_after_apply=%s\n' "${EVIDENCE_RESTORE_PRESENT_AFTER_APPLY}"
+        } > "${ARTIFACT_DIR}/${PACKAGE_EVIDENCE_FILE}" 2>/dev/null \
+            || log "WARNING: Could not write ${PACKAGE_EVIDENCE_FILE}"
+    fi
+    return "${status}"
+}
+trap write_package_evidence EXIT
+
 if [[ -n "${SHARED_DIR:-}" && -f "${SHARED_DIR}/kubeconfig" ]]; then
     export KUBECONFIG="${SHARED_DIR}/kubeconfig"
 fi
@@ -59,9 +121,40 @@ crd_was_preexisting() {
     grep -Fqx -- "$1" "${PREEXISTING_CRDS_FILE}" 2>/dev/null
 }
 
+# Record the restore baseline before any step below can abort. When cleanup
+# stops early the artifact still shows whether install left a backup and what
+# kind of image that backup points at.
+if [[ -f "${PROD_CP_BACKUP}" ]]; then
+    EVIDENCE_BACKUP_PRESENT="true"
+else
+    EVIDENCE_BACKUP_PRESENT="false"
+fi
+EVIDENCE_BACKUP_PROVENANCE=$(classify_backup_image "${PROD_CP_BACKUP}")
+
 # Stop the active ObjectSet from restoring CRD metadata while it is detached.
 if oc get clusterpackage "${CLUSTER_PACKAGE_NAME}" &>/dev/null; then
-    objectset_name="${CLUSTER_PACKAGE_NAME}-$(oc get clusterobjectdeployment "${CLUSTER_PACKAGE_NAME}" -o jsonpath='{.status.templateHash}')"
+    # This templateHash lookup ends the step when the generated
+    # ClusterObjectDeployment is missing or unreadable, and it does so before
+    # the production restore further down. Record the outcome of this same
+    # lookup — not of a separate probe, which could disagree with it — and
+    # exit with the status the lookup itself produced.
+    if cod_template_hash=$(oc get clusterobjectdeployment "${CLUSTER_PACKAGE_NAME}" -o jsonpath='{.status.templateHash}'); then
+        EVIDENCE_COD_LOOKUP_E2E="present"
+    else
+        cod_lookup_status=$?
+        # Only on the failing path, separate a missing object from a failed
+        # lookup. This classifies the failure already reported above; it does
+        # not retry it, and the step still ends with the original status.
+        if cod_lookup_output=$(oc get clusterobjectdeployment "${CLUSTER_PACKAGE_NAME}" \
+            --ignore-not-found -o name 2>/dev/null) && [[ -z "${cod_lookup_output}" ]]; then
+            EVIDENCE_COD_LOOKUP_E2E="absent"
+        else
+            EVIDENCE_COD_LOOKUP_E2E="lookup-error"
+        fi
+        log "ERROR: ClusterObjectDeployment ${CLUSTER_PACKAGE_NAME} lookup is ${EVIDENCE_COD_LOOKUP_E2E}; the production ClusterPackage restore below is not reached"
+        exit "${cod_lookup_status}"
+    fi
+    objectset_name="${CLUSTER_PACKAGE_NAME}-${cod_template_hash}"
     log "Pausing ClusterPackage ${CLUSTER_PACKAGE_NAME} before orphaning CRDs"
     oc patch clusterpackage "${CLUSTER_PACKAGE_NAME}" --type merge \
         -p '{"spec":{"paused":true}}' >/dev/null
@@ -175,10 +268,18 @@ fi
 PRODUCTION_CP_RESTORED=false
 if [[ "${CP_DELETED}" == "true" && -n "${OPERATOR_NAME:-}" ]]; then
     if [[ -f "${PROD_CP_BACKUP}" ]]; then
-        log "Restoring production ClusterPackage ${OPERATOR_NAME} from backup"
+        log "Restoring production ClusterPackage ${OPERATOR_NAME} from backup (backup image provenance: ${EVIDENCE_BACKUP_PROVENANCE})"
+        # Mark the attempt before the apply so a rejected apply is still
+        # recorded as attempted with the package not present afterwards.
+        EVIDENCE_RESTORE_ATTEMPTED="true"
+        EVIDENCE_RESTORE_PRESENT_AFTER_APPLY="false"
         oc apply -f "${PROD_CP_BACKUP}"
         PRODUCTION_CP_RESTORED=true
-        log "Production ClusterPackage ${OPERATOR_NAME} restored"
+        if restored_cp=$(oc get clusterpackage "${OPERATOR_NAME}" --ignore-not-found -o name 2>/dev/null) \
+            && [[ -n "${restored_cp}" ]]; then
+            EVIDENCE_RESTORE_PRESENT_AFTER_APPLY="true"
+        fi
+        log "Production ClusterPackage ${OPERATOR_NAME} apply returned successfully (package present afterwards: ${EVIDENCE_RESTORE_PRESENT_AFTER_APPLY})"
     else
         log "No production ClusterPackage existed before the test; skipping production restore"
     fi
