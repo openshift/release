@@ -28,10 +28,112 @@ export QUAY_USER QUAY_PASS
 
 $WAS_TRACING && set -x || true
 
+# Diagnostics for the runtime clone below. That clone resolves a public host
+# through the build cluster's DNS, and a resolution failure aborts this step
+# before any test runs, leaving no record of what this container could resolve.
+# On clone failure only, record the clone's own exit code together with a
+# fixed-token summary of a short DNS probe from this same container.
+# Only the tokens below are ever written: resolver file contents, addresses,
+# search domains, environment values, probe output and Git traces are
+# deliberately never captured, because this artifact is published publicly.
+CLONE_DNS_PROBE_HOST="github.com"
+CLONE_DNS_PROBE_TIMEOUT_SECONDS=5
+CLONE_DIAGNOSTICS_FILE="clone-dns-diagnostics.txt"
+
+# Print the host of the configured clone URL, lowercased and stripped of its
+# scheme, userinfo, port and path. The result is only ever compared against the
+# known public host, never logged, so an internal host name cannot leak.
+clone_url_host() {
+  local host="${ROSA_HCP_E2E_REPO}"
+  host="${host#*://}"
+  host="${host%%/*}"
+  host="${host##*@}"
+  host="${host%%:*}"
+  printf '%s' "${host,,}"
+}
+
+# Print exactly one fixed token for a time-bounded lookup of the known public
+# host in the given getent database: resolved, unresolved, timeout or
+# unavailable. All probe output is discarded so nothing it prints can reach the
+# artifact. A lookup that ignores SIGTERM is killed, so each call returns within
+# roughly CLONE_DNS_PROBE_TIMEOUT_SECONDS.
+probe_dns_token() {
+  local database="$1" status=0
+
+  if ! command -v timeout >/dev/null 2>&1 || ! command -v getent >/dev/null 2>&1; then
+    printf '%s' 'unavailable'
+    return 0
+  fi
+
+  timeout -k 2 "${CLONE_DNS_PROBE_TIMEOUT_SECONDS}" getent "${database}" "${CLONE_DNS_PROBE_HOST}" \
+    >/dev/null 2>&1 || status=$?
+
+  # getent exits 2 when the name is not found, but 1 and 3 mean its arguments or
+  # the database itself were rejected, which says nothing about resolution.
+  case "${status}" in
+    0) printf '%s' 'resolved' ;;
+    124 | 137) printf '%s' 'timeout' ;;
+    1 | 3 | 125 | 126 | 127) printf '%s' 'unavailable' ;;
+    *) printf '%s' 'unresolved' ;;
+  esac
+}
+
+# Best effort: this must never fail the step or change the clone's exit code.
+# Everything runs in a subshell that disables tracing before it touches the
+# configured clone URL or the artifact path, so that under `set -x` the
+# diagnostics add neither of those values to the publicly retained step log.
+# Using a subshell also leaves the caller's shell options and variables
+# untouched.
+write_clone_diagnostics() {
+  (
+    set +x
+
+    clone_status="$1"
+    artifact_dir="${ARTIFACT_DIR:-}"
+    target="not-applicable"
+    lookup="skipped"
+    lookup_ipv4="skipped"
+
+    [[ -n "${artifact_dir}" && -d "${artifact_dir}" ]] || exit 0
+
+    # Probe only the single known public host, so a different clone target is
+    # neither probed nor named in a public artifact.
+    if [[ "$(clone_url_host)" == "${CLONE_DNS_PROBE_HOST}" ]]; then
+      target="${CLONE_DNS_PROBE_HOST}"
+      lookup="$(probe_dns_token ahosts)"
+      lookup_ipv4="$(probe_dns_token ahostsv4)"
+    fi
+
+    # stderr is redirected first so that a failure of the redirection that
+    # follows cannot print the artifact path into the step log.
+    {
+      echo "# rosa-e2e-capa runtime clone diagnostics"
+      echo "# The lookups below ran after the clone had already failed, so they"
+      echo "# report resolution at that later moment and are not proof of the"
+      echo "# cause. They go through NSS, so a hosts-file or cache hit also reads"
+      echo "# as resolved."
+      echo "schema_version=1"
+      echo "clone_exit_code=${clone_status}"
+      echo "dns_probe_target=${target}"
+      echo "dns_probe_timeout_seconds=${CLONE_DNS_PROBE_TIMEOUT_SECONDS}"
+      echo "dns_probe_lookup=${lookup}"
+      echo "dns_probe_lookup_ipv4=${lookup_ipv4}"
+    } 2>/dev/null > "${artifact_dir}/${CLONE_DIAGNOSTICS_FILE}" || exit 0
+
+    echo "Wrote ${CLONE_DIAGNOSTICS_FILE} to the step artifacts."
+  ) || return 0
+}
+
 # Clone rosa-hcp-e2e-test repository
 WORK_DIR=$(mktemp -d)
 echo "Cloning ${ROSA_HCP_E2E_REPO} (branch: ${ROSA_HCP_E2E_BRANCH})..."
-git clone --depth=1 --branch "${ROSA_HCP_E2E_BRANCH}" "${ROSA_HCP_E2E_REPO}" "${WORK_DIR}/rosa-hcp-e2e-test"
+CLONE_STATUS=0
+git clone --depth=1 --branch "${ROSA_HCP_E2E_BRANCH}" "${ROSA_HCP_E2E_REPO}" "${WORK_DIR}/rosa-hcp-e2e-test" || CLONE_STATUS=$?
+if [[ ${CLONE_STATUS} -ne 0 ]]; then
+  # Diagnostics only: the clone is not retried and its exit code is unchanged.
+  write_clone_diagnostics "${CLONE_STATUS}" || true
+  exit "${CLONE_STATUS}"
+fi
 cd "${WORK_DIR}/rosa-hcp-e2e-test"
 
 # Install Python dependencies
