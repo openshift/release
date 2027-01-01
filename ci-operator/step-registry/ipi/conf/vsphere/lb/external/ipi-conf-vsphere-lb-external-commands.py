@@ -194,6 +194,10 @@ with open(vips_file_name, "w") as vip_file:
     vip_file.write(f"{external_lb_ip_address}\n{external_lb_ip_address}")
 
 haproxy = '''
+global
+  stats socket /var/lib/haproxy/conf/haproxy.sock mode 660 level admin
+  stats timeout 30s
+
 defaults
   mode tcp
   maxconn 20000
