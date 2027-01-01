@@ -251,6 +251,12 @@ if [[ -n "${PAYLOAD_URL}" ]]; then
   rm -f /tmp/pull-secret.json
 fi
 
+# Validate DPF_INSTALLER_ENABLED before it reaches the hypervisor
+case "${DPF_INSTALLER_ENABLED:-}" in
+  true|false|"") ;;
+  *) echo "ERROR: DPF_INSTALLER_ENABLED must be true or false (got '${DPF_INSTALLER_ENABLED}')" >&2; exit 1 ;;
+esac
+
 generate_env_args=()
 case "${ZT_DEPLOY_TENANT_CLUSTER:-}" in
   true|false) generate_env_args+=("ZT_DEPLOY_TENANT_CLUSTER=${ZT_DEPLOY_TENANT_CLUSTER}") ;;
@@ -265,6 +271,7 @@ elif [[ -n "${VERIFY_MAX_RETRIES:-}" ]]; then
 fi
 if ssh ${SSH_OPTS} root@${REMOTE_HOST} "export PAYLOAD_URL='${PAYLOAD_URL}'; \
   export DPF_OPENSHIFT_VERSION='${DPF_OPENSHIFT_VERSION:-}'; \
+  export DPF_INSTALLER_ENABLED='${DPF_INSTALLER_ENABLED:-false}'; \
   cp ${REMOTE_MAIN_WORK_DIR}/env/env.user_${CLUSTER_NAME} ${REMOTE_WORK_DIR}/openshift-dpf; \
   cd ${REMOTE_WORK_DIR}/openshift-dpf; \
   pwd; \
