@@ -46,10 +46,12 @@ rm -rf tmp
 mkdir ${remote_artifacts_dir}
 
 if [[ -n "${TEST_SKIPS}" ]]; then
-    TESTS="\$(openshift-tests run --dry-run "${CONFORMANCE_SUITE}")" &&
+    # Without a platform, a dry run filters with an empty cluster config and leaves out tests the real run includes.
+    # The name is ignored and the config is read from the cluster, but "none" would bring the empty config back.
+    TESTS="\$(TEST_PROVIDER=baremetal openshift-tests run --dry-run --provider baremetal "${CONFORMANCE_SUITE}")" || exit 1
     echo "\${TESTS}" | grep -v "${TEST_SKIPS}" >/tmp/tests &&
     echo "Tests to be skipped:" &&
-    echo "\${TESTS}" | grep "${TEST_SKIPS}" || { exit_code=$?; echo 'Error: no tests were found matching the TEST_SKIPS regex:'; echo "$TEST_SKIPS"; return \$exit_code; } &&
+    echo "\${TESTS}" | grep "${TEST_SKIPS}" || { echo 'Error: no tests were found matching the TEST_SKIPS regex:'; echo "$TEST_SKIPS"; exit 1; } &&
     TEST_ARGS="${TEST_ARGS:-} --file /tmp/tests" &&
 
     # Warn about individual skip patterns that match nothing.
