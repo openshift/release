@@ -67,4 +67,33 @@ fi
 echo "Store report for reporter step"
 cp "${ARTIFACT_DIR}/junit_metallb/junit-report.xml" "${SHARED_DIR}/junit_metallb_report.xml"
 
+marker="${SHARED_DIR}/bastion_junit_report_dir"
+if [[ -s "${marker}" ]]; then
+  trap 'rm -f -- "${PROJECT_DIR}/temp_ssh_key"' EXIT
+  [[ "${BUILD_ID:-}" =~ ^[0-9]+$ ]] || exit 1
+  report_dir=$(cat "${marker}")
+  [[ "${report_dir}" =~ ^/tmp/cnf-network-junit-${BUILD_ID}\.[[:alnum:]]{6}$ ]] || {
+    echo "Invalid current-build networking report directory." >&2
+    exit 1
+  }
+
+  ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+    -i "${PROJECT_DIR}/temp_ssh_key" "${BASTION_USER}@${BASTION_IP}" \
+    bash -s -- "${report_dir}" <<'REMOTE'
+set -euo pipefail
+
+report_dir=$1
+source=/tmp/metallbreport/junit-report.xml
+destination="${report_dir}/phase2_metallb.xml"
+
+[[ -d "${report_dir}" ]] || exit 1
+rm -f -- "${destination}"
+[[ -r "${source}" && -s "${source}" ]] || {
+  echo "MetalLB raw JUnit report is missing, empty, or unreadable." >&2
+  exit 1
+}
+cp -- "${source}" "${destination}"
+REMOTE
+fi
+
 rm -f "${PROJECT_DIR}/temp_ssh_key"

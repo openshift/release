@@ -82,6 +82,7 @@ grep ansible_ssh_private_key -A 100 "${SHARED_DIR}/all" | sed 's/ansible_ssh_pri
 
 
 chmod 600 "${PROJECT_DIR}/temp_ssh_key"
+trap 'rm -f -- "${PROJECT_DIR}/temp_ssh_key"' EXIT
 BASTION_IP=$(grep -oP '(?<=ansible_host: ).*' "${ECO_CI_CD_INVENTORY_PATH}/host_vars/bastion" | sed "s/'//g")
 BASTION_USER=$(grep -oP '(?<=ansible_user: ).*' "${ECO_CI_CD_INVENTORY_PATH}/group_vars/all" | sed "s/'//g")
 
@@ -91,7 +92,40 @@ ssh -o ServerAliveInterval=60 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=
 echo "Gather artifacts from bastion"
 # shellcheck disable=SC2154
 scp -r -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i /tmp/temp_ssh_key "${BASTION_USER}@${BASTION_IP}":/tmp/eco_gotests/report/*.xml "${ARTIFACT_DIR}/junit_eco_gotests/"
-rm -rf "${PROJECT_DIR}/temp_ssh_key"
 
 echo "Store polarion report for reporter step"
 mv "${ARTIFACT_DIR}/junit_eco_gotests/report_testrun.xml" "${SHARED_DIR}/report_testrun.xml"
+
+marker="${SHARED_DIR}/bastion_junit_report_dir"
+if [[ -s "${marker}" ]]; then
+  [[ "${BUILD_ID:-}" =~ ^[0-9]+$ ]] || exit 1
+  report_dir=$(cat "${marker}")
+  [[ "${report_dir}" =~ ^/tmp/cnf-network-junit-${BUILD_ID}\.[[:alnum:]]{6}$ ]] || {
+    echo "Invalid current-build networking report directory." >&2
+    exit 1
+  }
+
+  ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+    -i "${PROJECT_DIR}/temp_ssh_key" "${BASTION_USER}@${BASTION_IP}" \
+    bash -s -- "${report_dir}" <<'REMOTE'
+set -euo pipefail
+shopt -s nullglob
+
+report_dir=$1
+[[ -d "${report_dir}" ]] || exit 1
+# Replace only this producer's staged reports when collection is retried.
+rm -f -- "${report_dir}"/phase2_eco_*_suite_test_junit.xml
+
+reports=(/tmp/eco_gotests/report/*_suite_test_junit.xml)
+if (( ${#reports[@]} == 0 )); then
+  echo "No eco-gotests raw *_suite_test_junit.xml reports found." >&2
+  exit 1
+fi
+for source in "${reports[@]}"; do
+  [[ -s "${source}" ]] || exit 1
+  cp -- "${source}" "${report_dir}/phase2_eco_${source##*/}"
+done
+REMOTE
+fi
+
+rm -rf "${PROJECT_DIR}/temp_ssh_key"

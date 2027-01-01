@@ -39,3 +39,63 @@ for file in "${PROJECT_DIR}"/artifacts/*.xml; do
   echo "${file}"
   cp "${file}" "${ARTIFACT_DIR}"/junit/
 done
+
+if [[ -n "${JUNIT_REPORT_DIR_FILE:-}" ]]; then
+  trap 'rm -f -- "${PROJECT_DIR}/temp_ssh_key"' EXIT
+  [[ "${BUILD_ID:-}" =~ ^[0-9]+$ ]] || {
+    echo "A numeric BUILD_ID is required for networking reports." >&2
+    exit 1
+  }
+  [[ "${JUNIT_REPORT_DIR_FILE}" == "bastion_junit_report_dir" ]] || {
+    echo "JUNIT_REPORT_DIR_FILE must be bastion_junit_report_dir." >&2
+    exit 1
+  }
+
+  marker="${SHARED_DIR}/${JUNIT_REPORT_DIR_FILE}"
+  rm -f -- "${marker}"
+
+  # Keep the legacy Polarion inputs above; stage raw JUnit separately.
+  report_dir=$(
+    ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+      -i "${PROJECT_DIR}/temp_ssh_key" "${BASTION_USER}@${BASTION_IP}" \
+      bash -s -- "${BUILD_ID}" <<'REMOTE'
+set -euo pipefail
+umask 077
+shopt -s nullglob
+
+cache="${HOME}/build-artifiacts"
+downstream_reports=()
+for source in "${cache}"/*_suite_test.xml; do
+  [[ "${source##*/}" == report_* ]] && continue
+  downstream_reports+=("${source}")
+done
+if (( ${#downstream_reports[@]} == 0 )); then
+  echo "No phase1 downstream raw *_suite_test.xml reports found." >&2
+  exit 1
+fi
+
+report_dir=$(mktemp -d "/tmp/cnf-network-junit-${1}.XXXXXX")
+trap 'rm -rf -- "${report_dir}"' EXIT
+
+for source in \
+  "${cache}/junit_nmd_report.xml" \
+  "${cache}/junit_test-result.xml" \
+  "${downstream_reports[@]}"; do
+  [[ -s "${source}" ]] || {
+    echo "Missing or empty phase1 report: ${source##*/}" >&2
+    exit 1
+  }
+  cp -- "${source}" "${report_dir}/phase1_${source##*/}"
+done
+
+printf '%s\n' "${report_dir}"
+trap - EXIT
+REMOTE
+  )
+
+  [[ "${report_dir}" =~ ^/tmp/cnf-network-junit-${BUILD_ID}\.[[:alnum:]]{6}$ ]] || {
+    echo "Invalid current-build networking report directory." >&2
+    exit 1
+  }
+  printf '%s\n' "${report_dir}" > "${marker}"
+fi
