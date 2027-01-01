@@ -230,8 +230,6 @@ EOF
 # Base64 encode the script for use in the MachineConfig.
 b64_script=$(echo "${recert_script}" | base64 -w 0)
 
-sleep 7200
-
 machineconfig=$(oc create -f - -o jsonpath='{.metadata.name}' << EOF
 apiVersion: machineconfiguration.openshift.io/v1
 kind: MachineConfig
