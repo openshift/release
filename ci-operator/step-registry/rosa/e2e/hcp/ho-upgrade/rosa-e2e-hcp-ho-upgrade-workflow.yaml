@@ -2,6 +2,7 @@ workflow:
   as: rosa-e2e-hcp-ho-upgrade
   steps:
     env:
+      CAPTURE_HCP_CONDITION_SUMMARY: "true"
       CHANNEL_GROUP: stable
       HOSTED_CP: "true"
       REPLICAS: "2"
@@ -40,3 +41,7 @@ workflow:
     suite, upgrades HO to the latest build, verifies that HostedClusters remain
     healthy, and then cleans up. The HO is restored to its original image in the
     post phase.
+    The post phase destroys the HostedCluster before rosa-gather-hcp-diagnostics
+    runs, so CAPTURE_HCP_CONDITION_SUMMARY is enabled to have the pre-teardown
+    rosa-gap-analysis-api-resources-and-crd step record HostedCluster,
+    HostedControlPlane and NodePool condition summaries while they still exist.
