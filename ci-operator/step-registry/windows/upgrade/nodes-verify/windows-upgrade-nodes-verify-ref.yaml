@@ -1,0 +1,26 @@
+ref:
+  as: windows-upgrade-nodes-verify
+  from_image:
+    namespace: ocp
+    name: cli-jq
+    tag: latest
+  commands: windows-upgrade-nodes-verify-commands.sh
+  timeout: 1h
+  grace_period: 2m
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  env:
+  - name: WMCO_TARGET_VERSION
+    documentation: |-
+      WMCO version the nodes must report once they recover. For an OCP-only upgrade this is the
+      version recorded by windows-upgrade-baseline.
+  - name: WINDOWS_NODE_SELECTOR
+    default: kubernetes.io/os=windows
+    documentation: Label selector picking the Windows nodes the upgrade must preserve.
+  documentation: |-
+    Requires the exact nodes recorded by windows-upgrade-baseline to return Ready and
+    schedulable at the expected WMCO version. Scheduling workloads after the upgrade is
+    left to the post-upgrade suite. Carries no OLM logic, so it serves payload-only,
+    operator-only, and combined upgrade workflows unchanged.

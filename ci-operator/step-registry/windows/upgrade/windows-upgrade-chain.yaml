@@ -1,0 +1,16 @@
+chain:
+  as: windows-upgrade
+  steps:
+  - ref: windows-upgrade-baseline
+  - ref: windows-upgrade-payload
+  - ref: windows-upgrade-olm
+  - ref: windows-upgrade-nodes-verify
+  documentation: |-
+    Upgrades both the OCP payload and the Windows operator on a running cluster, then
+    requires the Windows nodes recorded before the transition to come back healthy.
+
+    The steps are independent, so a workflow that upgrades only one of the two can drop
+    windows-upgrade-payload or windows-upgrade-olm. A caller that drops
+    windows-upgrade-olm must also set WMCO_TARGET_VERSION to the source version it keeps,
+    because windows-upgrade-nodes-verify requires every recorded node to report that
+    version. Platform and provisioning choices live in the calling workflow, not here.
