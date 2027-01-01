@@ -14,6 +14,32 @@ ref:
     - name: HUB_CLUSTER
       default: "kni-qe-71"
       documentation: Hub cluster managing ZTP deployment
+    - name: ZTP_PROFILE
+      default: ""
+      documentation: >-
+        ZTP profile used to derive the branch and manifest paths from the
+        generated branch model (baseline, powersave, stdkernel, vm-x86, arm64).
+        Only used when the branch/paths are not provided explicitly. Empty falls
+        back to the SPOKE_PROFILES profile component, then baseline.
+    - name: OCP_VERSION
+      default: ""
+      documentation: >-
+        OCP minor version used only with a digest-only release image (whose tag
+        carries no version) when generation was skipped and no hand-off exists.
+        Never a release source on its own: without a lockdown or release image the
+        branch/paths cannot be derived.
+    - name: MULTISTAGE_PARAM_OVERRIDE_OCP_VERSION
+      default: ""
+      documentation: |-
+        Gangway API override for OCP_VERSION. When set via Gangway API,
+        this value takes precedence over the default OCP_VERSION.
+    - name: SPOKE_PROFILES
+      default: ""
+      documentation: >-
+        Workflow input consumed only for its profile component when
+        ZTP_PROFILE is not set (<spoke>:<profile>, e.g. "spree-02:powersave"),
+        so a deployment with generation skipped still derives the requested
+        profile's branch and paths.
     - name: MULTISTAGE_PARAM_OVERRIDE_HUB_CLUSTER
       default: ""
       documentation: |-
@@ -24,6 +50,16 @@ ref:
       documentation: |-
         Gangway API override for SPOKE_CLUSTER. When set via Gangway API,
         this value takes precedence over the default SPOKE_CLUSTER.
+    - name: MULTISTAGE_PARAM_OVERRIDE_ZTP_PROFILE
+      default: ""
+      documentation: |-
+        Gangway API override for ZTP_PROFILE. When set via Gangway API,
+        this value takes precedence over the default ZTP_PROFILE.
+    - name: MULTISTAGE_PARAM_OVERRIDE_SPOKE_PROFILES
+      default: ""
+      documentation: |-
+        Gangway API override for SPOKE_PROFILES. When set via Gangway API,
+        this value takes precedence over the default SPOKE_PROFILES.
     - name: MULTISTAGE_PARAM_OVERRIDE_LOCKDOWN_URI
       default: ""
       documentation: |-
@@ -56,10 +92,10 @@ ref:
             "version": "",
             "ocp_release_image": "",
             "lockdown_uri": "",
-            "ztp_git_repo": "https://gitlab.cee.redhat.com/ocp-edge-qe/ztp-site-configs.git",
+            "ztp_git_repo": "",
             "ztp_git_branch": "",
-            "ztp_clusters_path": "siteconfig",
-            "ztp_policies_path": "policygentemplates",
+            "ztp_clusters_path": "",
+            "ztp_policies_path": "",
             "force_cleanup": true,
             "debug": false
           }
@@ -70,23 +106,30 @@ ref:
         version (str) - OpenShift version to deploy on spoke (e.g. "4.22"). Used only when
         neither ocp_release_image nor lockdown_uri are provided;
         ocp_release_image (str) - explicit OCP release image for ClusterImageSet. Accepts tag
-        or digest format; tags are resolved to digest via skopeo. Takes precedence over
-        lockdown_uri. Examples:
+        or digest format; tags are resolved to digest via skopeo. Examples:
         tag: quay.io/openshift-release-dev/ocp-release:4.22.0-x86_64,
         digest: quay.io/openshift-release-dev/ocp-release@sha256:abc123...;
         lockdown_uri (str) - URL to a hub or spoke lockdown JSON file. The OCP release image
         is extracted automatically (hub format: hub.ocp.pull_spec.digest, spoke format:
-        deployment.ocp_pull_spec). Supports GitLab symlinks. Only used when ocp_release_image
-        is empty. Examples:
+        deployment.ocp_pull_spec). Supports GitLab symlinks. Examples:
         version-pinned: https://gitlab.cee.redhat.com/ran/dev-kpi-pipeline/-/raw/prow-lockdowns/spoke/defaults/lockdown-spoke-4.22-x86_64.json,
         baseline: https://gitlab.cee.redhat.com/ran/dev-kpi-pipeline/-/raw/prow-lockdowns/spoke/defaults/lockdown-spoke-4.22-x86_64-baseline.json;
-        ztp_git_repo (str) - ZTP site configurations repository URL;
-        ztp_git_branch (str) - ZTP branch (empty to auto-generate as ${SPOKE_CLUSTER}-kpi-${VERSION});
-        ztp_clusters_path (str) - path to cluster configurations in ZTP repository;
-        ztp_policies_path (str) - path to policy templates in ZTP repository;
+        ztp_git_repo (str) - ZTP site configurations repository URL
+        (empty to use the generate step's hand-off repository when present,
+        defaulting to https://gitlab.cee.redhat.com/telcov10n/kpi.git);
+        ztp_git_branch (str) - ZTP branch (empty to auto-derive as
+        ztp/${VERSION}-${SPOKE_CLUSTER}-${ZTP_PROFILE} in the generated-branch model;
+        when the generate-ztp-siteconfigs step ran earlier in the workflow, the pushed
+        branch from ${SHARED_DIR}/ztp-branch.env is used);
+        ztp_clusters_path (str) - path to cluster configurations in ZTP repository
+        (empty to derive as ztp-site-configs/${VERSION}/${SPOKE_CLUSTER}/${ZTP_PROFILE}/clusterinstance);
+        ztp_policies_path (str) - path to policy templates in ZTP repository
+        (empty to derive as ztp-site-configs/${VERSION}/${SPOKE_CLUSTER}/${ZTP_PROFILE}/acmpolicygenerator);
         force_cleanup (bool) - force cleanup of spoke resources on hub before deployment;
         debug (bool) - when true, enables Ansible -vvv verbose output.
-        Release image resolution precedence: ocp_release_image > lockdown_uri > hub clusterversion.
+        Release image resolution precedence (step level): LOCKDOWN_URI > OCP_RELEASE_IMAGE >
+        version (INFRA_SETTINGS) > hub clusterversion fallback. The playbook-internal
+        wrapper only receives one of lockdown_uri/raw_ocp_release_image from the step.
         Values are exported as uppercase env vars.
   credentials:
     # Common group variables

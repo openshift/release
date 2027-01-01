@@ -1,0 +1,25 @@
+workflow:
+  as: telcov10n-system-telco-kpis-generate-and-deploy-spoke
+  steps:
+    pre:
+    - ref: telcov10n-system-telco-kpis-common-functions-generator
+    - ref: telcov10n-system-telco-kpis-generate-ztp-siteconfigs
+    - chain: telcov10n-system-telco-kpis-spoke-deployment
+    - ref: telcov10n-system-telco-kpis-mirror-ran-test-images
+    test:
+    - ref: telcov10n-system-telco-kpis-collect-node-info
+    - ref: telcov10n-system-telco-kpis-tests-run-ztp-ai-deployment-time-test
+    - ref: telcov10n-system-telco-kpis-tests-run-bios-validation-test
+    - ref: telcov10n-system-telco-kpis-trigger-job
+  documentation: |-
+    Generate-and-deploy variant of the telco-kpis 12hr phase 1 setup.
+    Renders a concrete ZTP site config branch for SPOKE_PROFILES
+    (<spoke>[:<profile>]) from the shared template branch and pushes it
+    (ztp/<ocp_version>-<spoke>-<profile> by default; skip with
+    INFRA_SETTINGS.generate_ztp_siteconfigs.skip to deploy an existing
+    branch unchanged), records the pushed branch/paths/commit in
+    SHARED_DIR for the deploy step, then mirrors the OCP release and
+    operator images, mirrors RAN test images and deploys the spoke via
+    ZTP from the generated branch, and runs the initial validation
+    (node-info collection — which also records the deployed ZTP config
+    from ArgoCD — ZTP deployment time measurement and BIOS validation).

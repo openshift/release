@@ -1,0 +1,278 @@
+ref:
+  as: telcov10n-system-telco-kpis-generate-ztp-siteconfigs
+  from: root
+  commands: telcov10n-system-telco-kpis-generate-ztp-siteconfigs-commands.sh
+  timeout: 1h
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  env:
+    - name: SPOKE_PROFILES
+      default: ""
+      documentation: >-
+        Single <spoke>[:<profile>] entry to generate, e.g. "spree-02:powersave" or
+        "cnfdg46:arm64". The profile defaults to baseline. Profiles: baseline,
+        powersave, stdkernel (x86 bare metal), vm-x86 (KVM), arm64 (aarch64).
+        Validated against the vault arch/model by the generator. Only one spoke
+        per run: the Prow deploy step consumes a single SPOKE_CLUSTER, so a
+        comma-separated list is rejected.
+    - name: MULTISTAGE_PARAM_OVERRIDE_SPOKE_PROFILES
+      default: ""
+      documentation: |-
+        Gangway API override for SPOKE_PROFILES. When set via Gangway API,
+        this value takes precedence over the default SPOKE_PROFILES.
+    - name: SPOKE_CLUSTER
+      default: ""
+      documentation: >-
+        Spoke the mirror/deploy steps act on. When set, it must match the
+        SPOKE_PROFILES spoke; a mismatch fails before anything is mirrored.
+    - name: MULTISTAGE_PARAM_OVERRIDE_SPOKE_CLUSTER
+      default: ""
+      documentation: |-
+        Gangway API override for SPOKE_CLUSTER. When set via Gangway API,
+        this value takes precedence over the default SPOKE_CLUSTER.
+    - name: OCP_VERSION
+      default: ""
+      documentation: >-
+        OCP minor version (e.g. "5.1") selecting the template tree and driving the
+        generated branch name. Resolution follows the precedence the mirror and
+        deploy steps use for the release they install:
+        LOCKDOWN_URI > OCP_RELEASE_IMAGE (minor read from a tag-based image) >
+        OCP_VERSION. OCP_VERSION is needed with a digest-only release image and
+        must agree with a tag-based one. An OCP_VERSION-only run (no
+        LOCKDOWN_URI, no OCP_RELEASE_IMAGE) is rejected: the downstream steps
+        would install the hub's own release, which nothing ties to OCP_VERSION.
+    - name: MULTISTAGE_PARAM_OVERRIDE_OCP_RELEASE_IMAGE
+      default: ""
+      documentation: |-
+        Gangway API override for OCP_RELEASE_IMAGE (the release the downstream
+        steps mirror and deploy). Used to resolve the OCP version when no
+        LOCKDOWN_URI is given.
+    - name: MULTISTAGE_PARAM_OVERRIDE_OCP_VERSION
+      default: ""
+      documentation: |-
+        Gangway API override for OCP_VERSION. When set via Gangway API,
+        this value takes precedence over the default OCP_VERSION.
+    - name: IMAGE_SIG_VALIDATION
+      default: "false"
+      documentation: >-
+        Image signature validation for the generated config: false (default)
+        keeps sigstore verification and never includes the
+        disable-image-sig-validation MachineConfig; auto includes it on
+        OCP >= 5.0 only (no effect on older versions); true always includes it.
+        The MachineConfig sets the nodes' containers policy.json to
+        insecureAcceptAnything — needed e.g. for arm64 spokes on -multi releases
+        when the hub mirror lacks the per-arch entry signature.
+    - name: MULTISTAGE_PARAM_OVERRIDE_IMAGE_SIG_VALIDATION
+      default: ""
+      documentation: |-
+        Gangway API override for IMAGE_SIG_VALIDATION. When set via Gangway API,
+        this value takes precedence over the default IMAGE_SIG_VALIDATION.
+    - name: HUB_CLUSTER
+      default: "hub-name"
+      documentation: >-
+        Hub cluster whose bastion resolves the spoke DNS and whose registry the
+        generated config will be deployed against.
+    - name: MULTISTAGE_PARAM_OVERRIDE_HUB_CLUSTER
+      default: ""
+      documentation: |-
+        Gangway API override for HUB_CLUSTER. When set via Gangway API,
+        this value takes precedence over the default HUB_CLUSTER.
+    - name: ZTP_GIT_REPO
+      default: "https://gitlab.cee.redhat.com/telcov10n/kpi.git"
+      documentation: Repository the generated branch is pushed to.
+    - name: ZTP_GIT_BRANCH
+      default: ""
+      documentation: >-
+        Target branch; empty to auto-derive as ztp/${OCP_VERSION}-${SPOKE}-${PROFILE}
+        for a single-spoke run. Same branch name implies overwrite.
+    - name: MULTISTAGE_PARAM_OVERRIDE_ZTP_GIT_BRANCH
+      default: ""
+      documentation: |-
+        Gangway API override for the generated target branch. When set via
+        Gangway API, this value takes precedence over ZTP_GIT_BRANCH and the
+        auto-derived name.
+    - name: MULTISTAGE_PARAM_OVERRIDE_LOCKDOWN_URI
+      default: ""
+      documentation: |-
+        Gangway API override for spoke/operator lockdown URI. When set via Gangway API,
+        this value sets both LOCKDOWN_URI and SPOKE_LOCKDOWN_URI (they are always the same).
+        Used to resolve OCP_VERSION when it is not set explicitly.
+    - name: INFRA_SETTINGS
+      default: '{}'
+      documentation: >-
+        JSON object for per-step infrastructure configuration overrides from CI config.
+        Values here take precedence over INFRA_SETTINGS_DEFAULTS.
+    - name: INFRA_SETTINGS_DEFAULTS
+      default: |-
+        {
+          "generate_ztp_siteconfigs": {
+            "skip": false,
+            "debug_on_fail": false,
+            "debug_timeout": "+10 min",
+            "lockdown_uri": "",
+            "ocp_release_image": "",
+            "image_sig_validation": "",
+            "overwrite_branch": true,
+            "debug": false
+          }
+        }
+      documentation: >-
+        JSON object for per-step infrastructure configuration. The "generate_ztp_siteconfigs" key supports:
+        skip (bool) - when true, skip this step entirely and exit 0 (deploy an existing branch unchanged);
+        lockdown_uri (str) / ocp_release_image (str) - the release source used to resolve the
+        OCP version; set them to the same values the mirror/deploy steps use (Gangway
+        LOCKDOWN_URI/OCP_RELEASE_IMAGE overrides take precedence);
+        image_sig_validation (str) - empty to use IMAGE_SIG_VALIDATION, else false/auto/true;
+        overwrite_branch (bool) - when true, a run with an existing target branch overwrites it;
+        debug (bool) - when true, enables Ansible -vvv verbose output.
+        Values are exported as uppercase env vars.
+  credentials:
+    # Common group variables
+    - namespace: test-credentials
+      name: telcov10n-ansible-group-all
+      mount_path: /var/group_variables/common/all
+    - namespace: test-credentials
+      name: telcov10n-ansible-group-bastions
+      mount_path: /var/group_variables/common/bastions
+    - namespace: test-credentials
+      name: telcov10n-ansible-group-hypervisors
+      mount_path: /var/group_variables/common/hypervisors
+
+    # Spoke spree-01 credentials
+    - namespace: test-credentials
+      name: telcov10n-ansible-spree-01-master0
+      mount_path: /var/host_variables/spree-01/master0
+    - namespace: test-credentials
+      name: telcov10n-ansible-group-spree-01-masters
+      mount_path: /var/group_variables/spree-01/masters
+    - namespace: test-credentials
+      name: telcov10n-ansible-group-spree-01-nodes
+      mount_path: /var/group_variables/spree-01/nodes
+
+    # Spoke spree-02 credentials
+    - namespace: test-credentials
+      name: telcov10n-ansible-spree-02-master0
+      mount_path: /var/host_variables/spree-02/master0
+    - namespace: test-credentials
+      name: telcov10n-ansible-group-spree-02-masters
+      mount_path: /var/group_variables/spree-02/masters
+    - namespace: test-credentials
+      name: telcov10n-ansible-group-spree-02-nodes
+      mount_path: /var/group_variables/spree-02/nodes
+
+    # Spoke spree-03 credentials
+    - namespace: test-credentials
+      name: telcov10n-ansible-spree-03-master0
+      mount_path: /var/host_variables/spree-03/master0
+    - namespace: test-credentials
+      name: telcov10n-ansible-group-spree-03-masters
+      mount_path: /var/group_variables/spree-03/masters
+    - namespace: test-credentials
+      name: telcov10n-ansible-group-spree-03-nodes
+      mount_path: /var/group_variables/spree-03/nodes
+
+    # Spoke spree-04 credentials
+    - namespace: test-credentials
+      name: telcov10n-ansible-spree-04-master0
+      mount_path: /var/host_variables/spree-04/master0
+    - namespace: test-credentials
+      name: telcov10n-ansible-group-spree-04-masters
+      mount_path: /var/group_variables/spree-04/masters
+    - namespace: test-credentials
+      name: telcov10n-ansible-group-spree-04-nodes
+      mount_path: /var/group_variables/spree-04/nodes
+
+    # Spoke cnfdg46 credentials
+    - namespace: test-credentials
+      name: telcov10n-ansible-cnfdg46-master0
+      mount_path: /var/host_variables/cnfdg46/master0
+    - namespace: test-credentials
+      name: telcov10n-ansible-group-cnfdg46-masters
+      mount_path: /var/group_variables/cnfdg46/masters
+    - namespace: test-credentials
+      name: telcov10n-ansible-group-cnfdg46-nodes
+      mount_path: /var/group_variables/cnfdg46/nodes
+
+    # Spoke cnfdg58 credentials
+    - namespace: test-credentials
+      name: telcov10n-ansible-cnfdg58-master0
+      mount_path: /var/host_variables/cnfdg58/master0
+    - namespace: test-credentials
+      name: telcov10n-ansible-group-cnfdg58-masters
+      mount_path: /var/group_variables/cnfdg58/masters
+    - namespace: test-credentials
+      name: telcov10n-ansible-group-cnfdg58-nodes
+      mount_path: /var/group_variables/cnfdg58/nodes
+
+    # Spoke kni-qe-100 credentials
+    - namespace: test-credentials
+      name: telcov10n-ansible-kpi-kni-qe-100-master0
+      mount_path: /var/host_variables/kni-qe-100/master0
+    - namespace: test-credentials
+      name: telcov10n-ansible-group-kpi-kni-qe-100-masters
+      mount_path: /var/group_variables/kni-qe-100/masters
+    - namespace: test-credentials
+      name: telcov10n-ansible-group-kpi-kni-qe-100-nodes
+      mount_path: /var/group_variables/kni-qe-100/nodes
+
+    # Hub kni-qe-70 credentials
+    - namespace: test-credentials
+      name: telcov10n-ansible-kni-qe-70-bastion
+      mount_path: /var/host_variables/kni-qe-70/bastion
+
+    # Hub kni-qe-71 credentials
+    - namespace: test-credentials
+      name: telcov10n-ansible-kni-qe-71-bastion
+      mount_path: /var/host_variables/kni-qe-71/bastion
+
+    # Hub dev-kpi-01 credentials
+    - namespace: test-credentials
+      name: telcov10n-ansible-dev-kpi-01-bastion
+      mount_path: /var/host_variables/dev-kpi-01/bastion
+
+    # Hub dev-kpi-02 credentials
+    - namespace: test-credentials
+      name: telcov10n-ansible-dev-kpi-02-bastion
+      mount_path: /var/host_variables/dev-kpi-02/bastion
+
+    # Hub dev-kpi-03 credentials
+    - namespace: test-credentials
+      name: telcov10n-ansible-dev-kpi-03-bastion
+      mount_path: /var/host_variables/dev-kpi-03/bastion
+
+    # Hub dev-kpi-04 credentials
+    - namespace: test-credentials
+      name: telcov10n-ansible-dev-kpi-04-bastion
+      mount_path: /var/host_variables/dev-kpi-04/bastion
+    # Hub dev-kpi-05 credentials
+    - namespace: test-credentials
+      name: telcov10n-ansible-dev-kpi-05-bastion
+      mount_path: /var/host_variables/dev-kpi-05/bastion
+    # Hub dev-kpi-06 credentials
+    - namespace: test-credentials
+      name: telcov10n-ansible-dev-kpi-06-bastion
+      mount_path: /var/host_variables/dev-kpi-06/bastion
+    # Hub dev-kpi-07 credentials
+    - namespace: test-credentials
+      name: telcov10n-ansible-dev-kpi-07-bastion
+      mount_path: /var/host_variables/dev-kpi-07/bastion
+    # Hub dev-kpi-08 credentials
+    - namespace: test-credentials
+      name: telcov10n-ansible-dev-kpi-08-bastion
+      mount_path: /var/host_variables/dev-kpi-08/bastion
+  documentation: |-
+    Generate concrete ZTP site config branches from the shared template branch
+    (telcov10n/kpi.git, branch ztp-site-configs-templates) for one or more
+    <spoke>:<profile> entries, and push the rendered branch
+    (ztp/<ocp_version>-<spokes>-<profiles> by default) that
+    telcov10n-system-telco-kpis-spoke-deployment-deploy-spoke-ztp deploys.
+    The step assembles the generator's spoke vault data from the mounted
+    credentials (master0/masters/nodes per spoke, the global ssh key, the hub
+    bastion DNS) and records the pushed branch, the manifest paths and the
+    commit in ${SHARED_DIR}/ztp-branch.env for the deploy step. The same
+    branch name implies overwrite: each run pushes a fresh single-commit
+    branch, and the recorded SHA identifies the exact render (the commit
+    stays retrievable while the server retains the object; an overwritten
+    render has no retained ref and may eventually be garbage-collected).
