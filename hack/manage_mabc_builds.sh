@@ -5,29 +5,27 @@ set -o nounset
 set -o pipefail
 shopt -s nullglob
 
-for mabc_path in clusters/build-clusters/build-shared/supplemental-ci-images/*_mabc.yaml; do
+recipe_dir=${1:?expected a cluster-specific supplemental-ci-images directory}
+
+if [[ ! -d "$recipe_dir" ]]; then
+	echo "Missing MABC directory: $recipe_dir" >&2
+	exit 1
+fi
+
+for mabc_path in "$recipe_dir"/*_mabc.yaml; do
 	mabc_name=$(basename "$mabc_path" _mabc.yaml)
+	resource="mabc/$mabc_name"
+	state=$(oc -n ci get "$resource" --ignore-not-found -o json | jq -r 'if (.status.state // "") == "" then "running" else .status.state end')
 
-	multiarch_build="$(oc -n ci get "mabc/$mabc_name" -o json)"
-
-	if [ -z "$(jq -r '.status.state' <<<$multiarch_build)" ]; then
-		echo "mabc/$mabc_name is running already"
-		continue
+	if [[ "$state" == success || "$state" == failure ]]; then
+		# Foreground deletion waits for every architecture build owned by the MABC.
+		oc -n ci delete --cascade=foreground --wait=true "$resource"
 	fi
 
-	oc -n ci delete --cascade=foreground --wait=true "mabc/$mabc_name"
-	echo "mabc/$mabc_name deleted"
-
-	for arch in amd64 arm64; do
-		while oc -n ci get "build/${mabc_name}-${arch}" &>/dev/null; do
-			echo "Waiting for build/${mabc_name}-${arch} to be cleaned up..."
-			sleep 5
-		done
-	done
-
-	oc -n ci apply --wait=true -f "$mabc_path"
-	echo "mabc/$mabc_name created"
-
-	oc -n ci wait --for=jsonpath='{.status.state}'=success --timeout=1h "mabc/$mabc_name"
-	echo "waiting for mabc/$mabc_name to complete"
+	if [[ "$state" == running ]]; then
+		echo "Waiting for the active build of $resource"
+	else
+		oc -n ci apply -f "$mabc_path"
+	fi
+	oc -n ci wait --for=jsonpath='{.status.state}'=success --timeout=1h "$resource"
 done

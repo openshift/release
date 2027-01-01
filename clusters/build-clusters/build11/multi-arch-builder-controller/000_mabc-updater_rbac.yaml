@@ -1,0 +1,43 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
+  name: mabc-updater
+  namespace: ci
+rules:
+- apiGroups:
+  - ci.openshift.io
+  resources:
+  - multiarchbuildconfigs
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - patch
+  - delete
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
+  name: mabc-updater
+  namespace: ci
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
+  name: mabc-updater
+  namespace: ci
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: mabc-updater
+subjects:
+- kind: ServiceAccount
+  name: mabc-updater
+  namespace: ci
