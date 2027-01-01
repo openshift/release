@@ -1,0 +1,33 @@
+base_images:
+  aro-hcp-e2e-tools:
+    name: aro-hcp-e2e-tools
+    namespace: aro-hcp
+    tag: latest
+resources:
+  '*':
+    requests:
+      cpu: 500m
+      memory: 1Gi
+tests:
+- as: component-updater-istio-mesh-revision
+  cron: 0 0 * * 1-4
+  max_concurrency: 1
+  reporter_config:
+    channel: '#aro-hcp-failures-dev'
+    job_states_to_report:
+    - failure
+    - error
+    report_template: ':failed: Job *{{.Spec.Job}}* (component istio-mesh-revision) ended
+      with *{{.Status.State}}*. <{{.Status.URL}}|View logs>'
+  steps:
+    env:
+      COMPONENT: istio-mesh-revision
+      PROW_JOB_URL: https://prow.ci.openshift.org/?job=periodic-ci-Azure-ARO-HCP-main-component-updater-component-updater-istio-mesh-revision
+      VERBOSITY: "0"
+    test:
+    - ref: aro-hcp-automation-component-update
+zz_generated_metadata:
+  branch: main
+  org: Azure
+  repo: ARO-HCP
+  variant: component-updater
