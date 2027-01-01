@@ -154,7 +154,19 @@ periodics:
   spec:
     containers:
     - command:
-      - /cleanup-hypershift-leaks.sh
+      - /bin/bash
+      - -c
+      - |
+        set -o pipefail
+        # Temporary dry-run observation period to gather data on the new
+        # orphaned OIDC provider detection before enabling real deletions.
+        # Revert this command back to /cleanup-hypershift-leaks.sh once
+        # enough data has been collected.
+        /cleanup-hypershift-leaks.sh --dry-run 2>&1 | tee /tmp/dry-run.log
+        if grep -q 'no hosted cluster with that infraID exists' /tmp/dry-run.log; then
+          echo "error: dry run found orphaned resources that would be cleaned up, see the log above"
+          exit 1
+        fi
       env:
       - name: KUBECONFIG
         value: /kubeconfig/kubeconfig
