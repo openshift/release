@@ -107,10 +107,18 @@ tests:
         export AWS_SECRET_ACCESS_KEY=$(cat /tmp/secret/hiveci-aws-creds/AWS_SECRET_ACCESS_KEY)
         # Override default location for pull secret
         export PULL_SECRET_FILE=/tmp/secret/pull-secret/.dockerconfigjson
-        # Configure a unique cluster name based on timestamp and the PR number.
-        # We'll exceed the 21c cluster name cutoff at PR 1Mi or some
-        # time in July of 4147, whichever comes first.
-        export CLUSTER_NAME=$(printf "hiveci-%x-%x" $(date +%s) $PULL_NUMBER)
+        if [[ "${JOB_TYPE:-}" == batch && -z "${PULL_NUMBER:-}" ]]; then
+          : "${BUILD_ID:?BUILD_ID is required for Hive Tide batches}"
+          : "${PULL_REFS:?PULL_REFS is required for Hive Tide batches}"
+          # Keep the leak-detector prefix and the 21-character name limit.
+          build_hash=$(sha256sum <<< "$BUILD_ID")
+          CLUSTER_NAME="hiveci-${build_hash:0:14}"
+        else
+          : "${PULL_NUMBER:?PULL_NUMBER is required outside Hive Tide batches}"
+          timestamp=$(date +%s)
+          CLUSTER_NAME=$(printf 'hiveci-%x-%x' "$timestamp" "$PULL_NUMBER")
+        fi
+        export CLUSTER_NAME
         GO_COMPLIANCE_INFO=0 CLOUD=aws make test-e2e
       credentials:
       - collection: hive
@@ -152,10 +160,18 @@ tests:
         export AWS_SECRET_ACCESS_KEY=$(cat /tmp/secret/hiveci-aws-creds/AWS_SECRET_ACCESS_KEY)
         # Override default location for pull secret
         export PULL_SECRET_FILE=/tmp/secret/pull-secret/.dockerconfigjson
-        # Configure a unique cluster name based on timestamp and the PR number.
-        # We'll exceed the 21c cluster name cutoff at PR 1Mi or some
-        # time in July of 4147, whichever comes first.
-        export CLUSTER_NAME=$(printf "hiveci-%x-%x" $(date +%s) $PULL_NUMBER)
+        if [[ "${JOB_TYPE:-}" == batch && -z "${PULL_NUMBER:-}" ]]; then
+          : "${BUILD_ID:?BUILD_ID is required for Hive Tide batches}"
+          : "${PULL_REFS:?PULL_REFS is required for Hive Tide batches}"
+          # Keep the leak-detector prefix and the 21-character name limit.
+          build_hash=$(sha256sum <<< "$BUILD_ID")
+          CLUSTER_NAME="hiveci-${build_hash:0:14}"
+        else
+          : "${PULL_NUMBER:?PULL_NUMBER is required outside Hive Tide batches}"
+          timestamp=$(date +%s)
+          CLUSTER_NAME=$(printf 'hiveci-%x-%x' "$timestamp" "$PULL_NUMBER")
+        fi
+        export CLUSTER_NAME
         # Disable managed DNS (on by default, and left on for the e2e test)
         export USE_MANAGED_DNS=false
         GO_COMPLIANCE_INFO=0 CLOUD=aws make test-e2e-pool
