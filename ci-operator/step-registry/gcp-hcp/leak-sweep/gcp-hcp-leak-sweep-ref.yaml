@@ -1,0 +1,36 @@
+ref:
+  as: gcp-hcp-leak-sweep
+  from_image:
+    namespace: ocp
+    name: "4.22"
+    tag: upi-installer
+  commands: gcp-hcp-leak-sweep-commands.sh
+  resources:
+    requests:
+      cpu: 100m
+      memory: 100Mi
+  env:
+  - name: E2E_PARENT_FOLDER_ID
+    default: "938232002994"
+    documentation: "Parent GCP folder hosting every per-run e2e folder. Source of truth: platform-ci parent_folder_id in terraform/metadata/environments.yaml (openshift-online/gcp-hcp-infra)."
+  - name: E2E_LEAK_STALE_HOURS
+    default: "26"
+    documentation: "Age in hours after which an ACTIVE e2e-* project or a per-run folder counts as leaked. Runs finish within ~2h and the TFC workspace auto-destroy fires within 24h."
+  timeout: 15m0s
+  grace_period: 5m0s
+  documentation: |-
+    Report-only sweep for leaked GCP HCP e2e resources. Lists:
+
+    - ACTIVE e2e-* projects older than E2E_LEAK_STALE_HOURS (any parent: the
+      prefix belongs to the e2e template, and a leaked project outlives its
+      per-run folder)
+    - per-run folders under E2E_PARENT_FOLDER_ID older than the same cutoff
+
+    The TFC 24h workspace auto-destroy removes leaked projects' resources but
+    never deletes the per-run folders, so any cleanup defect accumulates
+    folders forever. This sweep makes such leaks visible: it exits non-zero
+    with a report listing every leaked resource and never deletes anything.
+    Flip it to deleting only after the report has proven accurate.
+
+    WIF credential is read from SHARED_DIR/wif-cred.json (written by
+    hypershift-gcp-wif-auth).

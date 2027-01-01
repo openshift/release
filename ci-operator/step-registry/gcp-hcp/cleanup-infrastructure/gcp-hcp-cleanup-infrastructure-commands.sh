@@ -60,6 +60,43 @@ REGION=${GCP_REGION:-northamerica-northeast2}
 REGION_PROJECT_NUMBER=$(gcloud projects describe "${REGION_PROJECT}" --format='value(projectNumber)' 2>/dev/null || echo "")
 MC_PROJECT_NUMBER=$(gcloud projects describe "${MC_PROJECT}" --format='value(projectNumber)' 2>/dev/null || echo "")
 
+# A failed terraform apply never writes customer-project-id: the customer
+# project ID carries a random uniqueness suffix and is only knowable from the
+# outputs of a successful apply. Discover the project by the run-scoped labels
+# the e2e template sets at project creation so it does not leak.
+discover_customer_project() {
+  local project_id="" job_label
+
+  # prow-job-id is a run-unique UUID. Match on it rather than prow-job-name
+  # (truncated to 63 chars by e2e-render.sh's sanitize_label) or
+  # prow-pr-number (shared by every run of the same pull request).
+  job_label="$(printf '%s' "${PROW_JOB_ID:-${BUILD_ID:-}}" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_-' '-' | cut -c1-63)"
+  if [[ -n "${job_label}" ]]; then
+    project_id=$(gcloud projects list \
+      --filter="labels.prow-job-id=${job_label} AND lifecycleState=ACTIVE" \
+      --format="value(projectId)" 2>/dev/null | head -n1 || true)
+  fi
+
+  # Fall back to the per-run folder: it only ever contains this run's projects.
+  if [[ -z "${project_id}" && -n "${REGION_FOLDER_ID}" ]]; then
+    project_id=$(gcloud projects list \
+      --filter="parent.id=${REGION_FOLDER_ID} AND labels.infra-type=customer-project AND lifecycleState=ACTIVE" \
+      --format="value(projectId)" 2>/dev/null | head -n1 || true)
+  fi
+
+  printf '%s' "${project_id}"
+}
+
+if [[ -z "${CUSTOMER_PROJECT}" ]]; then
+  CUSTOMER_PROJECT="$(discover_customer_project)"
+  if [[ -n "${CUSTOMER_PROJECT}" ]]; then
+    log "Recovered customer project by label lookup: ${CUSTOMER_PROJECT}"
+  else
+    log "WARNING: No customer project ID in SHARED_DIR and label lookup found none"
+    log "If the run created one, the folder cleanup below will catch it as a leftover"
+  fi
+fi
+
 log "Infrastructure to clean up:"
 log "  Region:   ${REGION_PROJECT} (#${REGION_PROJECT_NUMBER}) / ${REGION_CLUSTER}"
 if [[ -n "${REGION_FOLDER_ID}" ]]; then
@@ -535,6 +572,45 @@ delete_folder() {
   return 1
 }
 
+# Sweep projects still ACTIVE inside the per-run folder. A failed apply can
+# leave projects whose IDs never reached SHARED_DIR (the customer project is
+# the known case: its ID is only knowable from a successful apply's outputs).
+# A single leftover keeps the folder undeletable
+# (FOLDER_TO_DELETE_NON_EMPTY_VIOLATION) and leaks the folder and the TFC
+# workspace with it. Projects deleted earlier in this run are skipped: their
+# deletion may not have propagated to the listing yet.
+delete_leftover_folder_projects() {
+  local folder_id=$1
+  local children leftover
+
+  if [[ -z "${folder_id}" ]]; then
+    return 0
+  fi
+
+  if ! children=$(gcloud projects list \
+      --filter="parent.id=${folder_id} AND lifecycleState=ACTIVE" \
+      --format="value(projectId)" 2>/dev/null); then
+    log "  ERROR: Failed to enumerate children of folder ${folder_id}"
+    return 1
+  fi
+
+  while IFS= read -r leftover; do
+    [[ -z "${leftover}" ]] && continue
+    case "${leftover}" in
+      "${MC_PROJECT}"|"${REGION_PROJECT}"|"${SERVICE_PROJECT}"|"${CUSTOMER_PROJECT}")
+        continue
+        ;;
+    esac
+    if [[ "${leftover}" == e2e-* ]]; then
+      delete_project "${leftover}" "Leftover" || return 1
+    else
+      log "  ERROR: Unexpected non-e2e project in run folder: ${leftover}"
+      return 1
+    fi
+  done <<<"${children}"
+  return 0
+}
+
 # ========================================================================
 # Phase 6: Clear TFC workspace state
 # ========================================================================
@@ -906,6 +982,11 @@ if [[ -n "${SERVICE_PROJECT}" ]]; then
 fi
 if [[ -n "${CUSTOMER_PROJECT}" ]]; then
   delete_project "${CUSTOMER_PROJECT}" "Customer" || CLEANUP_FAILED=1
+fi
+
+if ! delete_leftover_folder_projects "${REGION_FOLDER_ID}"; then
+  log "ERROR: Leftover sweep of the run folder failed"
+  CLEANUP_FAILED=1
 fi
 
 folder_cleanup_succeeded=false
