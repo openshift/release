@@ -13,6 +13,12 @@ images:
   items:
   - dockerfile_path: Dockerfile.rhel7
     to: cluster-kube-descheduler-operator
+  - dockerfile_literal: |
+      FROM src
+      RUN curl -Lo /usr/bin/yq 'https://github.com/mikefarah/yq/releases/download/v4.30.8/yq_linux_amd64' && \
+          chmod +x /usr/bin/yq
+    from: src
+    to: src-with-yq
 operator:
   bundles:
   - as: cluster-kube-descheduler-operator-bundle
@@ -66,7 +72,7 @@ tests:
         name: cluster-kube-descheduler-operator
       - env: OPERAND_IMAGE
         name: pipeline:descheduler
-      from: src
+      from: src-with-yq
       resources:
         requests:
           cpu: 100m
