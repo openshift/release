@@ -62,13 +62,17 @@ fi
 
 # Default UPI installation
 echo "Create the install-config.yaml file..."
+INSTALL_CONFIG_ARCH="${ARCH}"
+if [[ "${ARCH}" == "x86" || "${ARCH}" == "x86_64" ]]; then
+  INSTALL_CONFIG_ARCH="amd64"
+fi
 cat >> "${SHARED_DIR}/install-config.yaml" << EOF
 apiVersion: v1
 baseDomain: "${BASE_DOMAIN}"
 metadata:
   name: "${CLUSTER_NAME}"
 controlPlane:
-  architecture: "${ARCH}"
+  architecture: "${INSTALL_CONFIG_ARCH}"
   hyperthreading: Enabled
   name: master
   replicas: ${CONTROL_COUNT}
@@ -82,7 +86,7 @@ networking:
   serviceNetwork:
   - 172.30.0.0/16
 compute:
-- architecture: "${ARCH}"
+- architecture: "${INSTALL_CONFIG_ARCH}"
   hyperthreading: Enabled
   name: worker
   replicas: ${COMPUTE_COUNT}

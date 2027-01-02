@@ -1,0 +1,56 @@
+workflow:
+  as: hypershift-mce-ibmz-conformance-x86mgmt-phase1-oz
+  documentation: |-
+    Workflow that provisions an ephemeral OpenShift compact management cluster on libvirt, installs the
+    multicluster engine operator, and deploys a HyperShift agent hosted cluster with HCP control plane
+    pods running on the management cluster, followed by attaching KVM compute nodes to the HCP.
+  steps:
+    allow_best_effort_post_steps: true
+    pre:
+    # ── Management cluster (Compact: 3 control, 0 compute) ───────────────────
+    - chain: hypershift-mce-ibmz-create-s390xmgmt-oz
+
+    # --- Attach Secondary Disks to VMs for LVM
+    #- ref: hypershift-mce-ibmz-install-libvirt-secondarydisk
+
+    # -- Provision LVM storage class
+    #- chain: hypershift-mce-agent-lvm
+
+    # ── MCE Operator install ─────────────────────────────────────────────────
+    #- ref: hypershift-mce-install
+    
+    # ── HCP cluster creation ─────────────────────────────────────────────────
+    #- ref: hypershift-mce-ibmz-create-hcpagent-oz
+
+    # ── KVM guests booted from the InfraEnv boot artifacts, attached as agents ─
+    #- ref: hypershift-mce-ibmz-create-hcpagent-kvm-oz
+    
+    test:
+      - ref: hypershift-mce-ibmz-print
+      #- ref: hypershift-mce-agent-info
+      #- chain: hypershift-mce-ibmz-test
+      #- chain: hypershift-conformance
+
+    post:
+    #- ref: hypershift-mce-dump
+    #  best_effort: true
+    - ref: ipi-conf-debug-kdump-gather-logs
+    - chain: gather
+    #- ref: hypershift-mce-ibmz-destroy-hcpagent-oz
+    - ref: upi-libvirt-cleanup-post
+
+    env:
+      ARCH: amd64
+      CONTROL_COUNT: "3"
+      COMPUTE_COUNT: "2"
+      DOMAIN_MEMORY: "16346"
+      DOMAIN_VCPUS: "4"
+      ETCD_DISK_SPEED: slow
+      #MULTISTAGE_PARAM_OVERRIDE_TEST_EXTRACT: "true"
+      NODE_TUNING: "true"
+      #SKIP_MONITOR_TEST: "true"
+      USE_EXTERNAL_DNS: "true"
+      USE_RAMFS: "true"
+      #VOLUME_CAPACITY: "200G"
+      # Document - why these tests are skipped: https://docs.google.com/document/d/1lDboqftaUSFoC17jbU4AmEJSsvRCxjfKapK_dxe_6tg/edit?tab=t.0
+      #TEST_SKIPS:

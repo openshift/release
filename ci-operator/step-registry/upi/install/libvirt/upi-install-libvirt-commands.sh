@@ -271,8 +271,12 @@ if [ "$INSTALLER_TYPE" == "agent" ]; then
   # These vars are used for local look-ups only
   BOOT_ARTIFACTS_LOCAL_DIR="${INSTALL_DIR}/boot-artifacts"
   BOOT_ARTIFACTS_POOL_NAME=${POOL_NAME}
-  INITRD=agent.${ARCH}-initrd.img
-  ROOTFS=agent.${ARCH}-rootfs.img
+  PXE_ARCH="${ARCH}"
+  if [[ "${ARCH}" == "amd64" || "${ARCH}" == "x86_64" || "${ARCH}" == "x86" ]]; then
+    PXE_ARCH="x86_64"
+  fi
+  INITRD=agent.${PXE_ARCH}-initrd.img
+  ROOTFS=agent.${PXE_ARCH}-rootfs.img
 
   # These vars are exported since we will used them in the domain.xml creation
   export KERNEL_NAME="${LEASED_RESOURCE}-kernel"
@@ -283,18 +287,23 @@ if [ "$INSTALLER_TYPE" == "agent" ]; then
   # The name of the kernel artifact depends on the arch
   if [ "$ARCH" == "s390x" ]; then
     if echo ${BRANCH} | sed 's/.* //;q' | awk -F. '{ if ($1 > 4 || ($1 >= 4 && $2 >= 19 )) { exit 0 } else {exit 1} }'; then
-      KERNEL="agent.${ARCH}-vmlinuz"
+      KERNEL="agent.${PXE_ARCH}-vmlinuz"
     else
-      KERNEL="agent.${ARCH}-kernel.img"
+      KERNEL="agent.${PXE_ARCH}-kernel.img"
     fi
 
     # Merge the initrds together and rename them so they can be found on the remote host; for some reason, order matters when catting these together
     cat "${BOOT_ARTIFACTS_LOCAL_DIR}/${ROOTFS}" "${BOOT_ARTIFACTS_LOCAL_DIR}/${INITRD}" > "${BOOT_ARTIFACTS_LOCAL_DIR}/${INITRD_NAME}"
   elif [ "$ARCH" == "ppc64le" ]; then
-    KERNEL="agent.${ARCH}-vmlinuz"
+    KERNEL="agent.${PXE_ARCH}-vmlinuz"
 
     # Renamed the initrd so we can find it on the remote host
     mv "${BOOT_ARTIFACTS_LOCAL_DIR}/${INITRD}" "${BOOT_ARTIFACTS_LOCAL_DIR}/${INITRD_NAME}"
+  elif [ "$ARCH" == "amd64" ] || [ "$ARCH" == "x86_64" ] || [ "$ARCH" == "x86" ]; then
+    KERNEL="agent.${PXE_ARCH}-vmlinuz"
+
+    # Merge the rootfs and initrd together for direct kernel boot
+    cat "${BOOT_ARTIFACTS_LOCAL_DIR}/${ROOTFS}" "${BOOT_ARTIFACTS_LOCAL_DIR}/${INITRD}" > "${BOOT_ARTIFACTS_LOCAL_DIR}/${INITRD_NAME}"
   else
     echo "Unrecognized architecture: $ARCH"
     exit 1
