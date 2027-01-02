@@ -2,7 +2,7 @@
 
 set -o nounset
 
-export PATH=$PATH:/tmp/bin
+export PATH=/tmp/bin:$PATH
 mkdir -p /tmp/bin
 
 echo "$(date -u --rfc-3339=seconds) - Installing tools..."
