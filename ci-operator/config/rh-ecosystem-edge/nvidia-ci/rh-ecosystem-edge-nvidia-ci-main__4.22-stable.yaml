@@ -148,6 +148,70 @@ tests:
       CONTROL_PLANE_INSTANCE_TYPE: m6g.xlarge
       OCP_ARCH: arm64
     workflow: nvidia-gpu-operator-e2e-aws
+- as: nvidia-reboot-dcgm-e2e
+  cron: 0 7 * * 0
+  timeout: 5h0m0s
+  steps:
+    cluster_profile: aws-ecoeng-nvidia
+    env:
+      AWS_INSTALL_USE_MINIMAL_PERMISSIONS: "yes"
+      BASE_DOMAIN: ecoeng-nvidia.devcluster.openshift.com
+      COMPUTE_NODE_REPLICAS: "1"
+      COMPUTE_NODE_TYPE: g4dn.xlarge
+      CONTROL_PLANE_INSTANCE_TYPE: m5d.2xlarge
+      CONTROL_PLANE_REPLICAS: "1"
+      NVIDIAGPU_SUBSCRIPTION_CHANNEL: v26.7
+    post:
+    - chain: ipi-aws-post
+    pre:
+    - chain: ipi-conf-aws
+    - chain: aws-provision-iam-user-minimal-permission
+    - chain: ipi-install
+    test:
+    - as: nvidia-reboot-dcgm-e2e-tests
+      commands: |
+        set -eo pipefail
+
+        export TEST_TRACE="true"
+        export TEST_VERBOSE="true"
+
+        export NVIDIAGPU_CLEANUP=false
+        export TEST_FEATURES=nvidiagpu
+        make run-tests
+
+        export TEST_FEATURES=nvidiagpu
+        export TEST_LABELS=reboot
+        make run-tests
+
+        export TEST_FEATURES=nvidiagpu
+        export TEST_LABELS=dcgm-monitoring
+        make run-tests
+      env:
+      - name: NVIDIAGPU_SUBSCRIPTION_CHANNEL
+        default: "v26.7"
+        documentation: |-
+          The OLM subscription channel for the NVIDIA GPU operator.
+      - name: NFD_FALLBACK_CATALOGSOURCE_INDEX_IMAGE
+        default: ""
+        documentation: |-
+          The catalog source index image to use if the NFD operator does not exist
+          in the default catalog source.
+      - name: NVIDIAGPU_GPU_FALLBACK_CATALOGSOURCE_INDEX_IMAGE
+        default: ""
+        documentation: |-
+          The catalog source index image to use if the NVIDIA GPU operator does not
+          exist in the default catalog source.
+      - name: NVIDIAGPU_GPU_CLUSTER_POLICY_PATCH
+        default: ""
+        documentation: |-
+          A JSON patch that if specified, will be applied to the default cluster
+          policy from ALM examples. The patch must be written according to RFC 6902,
+          which is used with the kubectl patch command.
+      from: nvidia-ci
+      resources:
+        requests:
+          cpu: 2000m
+          memory: 2Gi
 zz_generated_metadata:
   branch: main
   org: rh-ecosystem-edge
