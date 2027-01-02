@@ -163,6 +163,10 @@ case "${BOOT_MODE}" in
   fi
   scp "${SSHOPTS[@]}" "${INSTALL_DIR}/agent.$gnu_arch.iso" "root@${AUX_HOST}:${DATA_STORAGE}/html/${CLUSTER_NAME}.${gnu_arch}.iso"
   echo -e "\nMounting the ISO image in the hosts via virtual media and powering on the hosts..."
+  if [ "${transfer_protocol_type}" == "NFS" ]; then
+    echo -e "\nNFS share mounting, creating symlink"
+    timeout -s 9 10m ssh "${SSHOPTS[@]}" "root@${AUX_HOST}" "ln -s ${DATA_STORAGE}/html/${CLUSTER_NAME}.${gnu_arch}.iso /var/opt/nfs/"
+  fi
   # shellcheck disable=SC2154
   for bmhost in $(yq e -o=j -I=0 '.[]' "${SHARED_DIR}/hosts.yaml"); do
     # shellcheck disable=SC1090
@@ -174,7 +178,6 @@ case "${BOOT_MODE}" in
     fi
     if [ "${transfer_protocol_type}" == "NFS" ]; then
       IP_ADDRESS="192.168.70.1"
-      timeout -s 9 10m ssh "${SSHOPTS[@]}" "root@${AUX_HOST}" "ln -s ${DATA_STORAGE}/html/${CLUSTER_NAME}.${gnu_arch}.iso /var/opt/nfs/"
       iso_path="//${IP_ADDRESS}/var/opt/nfs/${CLUSTER_NAME}.${arch}.iso"
     else
       # Assuming HTTP or HTTPS
