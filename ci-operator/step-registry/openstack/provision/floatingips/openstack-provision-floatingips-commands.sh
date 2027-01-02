@@ -11,7 +11,7 @@ fi
 
 export OS_CLIENT_CONFIG_FILE="${SHARED_DIR}/clouds.yaml"
 CLUSTER_NAME="$(<"${SHARED_DIR}/CLUSTER_NAME")"
-if [[ "${HIVE_OSP_RESOURCE}" == "true" ]]; then 
+if [[ "${HIVE_OSP_RESOURCE}" == "true" ]]; then
   HIVE_CLUSTER_NAME="${CLUSTER_NAME}-hive"
   echo "${HIVE_CLUSTER_NAME}" > "${SHARED_DIR}/HIVE_CLUSTER_NAME" || { echo "Failed to write HIVE_CLUSTER_NAME"; exit 1; }
 fi
@@ -43,9 +43,9 @@ create_fip() {
   local output_ip_file="$2"
   local output_delete_file="$3"
   local cluster_name="$4"
-  
+
   echo "Creating ${desc} floating IP"
-  
+
   local fip_json
   fip_json=$(openstack floating ip create \
     --description "${cluster_name}.${desc}-fip" \
@@ -53,7 +53,7 @@ create_fip() {
     --tag "PROW_JOB_ID=${PROW_JOB_ID}" \
     "$OPENSTACK_EXTERNAL_NETWORK" \
     --format json -c floating_ip_address -c id)
-  
+
   jq -r '.floating_ip_address' <<<"$fip_json" > "${output_ip_file}"
   jq -r '.id' <<<"$fip_json" >> "${output_delete_file}"
 }
