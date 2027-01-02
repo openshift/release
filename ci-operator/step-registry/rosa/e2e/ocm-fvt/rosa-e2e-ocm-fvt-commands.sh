@@ -3,10 +3,18 @@ set -o nounset
 set -o errexit
 set -o pipefail
 
-# Apply Gangway override before any use of OCM_FVT_EXTRA_ENVS.
+# Apply Gangway overrides before podman env assembly.
+if [[ -n "${MULTISTAGE_PARAM_OVERRIDE_OCM_FVT_OCM_ENV:-}" ]]; then
+  echo "Applying Gangway override: OCM_FVT_OCM_ENV (from MULTISTAGE_PARAM_OVERRIDE_OCM_FVT_OCM_ENV)"
+  export OCM_FVT_OCM_ENV="${MULTISTAGE_PARAM_OVERRIDE_OCM_FVT_OCM_ENV}"
+fi
 if [[ -n "${MULTISTAGE_PARAM_OVERRIDE_OCM_FVT_EXTRA_ENVS:-}" ]]; then
   echo "Applying Gangway override: OCM_FVT_EXTRA_ENVS (from MULTISTAGE_PARAM_OVERRIDE_OCM_FVT_EXTRA_ENVS)"
   export OCM_FVT_EXTRA_ENVS="${MULTISTAGE_PARAM_OVERRIDE_OCM_FVT_EXTRA_ENVS}"
+fi
+if [[ -n "${MULTISTAGE_PARAM_OVERRIDE_OCM_FVT_REQUIRE_AAO_KUBECONFIG:-}" ]]; then
+  echo "Applying Gangway override: OCM_FVT_REQUIRE_AAO_KUBECONFIG (from MULTISTAGE_PARAM_OVERRIDE_OCM_FVT_REQUIRE_AAO_KUBECONFIG)"
+  export OCM_FVT_REQUIRE_AAO_KUBECONFIG="${MULTISTAGE_PARAM_OVERRIDE_OCM_FVT_REQUIRE_AAO_KUBECONFIG}"
 fi
 
 if [[ -z "${OCM_FVT_JOB_NAME:-}" ]]; then
@@ -209,8 +217,12 @@ elif [[ -f "${osdfm_qe_creds_dir}/aws_account_operator_kubeconfig" ]]; then
   aao_kubeconfig_env=("-e" "AWS_ACCOUNT_OPERATOR_KUBECONFIG=$(<"${osdfm_qe_creds_dir}/aws_account_operator_kubeconfig")")
   $WAS_TRACING && set -x
 elif [[ "${OCM_FVT_SERVICE:-}" == "osdfm" ]]; then
-  echo "ERROR: osdfm AAO tests need elevated backplane kubeconfig or ${osdfm_qe_creds_dir}/aws_account_operator_kubeconfig" >&2
-  exit 1
+  if [[ "${OCM_FVT_REQUIRE_AAO_KUBECONFIG:-true}" == "false" ]]; then
+    echo "OCM_FVT_REQUIRE_AAO_KUBECONFIG=false: not injecting AWS_ACCOUNT_OPERATOR_KUBECONFIG (osdfm suite has no AAO/Hive tests in this job)"
+  else
+    echo "ERROR: osdfm AAO tests need elevated backplane kubeconfig or ${osdfm_qe_creds_dir}/aws_account_operator_kubeconfig" >&2
+    exit 1
+  fi
 fi
 
 # Static DR creds; build farm cannot reach Hive (ROSAENG-60596).
