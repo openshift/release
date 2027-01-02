@@ -1,0 +1,20 @@
+observer:
+  name: observers-apiserver-memory
+  # NOTE: use `from: cli` (the release-payload cli pipeline alias) rather
+  # than `from_image` - ci-operator does not import from_image tags for
+  # observers, so an observer referencing ocp/cli-jq ends up with an
+  # unpullable pipeline tag (ImagePullBackOff). The cli image ships oc,
+  # curl and python3, which is all this observer needs.
+  from: cli
+  commands: observers-apiserver-memory-commands.sh
+  resources:
+    requests:
+      cpu: 10m
+      memory: 100Mi
+  env:
+  - name: OBSERVER_APISERVER_MEMORY_INTERVAL
+    default: "30"
+    documentation: |-
+      Sampling interval in seconds for the kube-apiserver memory
+      breakdown series.
+  timeout: 24h
