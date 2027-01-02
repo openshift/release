@@ -1,0 +1,36 @@
+ref:
+  as: ztwim-upgrade-prepare
+  from: src
+  cli: latest
+  commands: ztwim-upgrade-prepare-commands.sh
+  credentials:
+  - mount_path: /var/run/secrets/ci-pull-credentials
+    bundle: ci-pull-credentials
+    namespace: ci
+  - collection: brew-registry-pullsecret
+    group: registry-pullsecret
+    mount_path: /var/run/brew-pullsecret
+  env:
+  - name: ZTWIM_OCP_VERSION
+    default: ""
+    documentation: |-
+      OpenShift version key in test/upgrade/catalogs.yaml, for example 4.22.
+      The step claims nothing itself; the job's cluster claim must be this version.
+  - name: ZTWIM_UPGRADE_FILE
+    default: test/upgrade/catalogs.yaml
+    documentation: Path to the stage upgrade file, relative to the operator repository root.
+  grace_period: 10m
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  timeout: 75m
+  documentation: |-
+    Reads catalogs[ZTWIM_OCP_VERSION] from the operator upgrade file. A missing
+    version writes a skip marker and exits 0. Otherwise it merges
+    registry.stage.redhat.io from ci-pull-credentials and brew.registry.redhat.io
+    from brew-registry-pullsecret into the cluster pull secret, applies the
+    stage-to-brew ImageDigestMirrorSet, waits for the machine config pools, and
+    creates the brew CatalogSource. The catalog image host is rewritten from
+    registry-proxy.engineering.redhat.com to brew.registry.redhat.io. The step
+    fails when the pulled catalog digest does not match catalogs[].digest.

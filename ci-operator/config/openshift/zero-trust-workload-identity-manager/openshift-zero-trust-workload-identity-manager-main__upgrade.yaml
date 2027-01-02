@@ -1,0 +1,165 @@
+build_root:
+  from_repository: true
+prowgen:
+  disable_sparse_checkout: true
+releases:
+  initial:
+    integration:
+      name: "4.22"
+      namespace: ocp
+  latest:
+    integration:
+      name: "4.22"
+      namespace: ocp
+  multi-latest:
+    release:
+      architecture: multi
+      channel: stable
+      version: "4.22"
+resources:
+  '*':
+    requests:
+      cpu: 100m
+      memory: 200Mi
+tests:
+- always_run: false
+  as: e2e-4-20
+  cluster_claim:
+    architecture: amd64
+    cloud: aws
+    owner: openshift-ci
+    product: ocp
+    timeout: 2h0m0s
+    version: "4.20"
+  optional: true
+  run_if_changed: ^test/upgrade/catalogs\.yaml$
+  steps:
+    env:
+      ZTWIM_OCP_VERSION: "4.20"
+      ZTWIM_UPGRADE_FILE: test/upgrade/catalogs.yaml
+    test:
+    - ref: ztwim-upgrade-prepare
+    - ref: ztwim-upgrade-hop
+    - as: test
+      cli: latest
+      commands: |
+        if [[ -f "${SHARED_DIR}/ztwim-upgrade-skip" ]]; then
+          echo "No catalog for this OpenShift version; skipping e2e."
+          exit 0
+        fi
+        make test-e2e
+      from: src
+      resources:
+        requests:
+          cpu: 100m
+      timeout: 1h30m0s
+    - ref: ztwim-upgrade-verify
+    workflow: generic-claim
+  timeout: 5h0m0s
+- always_run: false
+  as: e2e-4-21
+  cluster_claim:
+    architecture: amd64
+    cloud: aws
+    owner: openshift-ci
+    product: ocp
+    timeout: 2h0m0s
+    version: "4.21"
+  optional: true
+  run_if_changed: ^test/upgrade/catalogs\.yaml$
+  steps:
+    env:
+      ZTWIM_OCP_VERSION: "4.21"
+      ZTWIM_UPGRADE_FILE: test/upgrade/catalogs.yaml
+    test:
+    - ref: ztwim-upgrade-prepare
+    - ref: ztwim-upgrade-hop
+    - as: test
+      cli: latest
+      commands: |
+        if [[ -f "${SHARED_DIR}/ztwim-upgrade-skip" ]]; then
+          echo "No catalog for this OpenShift version; skipping e2e."
+          exit 0
+        fi
+        make test-e2e
+      from: src
+      resources:
+        requests:
+          cpu: 100m
+      timeout: 1h30m0s
+    - ref: ztwim-upgrade-verify
+    workflow: generic-claim
+  timeout: 5h0m0s
+- always_run: false
+  as: e2e-4-22
+  cluster_claim:
+    architecture: amd64
+    cloud: aws
+    owner: openshift-ci
+    product: ocp
+    timeout: 2h0m0s
+    version: "4.22"
+  optional: true
+  run_if_changed: ^test/upgrade/catalogs\.yaml$
+  steps:
+    env:
+      ZTWIM_OCP_VERSION: "4.22"
+      ZTWIM_UPGRADE_FILE: test/upgrade/catalogs.yaml
+    test:
+    - ref: ztwim-upgrade-prepare
+    - ref: ztwim-upgrade-hop
+    - as: test
+      cli: latest
+      commands: |
+        if [[ -f "${SHARED_DIR}/ztwim-upgrade-skip" ]]; then
+          echo "No catalog for this OpenShift version; skipping e2e."
+          exit 0
+        fi
+        make test-e2e
+      from: src
+      resources:
+        requests:
+          cpu: 100m
+      timeout: 1h30m0s
+    - ref: ztwim-upgrade-verify
+    workflow: generic-claim
+  timeout: 5h0m0s
+- always_run: false
+  as: e2e-5-0
+  cluster_claim:
+    architecture: amd64
+    cloud: aws
+    owner: openshift-ci
+    product: ocp
+    timeout: 2h0m0s
+    version: "5.0"
+  optional: true
+  run_if_changed: ^test/upgrade/catalogs\.yaml$
+  steps:
+    env:
+      ZTWIM_OCP_VERSION: "5.0"
+      ZTWIM_UPGRADE_FILE: test/upgrade/catalogs.yaml
+    test:
+    - ref: ztwim-upgrade-prepare
+    - ref: ztwim-upgrade-hop
+    - as: test
+      cli: latest
+      commands: |
+        if [[ -f "${SHARED_DIR}/ztwim-upgrade-skip" ]]; then
+          echo "No catalog for this OpenShift version; skipping e2e."
+          exit 0
+        fi
+        make test-e2e
+      from: src
+      resources:
+        requests:
+          cpu: 100m
+      timeout: 1h30m0s
+    - ref: ztwim-upgrade-verify
+    workflow: generic-claim
+  timeout: 5h0m0s
+zz_generated_metadata:
+  branch: main
+  org: openshift
+  repo: zero-trust-workload-identity-manager
+  variant: upgrade
