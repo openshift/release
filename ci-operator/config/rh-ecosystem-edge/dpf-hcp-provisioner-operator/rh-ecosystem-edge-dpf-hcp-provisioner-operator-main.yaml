@@ -1,8 +1,16 @@
 base_images:
+  cli-jq:
+    name: cli-jq
+    namespace: ocp
+    tag: latest
   dpf-ci:
     name: openshift-dpf
     namespace: ci
     tag: dpf-ci
+  upi-installer:
+    name: "4.22"
+    namespace: ocp
+    tag: upi-installer
 build_root:
   from_repository: true
 images:
@@ -12,11 +20,27 @@ images:
   - dockerfile_path: e2e-tests.Containerfile
     to: dpf-hcp-provisioner-operator-ci
 releases:
+  initial:
+    candidate:
+      product: ocp
+      stream: nightly
+      version: "4.22"
   latest:
     candidate:
       product: ocp
       stream: nightly
       version: "4.22"
+  multi-latest:
+    candidate:
+      architecture: multi
+      product: ocp
+      stream: nightly
+      version: "4.22"
+  openshift-dpf-default:
+    release:
+      architecture: multi
+      channel: stable
+      version: 4.22.12
 resources:
   '*':
     limits:
@@ -96,6 +120,168 @@ tests:
     - ref: dpf-hypervisor-load-kubeconfig
     - ref: dpf-hypervisor-sanity
   timeout: 3h0m0s
+- always_run: false
+  as: e2e-sim-aws
+  steps:
+    cluster_profile: aws-edge-infra
+    dependencies:
+      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:openshift-dpf-default
+    env:
+      BASE_DOMAIN: edge-sro.rhecoeng.com
+      HOSTED_OPENSHIFT_VERSION: 4.22.12
+    test:
+    - as: set-operator-override
+      commands: |
+        printf '%s\n' "${IMAGE_DPF_HCP_PROVISIONER_OPERATOR}" > "${SHARED_DIR}/dpf-hcp-provisioner-operator-override"
+        echo "Testing provisioner built by CI: ${IMAGE_DPF_HCP_PROVISIONER_OPERATOR}"
+      dependencies:
+      - env: IMAGE_DPF_HCP_PROVISIONER_OPERATOR
+        name: dpf-hcp-provisioner-operator
+      from: cli
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
+    - ref: dpf-sim-aws-lease
+    - ref: dpf-sim-aws-install
+    - ref: dpf-sim-aws-sanity
+    - ref: dpf-sim-aws-traffic
+    workflow: dpf-sim-aws
+  timeout: 7h0m0s
+- always_run: false
+  as: sim-aws-zero-trust-smoke
+  steps:
+    cluster_profile: aws-edge-infra
+    dependencies:
+      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:openshift-dpf-default
+    env:
+      BASE_DOMAIN: edge-sro.rhecoeng.com
+      DPF_DEPLOYMENT_MODE: zero-trust
+    pre:
+    - chain: platform-external-cluster-aws-pre
+    - ref: dpf-sim-aws-hypervisors-provision
+    test:
+    - ref: dpf-sim-aws-dpusimaas
+    workflow: dpf-sim-aws
+  timeout: 4h0m0s
+- always_run: false
+  as: e2e-sim-aws-zero-trust-hbn
+  steps:
+    cluster_profile: aws-edge-infra
+    dependencies:
+      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:openshift-dpf-default
+    env:
+      BASE_DOMAIN: edge-sro.rhecoeng.com
+      DPF_DEPLOYMENT_MODE: zero-trust
+      DPF_INSTALLER_REF: simulated-dpus-zero-trust-readiness-v2
+      DPF_SIM_DPU_COUNT: "2"
+      DPF_SIM_DPU_MEMORY_MIB: "24576"
+      DPF_SIM_STRICT_BFB_REGISTRY: "true"
+      DPUSIM_REF: simulated-dpus-zero-trust-nvconfig-v1
+      DPUSIMAAS_REF: sim-bfb-ca-verification
+      HOSTED_OPENSHIFT_VERSION: 4.22.12
+    test:
+    - as: set-operator-override
+      commands: |
+        printf '%s\n' "${IMAGE_DPF_HCP_PROVISIONER_OPERATOR}" > "${SHARED_DIR}/dpf-hcp-provisioner-operator-override"
+      dependencies:
+      - env: IMAGE_DPF_HCP_PROVISIONER_OPERATOR
+        name: dpf-hcp-provisioner-operator
+      from: cli
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
+    - ref: dpf-sim-aws-lease
+    - ref: dpf-sim-aws-install
+    - as: check-zero-trust-dpus
+      commands: |
+        set -euo pipefail
+        export KUBECONFIG="${SHARED_DIR}/kubeconfig"
+        namespace=dpf-operator-system
+        deadline=$((SECONDS + 35 * 60))
+        removal_seen=false
+        previous=
+        while ((SECONDS < deadline)); do
+          state=$(oc --request-timeout=10s -n "$namespace" get dpus -o json) || { sleep 30; continue; }
+          milestone=$(jq -c '[.items[] | {phase:.status.phase,conditions:[.status.conditions[]?|{type,status,reason}]}]' <<< "$state")
+          if [[ $milestone != "$previous" ]]; then printf '%s\n' "$milestone"; previous=$milestone; fi
+          if jq -e '
+            .items | length == 2 and all(.[]; .status.conditions as $c |
+              any($c[]?; .type == "OSInstalled" and .status == "True") and
+              any($c[]?; .type == "Ready" and .status == "True"))
+          ' <<< "$state" >/dev/null; then
+            echo 'Both zero-trust DPU operating systems are installed and Ready.'
+            exit 0
+          fi
+          if [[ $removal_seen == false ]] && jq -e '
+            .items | length == 2 and any(.[]; .status.phase == "Node Effect Removal" and
+              any(.status.conditions[]?; .type == "DPUClusterReady" and .status == "True"))
+          ' <<< "$state" >/dev/null; then
+            removal_seen=true
+            # The previous run ended in this phase. Grant a separate bounded
+            # cleanup window only after verified DPU-cluster enrollment.
+            removal_deadline=$((SECONDS + 15 * 60))
+            if ((removal_deadline > deadline)); then deadline=$removal_deadline; fi
+          fi
+          sleep 30
+        done
+        oc --request-timeout=10s -n "$namespace" get dpus -o json | jq -c '.items[] | {phase:.status.phase,conditions:[.status.conditions[]?|{type,status,reason}]}' || true
+        oc --request-timeout=10s -n "$namespace" get dpunodemaintenances -o json | jq -c '
+          {maintenance:[.items[] | {deleting:(.metadata.deletionTimestamp!=null),
+            finalizerCount:(.metadata.finalizers // [] | length),
+            requestorCount:(.spec.requestor // [] | length),
+            noEffect:(.spec.nodeEffect.noEffect // false),
+            conditions:[.status.conditions[]?|{type,status,reason}]}]}' || true
+        oc --request-timeout=10s -n "$namespace" get dpuservicechains -o json | jq -c '
+          {serviceChains:[.items[] | {conditions:[.status.conditions[]?|{type,status,reason}]}]}' || true
+        exit 1
+      from: cli-jq
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
+      timeout: 55m0s
+    - as: check-hbn-traffic
+      commands: |
+        set -euo pipefail
+        source "${SHARED_DIR}/dpf-sim-ssh-user.sh"
+        source "${SHARED_DIR}/dpf-sim-hypervisors.env"
+        key=$(dpf_sim_ssh_key)
+        opts=(-i "$key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o BatchMode=yes -o ConnectTimeout=15)
+        target="root@${ARM_PUBLIC_IP}"
+        stage=$(mktemp -d)
+        remote=
+        cleanup() {
+          if [[ $remote =~ ^/tmp/dpf-hbn\.[A-Za-z0-9]+$ ]]; then
+            timeout 15 ssh "${opts[@]}" "$target" "rm -rf -- '$remote'" || true
+          fi
+          rm -rf -- "$stage"
+          rm -f -- "$key"
+        }
+        trap cleanup EXIT
+        serials=$(jq -er 'select(length==2) | .[] | .serial | select(test("^[A-Za-z0-9-]+$")) | ascii_downcase' "${SHARED_DIR}/dpf-sim-leases.json")
+        mapfile -t endpoints <<< "$serials"
+        [[ ${#endpoints[@]} == 2 && ${endpoints[0]} != "${endpoints[1]}" ]]
+        pin=ced9c164ea06bfcfbadeb51091a1a2d11ed1b236
+        for probe in run-manual-hbn-traffic.sh check-hbn-traffic.sh; do
+          curl --disable --fail --silent --show-error --proto '=https' --max-time 30 \
+            "https://raw.githubusercontent.com/omertuc/dpusimaas/${pin}/deploy/hbn-ci/${probe}" -o "$stage/$probe"
+          chmod 0755 "$stage/$probe"
+        done
+        remote=$(ssh "${opts[@]}" "$target" 'umask 077; mktemp -d /tmp/dpf-hbn.XXXXXX')
+        [[ $remote =~ ^/tmp/dpf-hbn\.[A-Za-z0-9]+$ ]]
+        scp -q "${opts[@]}" "$stage/"*.sh "$target:$remote/"
+        ssh "${opts[@]}" "$target" "MANAGEMENT_KUBECONFIG=/root/dpf-installer-run/secrets/kubeconfig KUBECONFIG=/root/dpf-installer-run/dpf-installer/generated/dpf-hosted.kubeconfig '$remote/run-manual-hbn-traffic.sh' 'dpu-node-${endpoints[0]}' 'dpu-node-${endpoints[1]}'"
+      from: upi-installer
+      grace_period: 2m0s
+      resources:
+        requests:
+          cpu: 100m
+          memory: 200Mi
+      timeout: 15m0s
+    workflow: dpf-sim-aws
+  timeout: 7h0m0s
 zz_generated_metadata:
   branch: main
   org: rh-ecosystem-edge
