@@ -322,12 +322,15 @@ fi
 versionList=$(eval $version_cmd)
 echo -e "Available cluster versions:\n${versionList}"
 
-# Prefer the exact pair selected by the controller. The source and target are
-# injected into the worker ProwJob as multi-stage parameters, so every worker
-# step consumes the same immutable selection.
-if [[ -n "${Z_STREAM_SOURCE_VERSION:-}" && -n "${Z_STREAM_TARGET_VERSION:-}" ]]; then
-  z_stream_source_version="${Z_STREAM_SOURCE_VERSION}"
-  z_stream_target_version="${Z_STREAM_TARGET_VERSION}"
+# Use the controller's exact source patch for a Z-stream worker.
+z_stream_source_version=""
+if [[ "${Z_STREAM_UPGRADE:-false}" == "true" || -n "${Z_STREAM_SOURCE_VERSION:-}" || -n "${Z_STREAM_TARGET_VERSION:-}" ]]; then
+  z_stream_source_version="${Z_STREAM_SOURCE_VERSION:-}"
+  z_stream_target_version="${Z_STREAM_TARGET_VERSION:-}"
+  if [[ -z "${z_stream_source_version}" || -z "${z_stream_target_version}" ]]; then
+    log "ERROR: Set both Z_STREAM_SOURCE_VERSION and Z_STREAM_TARGET_VERSION for a Z-stream upgrade"
+    exit 1
+  fi
   if [[ ! "${z_stream_source_version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! "${z_stream_target_version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     log "ERROR: Z-stream controller produced an invalid pair: ${z_stream_source_version} -> ${z_stream_target_version}"
     exit 1
@@ -340,12 +343,6 @@ if [[ -n "${Z_STREAM_SOURCE_VERSION:-}" && -n "${Z_STREAM_TARGET_VERSION:-}" ]];
     log "ERROR: Discovered Z-stream source ${z_stream_source_version} is no longer in the ROSA catalog"
     exit 1
   fi
-  OPENSHIFT_VERSION="${z_stream_source_version}"
-  z_stream_version_selected="true"
-  log "Using discovered Z-stream upgrade pair: ${z_stream_source_version} -> ${z_stream_target_version}"
-elif [[ "${Z_STREAM_UPGRADE:-false}" == "true" ]]; then
-  log "ERROR: Z-stream upgrade requested without Z_STREAM_SOURCE_VERSION and Z_STREAM_TARGET_VERSION from the controller"
-  exit 1
 # Resolve version from offset when OPENSHIFT_VERSION is not explicitly set
 elif [[ -z "$OPENSHIFT_VERSION" && -n "${VERSION_OFFSET_FROM_LATEST:-}" ]]; then
   readarray -t y_streams < <(echo "$versionList" | cut -d'.' -f1,2 | sort -Vu)
@@ -358,6 +355,12 @@ elif [[ -z "$OPENSHIFT_VERSION" && -n "${VERSION_OFFSET_FROM_LATEST:-}" ]]; then
   fi
   OPENSHIFT_VERSION=${y_streams[$source_index]}
   log "Resolved version from offset ${offset}: ${OPENSHIFT_VERSION} (available Y-streams: ${y_streams[*]})"
+fi
+
+if [[ -n "${z_stream_source_version}" ]]; then
+  OPENSHIFT_VERSION="${z_stream_source_version}"
+  z_stream_version_selected="true"
+  log "Using Z-stream source ${OPENSHIFT_VERSION} from ${CHANNEL_GROUP}"
 fi
 
 # Use the version resolved by account-roles-create so cluster provisioning uses
