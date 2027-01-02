@@ -46,6 +46,7 @@ tests:
       PQC_CHECK: "true"
       PQC_REPORT_ONLY: "true"
       SCAN_NAMESPACE: mr-tls-scan,model-registry-operator-system
+      SCANNER_POD_MODE: "true"
       STARTTLS_PORTS: postgres=5432
       TLS_SCANNER_EXPORT_CSV: "true"
     pre:
@@ -108,6 +109,37 @@ tests:
         oc -n "${NS}" wait --for=create --timeout=10m deployment/"${CR_NAME}" deployment/model-registry-db
         oc -n "${NS}" wait --for=condition=Available --timeout=20m deployment/"${CR_NAME}"
         oc -n "${NS}" wait --for=condition=Available --timeout=10m deployment/model-registry-db
+
+        # The operand is isolated by its https-route NetworkPolicy, which only
+        # allows the router namespace and the automl-ui pods; the tls-scanner
+        # pod (pod mode, namespace tls-scanner) matches neither, so OVN would
+        # drop its probes and the scan would report the TLS ports as NO_TLS.
+        # Allow the scanner namespace to reach the kube-rbac-proxy TLS ports:
+        # 8443 (secure API) and 8888 (HTTPS-probed proxy endpoints, also
+        # scanned). The REST port 8080 is a plaintext HTTP probe target and is
+        # skipped by the scanner.
+        oc apply -n "${NS}" -f - <<EOF
+        apiVersion: networking.k8s.io/v1
+        kind: NetworkPolicy
+        metadata:
+          name: allow-tls-scanner
+        spec:
+          podSelector:
+            matchLabels:
+              app: "${CR_NAME}"
+          policyTypes:
+          - Ingress
+          ingress:
+          - from:
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: tls-scanner
+            ports:
+            - port: 8443
+              protocol: TCP
+            - port: 8888
+              protocol: TCP
+        EOF
       dependencies:
       - env: MODEL_REGISTRY_IMAGE
         name: model-registry
