@@ -86,5 +86,5 @@ trap collect_artifacts EXIT
 
 set -euxo pipefail; shopt -s inherit_errexit
 
-./kubevirt-outage/prow_run.sh
+./vmi-outage/prow_run.sh
 
