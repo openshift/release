@@ -20,19 +20,28 @@ build_root:
   from_repository: true
 images:
   items:
-  - dockerfile_path: Dockerfile
+  - additional_architectures:
+    - arm64
+    dockerfile_path: Dockerfile
     to: zero-trust-workload-identity-manager
   - dockerfile_path: Dockerfile.coverage
     to: zero-trust-workload-identity-manager-coverage
 operator:
   bundles:
   - as: zero-trust-workload-identity-manager-bundle
+    capabilities:
+    - arm64
     dockerfile_path: bundle.Dockerfile
     skip_building_index: true
   substitutions:
   - pullspec: openshift.io/zero-trust-workload-identity-manager:latest
     with: pipeline:zero-trust-workload-identity-manager
 releases:
+  arm-5-0:
+    release:
+      architecture: multi
+      channel: stable
+      version: "5.0"
   initial:
     integration:
       name: "4.22"
@@ -94,6 +103,33 @@ tests:
         requests:
           cpu: 100m
     workflow: generic-claim
+- always_run: false
+  as: e2e-operator-arm64
+  capabilities:
+  - arm64
+  optional: true
+  steps:
+    cluster_profile: openshift-org-aws
+    dependencies:
+      OO_BUNDLE: zero-trust-workload-identity-manager-bundle
+      OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: release:arm-5-0
+    env:
+      COMPUTE_NODE_TYPE: m6g.4xlarge
+      CONTROL_PLANE_INSTANCE_TYPE: m6g.4xlarge
+      OCP_ARCH: arm64
+      OO_INSTALL_MODE: AllNamespaces
+      OO_INSTALL_NAMESPACE: zero-trust-workload-identity-manager
+      OO_SECURITY_CONTEXT: restricted
+      USE_ORIGINAL_OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE: "true"
+    test:
+    - as: test
+      cli: latest
+      commands: make test-e2e
+      from: src
+      resources:
+        requests:
+          cpu: 100m
+    workflow: optional-operators-ci-operator-sdk-aws
 - always_run: false
   as: e2e-operator-fips
   optional: true
