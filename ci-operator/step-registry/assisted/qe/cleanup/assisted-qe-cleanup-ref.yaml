@@ -1,0 +1,38 @@
+ref:
+  from: dev-scripts
+  commands: assisted-qe-cleanup-commands.sh
+  timeout: 30m
+  grace_period: 1m
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  credentials:
+  - collection: edge-group
+    group: assisted-installer-ci-qe
+    field: ssh_private_key
+    as: ssh-privatekey
+    mount_path: /var/run/assisted-qe
+  - collection: edge-group
+    group: assisted-installer-ci-qe
+    field: seal53
+    as: seal53
+    mount_path: /var/run/assisted-qe-host-mappings/seal53
+  - collection: edge-group
+    group: assisted-installer-ci-qe
+    field: ocm_offline_token
+    as: ocm-offline-token
+    mount_path: /var/run/assisted-qe-vault/ocm-offline-token
+  as: assisted-qe-cleanup
+  env:
+  - name: QE_SSH_USER
+    default: kni
+    documentation: SSH login with /home/<user>, noninteractive sudo and host prerequisites.
+  - name: ASSISTED_QE_CI_REPO
+    default: https://gitlab.cee.redhat.com/dasulin/kni-assisted-installer-auto.git
+    documentation: Repository carrying the host logic and wizard.
+  - name: ASSISTED_QE_CI_REF
+    default: e22b8b62d33aa191aa67d3b38246ad0c6c73a1f0
+    documentation: Full, reachable KNI commit fetched and verified on the leased host.
+  documentation: Verify the leased host, fetch the pinned KNI commit, and recover
+    unfinished runs before preparing the requested workload.

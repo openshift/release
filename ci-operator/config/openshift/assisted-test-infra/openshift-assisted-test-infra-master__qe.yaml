@@ -1,0 +1,77 @@
+base_images:
+  dev-scripts:
+    name: test
+    namespace: ocp-kni
+    tag: dev-scripts
+prowgen:
+  enable_secrets_store_csi_driver: true
+resources:
+  '*':
+    requests:
+      cpu: 100m
+      memory: 200Mi
+tests:
+- as: saas-api-sanity
+  capabilities:
+  - intranet
+  cron: 0 6 * * 3
+  job_queue_name: assisted-qe
+  max_concurrency: 1
+  restrict_network_access: false
+  steps:
+    env:
+      ASSISTED_API_ENDPOINT: https://api.stage.openshift.com
+      ASSISTED_TEST_INFRA_BRANCH: master
+      ASSISTED_TEST_INFRA_MARKER: sanity
+      DEPLOY_MASTER_COUNT: "3"
+      DEPLOY_WORKER_COUNT: "2"
+      KNI_ASSISTED_INSTALLER_AUTO_BRANCH: master
+      MASTER_DISK_SIZE: "120"
+      OCP_MAJOR_VERSION: "5"
+      OCP_MINOR_VERSION: "0"
+      WORKER_DISK_SIZE: "120"
+    leases:
+    - env: ASSISTED_QE_HOST
+      resource_type: assisted-qe-host
+    workflow: assisted-qe-regression
+  timeout: 18h0m0s
+- as: saas-ui-sno-e2e
+  capabilities:
+  - intranet
+  cron: 0 6 * * 4
+  job_queue_name: assisted-qe
+  max_concurrency: 1
+  restrict_network_access: false
+  steps:
+    env:
+      ASSISTED_API_ENDPOINT: https://api.stage.openshift.com
+      ASSISTED_INSTALLER_UI: https://console.dev.redhat.com/openshift/assisted-installer/clusters
+      ASSISTED_MINIMAL_ISO: "true"
+      ASSISTED_TEST_BROWSER: chrome
+      ASSISTED_TEST_INFRA_BRANCH: MGMT-25680-provision-nodes-only
+      ASSISTED_TEST_INFRA_REF: 26bce4b318ea1b8e2f482fffcbafdd68137dae2f
+      ASSISTED_TEST_INFRA_REPO: https://github.com/dudyas6/assisted-test-infra.git
+      BASE_DOMAIN: redhat.com
+      DEPLOY_MASTER_COUNT: "1"
+      DEPLOY_WORKER_COUNT: "0"
+      MASTER_DISK_SIZE: "120"
+      MASTER_MEMORY: "32768"
+      MASTER_VCPUS: "4"
+      OCP_MAJOR_VERSION: "5"
+      OCP_MINOR_VERSION: "0"
+      PROVISION_MASTER_COUNT: "1"
+      PROVISION_WORKER_COUNT: "0"
+      QE_FLOW: ui-sno
+      SNO_DEPLOYMENT: "true"
+    leases:
+    - env: ASSISTED_QE_HOST
+      resource_type: assisted-qe-host
+    test:
+    - ref: assisted-qe-ui
+    workflow: assisted-qe-regression
+  timeout: 6h0m0s
+zz_generated_metadata:
+  branch: master
+  org: openshift
+  repo: assisted-test-infra
+  variant: qe

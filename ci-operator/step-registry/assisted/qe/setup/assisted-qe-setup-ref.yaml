@@ -1,0 +1,115 @@
+ref:
+  from: dev-scripts
+  commands: assisted-qe-setup-commands.sh
+  timeout: 20m
+  grace_period: 2m
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  credentials:
+  - collection: edge-group
+    group: assisted-installer-ci-qe
+    field: ssh_private_key
+    as: ssh-privatekey
+    mount_path: /var/run/assisted-qe
+  - collection: edge-group
+    group: assisted-installer-ci-qe
+    field: ocm_offline_token
+    as: ocm-offline-token
+    mount_path: /var/run/assisted-qe-vault/ocm-offline-token
+  - collection: edge-group
+    group: assisted-installer-ci-qe
+    field: second_ocm_offline_token
+    as: second-ocm-offline-token
+    mount_path: /var/run/assisted-qe-vault/second-ocm-offline-token
+  as: assisted-qe-setup
+  env:
+  - name: OCP_MAJOR_VERSION
+    default: '5'
+    documentation: OpenShift major version from the workload profile.
+  - name: OCP_MINOR_VERSION
+    default: '0'
+    documentation: OpenShift minor version from the workload profile.
+  - name: QE_FLOW
+    default: api
+    documentation: Assisted QE host profile, api or ui-sno.
+  - name: ASSISTED_TEST_INFRA_MARKER
+    default: sanity
+    documentation: Pytest marker selecting the API test group (e.g. regression0, sanity). Passed to -m.
+  - name: ASSISTED_TEST_INFRA_TEST_NAME
+    default: ""
+    documentation: Optional API test name passed to pytest -k.
+  - name: ASSISTED_API_ENDPOINT
+    default: https://api.stage.openshift.com
+    documentation: Assisted service endpoint the API tests exercise.
+  - name: ASSISTED_TEST_INFRA_REPO
+    default: https://github.com/openshift/assisted-test-infra.git
+    documentation: Test-infra repository used for host provisioning and its runtime.
+  - name: ASSISTED_TEST_INFRA_REF
+    default: ""
+    documentation: Exact test-infra commit required when running the SNO UI profile.
+  - name: ASSISTED_TEST_INFRA_BRANCH
+    default: master
+    documentation: Branch of assisted-test-infra cloned on the host.
+  - name: KNI_ASSISTED_INSTALLER_AUTO_BRANCH
+    default: master
+    documentation: Branch of kni-assisted-installer-auto cloned on the host.
+  - name: BASE_DOMAIN
+    default: qe.lab.redhat.com
+    documentation: Base domain used for the test cluster.
+  - name: DEPLOY_MASTER_COUNT
+    default: '3'
+    documentation: Number of control-plane nodes to deploy.
+  - name: DEPLOY_WORKER_COUNT
+    default: '2'
+    documentation: Number of workers to deploy.
+  - name: MASTER_DISK_SIZE
+    default: '120'
+    documentation: Master disk size in GB (converted to bytes for assisted-test-infra).
+  - name: WORKER_DISK_SIZE
+    default: '120'
+    documentation: Worker disk size in GB (converted to bytes for assisted-test-infra).
+  - name: MASTER_MEMORY
+    default: '32768'
+    documentation: Master memory in MB.
+  - name: WORKER_MEMORY
+    default: '16384'
+    documentation: Worker memory in MB.
+  - name: MASTER_VCPUS
+    default: '16'
+    documentation: Master vCPUs.
+  - name: WORKER_VCPUS
+    default: '8'
+    documentation: Worker vCPUs.
+  - name: SNO_DEPLOYMENT
+    default: 'true'
+    documentation: Run the SNO wizard.
+  - name: PROVISION_MASTER_COUNT
+    default: '1'
+    documentation: Number of control-plane VMs to provision for the wizard.
+  - name: PROVISION_WORKER_COUNT
+    default: '0'
+    documentation: Number of worker VMs to provision for the wizard.
+  - name: ASSISTED_TEST_BROWSER
+    default: chrome
+    documentation: Cypress browser for the stage UI wizard.
+  - name: ASSISTED_INSTALLER_UI
+    default: https://console.dev.redhat.com/openshift/assisted-installer/clusters
+    documentation: Stage Assisted Installer wizard URL.
+  - name: ASSISTED_MINIMAL_ISO
+    default: 'false'
+    documentation: Select the minimal discovery ISO in the UI wizard.
+  - name: ADVANCED_NETWORKING
+    default: 'false'
+    documentation: Configure advanced networking in the UI wizard.
+  - name: ASSISTED_CLUSTER_NETWORK_CIDR
+    default: 10.128.0.0/14
+    documentation: Pod CIDR for advanced wizard networking.
+  - name: ASSISTED_CLUSTER_NETWORK_HOST_PREFIX
+    default: '23'
+    documentation: Pod subnet prefix length for advanced wizard networking.
+  - name: ASSISTED_SERVICE_NETWORK_CIDR
+    default: 172.30.0.0/16
+    documentation: Service CIDR for advanced wizard networking.
+  documentation: Verify the prepared host runtime, check out test-infra, and stage API inputs.
