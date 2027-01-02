@@ -227,6 +227,15 @@ if [[ ! -s "${METADATA_FILE}" ]]; then
   exit
 fi
 
+# The cluster may have been installed into a region that differs from the
+# leased region (for example when a job sets AWS_REGION_OVERWRITE).
+# metadata.json holds the region the installer actually used, so prefer it
+# when querying for leftover cluster resources.
+METADATA_REGION=$(jq -r '.aws.region // empty' "${METADATA_FILE}" 2>/dev/null || true)
+if [[ -n "${METADATA_REGION}" ]]; then
+    REGION="${METADATA_REGION}"
+fi
+
 echo "Using AWS region: $REGION"
 
 # for special regions, need to explict set the default region to work with some global API, e.g: iam

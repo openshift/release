@@ -1,0 +1,384 @@
+build_root:
+  image_stream_tag:
+    name: builder
+    namespace: ocp
+    tag: rhel-9-golang-1.22-builder-multi-openshift-4.17
+images:
+  items:
+  - dockerfile_literal: |
+      FROM quay-proxy.ci.openshift.org/openshift/ci@sha256:0a964c0c7a06f226b1312b6048973632cade31b7e2dec16d4debfb9e87f9520a
+
+      RUN printf '%s\n' '[doca]' 'name=NVIDIA DOCA 3.5.0' 'baseurl=https://linux.mellanox.com/public/repo/doca/3.5.0/rhel10/arm64-sbsa/' 'enabled=1' 'gpgcheck=1' 'gpgkey=https://linux.mellanox.com/public/repo/doca/3.5.0/rhel10/arm64-sbsa/RPM-GPG-KEY-doca' > /etc/yum.repos.d/doca.repo && \
+          printf '%s\n' '[rocky-base]' 'name=Rocky 10.2 vault BaseOS' 'baseurl=https://dl.rockylinux.org/vault/rocky/10.2/BaseOS/aarch64/os/' 'enabled=1' 'gpgcheck=0' > /etc/yum.repos.d/rocky-base.repo && \
+          printf '%s\n' '[rocky-appstream]' 'name=Rocky 10.2 vault AppStream' 'baseurl=https://dl.rockylinux.org/vault/rocky/10.2/AppStream/aarch64/os/' 'enabled=1' 'gpgcheck=0' > /etc/yum.repos.d/rocky-appstream.repo
+
+      RUN mkdir -p /var/opt && \
+          rpm-ostree override replace libibverbs rdma-core --experimental --from repo=doca
+
+      RUN v=$(rpm -q openssl-libs --qf '%{VERSION}-%{RELEASE}') && \
+          curl -fLsS -o /tmp/openssl-cli.rpm "https://dl.rockylinux.org/vault/rocky/10.2/BaseOS/aarch64/os/Packages/o/openssl-${v}.aarch64.rpm" && \
+          dnf -y --nogpgcheck --disablerepo='*' --enablerepo=rocky-base --enablerepo=rocky-appstream install /tmp/openssl-cli.rpm unbound perl-interpreter perl-Getopt-Std && \
+          dnf -y remove 'openvswitch[0-9]*' && \
+          dnf -y --setopt=install_weak_deps=False --disablerepo='*' --enablerepo=doca install doca-openvswitch mft rdma-core doca-openvswitch-selinux-policy && \
+          dnf clean all && \
+          rm -f /tmp/openssl-cli.rpm /etc/yum.repos.d/doca.repo /etc/yum.repos.d/rocky-base.repo /etc/yum.repos.d/rocky-appstream.repo
+
+      RUN mkdir -p /usr/lib/doca-collectx-payload && \
+          cp -a /var/opt/mellanox /usr/lib/doca-collectx-payload/mellanox && \
+          mkdir -p /etc/systemd/system/ovsdb-server.service.d && \
+          printf '%s\n' '[Service]' "ExecStartPre=/bin/sh -c '[ -e /var/opt/mellanox/collectx/lib/libclx_api.so.1 ] || { mkdir -p /var/opt && cp -a /usr/lib/doca-collectx-payload/mellanox /var/opt/mellanox; }'" 'ExecStartPre=/sbin/ldconfig' > /etc/systemd/system/ovsdb-server.service.d/10-doca-collectx-restore.conf && \
+          printf '%s\n' 'd /run/openvswitch 0755 root root -' 'd /var/log/openvswitch 0750 openvswitch hugetlbfs -' 'd /var/lib/openvswitch 0750 openvswitch hugetlbfs -' 'd /var/lib/openvswitch/pki 0750 openvswitch hugetlbfs -' > /usr/lib/tmpfiles.d/doca-openvswitch.conf
+
+      RUN test "$(uname -m)" = aarch64 && \
+          test "$(rpm -q doca-openvswitch --qf '%{VERSION}-%{RELEASE}.%{ARCH}')" = 3.5.0052-1.el10.aarch64 && \
+          test -z "$(rpm -qa 'openvswitch[0-9]*')" && \
+          ovs-vswitchd --version && \
+          ostree container commit
+    node_architecture: arm64
+    to: ovs-doca-rhcos
+prowgen:
+  enable_secrets_store_csi_driver: true
+releases:
+  latest:
+    prerelease:
+      architecture: arm64
+      product: ocp
+      version_bounds:
+        lower: 5.0.0-0.nightly-arm64-2026-12-29-095636
+        stream: 5.0.0-0.nightly
+        upper: 5.0.0-0.nightly-arm64-2026-12-29-095638
+resources:
+  '*':
+    limits:
+      memory: 2Gi
+    requests:
+      cpu: 2000m
+      memory: 2Gi
+tests:
+- always_run: false
+  as: e2e-aws-arm-doca-day0
+  reporter_config:
+    channel: '#wg-nvidia-gpu-nno-operator-ci'
+    job_states_to_report:
+    - failure
+    - error
+    - aborted
+  steps:
+    cluster_profile: aws-edge-infra
+    env:
+      AB_VARIANT: doca
+      AWS_REGION_OVERWRITE: us-east-2
+      BASE_DOMAIN: edge-sro.rhecoeng.com
+      COMPUTE_ARCH: arm64
+      COMPUTE_NODE_REPLICAS: "2"
+      COMPUTE_NODE_TYPE: m6g.xlarge
+      CONTROL_ARCH: arm64
+      CONTROL_PLANE_INSTANCE_TYPE: m6g.xlarge
+      CONTROL_PLANE_REPLICAS: "3"
+      EXTENSION_BINARY_OVERRIDE_EXCLUDE_TAGS: vsphere-csi-driver-operator
+      OCP_ARCH: arm64
+      OVS_DOCA_EXPECTED_BANNER: DOCA 3.5
+      OVS_DOCA_EXPECTED_RPM_VERSION: 3.5.0052-1.el10
+      OVS_DOCA_EXPECTED_SELINUX_POLICY: doca-openvswitch-selinux-policy-3.5.0052-1.el10.noarch
+      OVS_DOCA_VALIDATE_NODE_ROLES: worker
+      TEST_SUITE: openshift/conformance/parallel
+      TEST_TYPE: suite
+      ZONES_COUNT: "3"
+    node_architecture_overrides:
+      openshift-e2e-test: arm64
+    post:
+    - chain: ipi-aws-post
+    pre:
+    - as: ovs-doca-check-ab-inputs
+      commands: |
+        set -euo pipefail
+        umask 077
+        if [[ -n "${OSSTREAM:-}" || -n "${OS_IMAGE_STREAM:-}" ]]; then
+          echo "FAIL: OSSTREAM and OS_IMAGE_STREAM must stay unset: osImageStream on MachineConfigPools conflicts with the DOCA worker osImageURL MachineConfig and aborts the bootstrap machine-config-controller"
+          exit 1
+        fi
+        auth=$(mktemp)
+        trap 'rm -f "${auth}"' EXIT
+        cp "${CLUSTER_PROFILE_DIR}/pull-secret" "${auth}"
+        KUBECONFIG="" oc registry login --to="${auth}" >/dev/null
+        oc adm release info "${AB_RELEASE_IMAGE}" -a "${auth}" -o json > "${ARTIFACT_DIR}/ab-release-info.json"
+        jq -e '
+          .digest == "sha256:1b82e015728103cee1cb79ad64f06d3c9e533a1a74164447261caa29d3f1cc40" and
+          .metadata.version == "5.0.0-0.nightly-arm64-2026-12-29-095637" and
+          any(.references.spec.tags[]; .name == "rhel-coreos-10" and (.from.name | endswith("@sha256:0a964c0c7a06f226b1312b6048973632cade31b7e2dec16d4debfb9e87f9520a"))) and
+          any(.references.spec.tags[]; .name == "tests" and (.from.name | endswith("@sha256:9427c7e2a06882426f73a6b2a235d31a28438d4b420ab833745ca655306b895b"))) and
+          any(.references.spec.tags[]; .name == "cli" and (.from.name | endswith("@sha256:c9e74f444eea5417855b2a3345a195507bf853001d8941525d71b352b7f023f4")))
+        ' "${ARTIFACT_DIR}/ab-release-info.json" >/dev/null
+        cp "${ARTIFACT_DIR}/ab-release-info.json" "${SHARED_DIR}/ab-release-info.json"
+        echo "PASS: fixed ARM64 payload, RHCOS base, CLI and conformance-tool digests"
+      dependencies:
+      - env: AB_RELEASE_IMAGE
+        name: release:latest
+      from: tests
+      grace_period: 30s
+      node_architecture: arm64
+      resources:
+        requests:
+          cpu: 100m
+          memory: 256Mi
+    - as: ovs-doca-select-ci-image
+      commands: |
+        set -euo pipefail
+        printf '%s\n' "${OVS_DOCA_CI_IMAGE}" > "${SHARED_DIR}/ovs-doca-ci-image"
+      dependencies:
+      - env: OVS_DOCA_CI_IMAGE
+        name: pipeline:ovs-doca-rhcos
+      from: cli
+      resources:
+        requests:
+          cpu: 10m
+          memory: 100Mi
+    - ref: ovs-doca-conf-worker-os
+    - chain: ipi-aws-pre
+    test:
+    - as: ovs-doca-check-ab-cohort
+      commands: |
+        set -euo pipefail
+        umask 077
+        case "${AB_VARIANT}" in doca|stock) ;; *) echo "Unexpected A/B variant"; exit 1 ;; esac
+        printf '%s\n' "${AB_VARIANT}" > "${ARTIFACT_DIR}/ab-variant.txt"
+        cp "${SHARED_DIR}/ab-release-info.json" "${ARTIFACT_DIR}/ab-release-info.json"
+        oc get clusterversion version -o json > "${ARTIFACT_DIR}/ab-clusterversion.json"
+        oc get infrastructure cluster -o json > "${ARTIFACT_DIR}/ab-infrastructure.json"
+        oc get nodes -o json > "${ARTIFACT_DIR}/ab-nodes.json"
+        oc get mcp -o json > "${ARTIFACT_DIR}/ab-pools.json"
+        oc get co -o json > "${ARTIFACT_DIR}/ab-operators.json"
+        jq -e '.status.desired.version == "5.0.0-0.nightly-arm64-2026-12-29-095637"' "${ARTIFACT_DIR}/ab-clusterversion.json" >/dev/null
+        jq -e '.status.platformStatus.aws.region == "us-east-2"' "${ARTIFACT_DIR}/ab-infrastructure.json" >/dev/null
+        jq -e 'all(.items[]; (.spec.osImageStream // null) == null)' "${ARTIFACT_DIR}/ab-pools.json" >/dev/null
+        jq -e '
+          (.items | length) == 5 and
+          ([.items[] | select(.metadata.labels | has("node-role.kubernetes.io/master"))] | length) == 3 and
+          ([.items[] | select(.metadata.labels | has("node-role.kubernetes.io/worker"))] | length) == 2 and
+          all(.items[];
+            .status.nodeInfo.architecture == "arm64" and
+            (.status.nodeInfo.osImage | contains("10.2.20261228-1")) and
+            .status.nodeInfo.kernelVersion == "6.12.0-211.86.1.el10_2.aarch64" and
+            .status.nodeInfo.kubeletVersion == "v1.36.7" and
+            .metadata.labels["node.kubernetes.io/instance-type"] == "m6g.xlarge" and
+            .metadata.annotations["machineconfiguration.openshift.io/state"] == "Done" and
+            (.spec.unschedulable // false) == false and
+            any(.status.conditions[]; .type == "Ready" and .status == "True"))
+        ' "${ARTIFACT_DIR}/ab-nodes.json" >/dev/null
+        base_digest=sha256:0a964c0c7a06f226b1312b6048973632cade31b7e2dec16d4debfb9e87f9520a
+        worker_digest="${base_digest}"
+        if [[ "${AB_VARIANT}" == doca ]]; then
+          test -s "${SHARED_DIR}/ovs-doca-ci-image"
+          image=$(cat "${SHARED_DIR}/ovs-doca-ci-image")
+          [[ "${image}" == *@sha256:* ]]
+          worker_digest="${image##*@}"
+        else
+          test ! -e "${SHARED_DIR}/ovs-doca-ci-image"
+        fi
+        for role in master worker; do
+          mapfile -t nodes < <(jq -r --arg role "${role}" '.items[] | select(.metadata.labels | has("node-role.kubernetes.io/" + $role)) | .metadata.name' "${ARTIFACT_DIR}/ab-nodes.json")
+          index=0
+          for node in "${nodes[@]}"; do
+            index=$((index + 1))
+            label="${role}-${index}"
+            expected_digest="${base_digest}"
+            if [[ "${role}" == worker ]]; then expected_digest="${worker_digest}"; fi
+            oc debug -n default -q "node/${node}" -- chroot /host bash -ec '
+              echo OSTREE_BEGIN
+              rpm-ostree status --json
+              echo
+              echo OSTREE_END
+              if [[ "$1:$2" == doca:worker ]]; then
+                test "$(rpm -q doca-openvswitch --qf "%{VERSION}-%{RELEASE}.%{ARCH}")" = 3.5.0052-1.el10.aarch64
+                test -z "$(rpm -qa "openvswitch[0-9]*")"
+              else
+                if rpm -q doca-openvswitch >/dev/null 2>&1; then exit 1; fi
+                test -n "$(rpm -qa "openvswitch[0-9]*")"
+                rpm -qa "openvswitch[0-9]*"
+              fi
+              for unit in openvswitch ovs-vswitchd ovsdb-server; do systemctl is-active "$unit"; done
+              pid=$(systemctl show ovs-vswitchd --property=MainPID --value)
+              [[ "$pid" =~ ^[1-9][0-9]*$ ]]
+              cmp -s "/proc/$pid/exe" "$(command -v ovs-vswitchd)"
+              ovs-vswitchd --version
+              ovs-appctl -t ovs-vswitchd version
+            ' -- "${AB_VARIANT}" "${role}" > "${ARTIFACT_DIR}/${label}-host.txt"
+            awk '/^OSTREE_BEGIN$/{emit=1;next}/^OSTREE_END$/{emit=0}emit' "${ARTIFACT_DIR}/${label}-host.txt" > "${ARTIFACT_DIR}/${label}-ostree.json"
+            jq -e --arg expected "${expected_digest}" 'any(.deployments[]; .booted == true and (((.["container-image-reference-digest"] // "") == $expected) or ((.["container-image-reference"] // "") | endswith($expected))))' "${ARTIFACT_DIR}/${label}-ostree.json" >/dev/null
+            echo "PASS: ${AB_VARIANT} ${label} booted image and live OVS identity"
+          done
+        done
+        printf '{"variant":"%s","cohort_valid":true}\n' "${AB_VARIANT}" > "${ARTIFACT_DIR}/ab-cohort-valid.json"
+      env:
+      - default: doca
+        documentation: Expected A/B worker image type, doca or stock. Controls image
+          and package identity assertions only.
+        name: AB_VARIANT
+      from: tests
+      node_architecture: arm64
+      resources:
+        requests:
+          cpu: 100m
+          memory: 256Mi
+      timeout: 15m0s
+    - ref: ovs-doca-validate-node-package
+    - ref: openshift-e2e-test
+  timeout: 6h0m0s
+- always_run: false
+  as: e2e-aws-arm-stock-conformance
+  capabilities:
+  - arm64
+  reporter_config:
+    channel: '#wg-nvidia-gpu-nno-operator-ci'
+    job_states_to_report:
+    - failure
+    - error
+    - aborted
+  steps:
+    cluster_profile: aws-edge-infra
+    env:
+      AB_VARIANT: stock
+      AWS_REGION_OVERWRITE: us-east-2
+      BASE_DOMAIN: edge-sro.rhecoeng.com
+      COMPUTE_ARCH: arm64
+      COMPUTE_NODE_REPLICAS: "2"
+      COMPUTE_NODE_TYPE: m6g.xlarge
+      CONTROL_ARCH: arm64
+      CONTROL_PLANE_INSTANCE_TYPE: m6g.xlarge
+      CONTROL_PLANE_REPLICAS: "3"
+      EXTENSION_BINARY_OVERRIDE_EXCLUDE_TAGS: vsphere-csi-driver-operator
+      OCP_ARCH: arm64
+      TEST_SUITE: openshift/conformance/parallel
+      TEST_TYPE: suite
+      ZONES_COUNT: "3"
+    node_architecture_overrides:
+      openshift-e2e-test: arm64
+    post:
+    - chain: ipi-aws-post
+    pre:
+    - as: ovs-doca-check-ab-inputs
+      commands: |
+        set -euo pipefail
+        umask 077
+        if [[ -n "${OSSTREAM:-}" || -n "${OS_IMAGE_STREAM:-}" ]]; then
+          echo "FAIL: OSSTREAM and OS_IMAGE_STREAM must stay unset: osImageStream on MachineConfigPools conflicts with the DOCA worker osImageURL MachineConfig and aborts the bootstrap machine-config-controller"
+          exit 1
+        fi
+        auth=$(mktemp)
+        trap 'rm -f "${auth}"' EXIT
+        cp "${CLUSTER_PROFILE_DIR}/pull-secret" "${auth}"
+        KUBECONFIG="" oc registry login --to="${auth}" >/dev/null
+        oc adm release info "${AB_RELEASE_IMAGE}" -a "${auth}" -o json > "${ARTIFACT_DIR}/ab-release-info.json"
+        jq -e '
+          .digest == "sha256:1b82e015728103cee1cb79ad64f06d3c9e533a1a74164447261caa29d3f1cc40" and
+          .metadata.version == "5.0.0-0.nightly-arm64-2026-12-29-095637" and
+          any(.references.spec.tags[]; .name == "rhel-coreos-10" and (.from.name | endswith("@sha256:0a964c0c7a06f226b1312b6048973632cade31b7e2dec16d4debfb9e87f9520a"))) and
+          any(.references.spec.tags[]; .name == "tests" and (.from.name | endswith("@sha256:9427c7e2a06882426f73a6b2a235d31a28438d4b420ab833745ca655306b895b"))) and
+          any(.references.spec.tags[]; .name == "cli" and (.from.name | endswith("@sha256:c9e74f444eea5417855b2a3345a195507bf853001d8941525d71b352b7f023f4")))
+        ' "${ARTIFACT_DIR}/ab-release-info.json" >/dev/null
+        cp "${ARTIFACT_DIR}/ab-release-info.json" "${SHARED_DIR}/ab-release-info.json"
+        echo "PASS: fixed ARM64 payload, RHCOS base, CLI and conformance-tool digests"
+      dependencies:
+      - env: AB_RELEASE_IMAGE
+        name: release:latest
+      from: tests
+      grace_period: 30s
+      node_architecture: arm64
+      resources:
+        requests:
+          cpu: 100m
+          memory: 256Mi
+    - chain: ipi-aws-pre
+    test:
+    - as: ovs-doca-check-ab-cohort
+      commands: |
+        set -euo pipefail
+        umask 077
+        case "${AB_VARIANT}" in doca|stock) ;; *) echo "Unexpected A/B variant"; exit 1 ;; esac
+        printf '%s\n' "${AB_VARIANT}" > "${ARTIFACT_DIR}/ab-variant.txt"
+        cp "${SHARED_DIR}/ab-release-info.json" "${ARTIFACT_DIR}/ab-release-info.json"
+        oc get clusterversion version -o json > "${ARTIFACT_DIR}/ab-clusterversion.json"
+        oc get infrastructure cluster -o json > "${ARTIFACT_DIR}/ab-infrastructure.json"
+        oc get nodes -o json > "${ARTIFACT_DIR}/ab-nodes.json"
+        oc get mcp -o json > "${ARTIFACT_DIR}/ab-pools.json"
+        oc get co -o json > "${ARTIFACT_DIR}/ab-operators.json"
+        jq -e '.status.desired.version == "5.0.0-0.nightly-arm64-2026-12-29-095637"' "${ARTIFACT_DIR}/ab-clusterversion.json" >/dev/null
+        jq -e '.status.platformStatus.aws.region == "us-east-2"' "${ARTIFACT_DIR}/ab-infrastructure.json" >/dev/null
+        jq -e 'all(.items[]; (.spec.osImageStream // null) == null)' "${ARTIFACT_DIR}/ab-pools.json" >/dev/null
+        jq -e '
+          (.items | length) == 5 and
+          ([.items[] | select(.metadata.labels | has("node-role.kubernetes.io/master"))] | length) == 3 and
+          ([.items[] | select(.metadata.labels | has("node-role.kubernetes.io/worker"))] | length) == 2 and
+          all(.items[];
+            .status.nodeInfo.architecture == "arm64" and
+            (.status.nodeInfo.osImage | contains("10.2.20261228-1")) and
+            .status.nodeInfo.kernelVersion == "6.12.0-211.86.1.el10_2.aarch64" and
+            .status.nodeInfo.kubeletVersion == "v1.36.7" and
+            .metadata.labels["node.kubernetes.io/instance-type"] == "m6g.xlarge" and
+            .metadata.annotations["machineconfiguration.openshift.io/state"] == "Done" and
+            (.spec.unschedulable // false) == false and
+            any(.status.conditions[]; .type == "Ready" and .status == "True"))
+        ' "${ARTIFACT_DIR}/ab-nodes.json" >/dev/null
+        base_digest=sha256:0a964c0c7a06f226b1312b6048973632cade31b7e2dec16d4debfb9e87f9520a
+        worker_digest="${base_digest}"
+        if [[ "${AB_VARIANT}" == doca ]]; then
+          test -s "${SHARED_DIR}/ovs-doca-ci-image"
+          image=$(cat "${SHARED_DIR}/ovs-doca-ci-image")
+          [[ "${image}" == *@sha256:* ]]
+          worker_digest="${image##*@}"
+        else
+          test ! -e "${SHARED_DIR}/ovs-doca-ci-image"
+        fi
+        for role in master worker; do
+          mapfile -t nodes < <(jq -r --arg role "${role}" '.items[] | select(.metadata.labels | has("node-role.kubernetes.io/" + $role)) | .metadata.name' "${ARTIFACT_DIR}/ab-nodes.json")
+          index=0
+          for node in "${nodes[@]}"; do
+            index=$((index + 1))
+            label="${role}-${index}"
+            expected_digest="${base_digest}"
+            if [[ "${role}" == worker ]]; then expected_digest="${worker_digest}"; fi
+            oc debug -n default -q "node/${node}" -- chroot /host bash -ec '
+              echo OSTREE_BEGIN
+              rpm-ostree status --json
+              echo
+              echo OSTREE_END
+              if [[ "$1:$2" == doca:worker ]]; then
+                test "$(rpm -q doca-openvswitch --qf "%{VERSION}-%{RELEASE}.%{ARCH}")" = 3.5.0052-1.el10.aarch64
+                test -z "$(rpm -qa "openvswitch[0-9]*")"
+              else
+                if rpm -q doca-openvswitch >/dev/null 2>&1; then exit 1; fi
+                test -n "$(rpm -qa "openvswitch[0-9]*")"
+                rpm -qa "openvswitch[0-9]*"
+              fi
+              for unit in openvswitch ovs-vswitchd ovsdb-server; do systemctl is-active "$unit"; done
+              pid=$(systemctl show ovs-vswitchd --property=MainPID --value)
+              [[ "$pid" =~ ^[1-9][0-9]*$ ]]
+              cmp -s "/proc/$pid/exe" "$(command -v ovs-vswitchd)"
+              ovs-vswitchd --version
+              ovs-appctl -t ovs-vswitchd version
+            ' -- "${AB_VARIANT}" "${role}" > "${ARTIFACT_DIR}/${label}-host.txt"
+            awk '/^OSTREE_BEGIN$/{emit=1;next}/^OSTREE_END$/{emit=0}emit' "${ARTIFACT_DIR}/${label}-host.txt" > "${ARTIFACT_DIR}/${label}-ostree.json"
+            jq -e --arg expected "${expected_digest}" 'any(.deployments[]; .booted == true and (((.["container-image-reference-digest"] // "") == $expected) or ((.["container-image-reference"] // "") | endswith($expected))))' "${ARTIFACT_DIR}/${label}-ostree.json" >/dev/null
+            echo "PASS: ${AB_VARIANT} ${label} booted image and live OVS identity"
+          done
+        done
+        printf '{"variant":"%s","cohort_valid":true}\n' "${AB_VARIANT}" > "${ARTIFACT_DIR}/ab-cohort-valid.json"
+      env:
+      - default: doca
+        documentation: Expected A/B worker image type, doca or stock. Controls image
+          and package identity assertions only.
+        name: AB_VARIANT
+      from: tests
+      node_architecture: arm64
+      resources:
+        requests:
+          cpu: 100m
+          memory: 256Mi
+      timeout: 15m0s
+    - ref: openshift-e2e-test
+  timeout: 6h0m0s
+zz_generated_metadata:
+  branch: main
+  org: rh-ecosystem-edge
+  repo: nvidia-ci
+  variant: 5.0-arm-ovs-doca
