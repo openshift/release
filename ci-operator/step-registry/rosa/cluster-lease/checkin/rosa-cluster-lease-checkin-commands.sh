@@ -74,7 +74,21 @@ if [[ -n "${OPERATOR_NAME}" ]]; then
             exit 0
         fi
 
+        CM_STATUS=$(echo "${CM_JSON}" | jq -r '.metadata.labels["rosa-cluster-lease/status"] // ""')
+        if [[ "${CM_STATUS}" == "retiring" ]]; then
+            log "Lease ${CM_NAME} is retiring (committed for deletion); stale checkin by ${OPERATOR_NAME} will not reopen it"
+            exit 0
+        fi
+        if [[ "${CM_STATUS}" != "in-use" ]]; then
+            log "Lease ${CM_NAME} status is ${CM_STATUS}, not in-use; stale checkin by ${OPERATOR_NAME} skipped"
+            exit 0
+        fi
+
         CURRENT_OPS=$(echo "${CM_JSON}" | jq -r '.metadata.annotations["rosa-cluster-lease/operators"] // ""')
+        if ! echo ",${CURRENT_OPS}," | grep -q ",${OPERATOR_NAME}:"; then
+            log "Operator ${OPERATOR_NAME} not found on ${CM_NAME} (stale checkin after stale recovery); skipping"
+            exit 0
+        fi
         NEW_OPS=$(echo "${CURRENT_OPS}" | tr ',' '\n' | grep -v "^${OPERATOR_NAME}:" | paste -sd ',' - || true)
 
         if [[ -z "${NEW_OPS}" ]]; then
@@ -109,27 +123,42 @@ if [[ -n "${OPERATOR_NAME}" ]]; then
         fi
     done
 else
-    # Exclusive mode (legacy): release the whole cluster
-    CURRENT_HOLDER=$(lease_oc get configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}" -o json 2>/dev/null | jq -r '.metadata.annotations["rosa-cluster-lease/holder"] // ""')
+    # Exclusive mode (legacy): release the whole cluster. Verify claim and
+    # status in the same versioned write to prevent stale checkin reopening a
+    # committed retirement. A retiring lease is never made available again.
+    CM_JSON=$(lease_oc get configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}" -o json 2>/dev/null || echo "")
+    if [[ -z "${CM_JSON}" ]]; then
+        log "WARNING: ConfigMap ${CM_NAME} not found. Controller will recover."
+        exit 0
+    fi
+    CM_STATUS=$(echo "${CM_JSON}" | jq -r '.metadata.labels["rosa-cluster-lease/status"] // ""')
+    if [[ "${CM_STATUS}" == "retiring" ]]; then
+        log "Lease ${CM_NAME} is retiring; stale checkin by ${JOB_NAME} will not reopen it"
+        exit 0
+    fi
+    if [[ "${CM_STATUS}" != "in-use" ]]; then
+        log "Lease ${CM_NAME} status is ${CM_STATUS}, not in-use; checkin skipped"
+        exit 0
+    fi
+    CURRENT_HOLDER=$(echo "${CM_JSON}" | jq -r '.metadata.annotations["rosa-cluster-lease/holder"] // ""')
     if [[ -n "${CURRENT_HOLDER}" && "${CURRENT_HOLDER}" != "${JOB_NAME}" ]]; then
         log "WARNING: Lease ${CM_NAME} is held by ${CURRENT_HOLDER}, not us (${JOB_NAME}). Skipping checkin."
         exit 0
     fi
 
     log "Checking in lease cluster: ${CM_NAME}"
-
-    if lease_oc patch configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}" --type merge -p '{
-        "metadata": {
-            "labels": { "rosa-cluster-lease/status": "available" },
-            "annotations": {
-                "rosa-cluster-lease/holder": "",
-                "rosa-cluster-lease/build-id": "",
-                "rosa-cluster-lease/released-at": "'"${RELEASED_AT}"'"
-            }
-        }
-    }'; then
+    # Reuse fetched CM_JSON for CAS replace instead of blind patch
+    MODIFIED=$(echo "${CM_JSON}" | jq --arg released_at "${RELEASED_AT}" '
+        .metadata.labels["rosa-cluster-lease/status"] = "available"
+        | .metadata.annotations["rosa-cluster-lease/holder"] = ""
+        | .metadata.annotations["rosa-cluster-lease/build-id"] = ""
+        | .metadata.annotations["rosa-cluster-lease/released-at"] = $released_at
+    ')
+    if echo "${MODIFIED}" | lease_oc replace -n "${LEASE_NAMESPACE}" -f - 2>/dev/null; then
         log "Cluster ${CM_NAME} returned to lease inventory"
+        exit 0
     else
-        log "WARNING: Failed to check in ${CM_NAME}. Controller will recover it."
+        log "WARNING: Failed to check in ${CM_NAME} (conflict or retiring). Controller will recover it."
+        exit 0
     fi
 fi

@@ -25,6 +25,12 @@ ref:
   - name: OCM_LOGIN_ENV
     default: "staging"
     documentation: OCM environment for cluster operations.
+  - name: AUTOSCALING_ENABLED
+    default: ""
+    documentation: Optional true/false override for the autoscaling-enabled ConfigMap flag.
+  - name: METRICS_URL
+    default: ""
+    documentation: Optional query endpoint on the discovered hosted-mgmt Thanos HTTPS origin. By default the thanos-querier route and API path are used.
   - name: STALE_LEASE_HOURS
     default: "4"
     documentation: Hours after which an in-use lease is considered stale and force-released.
@@ -44,16 +50,19 @@ ref:
     default: "false"
     documentation: When true, log what would be done without making changes.
   documentation: |-
-    Reconciles the ROSA cluster lease inventory. Reads desired state
-    from a rosa-cluster-lease-config ConfigMap, compares with actual
-    per-cluster ConfigMaps, and takes action:
+    Reconciles the ROSA cluster lease inventory. Reads the mode and static
+    desired state from rosa-cluster-lease-config, or pool policies from
+    rosa-cluster-lease-autoscaling-config, then compares with actual per-cluster
+    ConfigMaps. Autoscaling uses hosted-mgmt utilization metrics to adjust each
+    (type, env) pool between its configured minimum and maximum.
 
     - Provisions missing clusters via rosa CLI
+    - Reports current pool status and applies autoscaling using separate up/down thresholds and observation windows
     - Health checks existing clusters (OCM status, node health)
     - Recovers stale leases (in-use beyond STALE_LEASE_HOURS)
     - Refreshes aged clusters on a configured day (MAX_CLUSTER_AGE_HOURS)
     - Replaces unhealthy clusters (error beyond ERROR_REPLACE_HOURS)
-    - Upgrades available clusters when desired version is newer
+    - Replaces idle clusters whose desired version changed (no in-place upgrade)
     - Decommissions clusters no longer in desired state
 
     Run as a periodic Prow job (e.g. every 15 minutes).

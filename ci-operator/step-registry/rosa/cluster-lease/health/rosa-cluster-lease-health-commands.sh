@@ -53,25 +53,31 @@ ocm_ensure_env() {
 ALL_CMS=$(lease_oc get configmap -n "${LEASE_NAMESPACE}" -l "rosa-cluster-lease/managed=true" -o json)
 TOTAL=$(echo "${ALL_CMS}" | jq '.items | length')
 
-log "Lease health check: ${TOTAL} cluster(s) in inventory"
+log "Lease health report (report-only): ${TOTAL} cluster(s) in inventory"
 
-# Summary counters:
-#   HEALTHY       clusters that passed the checks below, plus in-use clusters.
-#   PROVISIONING  clusters labelled provisioning, which skip the checks below
-#                 and are counted apart from HEALTHY so in-flight capacity is
-#                 not reported as usable. This bucket comes from the lease
-#                 label alone; the controller, not this script, reconciles that
-#                 label against the state OCM reports.
-#   UNHEALTHY     clusters that failed a check this run, and are marked error
-#                 unless they already were.
-#   RECOVERED     stale leases force-released; such a cluster is re-checked
-#                 afterwards as available.
-# HEALTHY, PROVISIONING and UNHEALTHY partition the inventory; RECOVERED
-# overlaps HEALTHY and UNHEALTHY.
+# This job is REPORT-ONLY. The lease controller is the single owner of lease
+# ConfigMap status; this job never patches, replaces, or deletes a lease. It
+# observes the inventory, records ClusterPackage diagnostics, and classifies
+# each cluster for the report and for the metrics the Grafana dashboard tracks.
+# Acting on any finding (marking error, restoring, releasing stale leases) is
+# the controller's responsibility, so the two cannot race over the same label.
+#
+# Summary counters (observations, not actions):
+#   HEALTHY       clusters that passed the checks below, plus in-use clusters
+#                 within the staleness threshold.
+#   PROVISIONING  clusters labelled provisioning, counted apart from HEALTHY so
+#                 in-flight capacity is not reported as usable.
+#   UNHEALTHY     clusters that failed a check this run. The controller, not
+#                 this job, acts on them.
+#   RETIRING      clusters owned by controller retirement; not inspected.
+#   STALE         in-use leases past the staleness threshold. The controller
+#                 recovers them; this job only reports.
+# HEALTHY, PROVISIONING, UNHEALTHY, RETIRING and STALE partition the inventory.
 HEALTHY=0
 PROVISIONING=0
 UNHEALTHY=0
-RECOVERED=0
+RETIRING=0
+STALE=0
 NOW_EPOCH=$(date +%s)
 STALE_THRESHOLD=$((STALE_LEASE_HOURS * 3600))
 
@@ -294,41 +300,29 @@ for i in $(seq 0 $((TOTAL - 1))); do
     echo "Cluster: ${CM_NAME} (${CLUSTER_ID})" >> "${REPORT}"
     echo "  Status: ${STATUS}" >> "${REPORT}"
 
-    if [[ "${STATUS}" == "in-use" && -n "${ACQUIRED_AT}" ]]; then
-        ACQUIRED_EPOCH=$(date -d "${ACQUIRED_AT}" +%s 2>/dev/null || date -j -f "%Y-%m-%dT%H:%M:%SZ" "${ACQUIRED_AT}" +%s 2>/dev/null || echo "0")
-        LEASE_AGE=$(( NOW_EPOCH - ACQUIRED_EPOCH ))
-
-        if [[ ${LEASE_AGE} -gt ${STALE_THRESHOLD} ]]; then
-            LEASE_HOURS=$(( LEASE_AGE / 3600 ))
-            log "STALE LEASE: ${CM_NAME} held by ${HOLDER} for ${LEASE_HOURS}h (threshold: ${STALE_LEASE_HOURS}h)"
-            echo "  STALE LEASE: held by ${HOLDER} for ${LEASE_HOURS}h" >> "${REPORT}"
-
-            RELEASED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-            if lease_oc patch configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}" --type merge -p '{
-                "metadata": {
-                    "labels": { "rosa-cluster-lease/status": "available" },
-                    "annotations": {
-                        "rosa-cluster-lease/holder": "",
-                        "rosa-cluster-lease/build-id": "",
-                        "rosa-cluster-lease/released-at": "'"${RELEASED_AT}"'",
-                        "rosa-cluster-lease/recovered-by": "health-check"
-                    }
-                }
-            }'; then
-                log "Recovered stale lease on ${CM_NAME}"
-                echo "  RECOVERED: lease force-released" >> "${REPORT}"
-                RECOVERED=$((RECOVERED + 1))
-                STATUS="available"
-            fi
-        else
-            log "${CM_NAME}: in-use by ${HOLDER} (${LEASE_AGE}s ago, within threshold)"
-            echo "  Holder: ${HOLDER} (${LEASE_AGE}s ago)" >> "${REPORT}"
-            HEALTHY=$((HEALTHY + 1))
-            continue
-        fi
+    if [[ "${STATUS}" == "retiring" ]]; then
+        log "${CM_NAME}: retirement in progress, skipping health checks"
+        echo "  Retiring (skipped)" >> "${REPORT}"
+        RETIRING=$((RETIRING + 1))
+        continue
     fi
 
     if [[ "${STATUS}" == "in-use" ]]; then
+        if [[ -n "${ACQUIRED_AT}" ]]; then
+            ACQUIRED_EPOCH=$(date -d "${ACQUIRED_AT}" +%s 2>/dev/null || date -j -f "%Y-%m-%dT%H:%M:%SZ" "${ACQUIRED_AT}" +%s 2>/dev/null || echo "0")
+            LEASE_AGE=$(( NOW_EPOCH - ACQUIRED_EPOCH ))
+
+            if [[ ${LEASE_AGE} -gt ${STALE_THRESHOLD} ]]; then
+                LEASE_HOURS=$(( LEASE_AGE / 3600 ))
+                log "STALE LEASE: ${CM_NAME} held by ${HOLDER} for ${LEASE_HOURS}h (threshold: ${STALE_LEASE_HOURS}h); controller owns recovery"
+                echo "  STALE LEASE: held by ${HOLDER} for ${LEASE_HOURS}h (reported; controller recovers)" >> "${REPORT}"
+                STALE=$((STALE + 1))
+                continue
+            fi
+
+            log "${CM_NAME}: in-use by ${HOLDER} (${LEASE_AGE}s ago, within threshold)"
+            echo "  Holder: ${HOLDER} (${LEASE_AGE}s ago)" >> "${REPORT}"
+        fi
         HEALTHY=$((HEALTHY + 1))
         continue
     fi
@@ -347,16 +341,8 @@ for i in $(seq 0 $((TOTAL - 1))); do
     echo "  OCM status: ${OCM_STATUS}" >> "${REPORT}"
 
     if [[ "${OCM_STATUS}" != "ready" ]]; then
-        log "UNHEALTHY: ${CM_NAME} OCM status is ${OCM_STATUS}"
-
-        if [[ "${STATUS}" != "error" ]]; then
-            lease_oc patch configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}" --type merge -p '{
-                "metadata": {
-                    "labels": { "rosa-cluster-lease/status": "error" },
-                    "annotations": { "rosa-cluster-lease/error-reason": "OCM status: '"${OCM_STATUS}"'", "rosa-cluster-lease/error-at": "'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'" }
-                }
-            }' || true
-        fi
+        log "UNHEALTHY: ${CM_NAME} OCM status is ${OCM_STATUS} (reported; controller owns status)"
+        echo "  UNHEALTHY: OCM status ${OCM_STATUS}" >> "${REPORT}"
         UNHEALTHY=$((UNHEALTHY + 1))
         continue
     fi
@@ -452,14 +438,7 @@ for i in $(seq 0 $((TOTAL - 1))); do
             fi
 
             if [[ -n "${CP_ISSUES}" ]]; then
-                if [[ "${STATUS}" != "error" ]]; then
-                    lease_oc patch configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}" --type merge -p '{
-                        "metadata": {
-                            "labels": { "rosa-cluster-lease/status": "error" },
-                            "annotations": { "rosa-cluster-lease/error-reason": "ClusterPackage: '"${CP_ISSUES}"'", "rosa-cluster-lease/error-at": "'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'" }
-                        }
-                    }' || true
-                fi
+                # Reported above; the controller owns the error transition.
                 rm -f "${CLUSTER_KUBECONFIG}"
                 UNHEALTHY=$((UNHEALTHY + 1))
                 continue
@@ -470,15 +449,15 @@ for i in $(seq 0 $((TOTAL - 1))); do
     fi
     # --- End ClusterPackage health check ---
 
-    # --- dedicated-admins RBAC verification ---
-    # Only leases already in error are gated here. A lease lands in error when
-    # the controller observes dedicated-admins losing their permissions, and
-    # neither OCM readiness nor ClusterPackage availability reports that those
-    # permissions came back — so clearing the error on those two signals alone
-    # hands the cluster to a job that cannot use it. Require a live, explicitly
-    # affirmative probe before recovering, and fail closed on every other
-    # outcome (kubeconfig unavailable, probe failed, denied, inconclusive) by
-    # keeping the error status, its annotations, and a reason in the report.
+    # --- dedicated-admins RBAC verification (report-only) ---
+    # Only leases already in error are probed here, to report whether they look
+    # recoverable. A lease lands in error when dedicated-admins lose their
+    # permissions, and neither OCM readiness nor ClusterPackage availability
+    # proves those permissions came back. A live, explicitly affirmative probe
+    # is required before this job will call the cluster a restore candidate;
+    # every other outcome (kubeconfig unavailable, probe failed, denied,
+    # inconclusive) is reported as "not verified". The controller runs the same
+    # probe before it actually restores, so this block is purely informational.
     if [[ "${STATUS}" == "error" ]]; then
         if [[ -n "${CP_CHECK_SKIPPED}" ]]; then
             RBAC_REASON="cluster kubeconfig unavailable, probe skipped"
@@ -501,8 +480,8 @@ for i in $(seq 0 $((TOTAL - 1))); do
             fi
         fi
         if [[ -n "${RBAC_REASON}" ]]; then
-            log "UNHEALTHY: ${CM_NAME} dedicated-admins RBAC not verified (${RBAC_REASON}), retaining error status"
-            echo "  RBAC: dedicated-admins permissions not verified: ${RBAC_REASON} (error retained)" >> "${REPORT}"
+            log "UNHEALTHY: ${CM_NAME} dedicated-admins RBAC not verified (${RBAC_REASON}); reported, error unchanged"
+            echo "  RBAC: dedicated-admins permissions not verified: ${RBAC_REASON} (controller owns status)" >> "${REPORT}"
             rm -f "${CLUSTER_KUBECONFIG}"
             UNHEALTHY=$((UNHEALTHY + 1))
             continue
@@ -512,21 +491,15 @@ for i in $(seq 0 $((TOTAL - 1))); do
     rm -f "${CLUSTER_KUBECONFIG}"
 
     if [[ "${STATUS}" == "error" ]]; then
-        log "RESTORED: ${CM_NAME} is healthy again, setting to available"
-        lease_oc patch configmap "${CM_NAME}" -n "${LEASE_NAMESPACE}" --type merge -p '{
-            "metadata": {
-                "labels": { "rosa-cluster-lease/status": "available" },
-                "annotations": { "rosa-cluster-lease/error-reason": "", "rosa-cluster-lease/error-at": "" }
-            }
-        }' || true
-        echo "  RESTORED to available" >> "${REPORT}"
+        log "RESTORE CANDIDATE: ${CM_NAME} appears healthy again; controller owns restore"
+        echo "  RESTORE CANDIDATE: healthy again (controller restores)" >> "${REPORT}"
     fi
 
     HEALTHY=$((HEALTHY + 1))
 done
 
 echo "" >> "${REPORT}"
-echo "Summary: ${HEALTHY} healthy, ${PROVISIONING} provisioning, ${UNHEALTHY} unhealthy, ${RECOVERED} recovered" >> "${REPORT}"
+echo "Summary: ${HEALTHY} healthy, ${PROVISIONING} provisioning, ${UNHEALTHY} unhealthy, ${RETIRING} retiring, ${STALE} stale (report-only)" >> "${REPORT}"
 
-log "Lease health check complete: ${HEALTHY} healthy, ${PROVISIONING} provisioning, ${UNHEALTHY} unhealthy, ${RECOVERED} stale leases recovered"
+log "Lease health report complete: ${HEALTHY} healthy, ${PROVISIONING} provisioning, ${UNHEALTHY} unhealthy, ${RETIRING} retiring, ${STALE} stale (report-only; controller owns recovery)"
 cat "${REPORT}"

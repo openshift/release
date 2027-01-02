@@ -7,6 +7,7 @@ metadata:
   namespace: rosa-cluster-lease
 data:
   account-role-prefix: "rosa-lease"
+  autoscaling-enabled: "false"
   oidc-config-id: "2stf365q60udvsgqqvelrj1rd23tg5ls"
   desired-clusters: |
     - name: rosa-lease-staging-01
@@ -117,3 +118,101 @@ data:
       channel-group: stable
       compute-nodes: "2"
       machine-type: custom-4-16384
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  labels:
+    ci.openshift.io/gitops-managed: 'true'
+  name: rosa-cluster-lease-autoscaling-config
+  namespace: rosa-cluster-lease
+data:
+  autoscaling-pools: |
+    - name-prefix: rosa-lease-staging
+      env: staging
+      region: us-east-1
+      type: classic-sts
+      version: "4.22"
+      channel-group: stable
+      compute-nodes: "2"
+      machine-type: m5.xlarge
+      oidc-config-id: "2stf365q60udvsgqqvelrj1rd23tg5ls"
+      account-role-prefix: rosa-lease
+      min-replicas: "3"
+      max-replicas: "6"
+      scale-up-threshold: "80"
+      scale-down-threshold: "20"
+      scale-up-window: 30m
+      scale-down-window: 6h
+    - name-prefix: rosa-lease-int
+      env: integration
+      region: us-east-1
+      type: classic-sts
+      version: "4.22"
+      channel-group: stable
+      compute-nodes: "2"
+      machine-type: m5.xlarge
+      oidc-config-id: "2ri3lla5o2ajt1f6bvnp195bu30pqsk1"
+      account-role-prefix: rosa-lease-int
+      min-replicas: "3"
+      max-replicas: "6"
+      scale-up-threshold: "80"
+      scale-down-threshold: "20"
+      scale-up-window: 30m
+      scale-down-window: 6h
+    - name-prefix: aws-lease-staging
+      env: staging
+      region: us-east-1
+      type: osd-aws
+      version: "4.22"
+      channel-group: stable
+      compute-nodes: "2"
+      machine-type: m5.xlarge
+      min-replicas: "1"
+      max-replicas: "3"
+      scale-up-threshold: "80"
+      scale-down-threshold: "20"
+      scale-up-window: 30m
+      scale-down-window: 6h
+    - name-prefix: aws-lease-int
+      env: integration
+      region: us-east-1
+      type: osd-aws
+      version: "4.22"
+      channel-group: stable
+      compute-nodes: "2"
+      machine-type: m5.xlarge
+      min-replicas: "1"
+      max-replicas: "3"
+      scale-up-threshold: "80"
+      scale-down-threshold: "20"
+      scale-up-window: 30m
+      scale-down-window: 6h
+    - name-prefix: gcp-lease-staging
+      env: staging
+      region: us-central1
+      type: osd-gcp
+      version: "4.22"
+      channel-group: stable
+      compute-nodes: "2"
+      machine-type: custom-4-16384
+      min-replicas: "2"
+      max-replicas: "4"
+      scale-up-threshold: "80"
+      scale-down-threshold: "20"
+      scale-up-window: 30m
+      scale-down-window: 6h
+    - name-prefix: gcp-lease-int
+      env: integration
+      region: us-central1
+      type: osd-gcp
+      version: "4.22"
+      channel-group: stable
+      compute-nodes: "2"
+      machine-type: custom-4-16384
+      min-replicas: "2"
+      max-replicas: "4"
+      scale-up-threshold: "80"
+      scale-down-threshold: "20"
+      scale-up-window: 30m
+      scale-down-window: 6h
