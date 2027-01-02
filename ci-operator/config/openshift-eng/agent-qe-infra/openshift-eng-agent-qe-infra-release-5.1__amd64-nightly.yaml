@@ -103,6 +103,31 @@ tests:
     test:
     - chain: cucushift-installer-check-cluster-health
     workflow: baremetal-lab-agent-install-network-static-disconnected
+- as: baremetal-sno-agent-ipv4-static-disc
+  capabilities:
+  - intranet
+  reporter_config:
+    channel: '#team-qe-agent-prow'
+    job_states_to_report:
+    - failure
+    - error
+    report_template: Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View
+      logs> <!subteam^S07UT7GM17W> Please check
+  steps:
+    cluster_profile: equinix-ocp-metal-qe
+    env:
+      AUX_HOST: openshift-qe-metal-ci.ocp.eng.rdu2.dc.redhat.com
+      ENABLE_IDMS: "yes"
+      IDMS_SOURCE_POLICY: NeverContactSource
+      RESERVE_BOOTSTRAP: "false"
+      architecture: amd64
+      ipv4_enabled: "true"
+      ipv6_enabled: "false"
+      masters: "3"
+      workers: "0"
+    test:
+    - chain: cucushift-installer-check-cluster-health
+    workflow: baremetal-lab-agent-install-network-static-disconnected
 - as: baremetal-ha-agent-platform-none-ipv4-static-f7
   capabilities:
   - intranet
