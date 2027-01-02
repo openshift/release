@@ -1,0 +1,92 @@
+ref:
+  as: cnv-datadog-upload
+  from: cli
+  grace_period: 30s
+  commands: cnv-datadog-upload-commands.sh
+  timeout: 10m
+  best_effort: true
+  credentials:
+  - collection: cnv-ci-secrets
+    group: datadog
+    field: api-key
+    as: api-key
+    mount_path: /var/run/datadog
+  env:
+  - name: DATADOG_CI_UPLOAD
+    default: "false"
+    documentation: |-
+      Set to "true" to enable JUnit uploads. Disabled by default.
+  - name: DATADOG_CI_SERVICE
+    default: "cnv-qe-tests"
+    documentation: |-
+      Required Datadog service name. Upload is skipped when empty.
+  - name: DATADOG_SITE
+    default: "datadoghq.eu"
+    documentation: |-
+      Datadog site, for example datadoghq.eu. Empty uses the CLI default
+      (datadoghq.com); use the site associated with the team's API key.
+  - name: DD_ENV
+    default: "ci"
+    documentation: |-
+      Datadog environment tag.
+  - name: DATADOG_JUNIT_ARCHIVE
+    default: ""
+    documentation: |-
+      Path to a gzip-compressed tar archive containing JUnit XML reports.
+      Empty uses SHARED_DIR/datadog-junit.tar.gz. Maximum compressed size is
+      900 KiB and maximum expanded size is 32 MiB. Only files and directories
+      are accepted. All XML reports, including nested reports, are uploaded.
+  - name: DATADOG_API_KEY_FILE
+    default: "/var/run/datadog/api-key"
+    documentation: |-
+      File mounted by this CNV wrapper in the uploader container only.
+  - name: DATADOG_CI_LOGS
+    default: "false"
+    documentation: |-
+      Set to "true" to forward JUnit log content to Datadog Logs, billed
+      separately. Review report content for sensitive data before enabling.
+  - name: DATADOG_CI_DRY_RUN
+    default: "false"
+    documentation: |-
+      Set to "true" to exercise local CLI report processing without sending
+      results. A dry run does not validate API-key authorization or ingestion.
+  - name: DATADOG_CI_VERSION
+    default: "v6.0.0"
+    documentation: |-
+      Official datadog-ci release. The Linux x64 binary is verified against
+      checksums.txt from the same release before execution.
+  - name: DATADOG_CI_DOWNLOAD_TIMEOUT
+    default: "60"
+    documentation: |-
+      Maximum seconds per download, including retry waits. There are two
+      downloads; keep their combined time plus extraction and upload below
+      the ten-minute step timeout.
+  - name: DATADOG_CI_UPLOAD_TIMEOUT
+    default: "120"
+    documentation: |-
+      Maximum seconds for the CLI upload.
+  - name: DATADOG_GIT_REPOSITORY_URL
+    default: ""
+    documentation: |-
+      Optional tested-repository override. Otherwise uses DD_GIT_REPOSITORY_URL,
+      or REPO_OWNER and REPO_NAME when available.
+  - name: DATADOG_GIT_BRANCH
+    default: ""
+    documentation: |-
+      Optional tested-branch override. Otherwise uses DD_GIT_BRANCH, then
+      PULL_HEAD_REF or PULL_BASE_REF when available.
+  - name: DATADOG_GIT_COMMIT_SHA
+    default: ""
+    documentation: |-
+      Optional tested-commit override. Otherwise uses DD_GIT_COMMIT_SHA, then
+      PULL_PULL_SHA or PULL_BASE_SHA when available. For rehearsals or periodic
+      jobs testing another repository, provide the actual tested revision.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  documentation: |-
+    CNV team wrapper for datadog-junit-upload. Mounts the CNV Datadog API key
+    from GSM (cnv-ci-secrets/datadog/api-key) for datadoghq.eu and reuses
+    ci-operator/step-registry/datadog/junit/upload/datadog-junit-upload-commands.sh
+    via symlink.

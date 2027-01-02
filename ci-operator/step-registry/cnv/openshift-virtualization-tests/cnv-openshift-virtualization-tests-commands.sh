@@ -13,6 +13,30 @@ source <(curl -fsSL "https://raw.githubusercontent.com/openshift-cnv/cnv-ci/refs
 trap 'debug_on_exit' EXIT
 
 # shellcheck disable=SC2329
+prepare_datadog_junit() (
+  set -euo pipefail
+  if [[ -z "${JUNIT_RESULTS_FILE:-}" || ! -s "${JUNIT_RESULTS_FILE}" || -z "${SHARED_DIR:-}" ]]; then
+    exit 0
+  fi
+  archive=$(mktemp) || exit 1
+  trap 'rm -f "${archive}"' EXIT
+  junit_dir=$(dirname "${JUNIT_RESULTS_FILE}") || exit 1
+  junit_name=$(basename "${JUNIT_RESULTS_FILE}") || exit 1
+  if ! tar -C "${junit_dir}" -czf "${archive}" "${junit_name}"; then
+    exit 1
+  fi
+  size=$(wc -c < "${archive}") || exit 1
+  shared_size=$(find "${SHARED_DIR}" -maxdepth 1 -type f \
+    ! -name datadog-junit.tar.gz -printf '%s\n' |
+    awk '{ size += $1 } END { print size+0 }') || exit 1
+  if (( size > 921600 || size + shared_size > 1048576 )); then
+    echo "WARNING: JUnit handoff exceeds the shared-data budget (archive=${size}B, shared=${shared_size}B)" >&2
+    exit 0
+  fi
+  cp "${archive}" "${SHARED_DIR}/datadog-junit.tar.gz" || exit 1
+)
+
+# shellcheck disable=SC2329
 debug_on_exit() {
   local exit_code=$?
   local end_time=$SECONDS
@@ -21,6 +45,10 @@ debug_on_exit() {
   local hco_namespace=openshift-cnv
   local lockfile=/tmp/debug_marker
   set +e
+
+  if ! prepare_datadog_junit; then
+    echo "WARNING: Failed to package JUnit results for Datadog upload" >&2
+  fi
 
   if [[ (${execution_time} -lt ${debug_threshold}) || ${exit_code} -ne 0 ]]; then
     echo

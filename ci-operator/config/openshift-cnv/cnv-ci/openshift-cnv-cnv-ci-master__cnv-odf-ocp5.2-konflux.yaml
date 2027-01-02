@@ -47,18 +47,26 @@ tests:
       Job *{{.Spec.Job}}* ended with *{{.Status.State}}*. <{{.Status.URL}}|View logs>
       Ping: <!subteam^S06FV3HM9F0> {{end}}'
   steps:
+    allow_best_effort_post_steps: true
     cluster_profile: aws-interop-qe
     env:
       AWS_REGION_OVERWRITE: us-east-1
       BASE_DOMAIN: release-ci.vmedo.io
       CNV_VERSION: "5.2"
       COMPUTE_NODE_TYPE: m8i.4xlarge
+      DATADOG_CI_DRY_RUN: "false"
+      DATADOG_CI_UPLOAD: "true"
+      DATADOG_GIT_BRANCH: main
+      DATADOG_GIT_REPOSITORY_URL: https://github.com/RedHatQE/openshift-virtualization-tests.git
       OCP_VERSION: "5.2"
       ODF_OPERATOR_CHANNEL: stable-4.23
       ODF_VERSION_MAJOR_MINOR: "4.23"
       USER_TAGS: |
         scenario cnv
         tests-tier smoke
+    post:
+    - ref: cnv-datadog-upload
+    - chain: ipi-aws-post
     test:
     - chain: cucushift-installer-check-cluster-health
     - ref: cnv-enable-nested-virtualization-aws
