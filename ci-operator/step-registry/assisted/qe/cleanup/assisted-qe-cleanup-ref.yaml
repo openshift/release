@@ -1,0 +1,33 @@
+ref:
+  from: dev-scripts
+  commands: assisted-qe-cleanup-commands.sh
+  timeout: 15m
+  grace_period: 1m
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  credentials:
+  - collection: edge-group
+    group: assisted-installer-ci-qe
+    field: ssh_private_key
+    as: ssh-privatekey
+    mount_path: /var/run/assisted-qe
+  - collection: edge-group
+    group: assisted-installer-ci-qe
+    field: seal53
+    as: seal53
+    mount_path: /var/run/assisted-qe-host-mappings/seal53
+  as: assisted-qe-cleanup
+  env:
+  - name: QE_SSH_USER
+    default: kni
+    documentation: SSH login with /home/<user>, noninteractive sudo and host prerequisites.
+  documentation: Best-effort, idempotent brute-force reset of the leased host
+    before the test runs, equivalent to the Jenkins Infra/cleanup-all-terraform
+    sweep. Removes every non-default, non-baremetal libvirt network and its
+    VMs, orphan volumes and pools, terraform state, /tmp and /var/tmp user- and
+    root-owned entries, both podman caches (keeping the infra sidecars),
+    $HOME debris and the dnsmasq config; then restarts libvirt daemons and
+    NetworkManager. Fails only when the host lease cannot be resolved or SSH
+    fails.

@@ -1,0 +1,90 @@
+ref:
+  from: dev-scripts
+  commands: assisted-qe-setup-commands.sh
+  timeout: 15m
+  grace_period: 2m
+  resources:
+    requests:
+      cpu: 100m
+      memory: 200Mi
+  credentials:
+  - collection: edge-group
+    group: assisted-installer-ci-qe
+    field: ssh_private_key
+    as: ssh-privatekey
+    mount_path: /var/run/assisted-qe
+  - collection: edge-group
+    group: assisted-installer-ci-qe
+    field: seal53
+    as: seal53
+    mount_path: /var/run/assisted-qe-host-mappings/seal53
+  - collection: edge-group
+    group: assisted-installer-ci-qe
+    field: ocm_offline_token
+    as: ocm-offline-token
+    mount_path: /var/run/assisted-qe-vault/ocm-offline-token
+  - collection: edge-group
+    group: assisted-installer-ci-qe
+    field: second_ocm_offline_token
+    as: second-ocm-offline-token
+    mount_path: /var/run/assisted-qe-vault/second-ocm-offline-token
+  as: assisted-qe-setup
+  env:
+  - name: QE_OCP_VERSION
+    default: '5.0'
+    documentation: OpenShift major.minor exported as OPENSHIFT_VERSION for the tests.
+  - name: QE_SSH_USER
+    default: kni
+    documentation: SSH login with /home/<user>, noninteractive sudo and host prerequisites.
+  - name: QE_PREPARE_TIMEOUT
+    default: 95m
+    documentation: Deadline for the image build on the host.
+  - name: ASSISTED_QE_CI_REPO
+    default: https://gitlab.cee.redhat.com/dasulin/kni-assisted-installer-auto.git
+    documentation: Repository carrying the ci/ host logic (playbooks and scripts).
+  - name: ASSISTED_QE_CI_BRANCH
+    default: ci-playbooks
+    documentation: Branch cloned on the host. Must be advanced together with ASSISTED_QE_CI_REF.
+  - name: ASSISTED_QE_CI_REF
+    default: 5ed459d58b9a038396558e78edfbdb8e83603d0e
+    documentation: Full SHA the host verifies after cloning; mismatch fails the step.
+  - name: ASSISTED_TEST_INFRA_MARKER
+    default: sanity
+    documentation: Pytest marker selecting the API test group (e.g. regression0, sanity). Passed to -m.
+  - name: ASSISTED_FUNCTIONAL_API_TESTS_PARALLEL
+    default: '3'
+    documentation: Number of parallel pytest workers (-n).
+  - name: ASSISTED_API_ENDPOINT
+    default: https://api.stage.openshift.com
+    documentation: Assisted service endpoint the API tests exercise.
+  - name: ASSISTED_TEST_INFRA_BRANCH
+    default: master
+    documentation: Branch of assisted-test-infra cloned on the host.
+  - name: KNI_ASSISTED_INSTALLER_AUTO_BRANCH
+    default: master
+    documentation: Branch of kni-assisted-installer-auto cloned on the host.
+  - name: BASE_DOMAIN
+    default: qe.lab.redhat.com
+    documentation: Lab DNS base domain used by the test cluster.
+  - name: MASTER_DISK_SIZE
+    default: '120'
+    documentation: Master disk size in GB (converted to bytes for assisted-test-infra).
+  - name: WORKER_DISK_SIZE
+    default: '120'
+    documentation: Worker disk size in GB (converted to bytes for assisted-test-infra).
+  - name: MASTER_MEMORY
+    default: '32768'
+    documentation: Master memory in MB.
+  - name: WORKER_MEMORY
+    default: '16384'
+    documentation: Worker memory in MB.
+  - name: MASTER_VCPUS
+    default: '16'
+    documentation: Master vCPUs.
+  - name: WORKER_VCPUS
+    default: '8'
+    documentation: Worker vCPUs.
+  documentation: Resolve the Boskos lease ID through the Prow host mapping secret, allocate a private
+    workspace on that host (/var/tmp/assisted-qe/run.<id>, traversable by QEMU), transfer the workload
+    credentials, and provision via the pinned ci/ playbooks (cloned and verified on the host).
+    Any pool alias with a matching host mapping secret is accepted; unknown or unmapped leases fail fast.
