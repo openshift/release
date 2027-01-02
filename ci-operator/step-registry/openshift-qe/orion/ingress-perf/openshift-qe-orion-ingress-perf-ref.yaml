@@ -1,0 +1,102 @@
+ref:
+  as: openshift-qe-orion-ingress-perf
+  from_image:
+    namespace: ci
+    name: ocp-qe-perfscale-ci
+    tag: latest
+  cli: latest
+  env:
+  - name: ORION_REPO
+    default: "https://github.com/cloud-bulldozer/orion.git"
+    documentation: |-
+      Orion github repository
+  - name: TAG
+    default: "latest"
+    documentation: |-
+      Override branch of orion
+  - name: ES_BENCHMARK_INDEX
+    default: "ingress-performance*"
+    documentation:
+      Index which contains ingress-perf benchmark results
+  - name: ES_METADATA_INDEX
+    default: "perf_scale_ci-*"
+    documentation:
+      Index which contains metadata about runs.
+  - name: ACK_FILE
+    default: ""
+    documentation:
+      Optional URL to an ack file for suppressing known regressions
+  - name: ES_TYPE
+    default: "qe"
+    documentation: |-
+      Set es type to qe for QE ElasticSearch instance
+  - name: UUID
+    default: ""
+    documentation: |-
+      Default is blank, which means the uuid will not be applied to the command line args
+  - name: VERSION
+    default: ""
+    documentation:
+      Version of OCP to run Orion against, ex 4.22
+  - name: OUTPUT_FORMAT
+    default: "TEXT"
+    documentation:
+      Export in desired output format (TEXT, JSON, JUNIT)
+  - name: LOOKBACK
+    default: "15"
+    documentation:
+      Number of days orion should lookback at results.
+  - name: RUN_ORION
+    default: "false"
+    documentation:
+      Determine if we should run Orion or not.
+  - name: ORION_CONFIG
+    default: ""
+    documentation: |-
+      URL or path to the orion config YAML. Overridden by INGRESS_ORION_CONFIG if set.
+  - name: INGRESS_ORION_CONFIG
+    default: ""
+    documentation: |-
+      Platform-specific orion config URL for ingress-perf analysis. Takes precedence over ORION_CONFIG.
+      Examples:
+        gcp-ovn-fips: https://raw.githubusercontent.com/sachinninganure/orion/refs/heads/main/examples/gcp-ovn-fips-ingress-9nodes.yaml
+        azure-ovn-multi: https://raw.githubusercontent.com/sachinninganure/orion/refs/heads/main/examples/azure-ovn-multi-ingress-9nodes.yaml
+        ibmcloud: https://raw.githubusercontent.com/sachinninganure/orion/refs/heads/main/examples/ibmcloud-ingress-9nodes.yaml
+  - name: LOOKBACK_SIZE
+    default: ""
+    documentation:
+      Number of samples orion should consider for results.
+  - name: COLLAPSE
+    default: "false"
+    documentation:
+      Flag to show only changepoints vs the entire output.
+  - name: ORION_ENVS
+    default: ""
+    documentation:
+      Comma separated list of envs to export at runtime for templated configurations.
+  - name: DISPLAY
+    default: ""
+    documentation:
+      Display custom metadata fields in output.
+  - name: CHANGE_POINT_REPOS
+    default: "cloud-bulldozer/ingress-perf,cloud-bulldozer/e2e-benchmarking,openshift/release"
+    documentation:
+      Comma separated list of repositories to monitor before and after change points.
+  commands: openshift-qe-orion-ingress-perf-commands.sh
+  timeout: 6h
+  credentials:
+  - collection: ocp-perfscale-cpt
+    group: ocp-qe-perfscale-es-creds
+    mount_path: /secret/qe
+  - collection: ocp-perfscale-cpt
+    group: ocp-perfscale-es-creds
+    mount_path: /secret/internal
+  resources:
+    requests:
+      cpu: 100m
+      memory: 100Mi
+  documentation: >-
+    Runs Orion changepoint detection against ingress-perf results stored in QE
+    Elasticsearch (ingress-performance* index). Detects RPS/latency regressions
+    (threshold: 10%) for passthrough/http/reencrypt/edge termination types.
+    Set ORION_CONFIG to the platform-specific ingress config YAML.
