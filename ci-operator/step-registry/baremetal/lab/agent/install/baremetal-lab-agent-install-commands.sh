@@ -174,8 +174,8 @@ case "${BOOT_MODE}" in
     fi
     if [ "${transfer_protocol_type}" == "NFS" ]; then
       IP_ADDRESS="192.168.70.1"
-      timeout -s 9 10m ssh "${SSHOPTS[@]}" "root@${AUX_HOST}" "mv ${DATA_STORAGE}/html/${CLUSTER_NAME}.${gnu_arch}.iso /var/opt/nfs/"
-      iso_path="nfs://${IP_ADDRESS}/var/opt/nfs/${CLUSTER_NAME}.${arch}.iso"
+      timeout -s 9 10m ssh "${SSHOPTS[@]}" "root@${AUX_HOST}" "ln -s ${DATA_STORAGE}/html/${CLUSTER_NAME}.${gnu_arch}.iso /var/opt/nfs/"
+      iso_path="//${IP_ADDRESS}/var/opt/nfs/${CLUSTER_NAME}.${arch}.iso"
     else
       # Assuming HTTP or HTTPS
       iso_path="${transfer_protocol_type:-http}://${AUX_HOST}/${CLUSTER_NAME}.${arch}.iso"
