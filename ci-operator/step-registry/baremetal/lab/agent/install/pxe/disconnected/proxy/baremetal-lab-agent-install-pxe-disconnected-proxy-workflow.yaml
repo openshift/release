@@ -1,0 +1,23 @@
+workflow:
+  as: baremetal-lab-agent-install-pxe-disconnected-proxy
+  steps:
+    allow_skip_on_success: true
+    allow_best_effort_post_steps: true
+    pre:
+      - chain: baremetal-lab-agent-conf-pxe-disconnected-proxy
+      - ref: baremetal-lab-agent-conf-static
+      - ref: baremetal-lab-agent-install
+    post:
+      - chain: gather
+        optional_on_success: true
+      - chain: baremetal-lab-agent-post
+        best_effort: true
+    env:
+      DISCONNECTED: "true"
+      CLUSTER_WIDE_PROXY: "true"
+      USE_CONSOLE_HOOK: "false"
+      BOOT_MODE: "pxe"
+  documentation: |-
+    The baremetal-lab-agent-install-pxe-disconnected workflow provides pre- and post- steps that provision and
+    deprovision an ABI OpenShift cluster with a default configuration on a Baremetal lab,
+    allowing job authors to inject their own end-to-end test logic.
